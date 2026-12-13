@@ -23,6 +23,8 @@
   font-size: 14px;
   font-weight: 600;
 }
+#chat-workspace-dialog .workspace-folder { padding: 0; border: 0; }
+#chat-workspace-dialog .workspace-folder h3 { margin: 0; }
 .workspace-folder p, .approval-folder, .approval-preview > span { color: var(--text-secondary); font-size: 12px; }
 #workspace-path, #approval-content {
   margin: 0;

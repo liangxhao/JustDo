@@ -2,12 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-import { type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
+import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
+import { createUserMessage, type ContentBlock, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions';
 
-import { type AnswerItem, type Command, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
+import { type AnswerItem, type Command, type MessageHistoryAction, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
 import { modelFailure } from './model.js';
 import { replaceFileSync } from '../storage/replacement.js';
 import { MessageProjection, project } from './projection.js';
@@ -17,6 +17,7 @@ import { configureProxy } from './proxy.js';
 import { answerDevice, operate } from './device.js';
 import { answerOAuth } from './mcp-access.js';
 import { admit, preview, userContent } from './attachments.js';
+import { accountedGuidance } from './guidance.js';
 import { exportMarkdown, forkData, searchSessions, storedMessages } from './session-history.js';
 
 // Proxy IPC must listen during startup, which also drains Node's queued Host
@@ -31,7 +32,10 @@ process.on('message', (command: HostCommand | import('../network/proxy.js').Prox
 });
 await configureProxy();
 const cursorPath = 'active.json';
-interface Entry { id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number }
+interface Entry {
+  id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number;
+  guidance?: string[];
+}
 let entries: Entry[] = [];
 let directoryReady = false;
 
@@ -47,7 +51,10 @@ function readDirectory(): Entry | undefined {
   const rows: Entry[] = cursor.sessions;
   if (!Array.isArray(rows) || rows.some(row => typeof row.id !== 'string' || !row.id ||
       typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
-      (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending))) ||
+      (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending)) ||
+      (row.guidance !== undefined && (!row.pending || !Array.isArray(row.guidance) ||
+        row.guidance.some(id => typeof id !== 'string' || !id || row.pending === id) ||
+        new Set(row.guidance).size !== row.guidance.length))) ||
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Invalid session directory');
   const active = rows.find(row => row.id === cursor.sessionId);
   if (!active || active.deleted) throw new Error('Invalid active session');
@@ -76,15 +83,24 @@ function titleOf(text: string) {
   return text.trim().replace(/\s+/g, ' ').slice(0, 60);
 }
 
-// This Host has one producer, one input and no background or child agents.
+// One desktop input opens the run; steering can supply later steps in that turn.
 // A completed model step, a stop acknowledgement or idle alone is insufficient.
-function accountedFor(events: readonly SessionEvent[], runId: string): Pick<SessionView, 'outcome' | 'failure'> {
-  const inputs = events.filter(e => e.type === 'user/message');
+function accountedFor(events: readonly SessionEvent[], runId: string, guidance: readonly string[] = []): Pick<SessionView, 'outcome' | 'failure'> {
   const starts = events.filter(e => e.type === 'turn/start');
-  const { end, droppedUnrun } = foldConsumedWork(events);
-  if (droppedUnrun || !end || starts.length !== 1 || starts[0].data.turn !== end.data.turn ||
-      inputs.length !== 1 || inputs[0].data.id !== runId) return {};
+  const terminals = events.filter(event => event.type === 'turn/end');
+  if (starts.length !== 1 || terminals.length !== 1 || starts[0].data.turn !== terminals[0].data.turn) return {};
+  // A guide removed after the turn is accounted by its own exact inbox
+  // identity below. It cannot undo the native terminal for the root turn.
+  const nativeRun = guidance.length ? events.slice(0, events.indexOf(terminals[0]) + 1) : events;
+  const { end, droppedUnrun } = foldConsumedWork(nativeRun);
+  if (droppedUnrun || end !== terminals[0]) return {};
   const reason = end.data.reason;
+  if (guidance.length) {
+    if (!accountedGuidance(events, runId, guidance, reason.kind === 'completed')) return {};
+  } else {
+    const inputs = events.filter(event => event.type === 'user/message');
+    if (inputs.length !== 1 || inputs[0].data.id !== runId) return {};
+  }
   switch (reason.kind) {
     case 'completed':
     case 'aborted':
@@ -106,10 +122,15 @@ let state: SessionView = { sessionId: '', status: Status.Starting, messages: [],
 let pending: Promise<void> | undefined;
 let closing = false;
 let searchId = 0;
+let activeTurn: {
+  agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
+} | undefined;
 
 function publish(update: Partial<SessionView>) {
   state = { ...state, ...update };
   if (state.status !== Status.Ready) state.settledRunId = undefined;
+  state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined &&
+    activeTurn.signal?.aborted === false && !state.question && !state.approval || undefined;
   if (update.sessions) state.deletedSessions = entries.filter(row => row.deleted).map(({ id, title }) => ({ id, title }));
   if (process.connected) process.send?.(state);
 }
@@ -168,9 +189,8 @@ async function recoverPending(id: SessionId, entry?: Entry) {
       if (entry.offset !== undefined && Number.isSafeInteger(entry.offset) && entry.offset >= 0) {
         const tail = events.slice(entry.offset);
         const queued = tail.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : []);
-        if (queued.length === 1 && queued[0].id === entry.pending &&
-            tail.filter(event => event.type === 'turn/end').length === 1) {
-          recovered = accountedFor(tail, entry.pending);
+        if (entry.guidance?.length || (queued.length === 1 && queued[0].id === entry.pending)) {
+          recovered = accountedFor(tail, entry.pending, entry.guidance);
         }
       }
       if (!recovered.outcome) {
@@ -196,17 +216,19 @@ async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Prom
   return { sessionId: id, status: Status.Ready, sessions, messages, registeredTools, usage: reportedUsage(events) };
 }
 
-async function duplicate(target: Entry, language: 'zh' | 'en') {
+async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHistoryAction) {
   if (target.pending) throw new Error('Pending conversation');
   const status = state.status;
   publish({ status: Status.Starting });
   const id = randomUUID();
-  const suffix = language === 'zh' ? '（副本）' : ' (copy)';
+  const suffix = action?.type === 'edit' ? (language === 'zh' ? '（编辑）' : ' (edit)')
+    : action?.type === 'fork' ? (language === 'zh' ? '（分支）' : ' (branch)')
+      : language === 'zh' ? '（副本）' : ' (copy)';
   const title = (target.title || (language === 'zh' ? '新对话' : 'New chat')).slice(0, 120 - suffix.length) + suffix;
   let child: AgentHandle | undefined;
   let view: SessionView;
   try {
-    const data = await forkData(ctx, target.id, id);
+    const data = await forkData(ctx, target.id, id, action);
     child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions })
       : await ctx.agents.create({ sessionId: SessionId(id), meta: { parentSession: SessionId(target.id) }, agentOptions });
     view = await ready(child, { id, title, updatedAt: Date.now() });
@@ -217,8 +239,9 @@ async function duplicate(target: Entry, language: 'zh' | 'en') {
   }
   const previous = handle;
   handle = child;
-  await previous?.dispose();
   publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined });
+  try { await previous?.dispose(); }
+  catch { console.warn('[SessionStore] Previous session cleanup failed'); }
 }
 
 function visibleMessages(id: string) {
@@ -231,10 +254,29 @@ ctx.on('agent/assistant-stream', ({ agent, frame }) => {
   if (messages) publish({ messages });
 }, { global: true });
 
+ctx.on('agent/pre-step', ({ agent, turn, signal }, next) => {
+  if (activeTurn?.agent === agent && activeTurn.turn === turn) activeTurn.signal = signal;
+  return next();
+}, { global: true });
+
 ctx.on('session/event', (session, event) => {
+  const current = activeTurn;
+  let availabilityChanged = false;
+  if (current?.agent.session === session) {
+    if (event.type === 'turn/start') current.turn ??= event.data.turn;
+    if (event.type === 'step/start' && event.data.turn === current.turn) {
+      current.step = event.data.step;
+      availabilityChanged = true;
+    } else if ((event.type === 'step/end' || event.type === 'turn/end') && event.data.turn === current.turn) {
+      current.step = undefined;
+      availabilityChanged = true;
+    }
+  }
   if (state.status !== Status.Running || handle?.agent.session !== session || !projection) return;
-  // The accepted user row is already on screen, keyed by the native input ID.
-  if (event.type !== 'user/message' && projection.append(event)) publish({ messages: projection.snapshot() });
+  // The root user message is optimistic; steering appears only on native admission.
+  const visible = event.type !== 'user/message' || current?.guidance.includes(event.data.id);
+  if (visible && projection.append(event)) publish({ messages: projection.snapshot() });
+  else if (availabilityChanged) publish({});
 }, { global: true });
 
 // The blocking user-questions request has no call ID of its own. Scope the
@@ -333,16 +375,22 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
     ...state.messages, { id: runId, role: 'user', ...input, timestamp: entry.updatedAt },
   ];
   projection = new MessageProjection(session.id, agentOptions.provider, messages);
+  const turn = { agent, runId, guidance: [] as MessageId[] };
+  activeTurn = turn;
   agent.followup(message);
   publish({
     sessions, status: Status.Running, runId, outcome: undefined, failure: undefined,
     messages,
   });
   await agent.whenIdle();
+  // A failed or interrupted step can return a claimed guide to the native
+  // inbox. Remove that exact identity before the agent can serve more input.
+  for (const id of turn.guidance) agent.inbox.remove(id);
   if (!await ctx.sessions.flush(session)) throw new Error('Could not flush the session');
   const events = await session.readEvents();
-  const { outcome, failure } = accountedFor(events.slice(offset), runId);
+  const { outcome, failure } = accountedFor(events.slice(offset), runId, turn.guidance);
   projection = undefined;
+  activeTurn = undefined;
   publish({
     messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
     settledRunId: outcome === 'completed' ? runId : undefined,
@@ -372,6 +420,7 @@ function failed() {
   cancelApprovals();
   const messages = projection?.finish() ?? state.messages;
   projection = undefined;
+  activeTurn = undefined;
   publish({
     messages,
     registeredTools: undefined, status: state.runId ? Status.Unknown : Status.Error, runId: undefined, failure: 'unknown',
@@ -392,7 +441,7 @@ startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'attachmentRejected'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -469,6 +518,38 @@ function dispatch(command: HostCommand) {
       accepted = !!state.runId;
       break;
     }
+    case 'steer': {
+      const turn = activeTurn;
+      const current = () => !closing && turn && turn === activeTurn && turn.agent === handle?.agent &&
+        command.sessionId === state.sessionId && command.runId === state.runId && turn.runId === command.runId &&
+        state.steerAvailable && turn.step !== undefined && turn.signal?.aborted === false && turn.agent.status === 'running';
+      if (!turn || !current()) return reply(false, { steerUnavailable: true });
+      const deliver = (content: readonly ContentBlock[]) => {
+        // Never call steer after an attachment await unless the original
+        // turn still owns an open model step. An idle native steer starts a turn.
+        if (!current()) return reply(false, { steerUnavailable: true });
+        const entry = entries.find(row => row.id === command.sessionId && row.pending === command.runId);
+        if (!entry) return reply(false, { steerUnavailable: true });
+        const message = createUserMessage({ content, source: { kind: 'user' } });
+        const guidance = [...turn.guidance, message.id];
+        try {
+          persist({ ...entry, guidance });
+        } catch {
+          return reply(false, { steerUnavailable: true });
+        }
+        turn.guidance = guidance;
+        try {
+          turn.agent.steer(message);
+          reply(true);
+        } catch {
+          // A native error may follow a durable enqueue. Do not retry it.
+          reply(false);
+        }
+      };
+      if (!command.uploads?.length) return deliver([{ type: 'text', text: command.text }]);
+      void admit(ctx.attachments, command.text, command.uploads).then(deliver, () => reply(false, { attachmentRejected: true }));
+      return;
+    }
     case 'approve': {
       const item = approvals.get(command.id);
       if (!item || state.approval?.id !== command.id || command.runId !== state.runId ||
@@ -493,7 +574,11 @@ function dispatch(command: HostCommand) {
         break;
       }
       const change = async () => {
-        if (action.type === 'duplicate') return duplicate(target, command.language);
+        if (action.type === 'duplicate') return branch(target, command.language);
+        if (action.type === 'fork' || action.type === 'edit') {
+          if (sessionId !== targetId || state.status !== Status.Ready) throw new Error('Inactive conversation');
+          return branch(target, command.language, action);
+        }
         if (action.type === 'delete' && targetId === sessionId) {
           // Publish the replacement and move the previous session to trash in one directory commit.
           return open(entries.find(row => row.id !== targetId && !row.deleted), targetId);

@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { Channel, SendReceipt } from '../../protocol.js';
+import { Channel, SendReceipt, SteerReceipt } from '../../protocol.js';
 import { ProxyChannel } from '../../proxy.js';
 import { browser } from './browser.js';
 import { watch, commit } from './drawio.js';
@@ -75,6 +75,12 @@ const api: Window['harness'] = {
     const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);
     if (receipt === SendReceipt.Accepted || receipt === SendReceipt.InvalidAttachments) return receipt;
     throw new Error('Invalid message or attachments');
+  },
+  steer: async (text, sessionId, runId, tokens = []) => {
+    const receipt: unknown = await ipcRenderer.invoke(Channel.Steer, { text, tokens, runId }, sessionId);
+    if (receipt === SteerReceipt.Accepted || receipt === SteerReceipt.InvalidAttachments ||
+        receipt === SteerReceipt.Unavailable) return receipt;
+    throw new Error('Missing steering receipt');
   },
   stop: (runId) => ipcRenderer.invoke(Channel.Stop, runId),
   newSession: (sessionId) => ipcRenderer.invoke(Channel.New, null, sessionId),

@@ -31,16 +31,15 @@ export function ComposerColumn({ home, children }: { home: boolean; children: Re
   return home ? <div className="home-column" style={{ width }}>{composer}</div> : composer;
 }
 
-export function ProjectPicker({ path, open, disabled, toggle }: {
+export function ProjectPicker({ path, disabled, onSelect }: {
   path?: string;
-  open: boolean;
   disabled: boolean;
-  toggle(): void;
+  onSelect(): void;
 }) {
   const t = copy[i18nService.getLanguage()];
   return <div className="project-tools">
     <button type="button" id="home-project" aria-label={t.picker} disabled={disabled}
-      aria-expanded={open} title={path || t.picker} onClick={toggle}>
+      aria-haspopup="dialog" title={path || t.picker} onClick={onSelect}>
       <FolderIcon />
       {path ? <span id="workspace-badge" title={path}><bdi dir="ltr">{path.split(/[\\/]/).filter(Boolean).at(-1) || path}</bdi></span>
         : <span>{t.project}</span>}

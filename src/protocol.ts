@@ -67,6 +67,8 @@ export const ATTACHMENT_TEXT_BYTES = 64 * 1024;
 export interface AttachmentInput { name: string; bytes: ArrayBuffer }
 export const SendReceipt = { Accepted: 'accepted', InvalidAttachments: 'invalid-attachments' } as const;
 export type SendReceipt = typeof SendReceipt[keyof typeof SendReceipt];
+export const SteerReceipt = { ...SendReceipt, Unavailable: 'unavailable' } as const;
+export type SteerReceipt = typeof SteerReceipt[keyof typeof SteerReceipt];
 export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' };
 export type Upload = Attachment & { data: string };
 export type SelectedAttachment = Upload & { token: string };
@@ -79,6 +81,7 @@ export interface SessionView {
   registeredTools?: string[];
   deletedSessions?: Array<{ id: string; title: string }>;
   runId?: string;
+  steerAvailable?: boolean;
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
   question?: QuestionBatch;
   approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | DeviceJob['kind']; before?: string };
@@ -88,7 +91,11 @@ export interface SessionView {
     id: string;
     role: 'user' | 'assistant' | 'thinking' | 'tool';
     text: string;
+    model?: string;
+    canFork?: true;
+    canEdit?: true;
     attachments?: Attachment[];
+    steering?: true;
     timestamp?: number;
     phase?: MessagePhase;
     argumentChars?: number;
@@ -103,8 +110,9 @@ export interface SessionView {
   settledRunId?: string;
 }
 
+export type MessageHistoryAction = { type: 'fork' | 'edit'; messageId: string };
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
-  { type: 'delete' | 'restore' | 'duplicate' };
+  { type: 'delete' | 'restore' | 'duplicate' } | MessageHistoryAction;
 export type SessionMatch = { id: string; snippet: string; messageId?: string };
 
 export interface AppPermission { id: string; server: string; name: string; content: string }
@@ -158,6 +166,7 @@ export type Command =
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en' }
   | { type: 'read' }
   | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
+  | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string; index: number }
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
@@ -168,6 +177,7 @@ export type Command =
 
 export interface Reply {
   attachmentRejected?: true;
+  steerUnavailable?: true;
   appResult?: unknown;
   preview?: Upload;
   matches?: SessionMatch[];
@@ -202,6 +212,7 @@ export const Channel = {
   Read: 'harness:read',
   Update: 'harness:update',
   Send: 'harness:send',
+  Steer: 'harness:steer',
   Stop: 'harness:stop',
   New: 'harness:new',
   Select: 'harness:select',

@@ -63,7 +63,7 @@
   line-height: 16px;
 }
 #home-project:disabled { opacity: .65; }
-#home-project:hover:enabled, #home-project[aria-expanded=true] { color: var(--foreground); background: var(--background); }
+#home-project:hover:enabled { color: var(--foreground); background: var(--background); }
 #home-project svg { flex: none; width: 16px; height: 16px; }
 #home-project svg:last-child { width: 12px; height: 12px; }
 #home-project #workspace-badge { max-width: 150px; }

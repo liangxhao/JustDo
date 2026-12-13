@@ -9,9 +9,13 @@ interface Harness {
   reply(turn: number): Promise<string>;
   resume(): void;
   resumeBad(): void;
+  resumeGuide(): void;
+  resumeGuided(): void;
+  requestCount(): number;
 }
 
-export async function verifyChatNavigation({ run, click, check, capture, send, reply, resume, resumeBad }: Harness) {
+export async function verifyChatNavigation({ run, click, check, capture, send, reply, resume, resumeBad,
+  resumeGuide, resumeGuided, requestCount }: Harness) {
   const state = () => run<Snapshot>('window.harness.state()');
   const drop = (name: string, data: string | number[], mediaType: string) => run(`(() => {
     const transfer = new DataTransfer();
@@ -30,7 +34,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('pending turn can attach', "q('[data-attachments=draft]')?.textContent.includes('queue.txt') && q('#queue-next:enabled')");
   await click('#queue-next');
   await check('queued once', "q('#queued-input')?.textContent.includes('queue.txt') && !q('#queue-next') && !q('#prompt').value && !q('[data-attachments=draft]')");
-  await click('#queued-input button');
+  await click('#withdraw-queued');
   await check('withdraw to draft', "q('#queue-next:enabled') && q('#prompt').value === '验证后续轮' && q('[data-attachments=draft]')?.textContent.includes('queue.txt')");
   await click('#queue-next');
   await run("input('#prompt', '保留新草稿')");
@@ -91,4 +95,47 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await click('[data-attachments=draft] [data-remove="0"]');
   await check('remove invalid attachment', "!q('[data-attachments=draft]')");
   await run("input('#prompt', '')");
+
+  const beforeGuidance = (await state()).messages.filter(message => message.role === 'user').length;
+  const beforeRequests = requestCount();
+  await send('测试进行中引导');
+  await check('model still working before guidance',
+    "q('#queue-next') && root?.textContent.includes('等待本轮引导') && (await window.harness.state()).steerAvailable");
+  const guideRun = (await state()).runId;
+  assert.ok(guideRun);
+  assert.equal(await run("window.harness.steer('过期引导', (await window.harness.state()).sessionId, 'wrong-run')"), 'unavailable');
+  await drop('guide.txt', '本机引导附件', 'text/plain');
+  await run("input('#prompt', '改成只列三项')");
+  await check('draft eligible for keyboard queue', "q('#queue-next:enabled')");
+  await run("q('#prompt').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}))");
+  await check('queued item can guide current step', "q('#steer-queued:enabled') && q('#queued-input').textContent.includes('guide.txt')");
+  await click('#steer-queued');
+  await check('native accepted steering without starting a second run',
+    "q('.notice')?.textContent.includes('引导已接纳') && !q('#queued-input') && " +
+    "(await window.harness.state()).runId === " + JSON.stringify(guideRun));
+  assert.equal(requestCount(), beforeRequests + 1);
+  resumeGuide();
+  await check('same run streams assistant response after the guide',
+    "chat('.chat-group--assistant[aria-busy=true]')?.textContent.includes('已采纳同轮引导') && " +
+    "(await window.harness.state()).runId === " + JSON.stringify(guideRun));
+  const accepted = (await state()).messages.find(message => message.role === 'user' &&
+    message.steering && message.text === '改成只列三项');
+  assert.ok(accepted?.attachments?.some(attachment => attachment.name === 'guide.txt'));
+  resumeGuided();
+  assert.equal(await reply(beforeGuidance + 2), '已采纳同轮引导及附件');
+  assert.equal((await state()).settledRunId, guideRun);
+  assert.equal(requestCount(), beforeRequests + 2);
+
+  await send('测试进行中引导随后停止');
+  await check('next active run before stop-while-steered', "root?.textContent.includes('等待本轮引导') && q('#queue-next')");
+  await run("input('#prompt', '停止时不该送达的提示')");
+  await click('#queue-next');
+  await check('stop fixture can guide', "q('#steer-queued:enabled')");
+  await click('#steer-queued');
+  await check('stop fixture guide enters native inbox', "q('.notice')?.textContent.includes('引导已接纳') && q('#stop button:enabled')");
+  await click('#stop button');
+  await check('cancelled native inbox guide did not become another turn',
+    "q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted' && " +
+    "!(await window.harness.state()).messages.some(message => message.text === '停止时不该送达的提示')");
+  assert.equal(requestCount(), beforeRequests + 3);
 }

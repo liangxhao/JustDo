@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownIcon, ChatBubbleLeftEllipsisIcon, UserIcon } from '@heroicons/react/24/outline';
+import { ArrowDownIcon, ChatBubbleLeftEllipsisIcon, PencilSquareIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { Status } from '../protocol.js';
@@ -26,20 +26,33 @@ function turnsOf(messages: Row[]) {
 }
 
 type Quote = (text: string) => void;
+type HistoryAction = (type: 'fork' | 'edit', messageId: string) => void;
 
-function Attribution({ user, row, text, onQuote }: { user?: boolean; row: Row; text: string; onQuote?: Quote }) {
+function Attribution({ user, row, text, onQuote, model, history }: {
+  user?: boolean; row: Row; text: string; onQuote?: Quote; model?: string; history?(): void;
+}) {
   const zh = useLanguage() === 'zh';
   const quote = zh ? '引用到输入框' : 'Quote in composer';
+  const historyLabel = user ? (zh ? '编辑到分支' : 'Edit in a branch') : (zh ? '从此回复创建分支' : 'Branch from this reply');
+  const author = user ? 'You' : model || (zh ? '助手' : 'Assistant');
   const date = row.timestamp == null ? undefined : new Date(row.timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
   return (
     <div className="chat-meta">
-      <span>{user ? (zh ? '你' : 'You') : (zh ? '助手' : 'Assistant')}</span>
+      <bdi className="chat-author" title={author}>{author}</bdi>
       {date && <time dateTime={date.toISOString()}>
         {' · ' + date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
           ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())}
       </time>}
       {text && <CopyButton text={text} />}
+      {history && <button type="button" className={user ? 'chat-edit' : 'chat-fork'} title={historyLabel}
+        aria-label={historyLabel} onClick={history}>
+        {user ? <PencilSquareIcon width={15} /> :
+          <svg viewBox="0 0 24 24" width={15} fill="none" stroke="currentColor" strokeWidth="1.8"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M7 4v4a4 4 0 0 0 4 4h6m0 0-3-3m3 3-3 3M7 20v-4" />
+          </svg>}
+      </button>}
       {text && onQuote && <button type="button" aria-label={quote} title={quote} className="chat-quote"
         onMouseDown={event => event.preventDefault()}
         onClick={event => {
@@ -74,8 +87,9 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote, apps }: {
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote, onHistory, apps }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; onQuote?: Quote;
+  onHistory?: HistoryAction;
   apps?: Snapshot['apps'];
 }) {
   const { user, rows } = turn;
@@ -83,6 +97,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
   const last = rows.at(-1);
   const start = active ? 0 : answerStart(rows);
   const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
+  const replyModel = active ? undefined :
+    rows.findLast(row => row.role === 'assistant' && row.model)?.model ?? rows.findLast(row => row.model)?.model;
   return (
     <article className="chat-turn">
       {user && (
@@ -91,7 +107,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
           <div className="chat-content">
             {user.text && <div className="chat-plain">{user.text}</div>}
             {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
-            <Attribution user row={user} text={user.text} onQuote={onQuote} />
+            <Attribution user row={user} text={user.text} onQuote={onQuote}
+              history={onHistory && user.canEdit ? () => onHistory('edit', user.id) : undefined} />
           </div>
         </section>
       )}
@@ -111,7 +128,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
               </button>;
             }) : null}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
-              : last && <Attribution row={last} text={answer} onQuote={onQuote} />}
+              : last && <Attribution row={last} text={answer} onQuote={onQuote} model={replyModel}
+                history={onHistory && user?.canFork && answer ? () => onHistory('fork', user.id) : undefined} />}
           </div>
         </section>
       )}
@@ -119,13 +137,14 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
   );
 });
 
-export function Conversation({ state, onQuote, jump }: {
-  state: Snapshot; onQuote?: Quote; jump?: { messageId: string; query: string };
+export function Conversation({ state, onQuote, onHistory, jump }: {
+  state: Snapshot; onQuote?: Quote; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
 }) {
   const zh = useLanguage() === 'zh';
   const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
   const latest = turns.at(-1)?.id;
   const running = state.status === Status.Running || state.status === Status.Stopping;
+  const activeTurn = running && turns.some(turn => turn.user?.id === state.runId) ? latest : undefined;
   const view = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [away, setAway] = useState(false);
@@ -165,9 +184,9 @@ export function Conversation({ state, onQuote, jump }: {
         }}>
         <div className="chat-list"><ProcessMode.Provider value={mode}>
           {turns.map(turn => (
-            <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={running && !!state.runId && turn.user?.id === state.runId}
+            <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn}
               apps={onQuote && state.status === Status.Ready ? state.apps : undefined}
-              stopping={state.status === Status.Stopping} onQuote={onQuote} />
+              stopping={state.status === Status.Stopping} onQuote={onQuote} onHistory={onHistory} />
           ))}
         </ProcessMode.Provider></div>
       </div>

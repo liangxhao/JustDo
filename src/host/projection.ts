@@ -7,6 +7,7 @@ import { diagramXml } from '../../plugins/drawio/tool.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from './model.js';
 import { userContent } from './attachments.js';
 import { viewKey } from './mcp-history.js';
+import { historyPoints } from './history-points.js';
 
 type Row = SessionView['messages'][number];
 type Step = { turn: number; step: number };
@@ -95,11 +96,11 @@ class StreamOrder {
         record.time0, record.texts.join(''));
     }
     return order.rows(scope, data.message.content, data.message.source.provider === COMPLETIONS_PROVIDER,
-      { time, interrupted: data.interrupted });
+      { time, interrupted: data.interrupted, model: data.message.source.model });
   }
 
   rows(scope: string, blocks: readonly ContentBlock[], publicReasoning: boolean,
-    commit?: { time: number; interrupted?: true }) {
+    commit?: { time: number; interrupted?: true; model?: string }) {
     const items: { order: number; row: Row }[] = [];
     // Match DSH interruptedBlocks() and max-token truncation before aligning.
     // Keep original ordinals so dropping a proposal cannot renumber later rows.
@@ -118,6 +119,7 @@ class StreamOrder {
         // A streamed proposal is not evidence of dispatch.
         items.push({ order: first?.order ?? index, row: {
           id: id + ':tool', role: 'tool', text: '', phase: Phase.Preparing,
+          model: commit?.model,
           timestamp: first?.timestamp ?? commit?.time, callId: commit ? block.id : trace?.callId,
           toolName: block.name || undefined, argumentChars: trace?.argumentChars ?? block.arguments.length,
         } });
@@ -146,7 +148,7 @@ class StreamOrder {
             closed ? Phase.Completed : Phase.Running;
           items.push({ order: part.order, row: {
             id: [id, position, range.role].join(':'), role: range.role, text, phase,
-            timestamp: part.timestamp,
+            timestamp: part.timestamp, model: commit?.model,
           } });
         }
       }
@@ -192,6 +194,7 @@ function publicArguments(call: Call['data']) {
 // on commit, exactly the same durable event reducer as a cold read takes over.
 export class MessageProjection {
   private readonly rows: Row[];
+  private readonly steering = new Set<string>();
   private readonly tools = new Map<string, { index: number; call?: Call }>();
   private stream?: Attempt;
 
@@ -234,7 +237,15 @@ export class MessageProjection {
   append(event: SessionEvent) {
     if (event.type === 'user/message') {
       const input = userContent(event.data.content);
-      if (input.text || input.attachments) this.rows.push({ id: event.data.id, role: 'user', ...input, timestamp: event.time });
+      if (input.text || input.attachments) this.rows.push({
+        id: event.data.id, role: 'user', ...input, timestamp: event.time,
+        steering: this.steering.has(event.data.id) ? true : undefined,
+      });
+    } else if (event.type === 'agent/inbox/spliced') {
+      if (event.data.target === 'next-step') {
+        for (const message of event.data.inserted) if (message.source.kind === 'user') this.steering.add(message.id);
+      }
+      return false;
     } else if (event.type === 'assistant/message') {
       for (const row of StreamOrder.committed(this.scope(event.data), event)) {
         if (row.role === 'tool' && row.callId) {
@@ -250,7 +261,7 @@ export class MessageProjection {
       this.tools.set(identity, { index, call: event });
       this.rows[index] = {
         id: proposal?.id ?? this.scope(event.data) + ':call:' + event.seq,
-        role: 'tool', text: '', timestamp: proposal?.timestamp ?? event.time,
+        role: 'tool', text: '', timestamp: proposal?.timestamp ?? event.time, model: proposal?.model,
         toolName: name, callId, args: publicArguments(event.data), phase: Phase.Running,
       };
     } else if (event.type === 'tool/result') {
@@ -294,5 +305,10 @@ export class MessageProjection {
 export function project(sessionId: string, events: readonly SessionEvent[]) {
   const projection = new MessageProjection(sessionId, '');
   for (const event of events) projection.append(event);
-  return projection.finish();
+  const points = historyPoints(events);
+  return projection.finish().map(row => row.role === 'user' ? {
+    ...row,
+    ...(points?.replies.has(row.id) && { canFork: true as const }),
+    ...(points?.edit?.messageId === row.id && { canEdit: true as const }),
+  } : row);
 }

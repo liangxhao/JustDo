@@ -81,20 +81,20 @@
   flex: 1;
 }
 
-.chat-group--user .chat-content {
-  flex: 0 1 auto;
-  max-width: 82%;
-}
-
 .chat-plain {
   white-space: pre-wrap;
 }
 
 .chat-group--user .chat-plain {
+  width: fit-content;
+  max-width: calc(100% - 44px);
+  margin-inline-start: auto;
   padding: 10px 14px;
   border-radius: 13px 13px 4px 13px;
   background: var(--primary-muted);
 }
+
+.chat-group--user .attachment-list { justify-content: end; }
 
 .chat-group--assistant .chat-content {
   padding-right: 4.3cqi;
@@ -111,30 +111,39 @@
   margin-top: 4px;
 }
 
+.chat-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-group--user .chat-meta {
   margin-top: 0;
   justify-content: end;
 }
 
-.chat-group--user .chat-meta :is(.chat-copy, .chat-quote) {
+.chat-group--user .chat-meta :is(.chat-copy, .chat-quote, .chat-edit) {
   order: -1;
 }
 
-.chat-meta :is(.chat-copy, .chat-quote) {
+.chat-meta .chat-quote {
   opacity: 0;
   transition: opacity 110ms ease-out;
 }
 
-.chat-content:is(:hover, :focus-within) .chat-meta :is(.chat-copy, .chat-quote) {
+.chat-content:is(:hover, :focus-within) .chat-meta .chat-quote {
   opacity: 1;
 }
 
-.chat-copy, .chat-quote {
+.chat-meta :is(.chat-copy, .chat-edit, .chat-fork) { flex: none; }
+
+.chat-copy, .chat-quote, .chat-edit, .chat-fork {
   padding: 2px;
   border-radius: 4px;
 }
 
-.chat-copy:hover, .chat-quote:hover, .chat-code__header button:hover, .chat-code__header [aria-pressed=true] {
+:is(.chat-copy, .chat-quote, .chat-edit, .chat-fork):hover, .chat-code__header button:hover, .chat-code__header [aria-pressed=true] {
   background: var(--primary-muted);
   color: var(--primary);
 }
@@ -523,7 +532,7 @@ html[data-layout=bubble] .chat-bubble__text {
 @container (max-width: 550px) {
   .chat-avatar { display: none; }
   .chat-group--assistant .chat-content { padding-right: 0; }
-  .chat-group--user .chat-content { max-width: 93%; }
+  .chat-group--user .chat-plain { max-width: 100%; }
   .process-summary-group > .process-disclosure-content { margin-left: 4px; padding-left: 7px; }
 }
 

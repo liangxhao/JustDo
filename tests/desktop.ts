@@ -9,6 +9,7 @@ import { type BrowserWindow, dialog } from 'electron';
 
 import { Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
+import { verifyMessageHistory } from './message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
 import { verifyBrowser, verifyBrowserTools } from './browser.js';
 import { verifyProxy } from './proxy.js';
@@ -67,6 +68,8 @@ async function provider() {
   const interleaved = pause();
   const followup = pause();
   const badFollowup = pause();
+  const guidance = pause();
+  const guided = pause();
   let requests = 0;
   let tools: string[] = [];
   let fileCall = '';
@@ -175,6 +178,16 @@ async function provider() {
         ? '定位的专属文本 [项目文件](项目记录.txt) [上级文件](../outside.txt)'
         : '缺少排队附件' });
       emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('测试进行中引导')) {
+      emit({ content: '等待本轮引导' });
+      if (content.includes('随后停止')) return;
+      await guidance.wait;
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('改成只列三项')) {
+      emit({ content: '已采纳同轮引导' });
+      await guided.wait;
+      emit({ content: content.includes('本机引导附件') ? '及附件' : '但缺少附件' });
+      emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('核对顺序')) {
       // The compatible adapter can reuse one block index for nonadjacent deltas.
       emit({ reasoning_content: '检查数量。', reasoning_opaque: 'test-opaque-field' });
@@ -205,12 +218,12 @@ async function provider() {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   return {
-    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup,
+    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided,
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
-      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -569,8 +582,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#chat-workspace');
       await check('selected folder session is ready', "q('#workspace-badge') && q('#prompt:enabled') && !root");
       await click('[data-testid=toggle-workspace]');
-      await check('isolated working folder', "q('#disconnect-workspace:enabled') && q('#workspace-badge') && q('#prompt:enabled') && !root");
-      assert.equal(await run("q('#workspace-path').textContent"), realpathSync.native(folder));
+      await check('isolated working folder', "q('#workspace-badge') && q('#prompt:enabled') && !root && !q('.panel-launcher .workspace-folder')");
+      assert.equal(await run("q('#workspace-badge').title"), realpathSync.native(folder));
+      await click('#home-project');
+      await check('home project opens the working folder controls',
+        "q('#chat-workspace-dialog[open] #choose-workspace:enabled') && q('#disconnect-workspace:enabled')");
+      await click('#chat-workspace-dialog footer button');
       const connected = await state();
       assert.notEqual(connected.sessionId, original.sessionId);
       assert.deepEqual(connected.messages, []);
@@ -583,7 +600,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await send(test.prompt);
         if (test.approval) {
           await check('write approval ' + test.approval, `q('#pending-approval')?.checkVisibility() &&
-            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#disconnect-workspace:disabled') && q('#chat-workspace:disabled')`);
+            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#chat-workspace:disabled')`);
           await check('approval tool has the approval status label',
             "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === '写入文件'");
           const pending = await state();
@@ -653,7 +670,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await reply(fileCases.length + 2);
       assert.ok(model.fileResult.includes('sample-command-819'));
       await verifyFiles({ run, click, check, capture, directory });
-      await verifyChatNavigation({ run, click, check, capture, send, reply, resume: model.followup.resume, resumeBad: model.badFollowup.resume });
+      await verifyChatNavigation({ run, click, check, capture, send, reply,
+        resume: model.followup.resume, resumeBad: model.badFollowup.resume,
+        resumeGuide: model.guidance.resume, resumeGuided: model.guided.resume, requestCount: () => model.requests });
       await verifyTerminal({ run, click, check, capture, directory });
       const beforeSide = await state();
       await click('#tool-chat');
@@ -685,7 +704,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(!reopened.approval);
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
       await verifyWorktrees({ run, click, check, capture, directory });
-      await check('disconnect working folder', "q('#disconnect-workspace:enabled') && !q('#pending-approval')");
+      await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");
+      await click('#chat-workspace');
+      await check('disconnect working folder', "q('#chat-workspace-dialog[open] #disconnect-workspace:enabled')");
       await click('#disconnect-workspace');
       await check('original chat', `q('#prompt:enabled') && !q('#workspace-badge') && !q('#workspace-path') &&
         root?.querySelectorAll('.chat-group--user').length === 10`);
@@ -751,6 +772,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply });
+      await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests });
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

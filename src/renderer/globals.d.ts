@@ -21,6 +21,7 @@ interface Window {
     groups(sessionId: string, groups?: import('../protocol.js').ChatGroup[]): Promise<import('../protocol.js').ChatGroup[]>;
     extensions(): Promise<import('../protocol.js').ExtensionInfo[]>;
     install(change: import('../protocol.js').ExtensionChange): Promise<import('../protocol.js').ExtensionInfo[]>;
+    manage(sessionId: string, targetId: string, action: import('../protocol.js').MessageHistoryAction): Promise<string>;
     manage(sessionId: string, targetId: string, action: import('../protocol.js').SessionAction): Promise<void>;
     search(sessionId: string, query: string): Promise<import('../protocol.js').SessionMatch[]>;
     exportSession(sessionId: string, targetId: string): Promise<boolean>;
@@ -38,6 +39,7 @@ interface Window {
     detach(token: string): Promise<void>;
     preview(sessionId: string, messageId: string, index: number): Promise<import('../protocol.js').Upload>;
     send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('../protocol.js').SendReceipt>;
+    steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('../protocol.js').SteerReceipt>;
     stop(runId: string): Promise<void>;
     newSession(sessionId: string): Promise<void>;
   };

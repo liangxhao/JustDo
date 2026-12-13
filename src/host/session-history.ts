@@ -1,8 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 
-import type { SessionMatch, SessionView } from '../protocol.js';
+import type { MessageHistoryAction, SessionMatch, SessionView } from '../protocol.js';
 import { project } from './projection.js';
+import { historyPoints } from './history-points.js';
 
 type Entry = { id: string; title: string };
 type Rows = SessionView['messages'];
@@ -12,10 +13,10 @@ export async function storedMessages(ctx: Context, id: string) {
   return project(id, await source.readEvents(undefined, source.persistedEventCount));
 }
 
-export async function forkData(ctx: Context, parent: string, child: string) {
+export async function forkData(ctx: Context, parent: string, child: string, action?: MessageHistoryAction) {
   const source = await ctx.sessionData.open(SessionId(parent), { mode: 'read' });
   const events = await source.readEvents();
-  const last = events.at(-1);
+  let at = events.at(-1)?.seq;
   // A fork inherits durable inbox splices too. Never let an unclaimed input
   // become a new request just because someone copied its conversation.
   let queued = 0;
@@ -23,8 +24,18 @@ export async function forkData(ctx: Context, parent: string, child: string) {
     if (event.type === 'agent/inbox/spliced') queued += event.data.inserted.length - (event.data.removedCount ?? 0);
   }
   if (queued || source.persistedEventCount !== source.seq) throw new Error('Unsettled conversation');
-  if (!last) return; // An empty session has no inclusive fork point.
-  return source.fork(SessionId(child), { at: last.seq, meta: { parentSession: source.header.id } });
+  if (action) {
+    const points = historyPoints(events);
+    if (action.type === 'edit') {
+      if (points?.edit?.messageId !== action.messageId) throw new Error('Message is not editable');
+      at = points.edit.at;
+    } else {
+      at = points?.replies.get(action.messageId);
+      if (at === undefined) throw new Error('Reply is not forkable');
+    }
+  }
+  if (at === undefined) return; // An empty prefix has no inclusive fork point.
+  return source.fork(SessionId(child), { at, meta: { parentSession: source.header.id } });
 }
 
 function snippet(value: string, query: string) {

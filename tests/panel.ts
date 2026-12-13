@@ -11,7 +11,7 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
   const keys = await run<string[]>("Array.from(document.querySelectorAll('.panel-tools button'), button => button.id)");
   assert.deepEqual(keys, ['tool-review', 'tool-terminal', 'tool-files', 'tool-chat']);
   await check('launcher sections and shortcuts', `
-    q('.panel-tools') && q('.panel-apps') && q('.web-sites') &&
+    q('.panel-tools') && q('.panel-apps') && q('.web-sites') && !q('.panel-launcher .workspace-folder') &&
     q('.panel-tools').compareDocumentPosition(q('.panel-apps')) & Node.DOCUMENT_POSITION_FOLLOWING &&
     q('.panel-apps').compareDocumentPosition(q('.web-sites')) & Node.DOCUMENT_POSITION_FOLLOWING &&
     [...document.querySelectorAll('.panel-tools button')].every(button =>

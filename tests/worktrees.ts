@@ -64,7 +64,7 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   await click('#create-worktree');
   const target = resolve(root, name);
   await check('checkout uses fresh conversation', "!q('#model-settings') && q('#prompt:enabled') && !root && " +
-    "q('#workspace-path')?.textContent === " + JSON.stringify(target));
+    "q('#workspace-badge')?.title === " + JSON.stringify(target));
   const next = await state();
   assert.notEqual(next.sessionId, original.sessionId);
   assert.deepEqual(next.messages, []);
@@ -78,7 +78,7 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   await check('restore default root', "!q('#reset-worktree-root') && q('.tree-switch:enabled')");
   await click('.tree-switch');
   await check('original workspace and history', "!q('#model-settings') && q('#prompt:enabled') && " +
-    "q('#workspace-path')?.textContent === " + JSON.stringify(folder));
+    "q('#workspace-badge')?.title === " + JSON.stringify(folder));
   const restored = await state();
   assert.equal(restored.sessionId, original.sessionId);
   assert.deepEqual(restored.messages, original.messages);

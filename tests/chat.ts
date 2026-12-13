@@ -9,6 +9,19 @@ interface Harness {
 
 // Called immediately after the first completed two-step question.
 export async function verifyChat({ run, click, check, capture }: Harness) {
+  await check('chat authors use You and the recorded model',
+    "chat('.chat-group--user .chat-author')?.textContent === 'You' && " +
+    "chat('.chat-group--assistant .chat-author')?.textContent === 'controlled'");
+  await check('short user bubble fits its own text and stays aligned to the right', `(() => {
+    const bubble = chat('.chat-group--user .chat-plain');
+    const rect = bubble.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(bubble);
+    const { paddingLeft, paddingRight } = getComputedStyle(bubble);
+    return Math.abs(rect.width - range.getBoundingClientRect().width - parseFloat(paddingLeft) - parseFloat(paddingRight)) < 1 &&
+      rect.right === bubble.parentElement.getBoundingClientRect().right &&
+      rect.width < bubble.parentElement.getBoundingClientRect().width;
+  })()`);
   const hit = "CSS.highlights.get('chat-current')?.values().next().value";
   const press = (key: string, options = '') => run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown'," +
     "{bubbles:true, cancelable:true, key:'" + key + "'" + options + "}))");

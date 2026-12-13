@@ -40,7 +40,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 | `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
 | `speech.json` | [语音](../features/speech.md)服务的独立配置，密钥由系统安全存储加密 |
 | `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |
-| `profiles/<分区>/active.json` | 当前会话 ID、会话标题、更新时间、待确认的输入 ID 和事件偏移 |
+| `profiles/<分区>/active.json` | 当前会话 ID、会话标题、更新时间、待确认的主输入与引导 ID、事件偏移 |
 | `profiles/<分区>/sessions/` | Harness JSONL 持久化服务管理的原生会话事件 |
 | `profiles/<分区>/attachments/` | Harness 管理的图片和模型请求所需的图片变体 |
 
@@ -49,6 +49,8 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 会话标题、置顶和删除标记由 Host 写入同一目录索引。置顶对话优先显示，其余按最近输入时间排序。删除当前会话先切换到另一条可用对话或新建空白会话。删除仅移入“最近删除”，保留原生记录及附件，恢复时沿用原 ID，未发送的草稿不持久化。
 
 主对话最多保留一条由用户明确排队的消息，可携带附件，记录在 Renderer 内存。Host 仅在本轮已确认正常完成时向就绪快照写入 `settledRunId`，离开就绪状态时清除。Renderer 核对原会话及轮次并在 IPC 前消费待发项。Main 按当前会话和分区解析附件，Host 再次核对当前会话 ID、就绪状态和 `afterRunId`。消息尚未发出或附件在模型请求前被明确拒绝时，内容退回原会话草稿。收据不确定时不重发。
+
+排队项选择引导时使用同一附件范围。Host 先检查当前会话和主输入 ID，确认同一 Harness 轮次具有已开启、未结束且未取消的步骤。附件准备后再次核对，并在同一同步段落登记新输入 ID、调用原生 `agent.steer`。接纳回执确认原生收件箱已接收，显示消息依赖后续 `user/message`；当前轮的根 ID 保持稳定。任务停稳时从原生收件箱移除尚未运行的已登记引导，仅在原生轮次、精确入队身份、已提交的用户输入及未运行项的取消记录均可对账时写入最终状态。重启也依照这些记录核对；含糊的状态不会触发重新发送。
 
 ## 首页和会话分组
 

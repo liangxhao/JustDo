@@ -219,7 +219,6 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
     if (tab === active) setActive('home');
   };
   const requiresFolder = (tab: Tab) => tab === 'files' || tab === 'review' || tab === 'terminal';
-  const controls = <WorkspaceControls model={model} disabled={locked} onChange={onWorkspace} />;
   const clamp = (percent: number) => Math.max(25, Math.min(80, Math.round(percent)));
   const full = maximized && !hidden && !state.approval && !state.question && !locked;
   return <aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
@@ -299,11 +298,12 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
             open('files');
           },
         }} />
-        {controls}
       </div>
     </div>}
     {tabs.map(tab => <div key={tab} hidden={tab !== active} className="panel-page" data-tool={tab}>
-      {requiresFolder(tab) && !model.workspace ? active === tab && <div className="panel-prompt"><p>{t.folder}</p>{controls}</div> :
+      {requiresFolder(tab) && !model.workspace ? active === tab && <div className="panel-prompt">
+        <p>{t.folder}</p><WorkspaceControls model={model} disabled={locked} onChange={onWorkspace} />
+      </div> :
         tab === 'browser' ? <BrowserPanel state={browser} active={visible && !hidden && active === tab}
           enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins} onDraft={(value, images) => {
             maximize(false);

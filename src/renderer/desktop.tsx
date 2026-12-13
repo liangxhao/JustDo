@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
-import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, type SelectedAttachment, SendReceipt, Status } from '../protocol.js';
+import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
 import { AttachButton, attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
 import { Conversation } from './conversation';
@@ -23,20 +23,26 @@ import { AssistantPicker } from './assistants';
 import { meetsSendShortcut } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
 import { Sidebar } from './sidebar';
-import { FileApproval } from './workspace';
+import { FileApproval, WorkspaceControls } from './workspace';
 import { Panel } from './panel';
 import { AppPermissionDialog } from './app-permission';
 
 const labels = {
   zh: {
-    queue: '排到下一轮', queued: '回答完成后发送', unqueue: '撤回到草稿', held: '本轮未正常完成，排队消息已退回原对话草稿。',
+    queue: '排队发送', queued: '回答完成后发送', unqueue: '撤回到草稿', held: '本轮未正常完成，排队消息已退回原对话草稿。',
+    steer: '引导', steerTitle: '让当前任务的下一步使用这条消息',
+    steerAccepted: '引导已接纳。',
+    steerUnavailable: '当前还不能引导新步骤，消息已退回草稿。',
+    steerUnknown: '无法确认引导是否已接纳，请先查看本轮记录。',
     newChat: '新对话', workspace: '工作区', plugins: '插件', settings: '设置', configure: '设置模型',
-    selectFolder: '选择工作目录', changeFolder: '更改工作目录',
+    selectFolder: '选择工作目录', changeFolder: '更改工作目录', cancel: '取消',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
+    sourceAttachments: '无法读取原消息附件。请检查原消息中的文件能否打开。',
+    reattach: '请重新添加原消息附件：',
     drawing: '打开画布', newDrawing: '新建 Draw.io 画布', diagrams: '对话中的图表', diagram: '图表',
     discard: '当前图表有未保存的更改，确定放弃吗？',
     unknown: '无法确认这次执行的结果，请勿重复发送。可新建对话继续。', blocked: '本轮请求已被阻止。请调整问题后继续。',
@@ -48,13 +54,19 @@ const labels = {
   },
   en: {
     queue: 'Queue next', queued: 'Send after reply', unqueue: 'Return to draft', held: 'The reply did not finish. The queued message is back in its original draft.',
+    steer: 'Steer', steerTitle: 'Use this message in the next step of the current task',
+    steerAccepted: 'Steering accepted.',
+    steerUnavailable: 'Steering is unavailable at this point. The message is back in your draft.',
+    steerUnknown: 'Could not confirm whether steering was accepted. Check this turn before sending again.',
     newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins', settings: 'Settings', configure: 'Set up model',
-    selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
+    selectFolder: 'Choose working directory', changeFolder: 'Change working directory', cancel: 'Cancel',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
+    sourceAttachments: 'Could not read the original attachments. Check whether they open in the source message.',
+    reattach: 'Reattach the original files: ',
     drawing: 'Open diagram', newDrawing: 'New Draw.io diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
     discard: 'Discard unsaved changes to the drawing?',
     unknown: 'The outcome is unknown. Avoid resending this request. Start a new chat to continue.',
@@ -96,6 +108,7 @@ export function Desktop() {
   const [greeting] = useState(greetingIndex);
   const [jump, locate] = useState<{ sessionId: string; messageId: string; query: string }>();
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const workspaceDialog = useRef<HTMLDialogElement>(null);
   const dirty = useRef(false);
   const sequence = useRef(0);
   const pending = useRef(false);
@@ -216,6 +229,7 @@ export function Desktop() {
   const attachmentCount = files.length + (queuedHere?.files.length ?? 0);
   const canAttach = configured && !waiting && (ready || status === Status.Running);
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
+  const canQueue = status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const busy = status === Status.Running || status === Status.Stopping;
   const locked = !configured || waiting || busy || status === Status.Starting;
   const folderAction = model.workspace ? t.changeFolder : t.selectFolder;
@@ -225,6 +239,36 @@ export function Desktop() {
 
   function appendAttachments(added: SelectedAttachment[]) {
     if (added.length) setFileDrafts(current => ({ ...current, [sessionId]: [...(current[sessionId] ?? []), ...added] }));
+  }
+
+  function queueDraft() {
+    if (!canQueue || !runId || pending.current) return;
+    setQueued({ sessionId, runId, text: draft.trim(), files });
+    setDrafts(current => ({ ...current, [sessionId]: '' }));
+    if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
+    prompt.current?.focus();
+  }
+
+  function steerQueued() {
+    if (!queuedHere || queuedHere.runId !== runId || !state?.steerAvailable ||
+        pending.current || consumed.current === queuedHere) return;
+    consumed.current = queuedHere;
+    setQueued(undefined);
+    void perform(async () => {
+      const tokens = queuedHere.files.map(file => file.token);
+      let unused = false;
+      try {
+        const receipt = await api.steer(queuedHere.text, queuedHere.sessionId, queuedHere.runId, tokens);
+        if (receipt === SteerReceipt.Accepted) setNotice(t.steerAccepted);
+        else {
+          unused = true;
+          restoreDraft(queuedHere);
+          setNotice(receipt === SteerReceipt.InvalidAttachments ? attachmentError() : t.steerUnavailable);
+        }
+      } finally {
+        if (!unused) await Promise.allSettled(tokens.map(token => api.detach(token)));
+      }
+    }, t.steerUnknown);
   }
 
   function importAttachments(items: FileList) {
@@ -267,6 +311,40 @@ export function Desktop() {
     closeDrawing();
     void perform(action);
   }
+  function useMessageHistory(type: 'fork' | 'edit', messageId: string) {
+    if (!ready || queued || pending.current || !canLeave()) return;
+    const row = messages.find(message => message.id === messageId && message.role === 'user');
+    if (!row || (type === 'fork' ? !row.canFork : !row.canEdit)) return;
+    void perform(async () => {
+      const incoming = [];
+      if (type === 'edit' && row.attachments) {
+        try {
+          for (const index of row.attachments.keys()) {
+            const { name, mediaType, data } = await api.preview(sessionId, messageId, index);
+            const bytes = mediaType === 'text/plain' ? new TextEncoder().encode(data) :
+              Uint8Array.from(atob(data), character => character.charCodeAt(0));
+            incoming.push({ name, bytes: bytes.buffer });
+          }
+        } catch {
+          setNotice(t.sourceAttachments);
+          return;
+        }
+      }
+      const target = await api.manage(sessionId, sessionId, { type, messageId });
+      locate(undefined);
+      closeDrawing();
+      if (type !== 'edit') return;
+      setDrafts(current => ({ ...current, [target]: row.text }));
+      if (incoming.length) {
+        try {
+          const restored = await api.importAttachments(target, incoming);
+          setFileDrafts(current => ({ ...current, [target]: restored }));
+        } catch {
+          setNotice(t.reattach + incoming.map(file => file.name).join(', '));
+        }
+      }
+    }).then(() => requestAnimationFrame(() => prompt.current?.focus({ preventScroll: true })));
+  }
   function changeWorkspace(enabled: boolean) {
     if (locked || pending.current || !canLeave()) return;
     const previous = model?.workspace;
@@ -275,6 +353,11 @@ export function Desktop() {
       if (next.workspace !== previous) closeDrawing();
       setModel(next);
     });
+  }
+  function selectWorkspace() {
+    if (locked || pending.current) return;
+    if (workspaceDialog.current) workspaceDialog.current.showModal();
+    else changeWorkspace(true);
   }
 
   function removeChats(ids: string[]) {
@@ -348,6 +431,14 @@ export function Desktop() {
           setModel(next);
         });
       }} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
+    {model.workspace && <dialog id="chat-workspace-dialog" ref={workspaceDialog} className="model-settings"
+      aria-labelledby="folder-label">
+      <WorkspaceControls model={model} disabled={locked} onChange={enabled => {
+        workspaceDialog.current?.close();
+        changeWorkspace(enabled);
+      }} />
+      <footer><button type="button" autoFocus onClick={() => workspaceDialog.current?.close()}>{t.cancel}</button></footer>
+    </dialog>}
     <main className="workbench" hidden={plugins}>
       <section className="room" data-home={!messages.length}>
         <header>
@@ -356,7 +447,7 @@ export function Desktop() {
             <FolderIcon /><bdi dir="ltr">{model.workspace.split(/[\\/]/).filter(Boolean).at(-1) || model.workspace}</bdi>
           </span>}
           {messages.length > 0 && !canvas && <button type="button" id="chat-workspace" title={folderAction}
-            aria-label={folderAction} aria-haspopup="dialog" disabled={locked} onClick={() => changeWorkspace(true)}>
+            aria-label={folderAction} aria-haspopup="dialog" disabled={locked} onClick={selectWorkspace}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 6h-7.2a2 2 0 0 1-1.4-.6L9.6 3.6A2 2 0 0 0 8.2 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z" />
@@ -383,7 +474,7 @@ export function Desktop() {
             showWorkspace(true);
             openFile({ sessionId, path });
           }}><FileScope.Provider value={model.workspace}>
-            <Conversation key={sessionId} state={state} onQuote={appendDraft}
+            <Conversation key={sessionId} state={state} onQuote={appendDraft} onHistory={ready && !queued ? useMessageHistory : undefined}
               jump={jump?.sessionId === sessionId ? jump : undefined} />
           </FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
@@ -407,7 +498,7 @@ export function Desktop() {
                 void perform(async () => setModel(await api.configure({ type: 'assistant', action: 'select', id, target })));
               }} />
               {!messages.length && <ProjectPicker path={model.workspace} disabled={locked || !!canvas}
-                open={!!workspace && !canvas} toggle={() => showWorkspace(!workspace)} />}
+                onSelect={selectWorkspace} />}
             </div>
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
@@ -422,7 +513,9 @@ export function Desktop() {
                 <span title={[queuedHere.text, ...queuedHere.files.map(file => file.name)].filter(Boolean).join(' · ')}>
                   {t.queued} · {[queuedHere.text, ...queuedHere.files.map(file => file.name)].filter(Boolean).join(' · ')}
                 </span>
-                <button type="button" onClick={withdraw}>{t.unqueue}</button>
+                <button id="steer-queued" type="button" title={t.steerTitle}
+                  disabled={!state.steerAvailable || waiting} onClick={steerQueued}>{t.steer}</button>
+                <button id="withdraw-queued" type="button" onClick={withdraw}>{t.unqueue}</button>
               </div>}
               {files.length > 0 && <AttachmentList files={files} disabled={waiting}
                 remove={token => void perform(async () => {
@@ -438,10 +531,13 @@ export function Desktop() {
                   const text = event.target.value;
                   setDrafts(current => ({ ...current, [sessionId]: text }));
                 }} onKeyDown={event => {
-                  if (busy || !meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
+                  if ((busy && !canQueue) || !meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
                     event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                   event.preventDefault();
-                  if (!event.repeat) submit();
+                  if (!event.repeat) {
+                    if (busy) queueDraft();
+                    else submit();
+                  }
                 }} />
               <div className="controls">
                 <AttachButton count={attachmentCount} disabled={!canAttach} onClick={() => void perform(async () => {
@@ -457,12 +553,7 @@ export function Desktop() {
                 {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                 {status === Status.Stopping && <span>{t.stopping}</span>}
                 {status === Status.Running && runId && !queued &&
-                  <button id="queue-next" type="button" disabled={waiting || (!draft.trim() && !files.length)} onClick={() => {
-                    setQueued({ sessionId, runId, text: draft.trim(), files });
-                    setDrafts(current => ({ ...current, [sessionId]: '' }));
-                    if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
-                    prompt.current?.focus();
-                  }}>{t.queue}</button>}
+                  <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
                 {busy ? <span id="stop">
                   <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
                     onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>

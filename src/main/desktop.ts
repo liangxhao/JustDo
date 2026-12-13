@@ -8,7 +8,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { createDrawioHost } from '../drawio/main.js';
 import { drawingControl } from '../drawio/control.js';
 import { ExtensionStore } from './extensions.js';
-import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, SendReceipt, type SessionView, Status } from '../protocol.js';
+import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { Attachments } from './attachments.js';
@@ -92,6 +92,7 @@ function forward(state: Snapshot) {
 
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
+const steerUnavailable = Symbol('no active steering step');
 function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
@@ -101,7 +102,8 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
       if (reply?.accepted && (child === host || side.owns(child))) accept({
         ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult,
       });
-      else if (child === host && command.type === 'send' && reply?.attachmentRejected) reject(attachmentRejected);
+      else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
+      else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
       else reject(new Error('Host did not accept this request'));
     }
     function receive(message: Reply | SessionView) {
@@ -337,6 +339,22 @@ function connectRenderer() {
     for (const token of tokens) attachments.discard(token);
     return SendReceipt.Accepted;
   });
+  listen(Channel.Steer, async (value, sessionId) => {
+    const { text, tokens, runId } = (value ?? {}) as { text: unknown; tokens: string[]; runId: unknown };
+    if (switching || closing || !host?.connected) return SteerReceipt.Unavailable;
+    if (typeof text !== 'string' || typeof runId !== 'string' || !runId || typeof sessionId !== 'string') throw new Error('Invalid steering input');
+    const uploads = attachments.resolve(owner(sessionId), tokens);
+    if (!uploads || (!text.trim() && !uploads.length)) return SteerReceipt.InvalidAttachments;
+    try {
+      await request(host, { type: 'steer', text: text.trim(), uploads, runId, sessionId });
+    } catch (error) {
+      if (error === attachmentRejected) return SteerReceipt.InvalidAttachments;
+      if (error === steerUnavailable) return SteerReceipt.Unavailable;
+      throw error;
+    }
+    for (const token of tokens) attachments.discard(token);
+    return SteerReceipt.Accepted;
+  });
   listen(Channel.Stop, async runId => {
     if (host?.connected && typeof runId === 'string') {
       jobs.stop(runId);
@@ -380,12 +398,15 @@ function connectRenderer() {
   });
   listen(Channel.Manage, async payload => {
     const { sessionId, targetId, action } = (payload ?? {}) as Extract<Command, { type: 'manage' }>;
+    const history = action?.type === 'fork' || action?.type === 'edit';
     if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
         !action || !(action.type === 'delete' || action.type === 'restore' || action.type === 'duplicate' ||
+          (history && sessionId === targetId && typeof action.messageId === 'string' && action.messageId.length > 0 && action.messageId.length <= 256) ||
           (action.type === 'pin' && typeof action.pinned === 'boolean') ||
           (action.type === 'rename' && typeof action.title === 'string' && action.title.trim() && action.title.length <= 120)))
       throw new Error('Invalid session action');
-    await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
+    const result = await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
+    if (history) return result.sessionId;
   });
   listen(Channel.Answer, async payload => {
     const { runId, questionId, answers } = (payload ?? {}) as { runId: string; questionId: string; answers: AnswerItem[] };
