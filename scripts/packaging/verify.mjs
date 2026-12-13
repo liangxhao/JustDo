@@ -87,17 +87,19 @@ async function exercise(baseURL, restore) {
   query('#send button').click();
   await until('answer', async () => query('[data-chat]')?.textContent.includes('Offline check complete') &&
     (await window.harness.state()).outcome === 'completed');
-  query('#draw-new').click();
+  query('[data-testid=toggle-workspace]').click();
+  await until('Draw.io app entry', () => query('#open-drawio')?.checkVisibility());
+  query('#open-drawio').click();
   await until('Draw.io', () => query('#drawio-canvas[data-ready=true]'));
   query('#drawio-close').click();
-  await until('canvas closed', () => !query('#drawio-canvas') && query('#draw-new'));
+  await until('canvas closed', () => !query('#drawio-canvas') && query('#open-drawio')?.checkVisibility());
   return (await window.harness.state()).sessionId;
 }
 
 async function exerciseWindow(child, port, page, baseURL, restore) {
   const url = await wait('installed renderer', async () => {
     if (child.exitCode !== null) throw new Error('Installed app exited before startup');
-    const targets = await fetch('http://127.0.0.1:' + port + '/json/list')
+    const targets = await fetch('http://127.0.0.1:' + port + '/json/list', { signal: globalThis.AbortSignal.timeout(2000) })
       .then(response => response.json()).catch(() => []);
     // Chromium advertises the target URL while its initial blank context is
     // still being replaced. Desktop sets this title only after hydration.

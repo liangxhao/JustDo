@@ -24,6 +24,12 @@ export async function verifyFiles({ run, click, check, capture, directory }: Har
   await check('nested files', "q('[data-file=\"资料/示例.html\"]')");
   await click('[data-file="资料/示例.html"]');
   await check('literal preview', "q('#file-text')?.textContent === '<b>仅文本预览</b>' && !q('#file-text b')");
+  await click('#panel-close');
+  await check('preview in recent visits', "q('[data-recent-file=\"资料/示例.html\"] .recent-open')?.checkVisibility()");
+  await click('[data-recent-file="资料/示例.html"] .recent-open');
+  await check('recent file reopens the workspace preview', "q('#file-text')?.textContent === '<b>仅文本预览</b>'");
+  await click('[data-directory="资料"]');
+  await check('nested file in the reopened tree', "q('[data-file=\"资料/示例.html\"]')");
   for (const path of ['../outside.txt', '链接.txt', '.env']) {
     assert.equal(await run("window.harness.files.preview((await window.harness.modelInfo()).workspace, '" + path + "')"), null);
   }
@@ -75,6 +81,7 @@ export async function verifyFiles({ run, click, check, capture, directory }: Har
   }
   await click('#panel-close');
   await check('return to launcher', "q('#tool-review')");
+  assert.equal(await run("!!q('[data-recent-file=\"资料/示例.html\"], [data-recent-file=\"资料/改名.html\"]')"), false);
   await click('#tool-review');
   await check('added files', "q('[data-change=\"核对结果.txt\"][data-status=added]') && q('[data-change=\"资料/示例.html\"]')");
   await run("input('#review-filter', '项目')");

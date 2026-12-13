@@ -9,5 +9,7 @@
 }
 .tool-settings .history-pin[aria-pressed=true] svg { fill: currentColor; }
 .tool-settings .history-remove:hover:enabled { color: var(--destructive); border-color: var(--destructive); }
+.tool-settings .browser-search-address { flex: 0 1 max(52%, 220px); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.browser-search-address input { flex: 1 1 180px; }
 .tool-settings .extension-manager { margin: 0; padding: 0 0 16px; }
 .tool-settings .extension-manager form label { display: block; }

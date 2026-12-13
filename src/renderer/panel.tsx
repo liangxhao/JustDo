@@ -13,6 +13,7 @@ import { i18nService } from './i18n';
 import { SideChat } from './side-chat';
 import { Terminal } from './terminal';
 import { McpUi } from './mcp-ui';
+import { useRecentFiles } from './recent-files';
 import { WorkspaceControls } from './workspace';
 import './panel.css';
 
@@ -118,6 +119,7 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
   const [active, setActive] = useState<Tab | 'home'>('home');
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [file, selectFile] = useState<{ path: string }>();
+  const recentFiles = useRecentFiles(model.workspace);
   useLayoutEffect(() => {
     if (!fileRequest) return;
     selectFile(fileRequest);
@@ -289,7 +291,14 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
           setAppId(app.id);
           open('app');
         }} />
-        <RecentSites onOpen={navigate} recent={browser?.recent} />
+        <RecentSites onOpen={navigate} recent={browser?.recent} files={{
+          paths: recentFiles.paths,
+          remove: recentFiles.forget,
+          open: path => {
+            selectFile({ path });
+            open('files');
+          },
+        }} />
         {controls}
       </div>
     </div>}
@@ -300,7 +309,8 @@ export function Panel({ state, model, locked, visible, hidden, onReveal, onDraw,
             maximize(false);
             onDraft(value, images);
           }} /> :
-        tab === 'files' ? <Files workspace={model.workspace} request={file} /> :
+        tab === 'files' ? <Files workspace={model.workspace} request={file}
+          viewed={recentFiles.viewed} forget={recentFiles.forget} /> :
         tab === 'review' ? <Review workspace={model.workspace} /> :
         tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
         tab === 'chat' ? <SideChat model={model.model} /> :

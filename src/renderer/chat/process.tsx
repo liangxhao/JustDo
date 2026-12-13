@@ -1,18 +1,20 @@
 import { computerAction } from '../computer-action';
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronRightIcon, ClockIcon } from '@heroicons/react/24/outline';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '../../protocol.js';
 import { useLanguage } from '../i18n';
-import { CopyButton, Markdown } from './markdown';
+import { CopyButton, Markdown, ThinkingMarkdown } from './markdown';
 import { FileScope, toolFile } from './file-links';
 
 type Row = Snapshot['messages'][number];
 
 // Search temporarily reveals even nested disclosures. Keep each manual choice
 // intact until the user explicitly toggles the conversation-wide control.
-export const ProcessMode = createContext({ expanded: false, searching: false });
+export const ProcessMode = createContext<{ expanded: boolean; searching: boolean; following: boolean; follow?: RefObject<boolean> }>({
+  expanded: false, searching: false, following: true,
+});
 
 function usePhaseLabels() {
   const zh = useLanguage() === 'zh';
@@ -78,30 +80,61 @@ function Disclosure({ className, summary, children, identity, groupId, accordion
 function Thinking({ row, live }: { row: Row; live: boolean }) {
   const { zh, labels } = usePhaseLabels();
   const mode = useContext(ProcessMode);
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(mode.expanded);
+  const [overflow, setOverflow] = useState(false);
+  const [tail, setTail] = useState(false);
   const expanded = mode.searching || show;
+  const id = useId();
   const body = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const wasExpanded = useRef(expanded);
+  const hasStreamed = useRef(false);
+  useLayoutEffect(() => setShow(mode.expanded), [mode.expanded]);
   useLayoutEffect(() => {
-    if (live && !expanded && body.current) body.current.scrollTop = body.current.scrollHeight;
-  }, [row.text, live, expanded]);
+    const viewport = body.current!;
+    const prose = content.current!;
+    function measure() {
+      const lineHeight = Number.parseFloat(getComputedStyle(viewport).lineHeight);
+      setOverflow(prose.offsetHeight > Math.round(lineHeight * 10));
+      if (!expanded && live && mode.follow?.current !== false) viewport.scrollTop = viewport.scrollHeight;
+      setTail(!expanded && viewport.scrollTop > 0);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(prose);
+    measure();
+    return () => observer.disconnect();
+  }, [expanded, live, mode.follow]);
+  useLayoutEffect(() => {
+    const viewport = body.current!;
+    if (live) hasStreamed.current = true;
+    if (expanded) viewport.scrollTop = 0;
+    else if ((live && mode.follow?.current !== false) || (wasExpanded.current && hasStreamed.current)) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+    wasExpanded.current = expanded;
+    setTail(!expanded && viewport.scrollTop > 0);
+  }, [row.text, live, expanded, mode.following, mode.follow]);
   return (
     <div className={live ? 'chat-group--streaming-thinking' : 'process-thinking'} data-message-id={row.id}>
       <div className="chat-thinking-heading">
-        {live ? (
-          <button type="button" className="chat-thinking-title" aria-expanded={expanded} disabled={mode.searching}
-            title={expanded ? (zh ? '收起思考' : 'Collapse thinking') : (zh ? '展开思考' : 'Expand thinking')}
-            onClick={() => setShow(!show)}>
-            <span className="chat-pulse" />Thinking<ChevronRightIcon width={13} className="chat-chevron" />
-          </button>
-        ) : (
-          <div className="chat-thinking-title">
-            <SparklesIcon width={12} />Thinking
-            {row.phase === Phase.Interrupted && <small>{labels[row.phase]}</small>}
-          </div>
-        )}
+        <div className="chat-thinking-title">
+          {live ? <span className="chat-pulse" /> : <SparklesIcon width={12} />}Thinking
+          {row.phase === Phase.Interrupted && <small>{labels[row.phase]}</small>}
+        </div>
         <CopyButton text={row.text} />
       </div>
-      <div data-thinking-body="" ref={body} className={live && !expanded ? 'chat-thinking-tail' : undefined}>{row.text}</div>
+      <div className="chat-thinking-card">
+        <div data-thinking-body="" data-expanded={expanded} data-tail={tail} id={id} ref={body}>
+          <div ref={content}><ThinkingMarkdown text={row.text} /></div>
+        </div>
+        {overflow && <button type="button" className="chat-thinking-toggle" aria-expanded={expanded} aria-controls={id}
+          disabled={mode.searching}
+          title={expanded ? (zh ? '收起思考' : 'Collapse thinking') : (zh ? '展开思考' : 'Expand thinking')}
+          aria-label={expanded ? (zh ? '收起思考' : 'Collapse thinking') : (zh ? '展开思考' : 'Expand thinking')}
+          onClick={() => setShow(!show)}>
+          <ChevronDownIcon width={15} />
+        </button>}
+      </div>
     </div>
   );
 }
@@ -144,6 +177,45 @@ function questionReceipt(args: string, text: string) {
   }
 }
 
+const toolTitles: Record<string, [zh: string, en: string]> = {
+  ask_user_question: ['交互问答', 'Question'],
+  read_file: ['读取文件', 'Read File'],
+  write_file: ['写入文件', 'Write File'],
+  edit_file: ['编辑文件', 'Edit File'],
+  list_files: ['列出文件', 'List Files'],
+  search_files: ['搜索文件', 'Search Files'],
+  run_command: ['运行命令', 'Run Command'],
+  read_diagram: ['读取图表', 'Read Diagram'],
+  create_diagram: ['创建图表', 'Create Diagram'],
+  update_diagram: ['更新图表', 'Update Diagram'],
+  load_skill: ['加载技能', 'Load Skill'],
+  computer: ['电脑操控', 'Computer'],
+  browser_snapshot: ['读取网页', 'Read Webpage'],
+  browser_navigate: ['打开网页', 'Navigate'],
+  browser_click: ['点击网页', 'Click'],
+  browser_fill: ['填写网页', 'Fill'],
+  browser_scroll: ['滚动网页', 'Scroll'],
+  browser_press: ['网页按键', 'Press Key'],
+  browser_select: ['网页下拉选项', 'Select Option'],
+};
+
+function compact(text: string) {
+  const line = text.trim().replace(/\s+/g, ' ');
+  return line.length <= 160 ? line : line.slice(0, 159) + '…';
+}
+
+function toolInput(name: string, args: string | undefined) {
+  if (!args || name === 'run_command' && args === '{"path":"."}') return;
+  try {
+    const { title, command, path, query } = JSON.parse(args);
+    if (typeof title === 'string' && title.trim()) return compact(title);
+    if (typeof command === 'string' && command.trim()) return compact(command);
+    const target = [path, query].filter(value => typeof value === 'string' && value.trim()).join(' · ');
+    if (target) return compact(target);
+  } catch { /* Keep a bounded preview of the admitted arguments. */ }
+  return compact(args);
+}
+
 function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: string }) {
   const path = toolFile(useContext(FileScope), row);
   const { zh, labels } = usePhaseLabels();
@@ -152,19 +224,21 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
   const style = live ? 'running' : phase === Phase.Interrupted ? 'cancelled' : phase;
   const receipt = phase === Phase.Completed && row.toolName === 'ask_user_question' && row.args
     ? questionReceipt(row.args, row.text) : undefined;
-  const operation = row.toolName === 'computer' && computerAction(row.args, zh);
-  const name = operation || (row.toolName === 'ask_user_question' ? (zh ? '交互问答' : 'Question') :
-    row.toolName?.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()) || 'Tool');
+  const tool = row.toolName ?? '';
+  const operation = tool === 'computer' && computerAction(row.args, zh);
+  const title = Object.hasOwn(toolTitles, tool) ? toolTitles[tool][zh ? 0 : 1] : undefined;
+  const name = operation || title || tool.replace(/[_-]+/g, ' ').trim().replace(/\b[a-z]/g, c => c.toUpperCase()) ||
+    (zh ? '工具' : 'Tool');
+  const status = phase === Phase.Waiting && tool !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
+  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(tool, row.args);
   const input = phase === Phase.Preparing && row.argumentChars != null
-    ? labels[phase] + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
-    : phase === Phase.Waiting && row.toolName !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval')
-    : receipt ? receipt.map(item => item.question).join(' · ')
-    : phase === Phase.Completed ? row.args : labels[phase];
+    ? status + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
+    : phase === Phase.Waiting ? status : preview ?? (phase === Phase.Completed ? '' : status);
   const summary = <>
-    <span title={labels[phase]} aria-label={labels[phase]}
+    <span role="img" title={status} aria-label={status}
       className={'process-summary__tool-status process-summary__tool-status--' + style} />
-    <strong>{name}</strong>
-    <span className="process-summary__tool-input">{input}</span>
+    <strong title={name}>{name}</strong>
+    <span className="process-summary__tool-input" title={input}>{input}</span>
   </>;
   const raw = <>
     {path && <button type="button" data-file-path={path}>{zh ? '打开文件' : 'Open file'} · {path}</button>}

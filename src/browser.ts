@@ -9,6 +9,7 @@ export const BrowserChannel = {
   Layout: 'browser:layout',
   History: 'browser:history',
   Download: 'browser:download',
+  DownloadLocation: 'browser:download-location',
   Demonstration: 'browser:demonstration',
   Picture: 'browser:picture',
   Pictures: 'browser:pictures',
@@ -20,6 +21,12 @@ export const browserTabLimit = { min: 1, max: 50, initial: 20 } as const;
 export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose';
 export type HistoryAction = 'pin' | 'unpin' | 'delete';
 export type DownloadAction = 'cancel' | 'pause' | 'resume' | 'reveal';
+export type DownloadLocationAction = 'choose' | 'reset';
+export interface DownloadLocation {
+  directory: string;
+  custom: boolean;
+  available: boolean;
+}
 export interface BrowserDownload {
   id: string;
   filename: string;
@@ -78,6 +85,7 @@ export interface BrowserBridge {
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;
   history(url: string, action: HistoryAction): Promise<void>;
   download(id: string, action: DownloadAction): Promise<boolean>;
+  downloadLocation(action?: DownloadLocationAction): Promise<DownloadLocation>;
   demonstration(id: string, action: DemonstrationAction): Promise<boolean>;
   picture(id: string, step: number): Promise<string | undefined>;
   pictures(id: string, sessionId: string, steps: number[]): Promise<SelectedAttachment[] | undefined>;
@@ -86,8 +94,35 @@ export interface BrowserBridge {
 // Canonical HTTP(S) URLs only. Relative addresses and protocol conversion
 // belong to the address bar, never to page navigations or the IPC boundary.
 export function webAddress(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || /[\p{Cc}\\]/u.test(value)) return;
+  // Chromium accepts spaces in some IDN hostnames that Node rejects. Require
+  // a non-empty, space-free authority before handing the URL to either parser.
+  if (typeof value !== 'string' || !/^https?:\/\/[^/?#\s]+(?:[/?#]|$)/iu.test(value) || /[\p{Cc}\\]/u.test(value)) return;
   const url = URL.parse(value);
   if (!url || url.username || url.password) return;
   return url.href;
+}
+
+const searchTerm = '{query}';
+export const browserSearchTemplateLimit = 2048;
+
+export function validBrowserSearchTemplate(value: unknown): value is string {
+  if (value === '') return true;
+  if (typeof value !== 'string' || value.length > browserSearchTemplateLimit || /[\s#]/u.test(value) ||
+      value.split(searchTerm).length !== 2 || !webAddress(value)) return false;
+  const queryStart = value.indexOf('?');
+  return queryStart >= 0 && value.slice(queryStart + 1).split('&').some(param => /^[^=]+=\{query\}$/.test(param));
+}
+
+export function resolveBrowserInput(value: string, template: string): string | undefined {
+  const raw = value.trim();
+  if (!raw || /^[/?#]/.test(raw) || /[\p{Cc}\\]/u.test(raw)) return;
+  if (/^[a-z][\w+.-]*:/i.test(raw) && !/^[\w.-]+:\d+(?:[/?#]|$)/i.test(raw)) return webAddress(raw);
+  const loopback = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?=[:/?#]|$)/i.test(raw);
+  const address = webAddress((loopback ? 'http://' : 'https://') + raw);
+  // Hostnames, explicit ports and path-shaped inputs stay direct. Bare
+  // numbers become search terms instead of being expanded to IPv4 addresses.
+  if (!template || loopback || (!/\s/u.test(raw) && /[.:/?#@]/u.test(raw))) return address;
+  if (!validBrowserSearchTemplate(template)) return;
+  const encoded = new URLSearchParams({ q: raw }).toString().slice(2);
+  return webAddress(template.replace(searchTerm, encoded));
 }

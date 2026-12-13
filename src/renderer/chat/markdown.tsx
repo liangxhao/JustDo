@@ -169,6 +169,12 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
   );
 });
 
+function safeMarkup(html: string) {
+  return DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['img', 'iframe', 'object', 'script', 'style', 'form'],
+  });
+}
+
 function markdown(text: string, streaming: boolean, workspace?: string) {
   const env = { workspace };
   const tokens = md.parse(text, env);
@@ -177,9 +183,7 @@ function markdown(text: string, streaming: boolean, workspace?: string) {
   function append(end: number) {
     if (start === end) return;
     const html = md.renderer.render(tokens.slice(start, end), md.options, env);
-    const safe = DOMPurify.sanitize(html, {
-      FORBID_TAGS: ['img', 'iframe', 'object', 'script', 'style', 'form'],
-    });
+    const safe = safeMarkup(html);
     nodes.push(<div className="chat-markdown" key={start} dangerouslySetInnerHTML={{ __html: safe }} />);
   }
   for (const [index, token] of tokens.entries()) {
@@ -201,4 +205,14 @@ export const Markdown = memo(function Markdown({ text, streaming }: { text: stri
   } catch {
     return <div className="chat-plain">{text}</div>;
   }
+});
+
+export const ThinkingMarkdown = memo(function ThinkingMarkdown({ text }: { text: string }) {
+  if (text.length <= 40000) {
+    try {
+      const safe = safeMarkup(md.render(text, {}));
+      return <div className="chat-markdown" dangerouslySetInnerHTML={{ __html: safe }} />;
+    } catch { /* Display the original text if formatting fails. */ }
+  }
+  return <div className="chat-plain">{text}</div>;
 });

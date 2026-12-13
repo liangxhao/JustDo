@@ -9,7 +9,7 @@ import { createDrawioHost } from '../drawio/main.js';
 import { drawingControl } from '../drawio/control.js';
 import { ExtensionStore } from './extensions.js';
 import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, SendReceipt, type SessionView, Status } from '../protocol.js';
-import { PRODUCT_NAME } from '../shared/productMetadata.js';
+import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { Attachments } from './attachments.js';
 import { saveConversation } from './session-export.js';
@@ -509,6 +509,8 @@ app.on('window-all-closed', () => void quit(0));
 
 
 async function start(test?: DesktopTest) {
+  app.setName(PRODUCT_NAME);
+  if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
   testing = !!test;
   const config: NodeJS.ProcessEnv = {};
   for (const key of ['HARNESS_BASE_URL', 'HARNESS_MODEL', 'HARNESS_API_KEY']) {

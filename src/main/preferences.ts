@@ -5,12 +5,12 @@ import { writeDocument } from './replace-file.js';
 import { app, powerSaveBlocker } from 'electron';
 
 import { type Language, type Preferences, type PreferenceState, preferenceDefaults } from '../preferences.js';
-import { browserTabLimit } from '../browser.js';
-import { PRODUCT_NAME } from '../shared/productMetadata.js';
+import { browserTabLimit, validBrowserSearchTemplate } from '../browser.js';
+import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { validShortcuts } from '../shortcuts.js';
 
 // Keep the value name and installation receipt in sync with installer.nsi.
-const loginName = 'DesktopAssistant.OpenAtLogin';
+const loginName = APP_USER_MODEL_ID;
 
 function installedWindowsApp() {
   try {
@@ -33,6 +33,7 @@ const flag = (value: unknown) => typeof value === 'boolean';
 const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   browserTabLimit: value => typeof value === 'number' && Number.isInteger(value) &&
     value >= browserTabLimit.min && value <= browserTabLimit.max,
+  browserSearchTemplate: validBrowserSearchTemplate,
   language: oneOf('system', 'zh', 'en'),
   theme: oneOf('system', 'light', 'dark'),
   accent: oneOf('blue', 'violet', 'teal', 'orange'),

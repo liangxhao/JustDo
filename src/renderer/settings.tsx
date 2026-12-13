@@ -28,7 +28,7 @@ const pages = [
   ['security', 2, ShieldCheckIcon, '权限与安全', 'Permissions', '工作目录 文件 命令 交互问答 浏览器操作 绘图 ask draw browser command workspace tools security'],
   ['worktrees', 2, FolderOpenIcon, 'Git 工作树', 'Git worktrees', '仓库 工作目录 分支 检出 Git branch checkout folder'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
-  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 history recent pin tab limit proxy network'],
+  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索服务 下载 history recent pin tab limit proxy network search provider downloads'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP plugins skills'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 token statistics'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 回收站 导出 data sessions trash export'],

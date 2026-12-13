@@ -116,7 +116,8 @@
 }
 .room > header strong, .workspace > header strong { font-weight: 600; }
 .room > header button { flex: none; color: var(--text-secondary); font-size: 13px; }
-.room > header button:is(:hover, [aria-expanded=true]), #open-settings:hover {
+.room > header button:disabled { opacity: .45; }
+.room > header button:is(:hover:enabled, [aria-expanded=true]), #open-settings:hover {
   background: var(--surface-raised);
   color: var(--foreground);
 }

@@ -4,22 +4,25 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type BrowserDownload, type BrowserState, type DemonstrationAction, type DownloadAction, type HistoryAction, webAddress } from '../browser.js';
+import { type BrowserState, type DemonstrationAction, type HistoryAction, resolveBrowserInput } from '../browser.js';
 import { i18nService } from './i18n';
+import { usePreferences } from './preferences-store';
 import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
+import { BrowserDownloadsDialog, downloadCopy } from './browser-downloads';
 import { covered } from './native-viewport';
+import { RecentFileCards } from './recent-files';
 import './browser.css';
 
 const labels = {
   zh: {
-    placeholder: '输入网址', go: '访问', invalid: '请输入有效的 HTTP 或 HTTPS 地址，不要包含账号或密码。',
+    placeholder: '输入网址', search: '输入网址或搜索', go: '访问', invalid: '请输入有效的 HTTP 或 HTTPS 地址，不要包含账号或密码。',
     recent: '最近访问', empty: '暂无访问记录', pin: '固定', unpin: '取消固定', remove: '移除', save: '无法保存最近访问记录。',
     back: '后退', forward: '前进', reload: '刷新', stop: '停止加载', load: '无法打开此网页，请检查网址和网络后刷新。',
     crash: '网页停止响应，请刷新重试。',
     loading: '正在读取最近访问…', enabled: '浏览器操作已启用，每次需确认。打开插件设置', disabled: '浏览器操作已关闭。打开插件设置',
   },
   en: {
-    placeholder: 'Enter a web address', go: 'Go', invalid: 'Enter an HTTP or HTTPS address without credentials.',
+    placeholder: 'Enter a web address', search: 'Enter a web address or search', go: 'Go', invalid: 'Enter an HTTP or HTTPS address without credentials.',
     recent: 'Recently visited', empty: 'No recent visits', pin: 'Pin', unpin: 'Unpin', remove: 'Remove', save: 'Could not save recent visits.',
     back: 'Back', forward: 'Forward', reload: 'Reload', stop: 'Stop loading', load: 'Check the address and your connection, then reload.',
     crash: 'Page unavailable. Reload to try again.',
@@ -38,35 +41,29 @@ export function useBrowser() {
   return state;
 }
 
-function address(value: string) {
-  const raw = value.trim();
-  if (/^[a-z][\w+.-]*:/i.test(raw) && !/^[\w.-]+:\d+(?:[/?#]|$)/i.test(raw)) return webAddress(raw);
-  const loopback = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?=[:/?#]|$)/i.test(raw);
-  if (/^[/?#]/.test(raw)) return;
-  return webAddress((loopback ? 'http://' : 'https://') + raw);
-}
-
 interface OpenSite { onOpen(url: string): void }
 
 function Location({ onOpen, url }: OpenSite & { url?: string }) {
   const t = labels[i18nService.getLanguage()];
+  const { browserSearchTemplate } = usePreferences();
+  const placeholder = browserSearchTemplate ? t.search : t.placeholder;
   const [draft, edit] = useState<string>();
   const [invalid, setInvalid] = useState(false);
   const id = url === undefined ? 'launch' : 'browser';
   const value = draft ?? url ?? '';
-  useEffect(() => { edit(undefined); setInvalid(false); }, [url]);
+  useLayoutEffect(() => { edit(undefined); setInvalid(false); }, [url]);
   return <div className="web-location">
     <form className="web-address" onSubmit={event => {
       event.preventDefault();
-      const target = address(value);
+      const target = resolveBrowserInput(value, browserSearchTemplate);
       setInvalid(!target);
       if (!target) return;
       edit(undefined);
       onOpen(target);
     }}>
       {url === undefined ? <MagnifyingGlassIcon /> : <GlobeAltIcon />}
-      <input id={id + '-url'} type="text" inputMode="url" spellCheck={false} autoComplete="off"
-        value={value} aria-label={t.placeholder} placeholder={t.placeholder} aria-invalid={invalid}
+      <input id={id + '-url'} type="text" inputMode={browserSearchTemplate ? 'search' : 'url'} spellCheck={false} autoComplete="off"
+        value={value} aria-label={placeholder} placeholder={placeholder} aria-invalid={invalid}
         onFocus={event => event.target.select()} onChange={event => { edit(event.target.value); setInvalid(false); }}
         onBlur={event => {
           if (url && !event.currentTarget.form?.contains(event.relatedTarget)) { edit(undefined); setInvalid(false); }
@@ -82,18 +79,24 @@ export function AddressBar({ onOpen }: OpenSite) {
   return <Location onOpen={onOpen} />;
 }
 
-export function RecentSites({ onOpen, recent }: OpenSite & { recent?: BrowserState['recent'] }) {
+export function RecentSites({ onOpen, recent, files }: OpenSite & {
+  recent?: BrowserState['recent'];
+  files: { paths: string[]; open(path: string): void; remove(path: string): void };
+}) {
   const t = labels[i18nService.getLanguage()];
   const [failed, setFailed] = useState(false);
   const change = (url: string, action: HistoryAction) => {
     setFailed(false);
     void window.harness.browser.history(url, action).catch(() => setFailed(true));
   };
+  const available = 8 - (recent?.filter(item => item.pinned).length ?? 0);
+  const paths = files.paths.slice(0, Math.max(0, available));
+  const sites = recent?.slice(0, 8 - paths.length);
   return <section aria-label={t.recent}>
     <h2>{t.recent}</h2>
     {!recent && <p className="web-empty" role="status">{t.loading}</p>}
-    {recent?.length === 0 && <p className="web-empty">{t.empty}</p>}
-    <div className="web-sites">{recent?.map(item => {
+    {sites?.length === 0 && !paths.length && <p className="web-empty">{t.empty}</p>}
+    <div className="web-sites">{sites?.map(item => {
       const pin = item.pinned ? t.unpin : t.pin;
       const host = new URL(item.url).hostname.replace(/^www\./, '');
       return <div key={item.url} className="web-site" data-recent-url={item.url} onContextMenu={event => {
@@ -118,7 +121,9 @@ export function RecentSites({ onOpen, recent }: OpenSite & { recent?: BrowserSta
           <button onClick={() => change(item.url, 'delete')}>{t.remove}</button>
         </div>
       </div>;
-    })}</div>
+    })}
+      <RecentFileCards paths={paths} onOpen={files.open} onRemove={files.remove} />
+    </div>
     {failed && <p className="web-warning" role="alert">{t.save}</p>}
   </section>;
 }
@@ -160,48 +165,6 @@ function useViewport(active: boolean, id?: string) {
   return ref;
 }
 
-const downloadCopy = {
-  zh: {
-    title: '下载', empty: '暂无下载记录', close: '关闭', paused: '已暂停', completed: '已完成', cancelled: '已取消',
-    progressing: '下载中', interrupted: '已中断', pause: '暂停', resume: '继续', cancel: '取消',
-    reveal: '显示所在文件夹', failed: '无法处理该下载，请检查文件或下载状态。',
-  },
-  en: {
-    title: 'Downloads', empty: 'No downloads yet', close: 'Close', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled',
-    progressing: 'Downloading', interrupted: 'Interrupted', pause: 'Pause', resume: 'Resume', cancel: 'Cancel',
-    reveal: 'Show in folder', failed: 'Could not perform this action. Check the file or download status.',
-  },
-};
-
-function Downloads({ items, close }: { items: BrowserDownload[]; close(): void }) {
-  const t = downloadCopy[i18nService.getLanguage()];
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [failed, report] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  async function act(id: string, action: DownloadAction) {
-    report(!await window.harness.browser.download(id, action).catch(() => false));
-  }
-  return <dialog ref={dialog} id="browser-downloads" aria-label={t.title} onClose={close}>
-    <header><h2>{t.title}</h2><button aria-label={t.close} onClick={() => dialog.current?.close()}><XMarkIcon /></button></header>
-    <div className="browser-download-list">
-      {!items.length && <p>{t.empty}</p>}
-      {items.map(item => <article key={item.id} data-download-status={item.status}>
-        <strong title={item.filename}>{item.filename}</strong>
-        <p>{t[item.status]}{item.total > 0 && item.status === 'progressing' &&
-          ' · ' + Math.min(100, Math.floor(100 * item.received / item.total)) + '%'}</p>
-        <div>
-          {item.status === 'progressing' && <button onClick={() => void act(item.id, 'pause')}>{t.pause}</button>}
-          {item.pending && item.resumable && ['paused', 'interrupted'].includes(item.status) &&
-            <button onClick={() => void act(item.id, 'resume')}>{t.resume}</button>}
-          {item.pending && <button onClick={() => void act(item.id, 'cancel')}>{t.cancel}</button>}
-          {item.status === 'completed' && <button onClick={() => void act(item.id, 'reveal')}>{t.reveal}</button>}
-        </div>
-      </article>)}
-    </div>
-    {failed && <p role="alert">{t.failed}</p>}
-  </dialog>;
-}
-
 export function BrowserPanel({ state, active, enabled, onPlugins, onDraft, sessionId }: {
   state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void; onDraft: DemoDraft; sessionId: string;
 }) {
@@ -240,7 +203,7 @@ export function BrowserPanel({ state, active, enabled, onPlugins, onDraft, sessi
     <div id="browser-viewport" ref={viewport} aria-busy={!!state?.loading}>
       {state?.error && <p role="alert">{t[state.error]}</p>}
     </div>
-    {downloadsOpen && active && <Downloads items={state?.downloads ?? []} close={() => showDownloads(false)} />}
+    {downloadsOpen && active && <BrowserDownloadsDialog items={state?.downloads ?? []} close={() => showDownloads(false)} />}
     {demoOpen && active && id && demonstration && <Demonstration key={id} id={id} sessionId={sessionId}
       data={demonstration} act={demo} onDraft={onDraft} close={() => showDemo(false)} />}
   </div>;

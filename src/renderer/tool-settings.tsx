@@ -1,11 +1,12 @@
 import { ArrowPathIcon, BookmarkIcon, TrashIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useEffect, useState } from 'react';
 
-import { browserTabLimit, type BrowserVisit, type HistoryAction } from '../browser.js';
+import { browserSearchTemplateLimit, browserTabLimit, type BrowserState, type HistoryAction, validBrowserSearchTemplate } from '../browser.js';
 import {
   defaultShortcuts, keyBinding, sendShortcuts, shortcutActions, type ShortcutAction, type Shortcuts, validShortcuts,
 } from '../shortcuts.js';
 import { ExtensionManager } from './extensions';
+import { BrowserDownloadList, BrowserDownloadLocationSettings, downloadCopy } from './browser-downloads';
 import { i18nService } from './i18n';
 import { savePreferences, usePreferences } from './preferences-store';
 import './tool-settings.css';
@@ -22,6 +23,8 @@ const labels = {
     saveFailed: '保存失败，原设置未更改。请重试。',
     history: '最近访问', stored: '最近的 8 个网址保存在本机，所有会话共享。固定的网页优先保留。',
     limit: '浏览器标签页上限', limitNote: '仅限制新开的网页。调低上限时保留已有页面，其他工具不占名额。',
+    searchTemplate: '地址栏搜索服务', searchTemplateNote: '将 {query} 作为一个查询参数的值。留空关闭地址栏搜索。',
+    searchTemplateSave: '保存搜索服务', searchTemplateInvalid: '请输入不带凭据的 HTTP 或 HTTPS 地址，并在一个查询参数中使用 {query}。',
     filter: '搜索标题或网址', empty: '暂无访问记录', noMatches: '没有匹配的访问记录', loading: '正在加载…',
     pin: '固定', unpin: '取消固定', remove: '移除', failed: '无法读取或更新访问记录。请重试。',
     builtins: '内置工具', manage: '管理插件', tools: '查看和调整浏览器操作、交互问答及绘图工具。',
@@ -38,6 +41,8 @@ const labels = {
     saveFailed: 'Could not save your changes. Try again.',
     history: 'Recently visited', stored: 'The last 8 sites are saved on this device and shared across chats. Pinned sites take priority.',
     limit: 'Browser tab limit', limitNote: 'Lowering the limit keeps open pages. Other tools do not count toward this limit.',
+    searchTemplate: 'Address bar search provider', searchTemplateNote: 'Use {query} as a query parameter value. Leave blank to disable search in the address bar.',
+    searchTemplateSave: 'Save search provider', searchTemplateInvalid: 'Enter an HTTP or HTTPS URL without credentials and use {query} as a query parameter value.',
     filter: 'Search titles or URLs', empty: 'No recent visits', noMatches: 'No matching visits', loading: 'Loading…',
     pin: 'Pin', unpin: 'Unpin', remove: 'Remove', failed: 'Could not read or update browser history. Try again.',
     builtins: 'Built-in tools', manage: 'Manage plugins', tools: 'Manage browser actions, interactive questions and diagram tools.',
@@ -136,17 +141,60 @@ export function ShortcutSettings() {
   </section>;
 }
 
-export function BrowserSettings() {
+function BrowserSearchSettings() {
   const t = labels[i18nService.getLanguage()];
+  const { browserSearchTemplate } = usePreferences();
+  const [draft, edit] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [feedback, report] = useState<'invalid' | 'failed'>();
+  const value = draft ?? browserSearchTemplate;
+  const changed = value.trim() !== browserSearchTemplate;
+  async function save() {
+    if (!changed || saving) return;
+    const template = value.trim();
+    if (!validBrowserSearchTemplate(template)) { report('invalid'); return; }
+    setSaving(true);
+    report(undefined);
+    try {
+      await savePreferences({ browserSearchTemplate: template });
+      edit(undefined);
+    } catch {
+      report('failed');
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <form className="settings-row" id="browser-search-settings" noValidate
+    onSubmit={event => { event.preventDefault(); void save(); }}>
+    <div>
+      <strong><label htmlFor="browser-search-template">{t.searchTemplate}</label></strong>
+      <p id="browser-search-note">{t.searchTemplateNote}</p>
+      {feedback && <p role="alert">{feedback === 'invalid' ? t.searchTemplateInvalid : t.saveFailed}</p>}
+    </div>
+    <div className="browser-search-address">
+      <input id="browser-search-template" type="url" value={value} autoComplete="off" spellCheck={false}
+        maxLength={browserSearchTemplateLimit} disabled={saving} placeholder="https://search.lan/search?q={query}"
+        aria-describedby="browser-search-note" aria-invalid={feedback === 'invalid'}
+        onChange={event => { edit(event.target.value); report(undefined); }} />
+      <button id="browser-search-save" disabled={saving || !changed}>{t.searchTemplateSave}</button>
+    </div>
+  </form>;
+}
+
+export function BrowserSettings() {
+  const lang = i18nService.getLanguage();
+  const t = labels[lang];
+  const download = downloadCopy[lang];
   const { browserTabLimit: limit } = usePreferences();
-  const [recent, setRecent] = useState<BrowserVisit[]>();
+  const [browser, setBrowser] = useState<BrowserState>();
+  const [showDownloads, setShowDownloads] = useState(false);
   const [query, search] = useState('');
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     const api = window.harness.browser;
-    const unsubscribe = api.subscribe(state => setRecent(state.recent));
-    void api.state().then(state => setRecent(current => current ?? state.recent), () => setFailed(true));
+    const unsubscribe = api.subscribe(setBrowser);
+    void api.state().then(state => setBrowser(current => current ?? state), () => setFailed(true));
     return unsubscribe;
   }, []);
   async function change(url: string, action: HistoryAction) {
@@ -160,9 +208,21 @@ export function BrowserSettings() {
       setSaving(false);
     }
   }
+  const recent = browser?.recent;
   const needle = query.trim().toLowerCase();
   const list = recent?.filter(item => (item.title + ' ' + item.url).toLowerCase().includes(needle));
   return <section id="history-settings" className="settings-card tool-settings">
+    <section id="browser-download-settings" aria-label={download.title}>
+      <div className="settings-row">
+        <strong>{download.title}</strong>
+        <button id="manage-browser-downloads" type="button" aria-expanded={showDownloads}
+          aria-controls="browser-download-settings-list" onClick={() => setShowDownloads(visible => !visible)}>{download.manage}</button>
+      </div>
+      <div id="browser-download-settings-list" hidden={!showDownloads}>
+        {showDownloads && (failed && !browser ? <p role="alert">{download.failed}</p> : <BrowserDownloadList items={browser?.downloads} />)}
+      </div>
+      <BrowserDownloadLocationSettings />
+    </section>
     <div className="settings-row">
       <div><strong>{t.limit}</strong><p>{t.limitNote}</p></div>
       <select id="browser-tab-limit" aria-label={t.limit} value={limit} disabled={saving}
@@ -176,6 +236,7 @@ export function BrowserSettings() {
           <option key={i}>{i + browserTabLimit.min}</option>)}
       </select>
     </div>
+    <BrowserSearchSettings />
     <div className="settings-row">
       <div><strong>{t.history}</strong><p>{t.stored}</p></div>
       <input id="history-search" aria-label={t.filter} placeholder={t.filter} type="search" value={query}

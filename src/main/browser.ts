@@ -10,6 +10,7 @@ import type { SelectedAttachment } from '../protocol.js';
 import { browserTools } from './browser-tools.js';
 import { browserPopup } from './browser-popup.js';
 import { browserDownloads } from './browser-downloads.js';
+import { browserDownloadLocation } from './browser-download-location.js';
 import { browserDemonstration } from './browser-demonstration.js';
 import { withJsonFile } from './replace-file.js';
 
@@ -132,6 +133,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
           !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
     },
   });
+  const location = browserDownloadLocation(win, language);
   const downloads = browserDownloads(isolated, (page, initialURL) => {
     const view = active?.view;
     const intent = downloadIntents.get(page);
@@ -139,8 +141,9 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     return !!intent && intent.until > performance.now() && view?.webContents === page &&
       (intent.target ? webAddress(initialURL) === intent.target : view.getVisible()) &&
       !win.isDestroyed() && !win.isMinimized() && (testing || win.isFocused()) && !tools.automating();
-  }, publish, testing ? app.getPath('userData') : undefined);
+  }, publish, location.defaultPath, testing ? app.getPath('userData') : undefined);
   listen(BrowserChannel.Download, (id, action) => downloads.act(id, action));
+  listen(BrowserChannel.DownloadLocation, location.change);
   listen(BrowserChannel.Demonstration, (id, action) => {
     if (!active || id !== active.id || tools.automating()) return false;
     if (action === 'capture') return demonstration.capture();

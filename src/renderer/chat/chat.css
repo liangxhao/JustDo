@@ -86,7 +86,7 @@
   max-width: 82%;
 }
 
-.chat-plain, [data-thinking-body] {
+.chat-plain {
   white-space: pre-wrap;
 }
 
@@ -154,7 +154,7 @@
 
 .process-summary__tool-status--completed { background: #22bd70; }
 .process-summary__tool-status--failed { background: var(--destructive); }
-.process-summary__tool-status--unknown { background: #c48122; }
+.process-summary__tool-status--cancelled, .process-summary__tool-status--unknown { background: #c48122; }
 
 [data-chat] summary, .chat-tool-line, .chat-thinking-title {
   display: flex;
@@ -287,7 +287,7 @@
   color: var(--primary);
 }
 
-[data-thinking-body] {
+.chat-thinking-card {
   margin: 5px 0 0 19px;
   padding: 8px 10px;
   border-radius: 9px;
@@ -302,14 +302,43 @@
   font-weight: 500;
 }
 
-.chat-group--streaming-thinking [data-thinking-body] {
+.chat-group--streaming-thinking .chat-thinking-card {
   margin-left: 0;
   border: 1px solid var(--border);
 }
 
-.chat-thinking-tail {
+[data-thinking-body][data-expanded=false] {
   overflow: hidden;
-  max-height: calc(5lh + 18px);
+  max-height: 10lh;
+}
+
+[data-thinking-body][data-tail=true] {
+  mask-image: linear-gradient(to bottom, transparent, black 1.2lh);
+}
+
+[data-chat] [data-thinking-body] pre {
+  max-height: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-thinking-toggle {
+  display: grid;
+  place-items: center;
+  width: min(100%, 48px);
+  height: 20px;
+  margin: 3px auto 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+}
+
+.chat-thinking-toggle:hover {
+  color: var(--primary);
+  background: var(--primary-muted);
+}
+
+.chat-thinking-toggle[aria-expanded=true] > svg {
+  transform: rotate(180deg);
 }
 
 .process-live--tool, .chat-group--streaming-thinking, .chat-group--streaming,
@@ -323,7 +352,13 @@
 }
 
 .chat-tool > summary:hover { background: var(--surface-raised); }
-.chat-tool strong, .chat-tool-line strong { font-weight: 600; }
+.chat-tool strong, .chat-tool-line strong {
+  max-width: 48%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
 
 .process-summary__tool-input {
   min-width: 0;
@@ -504,7 +539,6 @@ html[data-layout=bubble] .chat-bubble__text {
 
 #chat-actions { display: flex; margin-inline-start: auto; flex: none; }
 #chat-actions [aria-pressed=true] { color: var(--primary); }
-#chat-actions button:disabled { opacity: 0.45; }
 
 .chat-find-bar {
   display: flex;

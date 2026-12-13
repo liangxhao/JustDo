@@ -31,6 +31,7 @@ const labels = {
   zh: {
     queue: '排到下一轮', queued: '回答完成后发送', unqueue: '撤回到草稿', held: '本轮未正常完成，排队消息已退回原对话草稿。',
     newChat: '新对话', workspace: '工作区', plugins: '插件', settings: '设置', configure: '设置模型',
+    selectFolder: '选择工作目录', changeFolder: '更改工作目录',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
@@ -48,6 +49,7 @@ const labels = {
   en: {
     queue: 'Queue next', queued: 'Send after reply', unqueue: 'Return to draft', held: 'The reply did not finish. The queued message is back in its original draft.',
     newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins', settings: 'Settings', configure: 'Set up model',
+    selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
@@ -216,6 +218,7 @@ export function Desktop() {
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
   const busy = status === Status.Running || status === Status.Stopping;
   const locked = !configured || waiting || busy || status === Status.Starting;
+  const folderAction = model.workspace ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? t.failed :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
   const diagrams = model.drawEnabled ? messages.filter(row => row.role === 'tool' && !row.isError && row.diagramXml) : [];
@@ -263,6 +266,15 @@ export function Desktop() {
     locate(undefined);
     closeDrawing();
     void perform(action);
+  }
+  function changeWorkspace(enabled: boolean) {
+    if (locked || pending.current || !canLeave()) return;
+    const previous = model?.workspace;
+    void perform(async () => {
+      const next = await api.workspace(enabled);
+      if (next.workspace !== previous) closeDrawing();
+      setModel(next);
+    });
   }
 
   function removeChats(ids: string[]) {
@@ -343,12 +355,18 @@ export function Desktop() {
           {messages.length > 0 && model.workspace && <span id="workspace-badge" title={model.workspace}>
             <FolderIcon /><bdi dir="ltr">{model.workspace.split(/[\\/]/).filter(Boolean).at(-1) || model.workspace}</bdi>
           </span>}
+          {messages.length > 0 && !canvas && <button type="button" id="chat-workspace" title={folderAction}
+            aria-label={folderAction} aria-haspopup="dialog" disabled={locked} onClick={() => changeWorkspace(true)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 6h-7.2a2 2 0 0 1-1.4-.6L9.6 3.6A2 2 0 0 0 8.2 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z" />
+              <path d="M7 11h10m-2.5-2.5L17 11l-2.5 2.5M17 16H7m2.5-2.5L7 16l2.5 2.5" />
+            </svg>
+          </button>}
           {messages.length > 0 && <div id="chat-actions" />}
-          {messages.length > 0 && model.drawEnabled && !canvas && <button id="draw-new" title={t.newDrawing} aria-label={t.newDrawing}
-            onClick={() => openDrawing()}><ShareIcon /><span>Draw.io</span></button>}
           {!canvas && <button data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
             title={t.workspace} onClick={() => showWorkspace(!workspace)}>
-            {!messages.length ? <NewPanelIcon /> : <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            {!workspace ? <NewPanelIcon /> : <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <rect x="2" y="2.5" width="16" height="15" rx="2.5" /><path d="M12 3v14" />
             </svg>}
           </button>}
@@ -468,14 +486,7 @@ export function Desktop() {
           if (images) appendAttachments(images);
           requestAnimationFrame(() => prompt.current?.focus());
         }}
-        onWorkspace={enabled => {
-          if (locked || pending.current || !canLeave()) return;
-          void perform(async () => {
-            const next = await api.workspace(enabled);
-            if (next.workspace !== model.workspace) closeDrawing();
-            setModel(next);
-          });
-        }} />
+        onWorkspace={changeWorkspace} />
       {canvas && <aside className="workspace" data-testid="right-workspace" data-drawing="true" aria-label={t.workspace}>
         <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
           sessionId={sessionId} runId={runId} active={!plugins && !settings && status === Status.Running}

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon, XMarkIcon,
-  ArrowsPointingInIcon, ArrowsPointingOutIcon } from '@heroicons/react/24/outline';
+} from '@heroicons/react/24/outline';
 
 import { keyBinding } from '../../shortcuts.js';
 import { useLanguage } from '../i18n';
@@ -20,7 +20,7 @@ const labels = {
   },
 };
 const LIMIT = 1000;
-const source = '.chat-plain, .chat-markdown, .chat-code > pre, [data-thinking-body], .chat-tool strong, ' +
+const source = '.chat-plain, .chat-markdown, .chat-code > pre, .chat-tool strong, .chat-tool-line strong, ' +
   '.chat-question-receipt dt, .chat-question-receipt dd, .chat-tool pre';
 
 // Search rendered text across inline emphasis and syntax highlighting. Ranges
@@ -177,11 +177,17 @@ export function ChatActions({ view, jump, expanded, toggle, query, change, hasPr
 
   const next = (direction: number) => { if (count) move((active + direction + count) % count); };
   const expandLabel = expanded ? t.collapse : t.expand;
-  const ExpandIcon = expanded ? ArrowsPointingInIcon : ArrowsPointingOutIcon;
   return <>
     {target && createPortal(<>
       {hasProcess && <button type="button" id="chat-expand" title={query ? t.hint : expandLabel}
-        aria-label={expandLabel} aria-pressed={expanded} disabled={!!query} onClick={toggle}><ExpandIcon /></button>}
+        aria-label={expandLabel} aria-pressed={expanded} disabled={!!query} onClick={toggle}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9.5 4.5A2.5 2.5 0 0 0 5 6a3 3 0 0 0-1.25 5.55A3.5 3.5 0 0 0 6 17.5a3 3 0 0 0 5 1.8V6.5a2 2 0 0 0-1.5-2Z" />
+          <path d="M14.5 4.5A2.5 2.5 0 0 1 19 6a3 3 0 0 1 1.25 5.55A3.5 3.5 0 0 1 18 17.5a3 3 0 0 1-5 1.8V6.5a2 2 0 0 1 1.5-2Z" />
+          <path d="M7 8.5c1.1 0 2 .9 2 2M17 8.5c-1.1 0-2 .9-2 2M7 15c1.1 0 2-.9 2-2M17 15c-1.1 0-2-.9-2-2" />
+        </svg>
+      </button>}
       <button type="button" id="chat-find" title={t.find + (available ? ' (Ctrl+F)' : '')}
         aria-label={t.find} aria-expanded={visible} onClick={visible ? close : open}><MagnifyingGlassIcon /></button>
     </>, target)}

@@ -11,7 +11,7 @@
 
 ## Windows 登录项
 
-正式安装版先检查 `resources/install.path` 里的产品和安装位置。主进程使用固定的登录项名 `DesktopAssistant.OpenAtLogin`。按带引号的可执行文件路径读取 Electron 的 `launchItems`，仅匹配当前用户、该名称和本安装路径的无参数条目，并读取其启用状态。自定义条目需要独立检查，详见 [Electron Windows 登录项实现](https://github.com/electron/electron/blob/v42.7.0/shell/browser/browser_win.cc#L636-L699)。
+正式安装版先检查 `resources/install.path` 里的产品和安装位置。登录项使用 Windows 应用标识 `com.<产品名小写>.app`。按带引号的可执行文件路径读取 Electron 的 `launchItems`，仅匹配当前用户、该标识和本安装路径的无参数条目，并读取其启用状态。自定义条目需要独立检查，详见 [Electron Windows 登录项实现](https://github.com/electron/electron/blob/v42.7.0/shell/browser/browser_win.cc#L636-L699)。
 
 卸载时会核对安装标记与当前用户的安装登记目录。只有同名 `Run` 命令与本安装的可执行文件路径完全一致时，才移除该值和对应的 `StartupApproved\Run` 值。其他路径或带参数的命令会保留。`/EXTRACT` 写入独立标记，应用跳过登录项读写，卸载也跳过注册表和开始菜单处理。
 

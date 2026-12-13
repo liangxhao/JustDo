@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import { app, shell, type DownloadItem, type Session, type WebContents } from 'electron';
+import { shell, type DownloadItem, type Session, type WebContents } from 'electron';
 
 import { type BrowserDownload, webAddress } from '../browser.js';
 
 export function browserDownloads(network: Session, admitted: (page: WebContents, initialURL: string) => boolean,
-  publish: () => void, testDirectory?: string) {
+  publish: () => void, defaultPath: (filename: string) => string, testDirectory?: string) {
   type Entry = { view: BrowserDownload; item?: DownloadItem; path?: string };
   const items = new Map<string, Entry>();
   network.on('will-download', (event, item, page) => {
@@ -19,8 +19,8 @@ export function browserDownloads(network: Session, admitted: (page: WebContents,
     const id = randomUUID();
     const name = basename(item.getFilename()).replace(/[\p{Cc}\p{Cf}<>:"/\\|?*]/gu, '_').slice(0, 230);
     const filename = !name || name === '.' || name === '..' ? 'download' : name;
+    item.setSaveDialogOptions({ defaultPath: defaultPath(filename), properties: ['showOverwriteConfirmation'] });
     if (testDirectory) item.setSavePath(resolve(testDirectory, id + '-' + filename));
-    else item.setSaveDialogOptions({ defaultPath: resolve(app.getPath('downloads'), filename), properties: ['showOverwriteConfirmation'] });
     const saved: Entry = { item, view: { id, filename, status: 'progressing', received: 0, total: item.getTotalBytes(), pending: true } };
     function update(status: 'progressing' | 'interrupted') {
       saved.view = { ...saved.view, status: item.isPaused() ? 'paused' : status,

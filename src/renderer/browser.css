@@ -73,3 +73,6 @@
 .browser-download-list article p { margin: 4px 0; font-size: 12px; color: var(--text-secondary); }
 .browser-download-list article strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-download-list article button { margin-right: 6px; padding: 4px 8px; border-radius: 6px; background: var(--surface-raised); }
+.browser-download-error { color: var(--destructive); }
+#browser-download-settings { border-bottom: 1px solid var(--border); }
+#browser-download-settings-list { padding-bottom: 10px; }

@@ -14,3 +14,4 @@ export const validateProductName = (value: string): string => {
 
 /** User-facing brand name. Stable internal identifiers must not derive from this value. */
 export const PRODUCT_NAME = validateProductName(productName);
+export const APP_USER_MODEL_ID = 'com.' + PRODUCT_NAME.toLowerCase() + '.app';

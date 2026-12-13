@@ -95,7 +95,7 @@ async function packageWindows(stage) {
   const output = join(stage, 'desktop-package.exe');
   execute(makensis, [
     '/V2', '/INPUTCHARSET', 'UTF8', '/DPRODUCT=' + product, '/DVERSION=' + version,
-    '/DPUBLISHER=' + author.name, '/DSTAGE=' + stage, '/DMAXROOT=' + maxPath,
+    '/DPUBLISHER=' + author.name, '/DAPPID=com.' + product.toLowerCase() + '.app', '/DSTAGE=' + stage, '/DMAXROOT=' + maxPath,
     join(import.meta.dirname, 'installer.nsi'),
   ]);
   const digest = sha256(readFileSync(output));

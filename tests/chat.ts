@@ -17,8 +17,9 @@ export async function verifyChat({ run, click, check, capture }: Harness) {
   await check('manual process state', "chat('.completed-process[open] details:not([open])')");
   await press('f', ',ctrlKey:true');
   await check('find in chat', "document.activeElement === chat('.chat-find-bar input')");
-  await run("input('.chat-find-bar input','先核对')");
-  await check('find hidden thinking', hit + "?.startContainer.parentElement.closest('[data-thinking-body]')");
+  await run("input('.chat-find-bar input','核对条目 14')");
+  await check('find hidden thinking once', "CSS.highlights.get('chat-matches')?.size === 1 && " +
+    hit + "?.startContainer.parentElement.closest('[data-thinking-body][data-expanded=true]')");
   await run("input('.chat-find-bar input','QUESTIONS')");
   await check('find tool input regardless of case', hit + "?.startContainer.parentElement.closest('.process-summary__tool-args')");
   await click('.chat-find-bar button[aria-pressed]');

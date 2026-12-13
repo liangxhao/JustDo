@@ -76,9 +76,12 @@ function Directory(props: Branch) {
   </>;
 }
 
-function Preview({ done, ...source }: Source & { done(next: string): void }) {
+function Preview({ done, viewed, ...source }: Source & { done(next: string): void; viewed(path: string): void }) {
   const t = labels[useLanguage()];
   const data = useRead(source, window.harness.files.preview);
+  useEffect(() => {
+    if (data?.type === 'text' || data?.type === 'image') viewed(source.path);
+  }, [data, viewed, source.path]);
   if (!data) return <p>{data === null ? t.unavailable : t.loading}</p>;
   return <>
     <FileActions file={data} workspace={source.workspace} path={source.path} done={done} />
@@ -88,7 +91,14 @@ function Preview({ done, ...source }: Source & { done(next: string): void }) {
   </>;
 }
 
-const Explorer = memo(function Explorer({ workspace, request }: { workspace: string; request?: { path: string } }) {
+interface ExplorerProps {
+  workspace: string;
+  request?: { path: string };
+  viewed(path: string): void;
+  forget(path: string): void;
+}
+
+const Explorer = memo(function Explorer({ workspace, request, viewed, forget }: ExplorerProps) {
   const t = labels[useLanguage()];
   const [revision, refresh] = useState(0);
   const [selected, select] = useState('');
@@ -111,14 +121,18 @@ const Explorer = memo(function Explorer({ workspace, request }: { workspace: str
           <button title={t.close} aria-label={t.close} onClick={() => select('')}><XMarkIcon /></button>
         </div>
         <div key={selected + ':' + revision} className="file-content"><Preview workspace={workspace} revision={revision}
-          path={selected} done={path => { select(path); refresh(revision + 1); }} /></div>
+          path={selected} viewed={viewed} done={path => {
+            if (selected !== path) forget(selected);
+            select(path);
+            refresh(revision + 1);
+          }} /></div>
       </div>}
     </div>
   </section>;
 });
 
-export function Files({ workspace, request }: { workspace?: string; request?: { path: string } }) {
-  return workspace ? <Explorer workspace={workspace} key={workspace} request={request} /> : null;
+export function Files({ workspace, ...props }: Omit<ExplorerProps, 'workspace'> & { workspace?: string }) {
+  return workspace ? <Explorer {...props} workspace={workspace} key={workspace} /> : null;
 }
 
 function patchFor({ path, before, after, status }: FileChange, t: typeof labels.zh) {

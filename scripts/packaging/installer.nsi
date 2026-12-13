@@ -9,7 +9,7 @@ ManifestDPIAware true
 !include "x64.nsh"
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}.HarnessDesktop"
-!define LOGIN_NAME "DesktopAssistant.OpenAtLogin"
+!define LOGIN_NAME "${APPID}"
 !define CURRENT_VERSION "Software\Microsoft\Windows\CurrentVersion"
 !define SHORTCUT "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"
 !define MUI_ICON "${STAGE}\desktop.ico"

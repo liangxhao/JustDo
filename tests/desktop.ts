@@ -28,6 +28,7 @@ import { verifyTerminal } from './terminal.js';
 import { verifyModels } from './models.js';
 
 const report = ['| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~'].join('\n');
+const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, i) => '核对条目 ' + (i + 1))].join('\n');
 
 const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
 const proposal = { path: '核对结果.txt', content: '第一行\n<b>仅按纯文本保存</b>' };
@@ -144,7 +145,7 @@ async function provider() {
     } else if (last.role === 'user' && content.includes('询问')) {
       emit({ reasoning_content: '先核对' });
       await first.wait;
-      emit({ reasoning_content: '报告格式。' });
+      emit({ reasoning_content: '报告格式。\n\n' + thoughtChecklist });
       await second.wait;
       emit({ content: '我来确认你的偏好。' });
       const args = JSON.stringify({ questions: [{ id: 'format', question: '你想看哪种报告？',
@@ -255,7 +256,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const group = groups + '[' + index + ']';
       await run(`${group}.querySelector('[data-process-summary-key][aria-expanded=false]')?.click()`);
       await check('thought ' + index, `${group}.open && ${expanded} &&
-        ${group}.querySelector('[data-thinking-body]')?.textContent.trim() === '${text}'`);
+        ${group}.querySelector('[data-thinking-body]')?.textContent.trim().startsWith('${text}')`);
+      if (index === 0) await check('long history uses the same collapsed reading control',
+        `${group}.querySelector('.chat-thinking-toggle[aria-expanded=false]') && ${group}.querySelector('[data-thinking-body] strong')?.textContent === '核对清单'`);
     }
     await check('one restored tool', "chat('details[data-tool-identity]')");
     await check('visible process', `chat('.completed-process[open] .process-summary-group[open] [data-thinking-body]')
@@ -347,10 +350,26 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await send('询问报告类型');
       const thinking = "chat('.chat-group--streaming-thinking [data-thinking-body]')?.textContent";
       await check('first live thought', thinking + ".includes('先核对')");
+      assert.equal(await run("!!chat('.chat-group--streaming-thinking .chat-thinking-toggle')"), false);
       assert.ok(model.tools.includes('ask_user_question'));
       assert.ok(model.tools.includes('create_diagram'));
       model.first.resume();
       await check('growing thought', thinking + ".includes('先核对报告格式。')");
+      const disclosure = '.chat-group--streaming-thinking .chat-thinking-toggle';
+      await check('long live thought displays formatted tail with a ten-line viewport', `(() => {
+        const body = chat('.chat-group--streaming-thinking [data-thinking-body]');
+        return !!chat('${disclosure}[aria-expanded=false]') && body.dataset.tail === 'true' &&
+          body.querySelector('strong')?.textContent === '核对清单' && body.scrollTop > 0 &&
+          Math.abs(body.clientHeight - 10 * parseFloat(getComputedStyle(body).lineHeight)) <= 1;
+      })()`);
+      await click(disclosure);
+      await check('thinking grows to its full height', `(() => {
+        const body = chat('.chat-group--streaming-thinking [data-thinking-body]');
+        return !!chat('${disclosure}[aria-expanded=true]') && body.scrollTop === 0 && body.scrollHeight === body.clientHeight;
+      })()`);
+      await click(disclosure);
+      await check('thinking returns to its latest tail', `chat('${disclosure}[aria-expanded=false]') &&
+        chat('.chat-group--streaming-thinking [data-thinking-body][data-tail=true]')`);
       await capture('desktop-thinking.png');
       model.second.resume();
       const progress = "chat('.process-live--tool .process-summary__tool-input')?.textContent";
@@ -544,9 +563,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       mkdirSync(folder);
       writeFileSync(resolve(folder, source.path), source.content);
       writeFileSync(resolve(directory, 'outside.txt'), outsideMarker);
+      await check('main chat directory action without a Draw.io toolbar button',
+        `q('.room > header #chat-workspace:enabled')?.checkVisibility() && !q('.room > header #draw-new') &&
+          q('[data-testid=toggle-workspace][aria-expanded=false]')`);
+      await click('#chat-workspace');
+      await check('selected folder session is ready', "q('#workspace-badge') && q('#prompt:enabled') && !root");
       await click('[data-testid=toggle-workspace]');
-      await check('choose working folder', "q('#choose-workspace:enabled') && !q('#workspace-path')");
-      await click('#choose-workspace');
       await check('isolated working folder', "q('#disconnect-workspace:enabled') && q('#workspace-badge') && q('#prompt:enabled') && !root");
       assert.equal(await run("q('#workspace-path').textContent"), realpathSync.native(folder));
       const connected = await state();
@@ -561,7 +583,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await send(test.prompt);
         if (test.approval) {
           await check('write approval ' + test.approval, `q('#pending-approval')?.checkVisibility() &&
-            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#disconnect-workspace:disabled')`);
+            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#disconnect-workspace:disabled') && q('#chat-workspace:disabled')`);
+          await check('approval tool has the approval status label',
+            "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === '写入文件'");
           const pending = await state();
           assert.ok(pending.runId && pending.approval?.id);
           assert.equal(pending.messages.at(-1)?.phase, Phase.Waiting);
@@ -595,6 +619,15 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         assert.equal(calls.length, 1);
         assert.equal(calls[0].toolName, test.name);
         assert.equal(calls[0].phase, test.result ? Phase.Completed : Phase.Failed);
+        if (index === 1) {
+          const latest = "root.querySelector('.chat-turn:last-child .completed-process')";
+          await run(latest + ".querySelector('summary').click()");
+          await check('read operation group revealed', latest + ".querySelector('.process-summary-group > summary')");
+          await run(latest + ".querySelector('.process-summary-group > summary').click()");
+          await check('file tool shows its human-readable name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === '读取文件' &&
+            ${latest}.querySelector('.process-summary__tool-input')?.textContent === ${JSON.stringify(source.path)} &&
+            ${latest}.querySelector('.process-summary__tool-status[aria-label=已完成]')`);
+        }
         if (test.result) {
           assert.ok(calls[0].text.includes(test.result));
           assert.ok(model.fileResult.includes(test.result));

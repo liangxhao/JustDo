@@ -47,8 +47,9 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
       if (mode === 'stale') {
         // Replacing a document must invalidate the ticket even for the same file.
         await click('#drawio-close');
-        await check('old canvas closed', "!q('#drawio-canvas') && q('#draw-new')");
-        await click('#draw-new');
+        await check('old canvas closed and Draw.io available in the workspace',
+          "!q('#drawio-canvas') && q('#open-drawio:enabled')?.checkVisibility()");
+        await click('#open-drawio');
         await check('new canvas mounted', "q('#drawio-canvas[data-ready=true]')", 30000);
         await open();
       } else await capture('desktop-drawio-approval.png');

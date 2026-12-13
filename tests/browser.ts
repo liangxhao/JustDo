@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { app, BaseWindow, BrowserWindow, session, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, dialog, session, shell, WebContentsView } from 'electron';
 
 import type { BrowserState } from '../src/browser.js';
 import type { ProxyConfig } from '../src/proxy.js';
@@ -87,6 +87,7 @@ async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow
 
 export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let visits = 0;
+  const searches: (string | null)[] = [];
   let downloadRequests = 0;
   const target = 'http://portal.invalid/proxy';
   const password = randomUUID();
@@ -96,6 +97,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let leaked = false;
   let proxied = 0;
   const server = createServer((req, res) => {
+    if (req.url?.startsWith('/search?')) searches.push(new URL(req.url, 'http://127.0.0.1').searchParams.get('q'));
     if (req.url === '/fixture-download') {
       downloadRequests++;
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="fixture.txt"' });
@@ -228,6 +230,33 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
     const owner = windows.find(item => item.contentView.children.includes(view));
     assert.ok(owner);
+    const downloadDirectory = mkdtempSync(resolve(app.getPath('userData'), '下载 位置-'));
+    await openProxy();
+    await check('system download location by default',
+      "q('#choose-download-location:enabled') && !q('#reset-download-location')");
+    const openDialog = dialog.showOpenDialog;
+    let cancelFolder = true;
+    let pickerCalled = false;
+    dialog.showOpenDialog = async (target, options?: Electron.OpenDialogOptions) => {
+      assert.equal(target, owner);
+      assert.ok(options?.properties?.includes('openDirectory'));
+      pickerCalled = true;
+      return { canceled: cancelFolder, filePaths: cancelFolder ? [] : [downloadDirectory] };
+    };
+    try {
+      await click('#choose-download-location');
+      await waitFor('download directory picker opened', () => pickerCalled);
+      await check('cancel download location change',
+        "q('#choose-download-location:enabled') && !q('#reset-download-location')");
+      cancelFolder = false;
+      await click('#choose-download-location');
+      await check('selected download directory saved',
+        "q('#reset-download-location:enabled') && q('#browser-download-location').textContent === " + JSON.stringify(downloadDirectory));
+    } finally {
+      dialog.showOpenDialog = openDialog;
+    }
+    await click('#close-settings');
+    await waitFor('browser restored after folder selection', () => view.getVisible());
     const download = "(() => {const a=document.createElement('a');a.href='/fixture-download';a.download='fixture.txt';a.click();})()";
     await page.executeJavaScript(download, true);
     await waitFor('page requested a download without a trusted gesture', () => downloadRequests === 1);
@@ -236,13 +265,42 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 2, y: 2 });
     page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 2, y: 2 });
     await gesture;
+    // Observe the real Electron download item after Main sets the save dialog's default.
+    const saveOptions = new Promise<Electron.SaveDialogOptions>(accept => {
+      network.once('will-download', (_event, item) => accept(item.getSaveDialogOptions()));
+    });
     await page.executeJavaScript(download, true);
     await check('file downloaded to isolated profile', "(await window.harness.browser.state()).downloads.some(item => item.filename === 'fixture.txt' && item.status === 'completed' && item.received === 24)");
+    assert.equal((await saveOptions).defaultPath, resolve(downloadDirectory, 'fixture.txt'));
     await click('#browser-download-button');
     await check('downloads show the completed file', "q('#browser-downloads[open] [data-download-status=completed]')?.textContent.includes('fixture.txt')");
     await waitFor('download overlay hides the webpage', () => !view.getVisible());
     await click('#browser-downloads header button');
     await waitFor('webpage restored after closing downloads', () => view.getVisible());
+    rmdirSync(downloadDirectory);
+    await openProxy();
+    await check('unavailable download folder can be reset', "q('#browser-download-location-unavailable') && q('#reset-download-location:enabled')");
+    await click('#reset-download-location');
+    await check('system download folder restored',
+      "q('#choose-download-location:enabled') && !q('#reset-download-location') && !q('#browser-download-location-unavailable')");
+    await check('download settings entry', "q('#manage-browser-downloads[aria-expanded=false]')");
+    await click('#manage-browser-downloads');
+    const savedDownload = '#browser-download-settings-list [data-download-status=completed]';
+    await check('settings show the same completed file',
+      "q('" + savedDownload + "')?.checkVisibility() && q('" + savedDownload + " strong')?.textContent === 'fixture.txt'");
+    const showItemInFolder = shell.showItemInFolder;
+    let revealed = '';
+    shell.showItemInFolder = path => { revealed = path; };
+    try {
+      await click(savedDownload + ' button');
+      await waitFor('settings reveal the completed file', () => !!revealed);
+      assert.match(revealed, /-fixture\.txt$/);
+      assert.equal(readFileSync(revealed).length, 24);
+    } finally {
+      shell.showItemInFolder = showItemInFolder;
+    }
+    await click('#close-settings');
+    await waitFor('webpage restored after closing download settings', () => view.getVisible());
     await click('#browser-demo-button');
     await check('start recording', "q('#browser-start-demonstration:enabled')");
     await click('#browser-start-demonstration');
@@ -424,6 +482,53 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#panel-close');
     await waitFor('destroy closed browser', () => page.isDestroyed());
     await check('launcher restored after browser', "q('#launch-url')");
+    await run("input('#launch-url','浏览器 查找')");
+    await check('plain text typed in the launcher', "q('#launch-url').value === '浏览器 查找' && q('#launch-go:enabled')");
+    await click('#launch-go');
+    await check('text rejected without a configured search provider', "q('#launch-url[aria-invalid=true]')");
+    assert.deepEqual(searches, []);
+
+    await openProxy();
+    await run(`input('#browser-search-template', ${JSON.stringify(base + '{query}')})`);
+    await click('#browser-search-save');
+    await check('reject search template without a query parameter', "q('#browser-search-template[aria-invalid=true]')");
+    const template = base + 'search?source=fixture&q={query}';
+    await run(`input('#browser-search-template', ${JSON.stringify(template)})`);
+    await click('#browser-search-save');
+    await check('saved browser search provider', "q('#browser-search-save:disabled') && " +
+      `(await window.harness.preferences()).browserSearchTemplate === ${JSON.stringify(template)}`);
+    await click('#close-settings');
+    await run("input('#launch-url','http://fixture@127.0.0.1/')");
+    await check('credential URL typed in the launcher', "q('#launch-go:enabled')");
+    await click('#launch-go');
+    await check('credential URL is not treated as a search', "q('#launch-url[aria-invalid=true]')");
+    const term = '北 京 &符号+#';
+    await run(`input('#launch-url', ${JSON.stringify(term)})`);
+    await check('search query typed in the launcher', "q('#launch-go:enabled')");
+    await click('#launch-go');
+    await check('launcher search renders through embedded browser', "q('#browser-url')?.value.startsWith('" + base +
+      "search?') && !(await window.harness.browser.state()).loading");
+    const searchTab = (await state()).activeId;
+    await run("input('#browser-url','138')");
+    await check('number typed in the existing tab', "q('#browser-url').value === '138'");
+    await click('#browser-go');
+    await check('existing tab searches a bare number', "q('#browser-url')?.value.endsWith('q=138') && " +
+      "!(await window.harness.browser.state()).loading");
+    assert.equal((await state()).activeId, searchTab);
+    assert.deepEqual(searches, [term, '138']);
+    await run(`input('#browser-url', ${JSON.stringify(base + '2')})`);
+    await click('#browser-go');
+    await loaded(2);
+    assert.deepEqual(searches, [term, '138']);
+    await openProxy();
+    assert.equal(await run("q('#browser-search-template').value"), template);
+    await run("input('#browser-search-template','')");
+    await click('#browser-search-save');
+    await check('clear configured search provider', "q('#browser-search-save:disabled') && " +
+      "(await window.harness.preferences()).browserSearchTemplate === ''");
+    await click('#close-settings');
+    await click('#panel-close');
+    await check('close the search tab', "q('#launch-url') && !q('[data-panel-tab=browser]')");
   } finally {
     server.close();
     server.closeAllConnections();

@@ -133,7 +133,7 @@ export function Conversation({ state, onQuote, jump }: {
   const [query, search] = useState('');
   const beforeSearch = useRef(0);
   const searching = !!query;
-  const mode = useMemo(() => ({ expanded, searching }), [expanded, searching]);
+  const mode = useMemo(() => ({ expanded, searching, following: !away, follow }), [expanded, searching, away]);
   const hasProcess = state.messages.some(row => row.role === 'thinking' || row.role === 'tool');
   useLayoutEffect(() => {
     const el = view.current!;
