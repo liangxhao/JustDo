@@ -18,12 +18,15 @@ import { sessionGroups } from './groups.js';
 import { connectBrowser } from './browser.js';
 import { connectTerminal } from './terminal.js';
 import { connectFiles } from './files.js';
+import { registerFilePreviewScheme } from './file-preview-assets.js';
 import { connectWorktrees } from './worktrees.js';
 import { SideChat } from './side-chat.js';
 import { deviceJobs } from './device-jobs.js';
 import { computerControl } from './computer-control.js';
 import { createComputerExecutor } from './computer-executor.js';
 import { connectMcpUi } from './mcp-ui.js';
+import { openedFileAsset } from './file-app-asset.js';
+import { fileAppExtension } from '../file-apps.js';
 import { appPermission } from './app-permission.js';
 import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
@@ -42,6 +45,8 @@ interface DesktopTest {
     restart: () => Promise<void>): Promise<void>;
 }
 
+registerFilePreviewScheme();
+
 const page = resolve(__dirname, 'renderer/index.html');
 const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME, 'harness-desktop');
 let workspace: string;
@@ -57,6 +62,9 @@ let jobs: ReturnType<typeof deviceJobs>;
 let syncBrowser: (sessionId: string) => void;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
+let workspaceSession = '';
+let workspaceGeneration = 0;
+let syncFilesPreview: (() => void) | undefined;
 let closing = false;
 let switching = false;
 let models: ModelProfile;
@@ -76,7 +84,16 @@ function offline(): Snapshot {
 
 const pendingExports = new Set<{ sessionId: string; targetId: string; title?: string }>();
 
+function workspaceIdentity() {
+  return workspaceSession ? workspaceGeneration + ':' + workspaceSession : undefined;
+}
+
 function forward(state: Snapshot) {
+  if (state.sessionId !== workspaceSession) {
+    workspaceSession = state.sessionId;
+    workspaceGeneration++;
+    syncFilesPreview?.();
+  }
   // Switching away and back cannot revive an export waiting on a dialog or file lock.
   for (const job of pendingExports) {
     const target = state.sessions?.find(row => row.id === job.targetId);
@@ -264,13 +281,24 @@ function connectRenderer() {
     computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })),
     drawingControl(win, listen, () => preferences.language()));
   const confirm = appPermission(win, listen);
+  const files = connectFiles(win, listen, () => models.info().workspace, workspaceIdentity);
+  syncFilesPreview = files.syncPreviewSession;
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
-    async load({ sessionId, appId, tool, seq }) {
-      if (closing || switching || !host?.connected) throw new Error('No app host');
+    async load({ sessionId, appId, tool, seq, file }) {
+      const child = host;
+      const identity = workspaceIdentity();
+      if (closing || switching || !child?.connected || workspaceSession !== sessionId) throw new Error('No app host');
+      const current = () => !closing && !switching && host === child && child.connected &&
+        identity === workspaceIdentity();
+      const fileExtension = file && fileAppExtension(file.path);
+      const access = file && fileExtension ? await files.access(file.workspace, file.path) : undefined;
+      if (file && (!access || !access.current() || !current())) throw new Error('File unavailable');
       uiOwner = sessionId;
-      const result = await request(host, { type: 'appView', sessionId, appId, tool, seq });
-      return result.appResult as McpUiDocument;
+      const result = await request(child, { type: 'appView', sessionId, appId, tool, seq, fileExtension });
+      if (!current()) throw new Error('App context changed');
+      const doc = result.appResult as McpUiDocument;
+      return access ? { ...doc, openedFile: openedFileAsset(access, current) } : doc;
     },
     async call({ sessionId, appId, tool }, server, name, args, signal) {
       const child = host;
@@ -281,7 +309,7 @@ function connectRenderer() {
       return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
     },
   });
-  const files = connectFiles(win, listen, () => models.info().workspace);
+
   terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.info().workspace : undefined);
   function detachRenderer() {
     jobs.sync();

@@ -151,7 +151,6 @@ export function RecentSites({ onOpen, recent, files }: OpenSite & {
     {sites?.length === 0 && !paths.length && <p className="web-empty">{t.empty}</p>}
     <div className="web-sites">{sites?.map(item => {
       const pin = item.pinned ? t.unpin : t.pin;
-      const host = new URL(item.url).hostname.replace(/^www\./, '');
       return <div key={item.url} className="web-site" data-recent-url={item.url} onContextMenu={event => {
         event.preventDefault();
         const menu = event.currentTarget.querySelector<HTMLElement>('[popover]')!;
@@ -161,7 +160,7 @@ export function RecentSites({ onOpen, recent, files }: OpenSite & {
         menu.querySelector('button')?.focus();
       }}>
         <button className="recent-open" title={item.title + '\n' + item.url} onClick={() => onOpen(item.url)}>
-          <b aria-hidden="true">{host.slice(0, 1).toUpperCase()}</b><span>{item.title}</span>
+          <b aria-hidden="true"><GlobeAltIcon /></b><span>{item.title}</span>
         </button>
         <button className="recent-pin" title={pin} aria-label={pin} aria-pressed={item.pinned}
           onClick={() => change(item.url, item.pinned ? 'unpin' : 'pin')}><BookmarkIcon /></button>

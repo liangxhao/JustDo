@@ -28,6 +28,7 @@ import { SchedulePage } from './schedule-dialog';
 import { useSchedules } from './schedules';
 import { FileApproval, WorkspaceControls } from './workspace';
 import { Panel } from './panel';
+import { WorkspaceSidebarIcon } from './panel-tabs';
 import { AppPermissionDialog } from './app-permission';
 
 const labels = {
@@ -113,8 +114,13 @@ export function Desktop() {
   const [greeting] = useState(greetingIndex);
   const [jump, locate] = useState<{ sessionId: string; messageId: string; query: string }>();
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const workspaceToggle = useRef<HTMLButtonElement>(null);
   const workspaceDialog = useRef<HTMLDialogElement>(null);
   const dirty = useRef(false);
+  const fileDirty = useRef(false);
+  const leaveFile = useRef<() => boolean>();
+  const setFileDirty = useCallback((value: boolean) => { fileDirty.current = value; }, []);
+  const setFileNavigationCheck = useCallback((check?: () => boolean) => { leaveFile.current = check; }, []);
   const sequence = useRef(0);
   const pending = useRef(false);
   const configured = !!model?.model;
@@ -185,7 +191,7 @@ export function Desktop() {
     }).catch(() => fail(true));
     void api.state().then(first => update(current => current ?? first)).catch(() => fail(true));
     const beforeClose = (event: BeforeUnloadEvent) => {
-      if (dirty.current) {
+      if (dirty.current || fileDirty.current) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -318,13 +324,14 @@ export function Desktop() {
     });
   }
 
-  const canLeave = () => !dirty.current || window.confirm(t.discard);
+  const canLeaveDrawing = () => !dirty.current || window.confirm(t.discard);
+  const canLeave = () => canLeaveDrawing() && leaveFile.current?.() !== false;
   function closeDrawing() {
     dirty.current = false;
     draw(undefined);
   }
   function openDrawing(xml?: string, title?: string) {
-    if (pending.current || !canLeave()) return;
+    if (pending.current || !canLeaveDrawing()) return;
     dirty.current = false;
     setPage('chat');
     draw({ key: ++sequence.current, diagram: xml ? { xml, title: title?.trim() || t.diagram } : undefined });
@@ -414,7 +421,7 @@ export function Desktop() {
       folder={model.workspace} onDelete={removeChats}
       rail={{
         scheduleBadge: { unread: scheduleController.unread, failed: scheduleController.failed },
-        onWorkspace: () => { if (canLeave()) { closeDrawing(); setPage('chat'); showWorkspace(true); } },
+        onWorkspace: () => { if (canLeaveDrawing()) { closeDrawing(); setPage('chat'); showWorkspace(true); } },
         onDraw: model.drawEnabled ? () => openDrawing() : undefined,
       }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
@@ -426,7 +433,7 @@ export function Desktop() {
         if (action.type === 'duplicate') changeSession(manage);
         else void perform(manage);
       }}
-      page={page} minContent={canvas ? 680 : workspace ? 635 : 320}
+      page={page} minContent={canvas ? 680 : workspace ? 720 : 320}
       onPage={next => {
         if (plugins && waiting) return;
         setPage(next);
@@ -443,7 +450,7 @@ export function Desktop() {
     {plugins && <Catalog model={model} state={state} waiting={waiting} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
-        if (disablingDraw && !canLeave()) return;
+        if (disablingDraw && !canLeaveDrawing()) return;
         void perform(async () => {
           const { model: id, baseURL, drawEnabled, askEnabled, browserEnabled } = model;
           const next = await api.configure({ id: model.activeId, model: id, baseURL, drawEnabled, askEnabled, browserEnabled, [key]: !model[key] });
@@ -490,11 +497,9 @@ export function Desktop() {
             </svg>
           </button>}
           {messages.length > 0 && <div id="chat-actions" />}
-          {!canvas && <button data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
+          {!canvas && <button ref={workspaceToggle} data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
             title={t.workspace} onClick={() => showWorkspace(!workspace)}>
-            {!workspace ? <NewPanelIcon /> : <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <rect x="2" y="2.5" width="16" height="15" rx="2.5" /><path d="M12 3v14" />
-            </svg>}
+            {!workspace ? <NewPanelIcon /> : <WorkspaceSidebarIcon />}
           </button>}
         </header>
         <div className="thread" data-empty={!messages.length}>
@@ -504,7 +509,7 @@ export function Desktop() {
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={event => {
             const path = (event.target as Element).closest<HTMLElement>('button[data-file-path]')?.dataset.filePath;
-            if (!path || !model.workspace || !canLeave()) return;
+            if (!path || !model.workspace || !canLeaveDrawing()) return;
             closeDrawing();
             showWorkspace(true);
             openFile({ sessionId, path });
@@ -528,7 +533,7 @@ export function Desktop() {
             {error && <p role="alert">{error}</p>}
             <div className="composer-context">
               <AssistantPicker model={model} disabled={locked || !!canvas} choose={target => {
-                if (!model.activeId || locked || canvas) return;
+                if (!model.activeId || locked || canvas || !canLeave()) return;
                 const id = model.activeId;
                 void perform(async () => setModel(await api.configure({ type: 'assistant', action: 'select', id, target })));
               }} />
@@ -602,11 +607,15 @@ export function Desktop() {
           </ComposerColumn>
         </div>
       </section>
-      <Panel key={restarting ? browserOwner : sessionId} state={state} model={model} locked={locked}
+      <Panel key={restarting ? browserOwner : sessionId} state={state} sessionId={restarting ? browserOwner : sessionId}
+        model={model} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
         visible={showingChat && !canvas && !settings && !restarting} hidden={!workspace || !!canvas || restarting} onReveal={() => showWorkspace(true)}
-        onDraw={() => openDrawing()} onPlugins={() => setPage('plugins')}
+        onHide={() => { showWorkspace(false); requestAnimationFrame(() => workspaceToggle.current?.focus()); }}
+        onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}
+        onDraw={() => openDrawing()} onOpenDiagram={({ xml, title }) => openDrawing(xml, title)}
+        onPlugins={() => setPage('plugins')}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
           if (images) appendAttachments(images);

@@ -16,7 +16,7 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs tests/outbound-headers.mjs",
+    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs tests/outbound-headers.mjs tests/file-tree.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "start": "node scripts/start.mjs",
     "dev": "npm run build && npm start",
@@ -58,6 +58,7 @@
     "markdown-it": "14.3.0",
     "markdown-it-texmath": "1.0.0",
     "mermaid": "10.9.8",
+    "monaco-editor": "0.55.1",
     "node-pty": "1.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
@@ -79,5 +80,10 @@
     "tar": "7.5.22",
     "typescript": "5.9.3",
     "vite": "8.1.3"
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "3.4.15"
+    }
   }
 }

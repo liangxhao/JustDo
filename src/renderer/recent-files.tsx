@@ -1,7 +1,8 @@
-import { DocumentTextIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { XMarkIcon } from '@heroicons/react/24/outline';
 import { useCallback, useState } from 'react';
 
 import { useLanguage } from './i18n';
+import { WorkspaceFileIcon } from './file-type-icon';
 
 interface Visit { workspace: string; path: string }
 
@@ -44,7 +45,7 @@ export function RecentFileCards({ paths, onOpen, onRemove }: {
   const label = useLanguage() === 'zh' ? '从最近访问移除' : 'Remove from recent visits';
   return paths.map(path => <div key={path} className="web-site" data-recent-file={path}>
     <button className="recent-open" title={path} onClick={() => onOpen(path)}>
-      <b aria-hidden="true"><DocumentTextIcon width={22} height={22} /></b><span>{path.split('/').at(-1)}</span>
+      <b aria-hidden="true"><WorkspaceFileIcon name={path} /></b><span>{path.split('/').at(-1)}</span>
     </button>
     <button className="recent-delete" title={label} aria-label={label + ' · ' + path}
       onClick={() => onRemove(path)}><XMarkIcon /></button>

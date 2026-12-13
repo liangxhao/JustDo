@@ -1,0 +1,42 @@
+.file-editor-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 12px 30px rgb(15 23 42 / 8%), inset 0 1px 0 rgb(255 255 255 / 38%);
+}
+.dark .file-editor-shell { box-shadow: 0 14px 34px rgb(0 0 0 / 28%); }
+.file-editor-meta {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  gap: 6px;
+  padding: 0 14px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--surface-raised) 64%, var(--surface));
+  border-bottom: 1px solid var(--border);
+  font-size: 9.5px;
+}
+.file-editor-meta > span { font-weight: 650; letter-spacing: .07em; text-transform: uppercase; }
+#file-editor.file-monaco { flex: 1; min-height: 0; overflow: hidden; }
+.file-editor-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-weight: 500;
+}
+.file-editor-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-editor-status button { padding: 4px 6px; border-radius: 4px; white-space: nowrap; }
+.file-editor-status button:is(:hover,[aria-pressed=true]) { color: var(--foreground); background: var(--surface-raised); }
+.file-editor-status button > svg { width: 14px; height: 14px; }
+#file-editor-line-column { min-width: 0; width: 76px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; }
+#file-editor-line-column[aria-invalid=true] { border-color: var(--destructive); }

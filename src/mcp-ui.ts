@@ -11,6 +11,7 @@ export interface McpUiTarget {
   appId: string;
   tool: string;
   seq?: number;
+  file?: { workspace: string; path: string };
 }
 
 export interface McpUiDocument {

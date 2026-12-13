@@ -55,6 +55,55 @@ post({ id, method: 'ui/initialize', params: {
 } });
 </script></body></html>`;
 
+export const fileAppHtml = `<!doctype html><meta charset="utf-8"><output id="result"></output><script>
+const post = message => parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+const method = 'ui/read-opened-file';
+let file;
+addEventListener('message', ({ source, data }) => {
+  if (source !== parent) return;
+  if (data.id === 1) {
+    file = data.result?.hostCapabilities?.experimental?.[method];
+    if (file) post({ method: 'ui/notifications/initialized' });
+  } else if (data.method === 'ui/notifications/tool-input') {
+    post({ id: 2, method, params: { offset: 1, length: 3 } });
+  } else if (data.id === 2 && data.result?.bytes instanceof Uint8Array) {
+    document.querySelector('#result').textContent = file.name + ':' + [...data.result.bytes].join(',');
+    post({ id: 3, method, params: { offset: file.byteLength, length: 1 } });
+  } else if (data.id === 3 && data.error) {
+    document.body.dataset.rangeRejected = 'true';
+  }
+});
+post({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'file-test', version: '1' } } });
+</script>`;
+
+export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>) {
+  const views = () => BrowserWindow.getAllWindows().flatMap(win => win.contentView.children);
+  const known = new Set(views());
+  const before = await run<string>('(await window.harness.state()).sessionId');
+  await click('#chat-workspace');
+  await check('connect the file app to a workspace', "q('#workspace-badge') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
+  if (!await run<boolean>("q('#tool-files')?.checkVisibility() === true")) await click('[data-testid=toggle-workspace]');
+  await check('file tree launcher with file app', "q('#tool-files:enabled')");
+  await click('#tool-files');
+  await check('office fixture visible', "q('[data-file=\"文件应用.xlsx\"]')");
+  await click('[data-file="文件应用.xlsx"]');
+  await check('file extension matched the MCP app', "q('[data-file-tab=\"文件应用.xlsx\"][data-selected=true]') && q('#mcp-ui-viewport[data-status=ready]')?.checkVisibility()");
+  const view = views().find((item): item is WebContentsView => item instanceof WebContentsView && !known.has(item));
+  assert.ok(view);
+  const page = view.webContents;
+  await waitFor('sandbox reads only the selected file range', async () => {
+    const frame = page.mainFrame.frames[0];
+    return !!frame && await frame.executeJavaScript(
+      "document.querySelector('#result')?.textContent === '文件应用.xlsx:75,3,4' && document.body.dataset.rangeRejected === 'true'") === true;
+  });
+  await click('#panel-close');
+  await waitFor('file viewer lease closes with its tab', () => page.isDestroyed());
+  await click('#chat-workspace');
+  await check('disconnect file app workspace', "q('#disconnect-workspace:enabled')");
+  await click('#disconnect-workspace');
+  await check('return after file app preview', "(await window.harness.state()).sessionId === " + JSON.stringify(before) + " && q('#prompt:enabled')");
+}
+
 async function waitFor(step: string, ready: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 6000;
   while (!await ready()) {

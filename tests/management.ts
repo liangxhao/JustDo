@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { dialog } from 'electron';
-import { mcpHtml, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
+import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -120,7 +120,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     } : body.method === 'tools/list' ? {
       tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } },
         _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
-        { name: 'form', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://local/form.html' } } }],
+        { name: 'form', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
+        { name: 'spreadsheet_file', title: '文件查看器', inputSchema: { type: 'object' }, _meta: {
+          ui: { resourceUri: 'ui://local/file.html', visibility: ['app'] },
+          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.xlsx'] }] },
+        } }],
+    } : body.method === 'resources/read' && body.params?.uri === 'ui://local/file.html' ? {
+      contents: [{ uri: 'ui://local/file.html', mimeType: 'text/html;profile=mcp-app', text: fileAppHtml }],
     } : body.method === 'resources/read' ? {
       contents: [{ uri: 'ui://local/form.html', mimeType: 'text/html;profile=mcp-app', text: mcpHtml,
         _meta: { ui: { csp: { resourceDomains: assets.length ? [] : ['http://' + req.headers.host, 'http://127.0.0.1:1'] } } } }],
@@ -248,6 +254,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     assert.equal(calls, 1);
     assert.ok((await state()).messages.at(-2)?.text.includes('echo-sample'));
     await verifyMcpMessage({ click, check });
+    assert.ok(!(await state()).registeredTools?.includes('mcp_local_spreadsheet_file'));
+    writeFileSync(resolve(directory, 'workspace', '文件应用.xlsx'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
+    await verifyMcpFile({ run, click, check });
     assert.equal(calls, 1);
     await click('#nav-plugins');
     const folder = resolve(directory, 'plugin-package');
@@ -256,6 +265,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     writeFileSync(resolve(folder, 'index.mjs'), "export { apply, inject } from './tool.mjs';");
     writeFileSync(resolve(folder, 'tool.mjs'), readFileSync(resolve(directory, 'sample.mjs'), 'utf8')
       .replace('local_sample', 'local_bundle'));
+    await check('plugin directory import ready after switching workspaces', "q('#import-plugin-dir:enabled')");
     await click('#import-plugin-dir');
     await registered('local_bundle');
     const skill = resolve(directory, 'skill-package');

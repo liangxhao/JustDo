@@ -23,7 +23,7 @@ import { verifySpeech } from './speech.js';
 import { verifyWorktrees } from './worktrees.js';
 import { verifySchedules } from './schedules.js';
 import { verifyAssistants } from './assistants.js';
-import { verifyFiles } from './files.js';
+import { verifyFilePreviews, verifyFiles } from './files.js';
 import { verifyChatNavigation } from './chat-navigation.js';
 import { verifyTerminal } from './terminal.js';
 import { verifyModels } from './models.js';
@@ -684,6 +684,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await reply(fileCases.length + 2);
       assert.ok(model.fileResult.includes('sample-command-819'));
       await verifyFiles({ run, click, check, capture, directory });
+      await verifyFilePreviews({ run, click, check, capture, directory });
       await verifyChatNavigation({ run, click, check, capture, send, reply,
         resume: model.followup.resume, resumeBad: model.badFollowup.resume,
         resumeGuide: model.guidance.resume, resumeGuided: model.guided.resume, requestCount: () => model.requests });

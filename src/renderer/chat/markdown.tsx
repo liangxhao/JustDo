@@ -96,7 +96,7 @@ md.renderer.rules.text = (tokens, i, _options, env) => {
 };
 
 let chartId = 0;
-function Chart({ source }: { source: string }) {
+export function MermaidDiagram({ source }: { source: string }) {
   const zh = useLanguage() === 'zh';
   const [url, setUrl] = useState<string>();
   const [error, setError] = useState(false);
@@ -158,7 +158,7 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
         )}
         <CopyButton text={source} />
       </div>
-      {preview && chart ? <Chart source={source} /> : (
+      {preview && chart ? <MermaidDiagram source={source} /> : (
         <pre className={wrap ? 'chat-pre--wrap' : undefined}>
           {highlighted
             ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />

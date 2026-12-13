@@ -125,6 +125,7 @@ export interface PanelApp {
   id: string;
   name: string;
   tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
+  fileTools?: { name: string; label: string; extensions: string[] }[];
 }
 
 export type McpProbe = { status: 'ok' | 'unavailable'; tools: string[] };
@@ -166,7 +167,7 @@ export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: 
 export type Command =
   | DeviceAnswer
   | { type: 'probeMcp'; appId: string; sessionId: string }
-  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number }
+  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }

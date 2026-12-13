@@ -470,7 +470,7 @@ function dispatch(command: HostCommand) {
       if (!service || !current() || state.status !== Status.Ready) return reply(false);
       if (command.type === 'appView' && command.seq !== undefined && !handle) return reply(false);
       const result = command.type === 'appView' ? service.load(command.tool, command.seq === undefined ? undefined :
-        { seq: command.seq, events: handle!.agent.session.readEvents() }) :
+        { seq: command.seq, events: handle!.agent.session.readEvents() }, command.fileExtension) :
         service.call(command.tool, command.name, command.args);
       void result.then(appResult => current() ? reply(true, { appResult }) : reply(false)).catch(() => reply(false));
       return;

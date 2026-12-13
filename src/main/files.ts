@@ -1,15 +1,22 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { type BigIntStats, constants, linkSync, lstatSync, realpathSync, unlinkSync } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 
 import { type BrowserWindow, shell } from 'electron';
 
+import { validateDiagram } from '../../plugins/drawio/editor-resource.mjs';
+import { DRAWIO_XML_MAX_BYTES } from '../../plugins/drawio/file-contracts.mjs';
+import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../files.js';
+import { connectFilePreviewAssets, type PreviewFileLease, sameFileVersion } from './file-preview-assets.js';
+import { localImage, previewImageLimit, remotePreviewImage } from './file-preview-images.js';
+import { showWindowsOpenWithDialog } from './windows-open-with.js';
 import { writeDocument } from './replace-file.js';
+import { connectFileTree } from './file-tree.js';
 
-const TEXT_LIMIT = 256 * 1024;
-const IMAGE_LIMIT = 4 * 1024 * 1024;
+const TEXT_LIMIT = 2 * 1024 * 1024;
+const REVIEW_FILE_LIMIT = 256 * 1024;
 const SCAN_LIMIT = 8 * 1024 * 1024;
 const MAX_ITEMS = 1200;
 const PAGE_SIZE = 500;
@@ -25,10 +32,11 @@ interface Snapshot {
 }
 
 function visible(name: string) {
-  return !!name && !name.startsWith('.') && !/[. ]$/.test(name) &&
+  const lower = name.toLowerCase();
+  return !!name && (!name.startsWith('.') || isPreviewableDotfile(name)) && !/[. ]$/.test(name) &&
     !/[\p{Cc}\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/u.test(name) &&
     !/^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name) &&
-    !/^(?:id_(?:rsa|dsa|ecdsa|ed25519)|credentials|secrets?)(?:\.|$)|\.(?:env|pem|key|pfx|p12)$/i.test(name);
+    (lower === '.env' || !/^(?:id_(?:rsa|dsa|ecdsa|ed25519)|credentials|secrets?)(?:\.|$)|\.(?:env|pem|key|pfx|p12)$/i.test(name));
 }
 
 function same(a: BigIntStats, b: BigIntStats) {
@@ -77,43 +85,116 @@ function decode(bytes: Buffer) {
 }
 
 // Bind edits to the preview, including this particular folder connection.
-function revision(root: Root, name: string, info: BigIntStats) {
-  return createHmac('sha256', root.key).update([name, info.dev, info.ino, info.ctimeNs, info.mtimeNs, info.size].join('\0')).digest('hex');
+function revision(root: Root, identity: string | undefined, name: string, info: BigIntStats) {
+  return createHmac('sha256', root.key).update([identity, name, info.dev, info.ino, info.ctimeNs, info.mtimeNs, info.size].join('\0')).digest('hex');
 }
 
-async function preview(root: Root, name: string): Promise<FilePreview> {
-  const path = join(root.path, name);
-  const info = await inspect(path);
-  if (!info.isFile()) throw new Error('Not a file');
-  const version = revision(root, name, info);
-  const raster = /\.(?:png|jpe?g|webp)$/i.test(name);
-  if (info.size > (raster ? IMAGE_LIMIT : TEXT_LIMIT)) return { type: 'large', version };
-  const bytes = await read(path, info);
-  if (raster) {
-    const type = bytes.toString('hex', 0, 8) === '89504e470d0a1a0a' ? 'png' :
-      bytes.toString('hex', 0, 3) === 'ffd8ff' ? 'jpeg' :
-        bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP' ? 'webp' : '';
-    return type ? { type: 'image', version, url: 'data:image/' + type + ';base64,' + bytes.toString('base64') } :
-      { type: 'binary', version };
+function safeParts(path: unknown, allowRoot: boolean, passive = false) {
+  if (typeof path !== 'string' || (!path && !allowRoot) || path.length > 4096) return;
+  const parts = path ? path.split('/') : [];
+  if (parts.length > MAX_DEPTH || !parts.every(visible) ||
+      (passive ? parts : parts.slice(0, -1)).some(part => part.startsWith('.'))) return;
+  return parts;
+}
+
+async function checkedTarget(root: Root, parts: string[]) {
+  await checkRoot(root);
+  let parent = root.path;
+  for (const part of parts.slice(0, -1)) {
+    parent = join(parent, part);
+    if (!(await inspect(parent)).isDirectory()) throw new Error('Not a directory');
   }
-  const text = decode(bytes);
-  return text === undefined ? { type: 'binary', version } : { type: 'text', version, text };
+  const file = join(root.path, ...parts);
+  const info = await inspect(file);
+  if (info.isDirectory() && parts.at(-1)?.startsWith('.')) throw new Error('Not an accessible directory');
+  return { file, info };
 }
 
-async function changeFile(root: Root, edit: FileEdit, connected: () => boolean) {
+function createLease(root: Root, file: string, info: BigIntStats, connected: () => boolean): PreviewFileLease {
+  return {
+    file, info, connected,
+    current() {
+      if (!connected()) return false;
+      try {
+        const folder = lstatSync(root.path, { bigint: true });
+        return folder.isDirectory() && same(folder, root.identity) && !relative(root.path, realpathSync.native(root.path)) &&
+          !relative(file, realpathSync.native(file)) && sameFileVersion(info, lstatSync(file, { bigint: true }));
+      } catch { return false; }
+    },
+  };
+}
+
+async function preview(root: Root, identity: string | undefined, path: string, lease: PreviewFileLease,
+  prepare: (kind: 'pdf' | 'audio' | 'video' | 'image' | 'html', mime: string) => string): Promise<FilePreview> {
+  const { file, info } = lease;
+  const version = revision(root, identity, path, info);
+  const kind = filePreviewKind(path);
+  const mime = previewAssetMime(path);
+  if (!kind) return { type: 'binary', version };
+  if (kind === 'pdf' || kind === 'audio' || kind === 'video' || kind === 'image') {
+    return mime ? { type: kind, version, url: prepare(kind, mime) } : { type: 'binary', version };
+  }
+
+  const ceiling = kind === 'drawio' ? DRAWIO_XML_MAX_BYTES : TEXT_LIMIT;
+  if (info.size > ceiling) {
+    return kind === 'html' ? { type: 'html', version, url: prepare(kind, mime!), encoding: 'large' } : { type: 'large', version };
+  }
+  const bytes = await read(file, info);
+
+  const text = decode(bytes)?.replace(/^\uFEFF/, '');
+  if (kind === 'html') {
+    const encoding = text === undefined ? 'invalid' : undefined;
+    const url = prepare(kind, encoding ? mime! : mime + '; charset=utf-8');
+    return { type: 'html', version, url, text, encoding };
+  }
+  if (text === undefined) return { type: 'invalid-text', version };
+  if (kind === 'drawio') {
+    try { return { type: 'drawio', version, diagram: validateDiagram({ title: basename(path), xml: text }) }; }
+    catch { return { type: 'binary', version }; }
+  }
+  return { type: 'text', version, text, ...(kind === 'markdown' && { format: 'markdown' }) };
+}
+
+function relativeImagePath(path: string, url: string) {
+  const suffix = url.split(/[?#]/, 1)[0];
+  if (!suffix || suffix.startsWith('/') || suffix.includes('\\') || suffix.includes(':')) return;
+  const parts = path.split('/').slice(0, -1);
+  const parentDepth = parts.length;
+  for (const component of suffix.split('/')) {
+    let name = component;
+    try { name = decodeURIComponent(component); } catch { /* A literal percent is an ordinary filename character. */ }
+    if (name === '.') continue;
+    if (name === '..') {
+      if (parts.length <= parentDepth) return;
+      parts.pop();
+    } else {
+      if (!visible(name) || name.startsWith('.')) return;
+      parts.push(name);
+    }
+  }
+  return parts.join('/');
+}
+
+async function changeFile(root: Root, identity: string | undefined, edit: FileEdit, connected: () => boolean) {
   const file = join(root.path, edit.path);
   const current = () => {
     if (!connected() || !same(lstatSync(root.path, { bigint: true }), root.identity)) return false;
     const info = lstatSync(file, { bigint: true });
     return info.isFile() && info.nlink === 1n && !relative(file, realpathSync.native(file)) &&
-      revision(root, edit.path, info) === edit.version;
+      revision(root, identity, edit.path, info) === edit.version;
   };
   if (!current()) return false;
   if (edit.type === 'save') {
     if (typeof edit.text !== 'string' || edit.text.includes('\0') || Buffer.byteLength(edit.text) > TEXT_LIMIT) return false;
-    const source = await preview(root, edit.path);
-    if (source.type !== 'text' || source.version !== edit.version) return false;
-    await writeDocument(file, edit.text, current);
+    const kind = filePreviewKind(edit.path);
+    if (kind !== 'text' && kind !== 'markdown' && kind !== 'html') return false;
+    const info = await inspect(file);
+    if (info.size > TEXT_LIMIT || revision(root, identity, edit.path, info) !== edit.version) return false;
+    const source = decode(await read(file, info));
+    if (source === undefined) return false;
+    const text = (source.startsWith('\uFEFF') ? '\uFEFF' : '') + edit.text;
+    if (Buffer.byteLength(text) > TEXT_LIMIT) return false;
+    await writeDocument(file, text, current);
   } else if (edit.type === 'rename') {
     if (typeof edit.name !== 'string' || !visible(edit.name) || edit.name.length > 255) return false;
     const destination = join(dirname(file), edit.name);
@@ -137,7 +218,8 @@ async function list(root: Root, name: string): Promise<FolderPage> {
   let count = 0;
   for await (const entry of await opendir(path)) {
     if (++count > PAGE_SIZE) break;
-    if (!visible(entry.name) || !(entry.isDirectory() || entry.isFile())) continue;
+    if (!visible(entry.name) || !(entry.isDirectory() || entry.isFile()) ||
+        (entry.isDirectory() && entry.name.startsWith('.'))) continue;
     if (entry.isDirectory() && atLimit) {
       limited = true;
       continue;
@@ -174,7 +256,7 @@ async function scan(root: Root): Promise<Snapshot> {
           snapshot.limited = true;
           return snapshot;
         }
-        if (!visible(entry.name)) continue;
+        if (entry.name.startsWith('.') || !visible(entry.name)) continue;
         const name = parent ? parent + '/' + entry.name : entry.name;
         snapshot.entries.add(name);
         if (entry.isDirectory()) {
@@ -186,7 +268,7 @@ async function scan(root: Root): Promise<Snapshot> {
         try {
           const path = join(directory, entry.name);
           const file = await inspect(path);
-          if (!file.isFile() || file.size > TEXT_LIMIT || file.size > remaining) {
+          if (!file.isFile() || file.size > REVIEW_FILE_LIMIT || file.size > remaining) {
             snapshot.limited = true;
             continue;
           }
@@ -236,9 +318,31 @@ function compare(base: Snapshot, latest: Snapshot): FileReview {
   return { changes, limited };
 }
 
-export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () => string | undefined) {
+export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () => string | undefined,
+  currentSession: () => string | undefined = () => undefined) {
   let active: (Root & { base?: Snapshot; review?: Promise<FileReview> }) | undefined;
+  const assets = connectFilePreviewAssets(win);
   win.once('closed', () => { active = undefined; });
+
+  function selection(selected: unknown) {
+    const root = active;
+    const identity = currentSession();
+    if (!root || selected !== root.path || workspace() !== selected || win.isDestroyed()) return;
+    return { root, identity, connected: () => active === root && workspace() === selected &&
+      currentSession() === identity && !win.isDestroyed() };
+  }
+
+  async function access(selected: unknown, path: unknown, passive = false) {
+    const context = selection(selected);
+    const parts = safeParts(path, false, passive);
+    if (!context || !parts) return null;
+    try {
+      const { file, info } = await checkedTarget(context.root, parts);
+      if (!info.isFile() || !context.connected()) return null;
+      const lease = createLease(context.root, file, info, context.connected);
+      return lease.current() ? lease : null;
+    } catch { return null; }
+  }
   function serve(channel: string, action: (root: NonNullable<typeof active>, path: string, request: unknown) => Promise<unknown>) {
     listen(channel, async (input, selected) => {
       const root = active;
@@ -246,7 +350,8 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
       if (!root || selected !== root.path || selected !== workspace() || typeof value !== 'string') return null;
       const parts = value ? value.split('/') : [];
       if (parts.length > MAX_DEPTH || (channel === FileChannel.List && parts.length === MAX_DEPTH) ||
-          !parts.every(visible)) return null;
+          !parts.every(visible) || parts.slice(0, -1).some(part => part.startsWith('.')) ||
+          (channel === FileChannel.List && parts.at(-1)?.startsWith('.'))) return null;
       try {
         await checkRoot(root);
         // Inspect each parent before opening children so junctions are never traversed.
@@ -262,20 +367,87 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
     });
   }
   serve(FileChannel.List, list);
-  serve(FileChannel.Preview, preview);
-  serve(FileChannel.Change, (root, _path, input) => changeFile(root, input as FileEdit,
-    () => active === root && workspace() === root.path && !win.isDestroyed()));
+  listen(FileChannel.Preview, async (value, selected) => {
+    const context = selection(selected);
+    if (!context || typeof value !== 'string') return null;
+    const lease = await access(selected, value);
+    if (!lease || !context.connected()) return null;
+    try {
+      const result = await preview(context.root, context.identity, value, lease, (kind, mime) => assets.prepare(value, kind, mime, lease,
+        path => lease.current() ? access(selected, path, true) : Promise.resolve(null)));
+      return lease.current() ? result : null;
+    } catch { return null; }
+  });
+  listen(FileChannel.PreviewImage, async (input, selected) => {
+    const { path, source } = (input ?? {}) as { path?: unknown; source?: unknown };
+    if (typeof path !== 'string' || filePreviewKind(path) !== 'markdown' || typeof source !== 'string' ||
+        !source || source.length > 4096 || /[\p{Cc}]/u.test(source)) return null;
+    const parent = await access(selected, path);
+    if (!parent || parent.info.size > TEXT_LIMIT) return null;
+    if (/^(?:https?:)?\/\//i.test(source)) {
+      const image = await remotePreviewImage(source.startsWith('//') ? 'https:' + source : source, parent.connected);
+      return parent.current() ? image : null;
+    }
+    const location = relativeImagePath(path, source);
+    if (!location || filePreviewKind(location) !== 'image' || !parent.current()) return null;
+    const lease = await access(selected, location, true);
+    if (!lease || lease.info.size > previewImageLimit) return null;
+    try {
+      const image = localImage(location, await read(lease.file, lease.info));
+      return lease.current() && parent.current() ? image : null;
+    } catch { return null; }
+  });
+  listen(FileChannel.PreviewLayout, (input, selected) => {
+    const { url, bounds } = (input ?? {}) as { url?: unknown; bounds?: unknown };
+    return assets.layout(url, bounds, Boolean(selection(selected)));
+  });
+  listen(FileChannel.Open, async (input, selected) => {
+    const { path, action } = (input ?? {}) as { path?: unknown; action?: unknown };
+    if (action !== 'default' && action !== 'reveal' && action !== 'choose') return false;
+    const context = selection(selected);
+    const parts = safeParts(path, action === 'reveal');
+    if (!context || !parts) return false;
+    try {
+      const { file, info } = await checkedTarget(context.root, parts);
+      await checkRoot(context.root);
+      if (!context.connected() || !same(info, await inspect(file))) return false;
+      if (action === 'reveal') {
+        if (!parts.length) return (await shell.openPath(file)) === '';
+        shell.showItemInFolder(file);
+        return true;
+      }
+      if (!info.isFile()) return false;
+      if (action === 'default') return (await shell.openPath(file)) === '';
+      if (process.platform !== 'win32') return false;
+      await showWindowsOpenWithDialog(file, win.getNativeWindowHandle());
+      return true;
+    } catch { return false; }
+  });
+  serve(FileChannel.Change, async (root, _path, input) => {
+    const context = selection(root.path);
+    return !!context && context.root === root && changeFile(root, context.identity, input as FileEdit, context.connected);
+  });
+  connectFileTree(win, listen, () => active?.path === workspace() ? active : undefined, currentSession, visible);
   serve(FileChannel.Review, async root => {
     const base = root.base;
     if (!base) return null;
     root.review ??= scan(root).then(latest => compare(base, latest)).finally(() => { root.review = undefined; });
     return root.review;
   });
+  let previewSession = currentSession();
   return {
+    access,
+    syncPreviewSession() {
+      const next = currentSession();
+      if (next === previewSession) return;
+      previewSession = next;
+      assets.clear();
+    },
     async sync() {
       const path = workspace();
       if (active?.path === path) return;
       active = undefined;
+      assets.clear();
       if (!path) return;
       try {
         const root = { path, identity: await inspect(path), key: randomUUID() };

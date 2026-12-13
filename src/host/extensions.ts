@@ -13,6 +13,7 @@ import type { Installed } from '../extensions/store.js';
 import { bundlePath } from '../extensions/bundle.js';
 import { connection, environment, scope } from '../extensions/mcp.js';
 import { readView } from './mcp-history.js';
+import { fileAppExtensions } from '../file-apps.js';
 import { oauthFetch } from './mcp-access.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
 import type { PanelApp, SessionView } from '../protocol.js';
@@ -106,9 +107,16 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
       const uri = ui?.resourceUri ?? tool._meta?.['ui/resourceUri'];
       const visible = (role: string) => ui?.visibility === undefined ||
         (Array.isArray(ui.visibility) && ui.visibility.includes(role));
+      const fileTypes = visible('app') ? fileAppExtensions(tool._meta?.['openai/ui']) : [];
       if (visible('app')) callable.add(tool.name);
+      if (typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048 && (visible('model') || fileTypes.length)) {
+        views.set(name, uri);
+        if (fileTypes.length) {
+          app.fileTools ??= [];
+          app.fileTools.push({ name, label: tool.title || entry.name, extensions: fileTypes });
+        }
+      }
       if (!visible('model')) continue;
-      if (typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048) views.set(name, uri);
       const viewKey = views.has(name) ? createHash('sha256')
         .update(JSON.stringify([scope(entry), entry.encrypted, tool.name, uri])).digest('hex') : undefined;
       app.tools.push({ name, label: tool.title || tool.name, description: tool.description?.slice(0, 500) ?? '', ui: !!viewKey, viewKey });
@@ -147,11 +155,12 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
         const tools = await listMcpTools(client, AbortSignal.timeout(8000));
         return [...new Set(tools.map(tool => tool.name.slice(0, 128)))];
       },
-      async load(tool: string, history?: { seq: number; events: Promise<readonly SessionEvent[]> }) {
+      async load(tool: string, history?: { seq: number; events: Promise<readonly SessionEvent[]> }, fileExtension?: string) {
         const uri = views.get(tool);
         const key = app.tools.find(item => item.name === tool)?.viewKey;
-        if (!uri || !key) throw new Error('Unknown app');
-        const restored = history ? readView(await history.events, history.seq, tool, key) : undefined;
+        const fileAllowed = fileExtension && app.fileTools?.some(item => item.name === tool && item.extensions.includes(fileExtension));
+        if (!uri || (fileExtension ? !fileAllowed || !!history : !key)) throw new Error('Unknown app');
+        const restored = history && key ? readView(await history.events, history.seq, tool, key) : undefined;
         const response = await client.readResource({ uri }, { timeout: 12000 });
         const resource = response.contents.find(item => item.uri === uri);
         if (!resource || !/^text\/html(?:\s*;|$)/i.test(resource.mimeType ?? '')) throw new Error('Invalid resource');
@@ -248,5 +257,5 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
     }
   }));
   const appServices = new Map(apps.flatMap(service => service ? [[service.app.id, service] as const] : []));
-  return { extensionErrors: errors, appServices, apps: apps.flatMap(service => service?.app.tools.length ? [service.app] : []) };
+  return { extensionErrors: errors, appServices, apps: apps.flatMap(service => service && (service.app.tools.length || service.app.fileTools?.length) ? [service.app] : []) };
 }

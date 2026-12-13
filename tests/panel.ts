@@ -37,7 +37,7 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
   while (changes < 5 && await run<boolean>("q('.panel-launcher').offsetWidth >= 440")) {
     await resize('ArrowRight');
     changes++;
-    await check('shrink panel', `Number(q('.panel-grip').getAttribute('aria-valuenow')) === ${width - changes * 4}`);
+    await check('shrink panel', `Number(q('.panel-grip').getAttribute('aria-valuenow')) === ${width - changes * 24}`);
   }
   await check('narrow launcher', `
     q('#tool-review').offsetTop < q('#tool-terminal').offsetTop &&
@@ -46,6 +46,6 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
   while (changes > 0) {
     await resize('ArrowLeft');
     changes--;
-    await check('restore initial width', `Number(q('.panel-grip').getAttribute('aria-valuenow')) === ${width - changes * 4}`);
+    await check('restore initial width', `Number(q('.panel-grip').getAttribute('aria-valuenow')) === ${width - changes * 24}`);
   }
 }

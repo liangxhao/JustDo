@@ -1,6 +1,11 @@
+import type { FileTreeBridge } from './file-tree.js';
+
 export const FileChannel = {
   List: 'workspace:list',
   Preview: 'workspace:preview',
+  PreviewImage: 'workspace:preview-image',
+  PreviewLayout: 'workspace:preview-layout',
+  Open: 'workspace:open-file',
   Review: 'workspace:review',
   Change: 'workspace:change',
 } as const;
@@ -11,9 +16,16 @@ export interface FolderPage {
 }
 
 export type FilePreview = { version: string } & (
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; format?: 'markdown' }
   | { type: 'image'; url: string }
-  | { type: 'binary' | 'large' });
+  | { type: 'pdf'; url: string }
+  | { type: 'audio' | 'video'; url: string }
+  | { type: 'html'; url: string; text?: string; encoding?: 'invalid' | 'large' }
+  | { type: 'drawio'; diagram: { title: string; xml: string } }
+  | { type: 'binary' | 'large' | 'invalid-text' });
+
+export interface FilePreviewBounds { x: number; y: number; width: number; height: number }
+export type FileOpenAction = 'default' | 'reveal' | 'choose';
 
 export type FileEdit = { path: string; version: string } & (
   | { type: 'save'; text: string }
@@ -33,8 +45,12 @@ export interface FileReview {
 }
 
 export interface FilesBridge {
+  tree: FileTreeBridge;
   list(workspace: string, path: string): Promise<FolderPage | null>;
   preview(workspace: string, path: string): Promise<FilePreview | null>;
+  previewImage(workspace: string, path: string, source: string): Promise<string | null>;
+  layout(workspace: string, url: string, bounds: FilePreviewBounds | null): Promise<boolean>;
+  open(workspace: string, path: string, action: FileOpenAction): Promise<boolean>;
   review(workspace: string): Promise<FileReview | null>;
   change(workspace: string, edit: FileEdit): Promise<boolean>;
 }

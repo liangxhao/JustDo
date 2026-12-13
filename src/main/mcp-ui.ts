@@ -2,11 +2,13 @@ import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
 import { type McpUiBounds, McpUiChannel, type McpUiDocument, type McpUiState, type McpUiTarget } from '../mcp-ui.js';
 import { PRODUCT_NAME } from '../shared/productMetadata.js';
+import { OpenedFileMethod } from '../file-apps.js';
+import type { OpenedFileAsset } from './file-app-asset.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
 interface Services {
   language(): string;
-  load(target: McpUiTarget): Promise<McpUiDocument>;
+  load(target: McpUiTarget): Promise<McpUiDocument & { openedFile?: OpenedFileAsset }>;
   call(target: McpUiTarget, server: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
 }
 
@@ -156,7 +158,10 @@ function text(value: unknown): value is string {
 
 function target(value: unknown): value is McpUiTarget {
   return object(value) && text(value.sessionId) && text(value.appId) && text(value.tool) &&
-    (value.seq === undefined || (typeof value.seq === 'number' && Number.isSafeInteger(value.seq) && value.seq >= 0));
+    (value.seq === undefined || (typeof value.seq === 'number' && Number.isSafeInteger(value.seq) && value.seq >= 0)) &&
+    (value.file === undefined || value.seq === undefined && object(value.file) &&
+      typeof value.file.workspace === 'string' && value.file.workspace.length <= 4096 &&
+      typeof value.file.path === 'string' && value.file.path.length <= 4096);
 }
 
 function bounds(value: unknown): value is McpUiBounds {
@@ -230,7 +235,8 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
     if (!visible && view.webContents.isFocused()) win.webContents.focus();
   }
 
-  async function receive(instance: Instance, view: WebContentsView, source: McpUiTarget, doc: McpUiDocument) {
+  async function receive(instance: Instance, view: WebContentsView, source: McpUiTarget,
+    doc: McpUiDocument & { openedFile?: OpenedFileAsset }) {
     const page = view.webContents;
     let negotiated = false;
     while (active === instance) {
@@ -254,9 +260,26 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
         negotiated = true;
         await send(view, { id, result: {
           protocolVersion: '2026-01-26', hostInfo: { name: PRODUCT_NAME, version: app.getVersion() },
-          hostCapabilities: { serverTools: {}, sandbox: { permissions: {}, csp: {} } },
+          hostCapabilities: {
+            serverTools: {}, sandbox: { permissions: {}, csp: {} },
+            ...(doc.openedFile?.current() && { experimental: { [OpenedFileMethod]: doc.openedFile.info } }),
+          },
           hostContext: context(services.language(), instance.bounds),
         } });
+      } else if (method === OpenedFileMethod && instance.initialized && doc.openedFile) {
+        if (!object(params) || instance.pending || !view.getVisible() || !doc.openedFile.current()) {
+          await reject(-32000, 'File unavailable');
+          continue;
+        }
+        const bytes = await doc.openedFile.read(params.offset, params.length).catch(() => null);
+        if (active !== instance) return;
+        if (!bytes || !view.getVisible() || !doc.openedFile.current()) {
+          await reject(-32000, 'File unavailable');
+          continue;
+        }
+        const envelope = JSON.stringify({ jsonrpc: '2.0', id });
+        await page.executeJavaScript('window.respond({...JSON.parse(' + JSON.stringify(envelope) +
+          '), result:{bytes: Uint8Array.from(atob(' + JSON.stringify(bytes.toString('base64')) + '), byte => byte.charCodeAt(0))}})');
       } else if (method === 'tools/call' && instance.initialized) {
         if (!object(params) || !text(params.name) || params.arguments !== undefined && !object(params.arguments)) {
           await reject(-32602, 'Invalid arguments');
@@ -280,7 +303,7 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
   }
 
   async function open(id: string, source: McpUiTarget, approved?: {
-    doc: McpUiDocument; assets: Asset[]; bounds?: McpUiBounds;
+    doc: McpUiDocument & { openedFile?: OpenedFileAsset }; assets: Asset[]; bounds?: McpUiBounds;
   }): Promise<McpUiState | null> {
     close();
     const instance: Instance = { id, controller: new AbortController(), bounds: approved?.bounds };
