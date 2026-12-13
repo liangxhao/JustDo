@@ -63,8 +63,11 @@ async function exercise(baseURL, restore) {
   if (!restore) {
     await until('first-run settings', () => query('#model-settings[open] #model-url:enabled'));
     enter('#model-url', baseURL);
+    query('#manual-add-model').click();
+    await until('manual model dialog', () => query('#model-name:enabled'));
     enter('#model-name', 'local');
-    await until('save connection', () => query('#save-model:enabled'));
+    query('#confirm-model-entry').click();
+    await until('save connection', () => !query('#model-name') && query('#save-model:enabled'));
     query('#save-model').click();
   }
   await until('composer', () => query('#prompt:enabled') && !query('#model-settings'));

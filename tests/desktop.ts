@@ -309,7 +309,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('first start opens model page', "q('#settings-model[aria-current=page]') && q('#model-url').checkVisibility()");
       await capture('desktop-settings-model.png');
       await run(`input('#model-url', ${JSON.stringify(model.url)})`);
+      await click('#manual-add-model');
+      await check('manual model dialog', "q('#model-name:enabled')");
       await run("input('#model-name', 'controlled')");
+      await click('#confirm-model-entry');
+      await check('manual model created', "!q('#model-name') && q('#test-model:enabled')");
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
@@ -489,8 +493,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
       await click('#drawio-close');
       await click('#open-settings');
-      await check('change drawing setting', "q('#draw-enabled:checked')");
       await click('#settings-security');
+      await check('change drawing setting', "q('#draw-enabled:checked')?.checkVisibility()");
       await click('#draw-enabled');
       await click('#save-model');
       await check('disable drawing', "q('#prompt:enabled') && !q('#draw-new') && !q('#model-settings')");
@@ -719,7 +723,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(11), report);
       assert.deepEqual(model.tools.toSorted(), diagramTools);
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
-      await verifyModels({ run, click, check, directory, restart });
+      await verifyModels({ run, click, check, directory, restart, capture });
       await click('#nav-plugins');
       await check('browser preference persisted', "q('[data-plugin-id=browser] input:enabled:not(:checked)')");
       await click('[data-plugin-id=browser] input');

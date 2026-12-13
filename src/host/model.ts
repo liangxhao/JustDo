@@ -60,6 +60,24 @@ export function modelFailure({ code, status }: LlmFailure): SessionView['failure
   return 'unknown';
 }
 
+function customHeaders(url: URL) {
+  const raw = process.env.HARNESS_MODEL_HEADERS;
+  delete process.env.HARNESS_MODEL_HEADERS;
+  if (!raw) return;
+  let headers: Record<string, string>;
+  try { headers = JSON.parse(raw); } catch { throw new Error('Invalid model headers'); }
+
+  // Pi's adapter uses global fetch. Preserve the installed proxy dispatcher and
+  // forbid redirects on this route so custom credentials stay at this endpoint.
+  const completionURL = new URL(url.href.replace(/\/+$/, '') + '/chat/completions').href;
+  const dispatch = globalThis.fetch;
+  globalThis.fetch = (input, options) => {
+    const destination = typeof input === 'string' || input instanceof URL ? new URL(input).href : input.url;
+    return dispatch(input, destination === completionURL ? { ...options, redirect: 'error' } : options);
+  };
+  return headers;
+}
+
 export async function installModel(ctx: Context, options: import('../model-probe.js').ExecutionOptions) {
   const { HARNESS_BASE_URL: base, HARNESS_API_KEY: key, HARNESS_MODEL: modelId } = process.env;
   const model = modelId?.trim();
@@ -75,6 +93,7 @@ export async function installModel(ctx: Context, options: import('../model-probe
         api: 'openai-completions',
         apiKeyEnv: 'HARNESS_API_KEY',
         baseURL: url.href,
+        headers: customHeaders(url),
         models: [{ id: model, input: ['text', 'image'], contextWindow: options.contextWindow }],
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },

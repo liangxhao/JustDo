@@ -12,15 +12,17 @@ interface Controls {
   run<T = void>(code: string): Promise<T>;
   click(selector: string): Promise<void>;
   check(step: string, expression: string, timeout?: number): Promise<void>;
+  capture(name: string): Promise<void>;
   restart(): Promise<void>;
   directory: string;
 }
 
-export async function verifyModels({ run, click, check, restart, directory }: Controls) {
+export async function verifyModels({ run, click, check, capture, restart, directory }: Controls) {
   const initial = await run<ModelInfo>('window.harness.modelInfo()');
   const previous = await run<Snapshot>('window.harness.state()');
   assert.ok(initial.activeId && !initial.workspace);
   const key = randomUUID();
+  const header = randomUUID();
   const text = '<b>订单文本 7381</b>';
   const files = resolve(directory, 'attachments');
   mkdirSync(files);
@@ -33,10 +35,10 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
   let requests = 0;
   const server = createServer(async (req, res) => {
     if (req.url === '/v1/models') {
-      if (req.headers.authorization !== 'Bearer ' + key) return res.writeHead(401).end();
+      if (req.headers.authorization !== 'Bearer ' + key || req.headers['x-test-model-account'] !== header) return res.writeHead(401).end();
       return res.end(JSON.stringify({ data: [{ id: 'local-vision' }, { id: 'local-vision' }] }));
     }
-    if (req.url === '/changed/models') return res.writeHead(req.headers.authorization ? 500 : 401).end();
+    if (req.url === '/changed/models') return res.writeHead(req.headers.authorization || req.headers['x-test-model-account'] ? 500 : 401).end();
     requests++;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -44,6 +46,7 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
     const parts = body.messages.at(-1)?.content;
     if (parts === 'Reply OK.' && body.messages.length === 1 && req.headers.authorization === 'Bearer ' + key) probes++;
     sent = body.model === 'local-vision' && req.headers.authorization === 'Bearer ' + key &&
+      req.headers['x-test-model-account'] === header &&
       JSON.stringify(body.messages[0]).includes('settings-verification') &&
       Array.isArray(parts) && parts.some(part => part.text?.includes(text)) &&
       parts.some(part => part.text?.includes('拖放的文本附件')) &&
@@ -61,24 +64,42 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
   assert.ok(address && typeof address !== 'string');
   const open = async () => {
     await click('#open-settings');
-    await check('model profile selector', "q('#model-profiles:enabled')");
+    await check('model provider list', "q('[data-provider-id]:enabled') && q('#model-url')?.checkVisibility()");
   };
-  const select = async (id: string) => {
-    await run(`(q('#model-profiles').value = ${JSON.stringify(id)},
-      q('#model-profiles').dispatchEvent(new Event('change', { bubbles: true })))`);
-    await check('model selection', "q('#activate-model:enabled')");
+  const selectProvider = async (id: string) => {
+    const info = await run<ModelInfo>('window.harness.modelInfo()');
+    const provider = info.providers.find(item => item.models.some(row => row.id === id));
+    assert.ok(provider);
+    await click(`[data-provider-id="${provider.id}"]`);
+    await check('provider selection', `q('#model-url').value === ${JSON.stringify(provider.baseURL)}`);
+  };
+  const selectModel = async (id: string) => {
+    await click(`[data-model-id="${id}"]`);
+    await check('next model selection', `q('[data-model-id="${id}"][aria-pressed=true]')`);
   };
   try {
     await open();
     await click('#new-model');
-    await check('blank model form', "!q('#model-name').value && !q('#model-url').value && !q('#model-key').value");
+    await check('blank model form', "!q('#model-url').value && !q('#model-key').value");
+    await run("input('#model-url', 'https://model.example/v1')");
+    await check('remote provider needs credentials before detection', "q('#fetch-models:disabled')");
     await run(`input('#model-url', 'http://127.0.0.1:${address.port}/v1')`);
-    await run("input('#model-name', 'local-vision')");
     await run(`input('#model-key', ${JSON.stringify(key)})`);
+    await click('.language-headers-button');
+    await check('custom header dialog', "q('.language-model-header-add:enabled')");
+    await click('.language-model-header-add');
+    await run("input('.language-model-header-row input:first-child', 'X-Test-Model-Account')");
+    await run(`input('.language-model-header-row input:nth-child(2)', ${JSON.stringify(header)})`);
+    await click('.language-model-headers-modal .language-model-modal-primary');
+    await check('custom headers drafted', "!q('.language-model-headers-modal') && q('#fetch-models:enabled')");
     await click('#fetch-models');
-    await check('discover model', "q('#available-models option')?.value === 'local-vision' && q('#test-model:enabled')");
+    await check('discover model', "q('[data-model-id]')?.textContent.includes('local-vision') && q('#test-model:enabled')");
     await click('#test-model');
-    await check('probe completed', "q('#probe-result') && q('#save-model:enabled')");
+    await check('probe completed', "Array.from(document.querySelectorAll('dialog[open]')).at(-1)?.querySelector('li.language-model-test-success')");
+    await run("Array.from(document.querySelectorAll('dialog[open]')).at(-1).dispatchEvent(new Event('cancel', {cancelable: true}))");
+    const visionId = await run<string>("q('[data-model-id]').dataset.modelId");
+    await selectModel(visionId);
+    await capture('desktop-settings-model.png');
     assert.equal(probes, 1);
     await click('#settings-runtime');
     await run("input('#request-timeout', '1')");
@@ -102,12 +123,15 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
     const probe = await run<{error: string}>(`window.harness.modelProbe({ action: 'list', id: ${JSON.stringify(active.activeId)},
       baseURL: 'http://127.0.0.1:${address.port}/changed', model: 'local-vision' })`);
     assert.equal(probe.error, 'auth');
-    assert.ok(!JSON.stringify(active).includes(key) && !readFileSync(resolve(directory, 'model.json'), 'utf8').includes(key));
+    assert.ok(active.providers.some(item => item.headerNames.includes('x-test-model-account')));
+    for (const secret of [key, header]) {
+      assert.ok(!JSON.stringify(active).includes(secret) && !readFileSync(resolve(directory, 'model.json'), 'utf8').includes(secret));
+    }
     assert.deepEqual(JSON.parse(JSON.stringify(new ModelProfile(directory, {}).info())), JSON.parse(JSON.stringify(active)));
     const isolated = resolve(directory, 'unavailable-credential');
     mkdirSync(isolated);
     const broken = JSON.parse(readFileSync(resolve(directory, 'model.json'), 'utf8'));
-    broken.profiles.find((item: { id: string }) => item.id === active.activeId).encryptedKey = Buffer.from('invalid').toString('base64');
+    broken.providers.find((item: { models: Array<{ id: string }> }) => item.models.some(row => row.id === active.activeId)).encryptedKey = Buffer.from('invalid').toString('base64');
     writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
     const repair = new ModelProfile(isolated, {});
     assert.equal(repair.info().model, '');
@@ -147,15 +171,17 @@ export async function verifyModels({ run, click, check, restart, directory }: Co
     await check('restored image preview', "q('.attachment-preview img')?.naturalWidth");
     await click('.attachment-preview button');
     await open();
-    await select(initial.activeId);
-    await click('#activate-model');
+    await selectProvider(initial.activeId);
+    await selectModel(initial.activeId);
+    await click('#save-model');
     await check('return to first model', `!q('#model-settings') && q('#prompt:enabled') &&
       (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
     await open();
-    await select(active.activeId);
+    await selectProvider(active.activeId);
     await click('#remove-model');
     await check('delete confirmation', "q('#confirm-remove-model:enabled')");
     await click('#confirm-remove-model');
+    await click('#save-model');
     await check('configuration removed', "!q('#model-settings') && q('#prompt:enabled')");
     const retained = await run<ModelInfo>('window.harness.modelInfo()');
     assert.deepEqual(retained, initial);

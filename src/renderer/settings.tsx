@@ -22,7 +22,7 @@ const pages = [
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题 深色 字体 字号 宽度 密度 代码 气泡 theme font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
-  ['model', 1, CpuChipIcon, '模型', 'Models', '地址 密钥 连接 API key endpoint test'],
+  ['model', 1, CpuChipIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
   ['agents', 1, UserCircleIcon, '助手管理', 'Assistants', '角色 归档 指令 role archive agent'],
   ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 prompt instructions context timeout'],
   ['security', 2, ShieldCheckIcon, '权限与安全', 'Permissions', '工作目录 文件 命令 交互问答 浏览器操作 绘图 ask draw browser command workspace tools security'],
@@ -63,6 +63,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const [modelFooter, setModelFooter] = useState<HTMLDivElement | null>(null);
   const terms = query.toLowerCase().trim().split(/\s+/);
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)));
   const leave = (action: () => void) => {
@@ -75,7 +76,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   }, []);
   useEffect(() => { content.current?.scrollTo(0, 0); }, [page]);
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
-    onCancel={event => { if (!event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
+    onCancel={event => { if (event.target === event.currentTarget && !event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
     <nav className="settings-nav" aria-label={t.settings}>
       <div className="settings-heading">
         <button type="button" id="close-settings" disabled={saving} aria-label={t.back} title={t.back}
@@ -103,35 +104,38 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
         })}
       </div>
     </nav>
-    <div className="settings-scroll" ref={content} role="region" aria-labelledby="settings-title">
-      <div className="settings-body">
-        <h1 id="settings-title">{pages.find(row => row[0] === page)?.[label]}</h1>
-        {page === 'general' && <GeneralSettings />}
-        <ProxySettings active={page === 'general'} scope="application" edit={editAppProxy}
-          busy={busy || saving || dirty || editingRole || editingSpeech} lock={lock} />
-        {page === 'appearance' && <AppearanceSettings />}
-        {page === 'shortcuts' && <ShortcutSettings />}
-        <div hidden={page !== 'speech'}>
-          <SpeechSettings editing={setEditingSpeech} lock={lock} />
+    <div className="settings-main">
+      <div className="settings-scroll" data-page={page} ref={content} role="region" aria-labelledby="settings-title">
+        <div className="settings-body">
+          <h1 id="settings-title">{pages.find(row => row[0] === page)?.[label]}</h1>
+          {page === 'general' && <GeneralSettings />}
+          <ProxySettings active={page === 'general'} scope="application" edit={editAppProxy}
+            busy={busy || saving || dirty || editingRole || editingSpeech} lock={lock} />
+          {page === 'appearance' && <AppearanceSettings />}
+          {page === 'shortcuts' && <ShortcutSettings />}
+          <div hidden={page !== 'speech'}>
+            <SpeechSettings editing={setEditingSpeech} lock={lock} />
+          </div>
+          <div hidden={page !== 'agents'}>
+            <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy} editing={setEditingRole}
+              lock={lock} apply={onSave} />
+          </div>
+          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy} onSave={onSave} onSaving={lock}
+            dirty={dirty} edit={edit} onModel={select} onCancel={() => leave(onClose)} footer={modelFooter} />
+          <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
+            busy={busy || saving} lock={lock} />
+          {page === 'browser' && <BrowserSettings />}
+          {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
+          {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
+            lock={lock} apply={onWorktree} />}
+          {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
+            <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
+          {page === 'usage' && <UsageSettings state={state} />}
+          {page === 'storage' && <StorageSettings state={state} />}
+          {page === 'help' && <HelpSettings state={state} />}
         </div>
-        <div hidden={page !== 'agents'}>
-          <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy} editing={setEditingRole}
-            lock={lock} apply={onSave} />
-        </div>
-        <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy} onSave={onSave} onSaving={lock}
-          dirty={dirty} edit={edit} onModel={select} />
-        <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
-          busy={busy || saving} lock={lock} />
-        {page === 'browser' && <BrowserSettings />}
-        {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
-        {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
-          lock={lock} apply={onWorktree} />}
-        {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
-          <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
-        {page === 'usage' && <UsageSettings state={state} />}
-        {page === 'storage' && <StorageSettings state={state} />}
-        {page === 'help' && <HelpSettings state={state} />}
       </div>
+      <div ref={setModelFooter} />
     </div>
   </dialog>;
 }

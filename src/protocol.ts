@@ -46,6 +46,7 @@ export interface ModelInfo extends ModelSummary {
   fromEnv: boolean;
   activeId?: string;
   profiles: Array<ModelSummary & { id: string }>;
+  providers: import('./language-models.js').LanguageProvider[];
 }
 
 export interface ModelInput {
@@ -59,7 +60,8 @@ export interface ModelInput {
   browserEnabled?: boolean;
 }
 
-export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string } | import('./assistants.js').AssistantChange;
+export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string }
+  | import('./assistants.js').AssistantChange | import('./language-models.js').LanguageCatalogChange;
 
 export const MAX_ATTACHMENTS = 4;
 export const ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024;

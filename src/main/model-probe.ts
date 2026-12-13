@@ -1,15 +1,16 @@
+import { MAX_LANGUAGE_MODEL_ID, MAX_LANGUAGE_MODELS } from '../language-models.js';
 import type { ProbeInput, ProbeResult } from '../model-probe.js';
 
 // Only send a fixed, user-initiated test. Never return the provider body or headers to the UI.
 export async function probeConnection(action: ProbeInput['action'], baseURL: string, model: string,
-  apiKey?: string): Promise<ProbeResult> {
+  apiKey?: string, headers?: Record<string, string>): Promise<ProbeResult> {
   const list = action === 'list';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(baseURL + (list ? '/models' : '/chat/completions'), {
       method: list ? 'GET' : 'POST', redirect: 'error', signal: controller.signal,
-      headers: { ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+      headers: { ...headers, ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
         ...(!list && { 'Content-Type': 'application/json' }) },
       body: list ? undefined : JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: 'Reply OK.' }] }),
     });
@@ -43,8 +44,8 @@ export async function probeConnection(action: ProbeInput['action'], baseURL: str
     const ids = new Set<string>();
     for (const entry of entries) {
       const id = entry?.id;
-      if (typeof id === 'string' && id.trim() && id.length <= 256 && !/[\p{Cc}\p{Cf}]/u.test(id)) ids.add(id);
-      if (ids.size >= 500) break;
+      if (typeof id === 'string' && id.trim() && id.length <= MAX_LANGUAGE_MODEL_ID && !/[\p{Cc}\p{Cf}]/u.test(id)) ids.add(id.trim());
+      if (ids.size >= MAX_LANGUAGE_MODELS) break;
     }
     return ids.size ? { models: Array.from(ids).sort() } : { error: 'unsupported' };
   } catch (error) {

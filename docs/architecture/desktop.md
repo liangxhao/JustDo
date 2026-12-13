@@ -36,7 +36,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 | 相对位置 | 用途 |
 | --- | --- |
 | `desktop/` | Electron 窗口及浏览器会话数据 |
-| `model.json` | 当前配置 ID、多份模型连接、工具权限、运行参数和助手库。每份配置记录所选助手。仅可选密钥由 Electron safeStorage 加密 |
+| `model.json` | 语言模型提供商、可用模型、当前模型 ID、工具权限、运行参数和助手库。每个模型记录所选助手。提供商密钥与自定义请求头的值由 Electron safeStorage 加密 |
 | `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
 | `speech.json` | [语音](../features/speech.md)服务的独立配置，密钥由系统安全存储加密 |
 | `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |
