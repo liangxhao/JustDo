@@ -13,10 +13,21 @@ import { replaceFileSync } from '../storage/replacement.js';
 import { MessageProjection, project } from './projection.js';
 import { reportedUsage } from './usage.js';
 import { createRuntime } from './runtime.js';
-import { answerBrowser, browse } from './browser.js';
+import { configureProxy } from './proxy.js';
+import { answerDevice, operate } from './device.js';
 import { admit, preview, userContent } from './attachments.js';
 import { exportMarkdown, forkData, searchSessions, storedMessages } from './session-history.js';
 
+// Proxy IPC must listen during startup, which also drains Node's queued Host
+// commands. Deliver those commands exactly once after opening the session.
+type HostCommand = Command & { requestId?: number };
+let startupCommands: HostCommand[] | undefined = [];
+process.on('message', (command: HostCommand | import('../network/proxy.js').ProxyRoute) => {
+  if ('proxyRoute' in command) return;
+  if (startupCommands) startupCommands.push(command);
+  else dispatch(command);
+});
+await configureProxy();
 const cursorPath = 'active.json';
 interface Entry { id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number }
 let entries: Entry[] = [];
@@ -82,10 +93,10 @@ function accountedFor(events: readonly SessionEvent[], runId: string): Pick<Sess
   }
 }
 
-const { ctx, agentOptions, extensionErrors, apps, appServices } = await createRuntime(requestApproval, (input, signal) => {
-  if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active browser request');
-  return browse(input, signal, state.sessionId, state.runId, (path, content, id) =>
-    requestApproval(path, content, signal, 'browser', undefined, id));
+const { ctx, agentOptions, extensionErrors, apps, appServices } = await createRuntime(requestApproval, (kind, input, signal) => {
+  if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
+  return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
+    requestApproval(path, content, signal, kind, undefined, id));
 }).catch(() => process.exit(1));
 let projection: MessageProjection | undefined;
 let handle: AgentHandle | undefined;
@@ -372,7 +383,10 @@ try {
   failed();
 }
 process.on('disconnect', () => void close());
-process.on('message', (command: Command & { requestId?: number }) => {
+for (const command of startupCommands) dispatch(command);
+startupCommands = undefined;
+
+function dispatch(command: HostCommand) {
   if (closing) return;
   const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult'> = {}) => {
     if (command.requestId !== undefined && process.connected)
@@ -380,7 +394,7 @@ process.on('message', (command: Command & { requestId?: number }) => {
   };
   let accepted = true;
   switch (command.type) {
-    case 'browserAnswer': answerBrowser(command); return;
+    case 'deviceAnswer': answerDevice(command); return;
     case 'appView':
     case 'appCall': {
       const service = appServices.get(command.appId);
@@ -499,4 +513,4 @@ process.on('message', (command: Command & { requestId?: number }) => {
     case 'close': void close(); break;
   }
   reply(accepted);
-});
+}

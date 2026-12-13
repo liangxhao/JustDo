@@ -6,7 +6,9 @@ interface Window {
     mcpUi: import('../mcp-ui.js').McpUiBridge;
     application: import('../application-settings.js').ApplicationBridge;
     worktrees: import('../worktrees.js').WorktreeBridge;
+    computer(change?: { enabled: boolean; share: boolean }): Promise<{ enabled: boolean; share: boolean }>;
     preferences(patch?: Partial<import('../preferences.js').Preferences>): Promise<import('../preferences.js').PreferenceState>;
+    proxy(scope?: import('../proxy.js').ProxyScope, config?: import('../proxy.js').ProxyConfig): Promise<import('../proxy.js').ProxySettings>;
     autoLaunch(enabled: boolean): Promise<import('../preferences.js').PreferenceState>;
     modelProbe(input: import('../model-probe.js').ProbeInput): Promise<import('../model-probe.js').ProbeResult>;
     watchPermission(listener: (action: import('../protocol.js').AppPermission | null) => void): () => void;

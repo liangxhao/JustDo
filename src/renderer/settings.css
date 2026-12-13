@@ -29,6 +29,8 @@
 .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-row > div { min-width: 0; }
 .settings-row strong { font-weight: 500; }
+.proxy-settings .settings-row > select { flex: none; }
+.proxy-settings .settings-row > input { flex: 0 0 max(46%, 220px); }
 .settings-body :is(select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color])) {
   max-width: 100%; min-width: 0; padding: 8px 11px; color: inherit; border-radius: 9px;
   background: var(--background); border: 1px solid var(--border); font: inherit;

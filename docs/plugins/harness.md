@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
 | [浏览器操作](browser.md) | [本地工具](../../plugins/browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
+| [电脑操控](computer.md) | [本地工具](../../plugins/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
 | Draw.io | [本地工具](../../plugins/drawio/tool.ts) | 模型调用 `create_diagram`，校验完成后，用户可从会话打开图表。插件页也可直接新建空白画布 |
 | [工作目录](workspace.md) | [本地工具](../../plugins/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。新建文件、修改已有文件和执行命令都需要逐次审批 |
 

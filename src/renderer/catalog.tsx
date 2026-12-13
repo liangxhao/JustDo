@@ -1,4 +1,4 @@
-import { ChatBubbleLeftRightIcon, GlobeAltIcon, ShareIcon } from '@heroicons/react/24/outline';
+import { ChatBubbleLeftRightIcon, ComputerDesktopIcon, GlobeAltIcon, ShareIcon } from '@heroicons/react/24/outline';
 
 import { Status, type ModelInfo } from '../protocol.js';
 import { i18nService } from './i18n';
@@ -25,10 +25,10 @@ const copy = {
   },
 };
 
-export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onSettings }: {
+export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onComputer, onSettings }: {
   model: ModelInfo; state: Snapshot; waiting: boolean;
   onReturn(): void;
-  onToggle(key: 'drawEnabled' | 'askEnabled' | 'browserEnabled'): void; onDraw(): void; onSettings(): void;
+  onToggle(key: 'drawEnabled' | 'askEnabled' | 'browserEnabled'): void; onDraw(): void; onComputer(): void; onSettings(): void;
 }) {
   const t = copy[i18nService.getLanguage()];
   const applying = waiting || state.status === Status.Starting;
@@ -40,7 +40,7 @@ export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onS
     { id: 'ask-user-question', key: 'askEnabled', name: 'ask_user_question', title: t.interactive, text: t.description, Icon: ChatBubbleLeftRightIcon },
   ] as const;
   const browserTools = state.registeredTools?.filter(name => /^browser_(snapshot|navigate|click|fill|scroll|press|select)$/.test(name)) ?? [];
-  const extra = state.registeredTools?.filter(name => !cards.some(card => card.name === name) && !browserTools.includes(name));
+  const extra = state.registeredTools?.filter(name => name !== 'computer' && !cards.some(card => card.name === name) && !browserTools.includes(name));
   return <main className="catalog">
     <section>
       <h1>{t.title}</h1>
@@ -65,6 +65,14 @@ export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onS
             </div>
           </article>;
         })}
+        <article data-plugin-id="computer" data-registered={!!state.registeredTools?.includes('computer')}>
+          <span className="plugin-icon"><ComputerDesktopIcon /></span>
+          <div><h3>{i18nService.getLanguage() === 'zh' ? '电脑操控' : 'Computer control'} <small>{
+            applying ? t.applying : state.registeredTools?.includes('computer') ? t.active : t.off
+          }</small></h3><p>{i18nService.getLanguage() === 'zh' ? '按次确认 Windows 窗口截图、键盘和鼠标操作。' :
+            'Approve Windows screenshots, keyboard and pointer actions individually.'}</p><p><code>computer</code></p></div>
+          <div className="plugin-actions"><button id="computer-settings" onClick={onComputer}>{i18nService.getLanguage() === 'zh' ? '设置' : 'Settings'}</button></div>
+        </article>
       </div>
       {(state.approval || state.question) && state.runId ?
         <div className="plugin-note" role="status">

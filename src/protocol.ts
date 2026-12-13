@@ -76,7 +76,7 @@ export interface SessionView {
   runId?: string;
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
   question?: QuestionBatch;
-  approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'browser'; before?: string };
+  approval?: { id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'browser' | 'computer'; before?: string };
   extensionErrors?: string[];
   failure?: 'connection' | 'auth' | 'model' | 'limit' | 'unknown';
   messages: Array<{
@@ -121,13 +121,13 @@ export type ExtensionChange =
   | { type: 'connect'; name: string; url: string; id?: string }
   | { type: 'toggle' | 'remove'; id: string };
 
-export type BrowserJob = { browserJob: string; runId: string; sessionId: string } &
+export type DeviceJob = { deviceJob: string; kind: 'computer' | 'browser'; runId: string; sessionId: string } &
   ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
-export type BrowserAnswer = { type: 'browserAnswer'; id: string; result?: string;
+export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: string; image?: string };
   proposal?: { id: string; path: string; content: string } };
 
 export type Command =
-  | BrowserAnswer
+  | DeviceAnswer
   | { type: 'appView'; sessionId: string; appId: string; tool: string }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
@@ -166,6 +166,7 @@ export const Channel = {
   Transcribe: 'speech:transcribe',
   Synthesize: 'speech:synthesize',
   SpeechStop: 'speech:stop',
+  Computer: 'computer:settings',
   Preferences: 'preferences:update',
   AutoLaunch: 'preferences:auto-launch',
   ModelProbe: 'model:probe',

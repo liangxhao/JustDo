@@ -16,7 +16,7 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/workspace.mjs tests/file-replacement.mjs",
+    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/file-replacement.mjs tests/proxy.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "start": "node scripts/start.mjs",
     "dev": "npm run build && npm start",
@@ -60,7 +60,8 @@
     "node-pty": "1.1.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "saxes": "6.0.0"
+    "saxes": "6.0.0",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

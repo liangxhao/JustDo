@@ -1,3 +1,4 @@
+import { computerAction } from '../computer-action';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronRightIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
@@ -149,8 +150,9 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
   const style = live ? 'running' : phase === Phase.Interrupted ? 'cancelled' : phase;
   const receipt = phase === Phase.Completed && row.toolName === 'ask_user_question' && row.args
     ? questionReceipt(row.args, row.text) : undefined;
-  const name = row.toolName === 'ask_user_question' ? (zh ? '交互问答' : 'Question') :
-    row.toolName?.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()) || 'Tool';
+  const operation = row.toolName === 'computer' && computerAction(row.args, zh);
+  const name = operation || (row.toolName === 'ask_user_question' ? (zh ? '交互问答' : 'Question') :
+    row.toolName?.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, c => c.toUpperCase()) || 'Tool');
   const input = phase === Phase.Preparing && row.argumentChars != null
     ? labels[phase] + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
     : phase === Phase.Waiting && row.toolName !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval')

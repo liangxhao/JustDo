@@ -16,18 +16,20 @@ import Tools from '@deepseek-ai/dsh-tools';
 import UserQuestions from '@deepseek-ai/dsh-user-questions';
 
 import * as Drawio from '../../plugins/drawio/tool.js';
-import { installBrowser, type BrowserRequest } from '../../plugins/browser/tool.js';
+import { installComputer } from '../../plugins/computer/tool.js';
+import { installBrowser } from '../../plugins/browser/tool.js';
 import { workspacePlugin } from '../../plugins/workspace/tool.js';
 import { installModel } from './model.js';
 import { type Approve, registerExtensions } from './extensions.js';
 import { readExtensions } from '../extensions/store.js';
 
-export async function createRuntime(approve: Approve, navigate: (input: BrowserRequest, signal: AbortSignal) => Promise<string>) {
+export async function createRuntime(approve: Approve, operate: (kind: 'browser' | 'computer', input: unknown, signal: AbortSignal) => Promise<{ text: string; image?: string }>) {
   const extensions = readExtensions(process.env.HARNESS_EXTENSIONS).filter(row => row.enabled);
   const folder = process.env.HARNESS_WORKSPACE;
   const options: import('../model-probe.js').ExecutionOptions = JSON.parse(process.env.HARNESS_EXECUTION ?? '{}');
   const enableAsk = process.env.HARNESS_ASK !== '0';
   const enableDrawio = process.env.HARNESS_DRAWIO !== '0';
+  const computer = process.env.HARNESS_COMPUTER === '1';
   const enableBrowser = process.env.HARNESS_BROWSER === '1';
   const ctx = new Context();
   await ctx.plugin(LocalAttachmentStore, { dshHome: resolve('.'), maxImageBytes: 4 * 1024 * 1024 });
@@ -61,7 +63,8 @@ export async function createRuntime(approve: Approve, navigate: (input: BrowserR
     await ctx.plugin(AskUser);
   }
   if (enableDrawio) await ctx.plugin(Drawio);
-  if (enableBrowser) await installBrowser(ctx, navigate);
+  if (enableBrowser) installBrowser(ctx, async (input, signal) => (await operate('browser', input, signal)).text);
+  if (computer) installComputer(ctx, (input, signal) => operate('computer', input, signal));
   if (folder) await ctx.plugin(workspacePlugin(folder, approve, options.workspaceAccess));
   const agentOptions = await installModel(ctx, options);
   const extensionsView = await registerExtensions(ctx, extensions, approve);

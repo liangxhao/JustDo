@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ChartBarIcon, CircleStackIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon,
+  ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon,
   FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PaintBrushIcon, PuzzlePieceIcon, QuestionMarkCircleIcon,
   MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon, UserCircleIcon,
 } from '@heroicons/react/24/outline';
@@ -7,16 +7,18 @@ import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '../protocol.js';
 import { i18nService } from './i18n';
 import { GeneralSettings, AppearanceSettings } from './preferences';
+import { ProxySettings } from './proxy-settings';
 import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
 import { UsageSettings, StorageSettings, HelpSettings } from './application-settings';
 import { ModelSettings } from './model-settings';
 import { AssistantSettings } from './assistants';
 import { WorktreeSettings } from './worktrees';
 import { SpeechSettings } from './speech';
+import { ComputerSettings } from './computer-settings';
 import './settings.css';
 
 const pages = [
-  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 language startup sleep'],
+  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 应用代理 网络 language startup sleep application proxy network'],
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题 深色 字体 字号 宽度 密度 代码 气泡 theme font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
@@ -25,7 +27,8 @@ const pages = [
   ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 prompt instructions context timeout'],
   ['security', 2, ShieldCheckIcon, '权限与安全', 'Permissions', '工作目录 文件 命令 交互问答 浏览器操作 绘图 ask draw browser command workspace tools security'],
   ['worktrees', 2, FolderOpenIcon, 'Git 工作树', 'Git worktrees', '仓库 工作目录 分支 检出 Git branch checkout folder'],
-  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 history recent pin tab limit'],
+  ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
+  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 history recent pin tab limit proxy network'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP plugins skills'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 token statistics'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 回收站 导出 data sessions trash export'],
@@ -42,7 +45,7 @@ const copy = {
 
 export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree }: {
   onWorktree(request: import('../worktrees.js').WorktreeAction): Promise<void>;
-  initial: 'general' | 'model'; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
+  initial: 'general' | 'model' | 'computer'; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
   onSave(change: ModelChange): Promise<void>; onClose(): void; onPlugins(): void;
 }) {
   const lang = i18nService.getLanguage();
@@ -53,13 +56,17 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [dirty, edit] = useState(false);
   const [editingRole, setEditingRole] = useState(false);
   const [editingSpeech, setEditingSpeech] = useState(false);
+  const [appProxy, editAppProxy] = useState(false);
+  const [browserProxy, editBrowserProxy] = useState(false);
+  const editingProxy = appProxy || browserProxy;
+  const unsaved = dirty || editingRole || editingSpeech || editingProxy;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const terms = query.toLowerCase().trim().split(/\s+/);
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)));
   const leave = (action: () => void) => {
-    if (!saving && (!(dirty || editingRole || editingSpeech) || window.confirm(t.discard))) action();
+    if (!saving && (!unsaved || window.confirm(t.discard))) action();
   };
   useEffect(() => {
     const node = dialog.current!;
@@ -100,22 +107,27 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
       <div className="settings-body">
         <h1 id="settings-title">{pages.find(row => row[0] === page)?.[label]}</h1>
         {page === 'general' && <GeneralSettings />}
+        <ProxySettings active={page === 'general'} scope="application" edit={editAppProxy}
+          busy={busy || saving || dirty || editingRole || editingSpeech} lock={lock} />
         {page === 'appearance' && <AppearanceSettings />}
         {page === 'shortcuts' && <ShortcutSettings />}
         <div hidden={page !== 'speech'}>
           <SpeechSettings editing={setEditingSpeech} lock={lock} />
         </div>
         <div hidden={page !== 'agents'}>
-          <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech} editing={setEditingRole}
+          <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy} editing={setEditingRole}
             lock={lock} apply={onSave} />
         </div>
-        <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech} onSave={onSave} onSaving={lock}
+        <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy} onSave={onSave} onSaving={lock}
           dirty={dirty} edit={edit} onModel={select} />
+        <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
+          busy={busy || saving} lock={lock} />
         {page === 'browser' && <BrowserSettings />}
-        {page === 'worktrees' && <WorktreeSettings busy={busy || dirty || editingRole || editingSpeech || saving}
+        {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
+        {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
           lock={lock} apply={onWorktree} />}
         {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
-          <IntegrationSettings state={state} busy={busy || dirty || editingRole || editingSpeech} onPlugins={() => leave(onPlugins)} />)}
+          <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
         {page === 'usage' && <UsageSettings state={state} />}
         {page === 'storage' && <StorageSettings state={state} />}
         {page === 'help' && <HelpSettings state={state} />}

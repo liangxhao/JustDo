@@ -1,5 +1,5 @@
 import { type ChildProcess, fork } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -12,23 +12,27 @@ import { PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { Attachments } from './attachments.js';
 import { saveConversation } from './session-export.js';
-import { flushFileWrites, replaceFile } from './replace-file.js';
+import { flushFileWrites, replaceFile, writeDocument } from './replace-file.js';
 import { sessionGroups } from './groups.js';
 import { connectBrowser } from './browser.js';
 import { connectTerminal } from './terminal.js';
 import { connectFiles } from './files.js';
 import { connectWorktrees } from './worktrees.js';
 import { SideChat } from './side-chat.js';
-import { browserJobs } from './browser-jobs.js';
+import { deviceJobs } from './device-jobs.js';
+import { computerControl } from './computer-control.js';
+import { createComputerExecutor } from './computer-executor.js';
 import { connectMcpUi } from './mcp-ui.js';
 import { appPermission } from './app-permission.js';
 import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
 import { PreferenceStore } from './preferences.js';
+import { loadProxySettings, ProxyLoadError } from './proxy.js';
 import type { McpUiDocument } from '../mcp-ui.js';
-import type { BrowserJob } from '../protocol.js';
+import type { DeviceJob } from '../protocol.js';
 
 interface DesktopTest {
+  executor: ReturnType<typeof createComputerExecutor>;
   live: boolean;
   run(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string, live: boolean,
     restart: () => Promise<void>): Promise<void>;
@@ -38,11 +42,14 @@ const page = resolve(__dirname, 'renderer/index.html');
 const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME, 'harness-desktop');
 let workspace: string;
 let testing = false;
+let computerEnabled: boolean | undefined;
+let shareFeedback = false;
+let executor: ReturnType<typeof createComputerExecutor>;
 let win: BrowserWindow;
 let host: ChildProcess | undefined;
 let terminal: ReturnType<typeof connectTerminal> | undefined;
 const side = new SideChat();
-let jobs: ReturnType<typeof browserJobs>;
+let jobs: ReturnType<typeof deviceJobs>;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
 let closing = false;
@@ -50,6 +57,7 @@ let switching = false;
 let models: ModelProfile;
 let extensions: ExtensionStore;
 let preferences: PreferenceStore;
+let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
 
 function withBrand(state: SessionView): Snapshot {
@@ -102,17 +110,20 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
 
 function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean) {
   mkdirSync(profile, { recursive: true });
-  const env: NodeJS.ProcessEnv = { ...selected.env, DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
+  const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
+    HARNESS_PROXY: proxies.application(),
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0' });
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH']) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  return fork(resolve(__dirname, 'host.mjs'), [], {
+  const child = fork(resolve(__dirname, 'host.mjs'), [], {
     execPath: app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE,
     execArgv: [], cwd: profile, env, windowsHide: true,
     stdio: ['ignore', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
   });
+  proxies.connectHost(child);
+  return child;
 }
 
 function launch() {
@@ -126,10 +137,10 @@ function launch() {
   const startup = setTimeout(() => {
     if (host === child && !started) child.kill();
   }, 25000);
-  child.on('message', (state: SessionView | Reply | BrowserJob) => {
-    if (host !== child || 'requestId' in state) return;
-    if ('browserJob' in state) {
-      if (selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
+  child.on('message', (state: SessionView | Reply | DeviceJob) => {
+    if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
+    if ('deviceJob' in state) {
+      if (state.kind === 'computer' ? computerEnabled : selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
       return;
     }
     jobs.sync(child, state);
@@ -137,8 +148,14 @@ function launch() {
     if (state.status === Status.Ready) started = true;
     forward(withBrand(state));
   });
+  child.once('disconnect', () => {
+    if (host === child) jobs.sync();
+  });
   child.once('error', () => {
-    if (host === child) forward(offline());
+    if (host === child) {
+      jobs.sync();
+      forward(offline());
+    }
   });
   child.once('close', () => {
     clearTimeout(startup);
@@ -180,11 +197,13 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 }
 
 function connectRenderer() {
+  proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
   listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(Channel.ModelProbe, input => models.probe(input));
-  jobs = browserJobs(connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit()));
+  jobs = deviceJobs(connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit()),
+    computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })));
   const confirm = appPermission(win, listen);
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
@@ -205,10 +224,15 @@ function connectRenderer() {
   });
   const files = connectFiles(win, listen, () => models.info().workspace);
   terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.info().workspace : undefined);
+  function detachRenderer() {
+    jobs.sync();
+    void side.close();
+  }
   win.webContents.on('did-start-navigation', event => {
-    if (event.isMainFrame && !event.isSameDocument) void side.close();
+    if (event.isMainFrame && !event.isSameDocument) detachRenderer();
   });
-  win.webContents.on('render-process-gone', () => { void side.close(); });
+  win.webContents.on('render-process-gone', detachRenderer);
+  win.once('closed', detachRenderer);
   listen(Channel.Side, async payload => {
     const { id, action, value } = (payload ?? {}) as Record<string, unknown>;
     if (typeof id !== 'string' || !id || id.length > 100) return false;
@@ -265,7 +289,10 @@ function connectRenderer() {
     return true;
   });
   listen(Channel.Stop, async runId => {
-    if (host?.connected && typeof runId === 'string') await request(host, { type: 'stop', runId });
+    if (host?.connected && typeof runId === 'string') {
+      jobs.stop(runId);
+      await request(host, { type: 'stop', runId });
+    }
   });
   listen(Channel.New, async (_value, sessionId) => {
     if (switching || closing) throw new Error('Changing model');
@@ -319,6 +346,23 @@ function connectRenderer() {
           Array.isArray(answer.selected) && answer.selected.every(item => typeof item === 'string') &&
           (answer.custom === undefined || typeof answer.custom === 'string'))) throw new Error('Invalid answer');
     return request(host, { type: 'answer', runId, questionId, answers }).then(() => true, () => false);
+  });
+  listen(Channel.Computer, async change => {
+    const { enabled, share } = (change ?? {}) as { enabled: boolean; share: boolean };
+    if (change === undefined) {
+      if (computerEnabled === undefined) throw new Error('Unreadable computer settings');
+      return { enabled: computerEnabled, share: shareFeedback };
+    }
+    if (typeof share !== 'boolean' || typeof enabled !== 'boolean' || (enabled && process.platform !== 'win32')) throw new Error('Invalid option');
+    await reconfigure(async () => {
+      const restart = enabled !== computerEnabled;
+      if (!restart && share === shareFeedback) return false;
+      await writeDocument(resolve(workspace, 'computer.json'), JSON.stringify({ enabled, share }));
+      computerEnabled = enabled;
+      shareFeedback = share;
+      return restart;
+    });
+    return { enabled: computerEnabled, share: shareFeedback };
   });
   listen(Channel.ModelInfo, () => models.info());
   listen(Channel.Extensions, () => extensions.list());
@@ -426,6 +470,15 @@ async function start(test?: DesktopTest) {
     }
   });
   await app.whenReady();
+  proxies = await loadProxySettings(workspace);
+  executor = test ? test.executor : createComputerExecutor();
+  try {
+    const { enabled, share } = JSON.parse(readFileSync(resolve(workspace, 'computer.json'), 'utf8'));
+    shareFeedback = share === true;
+    if (typeof enabled === 'boolean') computerEnabled = process.platform === 'win32' && enabled;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') computerEnabled = false;
+  }
   preferences = new PreferenceStore(workspace, testing);
   extensions = new ExtensionStore(workspace, testing, () => preferences.language());
   try {
@@ -487,6 +540,9 @@ async function start(test?: DesktopTest) {
 export function runDesktop(test?: DesktopTest) {
   void start(test).catch(error => {
     if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
+    else if (error instanceof ProxyLoadError) dialog.showErrorBox(PRODUCT_NAME, app.getLocale().startsWith('zh')
+      ? '无法加载代理配置。请检查以下文件或从备份恢复后重启。\n' + error.message
+      : 'Could not load proxy settings. Check this file or restore it from a backup, then restart.\n' + error.message);
     else dialog.showErrorBox(PRODUCT_NAME, app.isReady() && app.getLocale().startsWith('zh')
       ? '启动失败，请检查模型配置和安装文件。'
       : 'Unable to start. Check the model configuration and application files.');

@@ -75,7 +75,7 @@ export function Desktop() {
   const t = labels[i18nService.getLanguage()];
   const [state, update] = useState<Snapshot>();
   const [model, setModel] = useState<ModelInfo>();
-  const [settings, showSettings] = useState<false | 'general' | 'model'>(false);
+  const [settings, showSettings] = useState<false | 'general' | 'model' | 'computer'>(false);
   const [plugins, showPlugins] = useState(false);
   const [workspace, showWorkspace] = useState(false);
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
@@ -260,7 +260,7 @@ export function Desktop() {
           if (disablingDraw) closeDrawing();
           setModel(next);
         });
-      }} onDraw={() => openDrawing()} onSettings={() => showSettings('model')} />}
+      }} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
     <main className="workbench" hidden={plugins}>
       <section className="room" data-home={!messages.length}>
         <header>

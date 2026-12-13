@@ -5,11 +5,35 @@ import { resolve } from 'node:path';
 import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
 import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, webAddress } from '../browser.js';
+import type { ProxyConfig } from '../proxy.js';
 import { browserTools } from './browser-tools.js';
 import { withJsonFile } from './replace-file.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
 const limit = 8;
+const partition = 'embedded-browser';
+let proxyLogin: { id: symbol; host: string; port: number; username: string; password: string } | undefined;
+
+// Main awaits this before accepting navigation and before acknowledging a change.
+export async function applyBrowserProxy(value: ProxyConfig) {
+  const isolated = session.fromPartition(partition);
+  proxyLogin = undefined;
+  // A changed account or an unauthenticated route must never reuse an earlier challenge.
+  await isolated.clearAuthCache();
+  await isolated.setProxy(value.mode === 'manual' ? {
+    mode: 'fixed_servers', proxyRules: value.url, proxyBypassRules: value.bypass,
+  } : { mode: value.mode });
+  // Chromium otherwise reuses sockets opened through the previous route.
+  await isolated.closeAllConnections();
+  if (value.mode === 'manual' && value.username && value.password) {
+    const endpoint = new URL(value.url);
+    proxyLogin = {
+      id: Symbol(), host: endpoint.hostname.replace(/^\[|\]$/g, ''),
+      port: Number(endpoint.port || (endpoint.protocol === 'https:' ? 443 : 80)),
+      username: value.username, password: value.password,
+    };
+  }
+}
 
 function visit(url: unknown, title: unknown, pinned: unknown): BrowserVisit | undefined {
   const address = webAddress(url);
@@ -59,7 +83,7 @@ interface Tab {
 
 export function connectBrowser(win: BrowserWindow, listen: Listen, testing: boolean, language: () => string, tabLimit: () => number) {
   const file = resolve(app.getPath('userData'), 'browser-visits.json');
-  const isolated = session.fromPartition('embedded-browser');
+  const isolated = session.fromPartition(partition);
   isolated.setPermissionRequestHandler((_sender, _permission, respond) => respond(false));
   isolated.setPermissionCheckHandler(() => false);
   isolated.setDevicePermissionHandler(() => false);
@@ -175,6 +199,20 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     win.contentView.addChildView(current);
     const page = current.webContents;
     page.setAudioMuted(true);
+    let answered: symbol | undefined;
+    page.on('login', (event, _details, info, respond) => {
+      event.preventDefault();
+      const auth = proxyLogin;
+      if (tab.view !== current || page.isDestroyed() || page.session !== isolated ||
+          !info.isProxy || info.scheme.toLowerCase() !== 'basic' || !auth || answered === auth.id ||
+          info.host.toLowerCase().replace(/^\[|\]$/g, '') !== auth.host || info.port !== auth.port) {
+        respond();
+        return;
+      }
+      // Chromium caches accepted credentials. A repeated challenge must not loop.
+      answered = auth.id;
+      respond(auth.username, auth.password);
+    });
     page.on('destroyed', () => {
       if (tab.view !== current) return;
       if (tab === active) tools.invalidate();

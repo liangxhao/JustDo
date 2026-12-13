@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { app, BrowserWindow, WebContentsView } from 'electron';
+import { app, BrowserWindow, session, WebContentsView } from 'electron';
 
 import type { BrowserState } from '../src/browser.js';
+import type { ProxyConfig } from '../src/proxy.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -26,8 +28,30 @@ async function waitFor(label: string, ready: () => boolean) {
 
 export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let visits = 0;
+  const target = 'http://portal.invalid/proxy';
+  const password = randomUUID();
+  const basic = 'Basic ' + Buffer.from('browser:' + password).toString('base64');
+  let challenges = 0;
+  let siteChallenges = 0;
+  let leaked = false;
+  let proxied = 0;
   const server = createServer((req, res) => {
     if (req.url === '/2') visits++;
+    if (req.url === '/site-login') {
+      siteChallenges++;
+      leaked ||= !!(req.headers.authorization || req.headers['proxy-authorization']);
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="site"' }).end();
+      return;
+    }
+    if (req.url === target) {
+      if (req.headers['proxy-authorization'] !== basic) {
+        challenges++;
+        res.writeHead(407, { 'proxy-authenticate': 'Basic realm="browser"' }).end();
+        return;
+      }
+      proxied++;
+    }
+    if (req.url === target + '/reset') leaked ||= !!req.headers['proxy-authorization'];
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     res.end('<!doctype html><title>项目资料 ' + req.url + '</title><a id="next" href="/2" target="_blank">下一页</a>');
   });
@@ -43,6 +67,74 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       "q('#browser-url')?.value === '" + base + id + "' && (await window.harness.browser.state()).title === '项目资料 /" + id +
       "' && !(await window.harness.browser.state()).loading");
     const windows = BrowserWindow.getAllWindows();
+    const network = session.fromPartition('embedded-browser');
+    const chooseMode = (mode: string) => run("(() => { const select=q('#browser-proxy-mode'); select.value='" + mode +
+      "'; select.dispatchEvent(new Event('change',{bubbles:true})); })()");
+    const openProxy = async () => {
+      await click('#nav-settings');
+      await check('browser proxy settings', "q('#settings-browser')");
+      await click('#settings-browser');
+      await check('browser proxy loaded', "q('#browser-proxy-mode:enabled')");
+    };
+    const saveProxy = async () => {
+      await click('#browser-proxy-save');
+      await check('saved browser proxy', "q('#browser-proxy-saved') && q('#close-settings:enabled')");
+    };
+    const application = await run<ProxyConfig>('(await window.harness.proxy()).application');
+    await openProxy();
+    await chooseMode('manual');
+    await run("input('#browser-proxy-url','http://name@localhost:8080')");
+    await click('#browser-proxy-save');
+    await check('reject embedded proxy user', "q('#browser-proxy-invalid')");
+    await run("input('#browser-proxy-url','" + base.slice(0, -1) + "')");
+    await run("input('#browser-proxy-username','browser')");
+    await run("input('#browser-proxy-password','" + password + "')");
+    await run("input('#browser-proxy-bypass','skip.invalid, *.lan.invalid')");
+    await saveProxy();
+    const stored = await run<ProxyConfig>('(await window.harness.proxy()).browser');
+    assert.ok(stored.hasPassword && !('password' in stored));
+    assert.ok(!readFileSync(resolve(app.getPath('userData'), '..', 'proxy.json'), 'utf8').includes(password));
+    assert.ok(await run("q('#browser-proxy-password').value === ''"));
+    await capture('desktop-browser-proxy.png');
+    await click('#close-settings');
+    assert.equal(await network.resolveProxy(target), 'PROXY 127.0.0.1:' + endpoint.port);
+    assert.equal(await network.resolveProxy(base), 'DIRECT');
+    assert.equal(await network.resolveProxy('http://skip.invalid/'), 'DIRECT');
+    assert.equal(await network.resolveProxy('https://host.lan.invalid/'), 'DIRECT');
+    // The same host and port acting as a website must not receive proxy credentials.
+    await run("input('#launch-url','" + base + "site-login')");
+    await click('#launch-go');
+    await waitFor('site challenges the browser', () => siteChallenges > 0);
+    await check('site authentication declined', "q('#panel-close') && !(await window.harness.browser.state()).loading");
+    assert.equal(siteChallenges, 1);
+    assert.ok(!leaked);
+    await click('#panel-close');
+    await check('back to launcher after site challenge', "q('#launch-url')");
+    await run("input('#launch-url','" + target + "')");
+    await click('#launch-go');
+    await check('web page through local proxy', "(await window.harness.browser.state()).title === '项目资料 " + target + "'");
+    assert.equal(challenges, 1);
+    assert.equal(proxied, 1);
+    await openProxy();
+    assert.equal(await run("q('#browser-proxy-mode').value"), 'manual');
+    await run("input('#browser-proxy-username','')");
+    await saveProxy();
+    await click('#close-settings');
+    await run("input('#browser-url','" + target + "/reset')");
+    await click('#browser-go');
+    await check('cleared browser credentials', "(await window.harness.browser.state()).title === '项目资料 " + target + "/reset'");
+    assert.ok(!leaked);
+    await openProxy();
+    await chooseMode('direct');
+    await saveProxy();
+    assert.equal(await network.resolveProxy(target), 'DIRECT');
+    assert.equal((await state()).url, target + '/reset');
+    await chooseMode('system');
+    await saveProxy();
+    assert.deepEqual(await run('(await window.harness.proxy()).application'), application);
+    await click('#close-settings');
+    await click('#panel-close');
+    await check('launcher restored after proxy', "q('#launch-url')");
     await run("input('#launch-url','" + base + "1')");
     await check('valid launcher address', "q('#launch-go:enabled')");
     await click('#launch-go');
@@ -112,7 +204,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#browser-reload');
     await waitFor('browser refresh', () => visits > before);
     await loaded(2);
-    assert.equal((await state()).recent.filter(item => item.url.startsWith(base)).length, 2);
+    assert.deepEqual((await state()).recent.filter(item => item.url.startsWith(base) && item.url !== base + 'site-login')
+      .map(item => item.url), [base + '2', base + '1']);
     await click('#nav-settings');
     await check('browser settings overlay', "q('#model-settings[open]')");
     await waitFor('hide browser behind settings', () => !view.getVisible());

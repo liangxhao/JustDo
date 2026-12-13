@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { Channel } from '../../protocol.js';
+import { ProxyChannel } from '../../proxy.js';
 import { browser } from './browser.js';
 import { files } from './files.js';
 import { terminal } from './terminal.js';
@@ -20,7 +21,9 @@ const api: Window['harness'] = {
   mcpUi,
   application,
   worktrees,
+  computer: enabled => ipcRenderer.invoke(Channel.Computer, enabled),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
+  proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   autoLaunch: enabled => ipcRenderer.invoke(Channel.AutoLaunch, enabled),
   modelProbe: input => ipcRenderer.invoke(Channel.ModelProbe, input),
   watchPermission(listener) {

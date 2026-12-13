@@ -10,6 +10,7 @@ import { type BrowserWindow, dialog } from 'electron';
 import { Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
 import { verifyBrowser, verifyBrowserTools } from './browser.js';
+import { verifyProxy } from './proxy.js';
 import { verifyPanel } from './panel.js';
 import { verifyToolSettings } from './tool-settings.js';
 import { verifyPreferences } from './preferences.js';
@@ -86,7 +87,10 @@ async function provider() {
     };
     const content = JSON.stringify(last.content);
     const file = last.role === 'user' && fileCases.find(test => content.includes(test.prompt));
-    if (last.role === 'user' && content.includes('check-role')) {
+    if (tools.includes('computer') && content.includes('data:image/')) {
+      fileCall = 'call_' + id;
+      tool('computer', { action: 'click', x: 8, y: 7 });
+    } else if (last.role === 'user' && content.includes('check-role')) {
       const system = JSON.stringify(body.messages[0]);
       emit({ content: ['Editor', 'Reviewer'].filter(role => system.includes('test-role-' + role)).join('+') || 'none' });
       emit({}, 'stop');
@@ -637,6 +641,45 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('ready for browser session', "q('#new-session:enabled')");
       await click('#new-session');
       await check('new browser session', "q('#prompt:enabled') && !root && q('#launch-url')");
+      await verifyProxy({ run, click, check, send, reply, capture });
+      if (process.platform === 'win32') {
+        const toggle = async (enabled: boolean) => {
+          await click('#nav-settings');
+          await check('computer page', "q('#settings-computer')");
+          await click('#settings-computer');
+          await check('computer switch', "q('#computer-enabled:enabled')?.checked === " + !enabled);
+          await click('#computer-enabled');
+          await check('computer tool state', "q('#computer-enabled:enabled')?.checked === " + enabled +
+            " && (await window.harness.state()).registeredTools?.includes('computer') === " + enabled);
+          if (enabled) {
+            await check('protected feedback by default', "q('#computer-share:enabled:not(:checked)')");
+            await click('#computer-share');
+            await check('feedback sharing on', "q('#computer-share:enabled:checked') && (await window.harness.computer()).share");
+            await capture('desktop-computer-settings.png');
+            await click('#computer-share');
+            await check('feedback sharing off', "q('#computer-share:enabled:not(:checked)') && !(await window.harness.computer()).share");
+          }
+          await click('#close-settings');
+        };
+        await toggle(true);
+        for (const allow of [false, true]) {
+          await send('browser-test ' + JSON.stringify({ name: 'computer', args: { action: 'screenshot' } }));
+          await check('computer screenshot consent', "q('#approval-path')?.textContent === 'Fixture window' && q('#approval-content').textContent.includes('screenshot')");
+          await click(allow ? '#allow-once' : '#deny-once');
+          if (allow) {
+            await check('image reached model and click requires separate consent', "q('#approval-content')?.textContent.includes('click')");
+            await capture('desktop-computer-approval.png');
+            await click('#allow-once');
+          }
+          await reply(allow ? 2 : 1);
+          const result = (await state()).messages.at(-2);
+          assert.ok(result?.role === 'tool' && (allow ? result.text === 'Fixture click' : result.isError));
+          assert.ok(!JSON.stringify(await state()).includes('iVBOR'));
+        }
+        await toggle(false);
+        await click('#new-session');
+        await check('leave computer session', "q('#prompt:enabled') && !root");
+      }
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply });

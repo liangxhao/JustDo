@@ -26,7 +26,7 @@ export class SideChat {
     this.current = { id, child };
     const timer = setTimeout(() => { if (this.owns(child)) child.kill(); }, 25000);
     child.on('message', (state: SessionView | Reply) => {
-      if ('requestId' in state || this.current?.child !== child) return;
+      if ('requestId' in state || 'proxyLookup' in state || this.current?.child !== child) return;
       if (state.status !== Status.Starting) clearTimeout(timer);
       this.current.state = state;
       update(state);
