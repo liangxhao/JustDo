@@ -23,6 +23,7 @@ import { installBrowser } from '../../plugins/extensions/embedded-browser/tool.j
 import { WorkspaceTool, workspacePlugin } from '../../plugins/extensions/workspace/tool.js';
 import { installModel } from './model.js';
 import { commandSandbox } from './command-sandbox.js';
+import { sessionStorageRoot } from './session-files.js';
 import { type Approve, type Credentials, registerExtensions } from './extensions.js';
 import { readExtensions } from '../extensions/store.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
@@ -51,7 +52,7 @@ export async function createRuntime(approve: Approve, approveWorkspace: Paramete
   const ctx = new Context();
   await ctx.plugin(LocalAttachmentStore, { dshHome: resolve('.'), maxImageBytes: 4 * 1024 * 1024 });
   await ctx.plugin(LlmRuntime);
-  await ctx.plugin(Jsonl, { root: resolve('sessions'), compression: 'none' });
+  await ctx.plugin(Jsonl, { root: sessionStorageRoot, compression: 'none' });
   await ctx.plugin(SessionData);
   await ctx.plugin(SessionStore);
   await ctx.plugin(Projections);

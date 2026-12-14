@@ -18,7 +18,10 @@ import { answerDevice, operate } from './device.js';
 import { answerOAuth } from './mcp-access.js';
 import { admit, preview, userContent } from './attachments.js';
 import { accountedGuidance } from './guidance.js';
-import { exportMarkdown, forkData, searchSessions, storedMessages } from './session-history.js';
+import { readSessionDiagnostics } from './session-diagnostics.js';
+import { removeSessionFiles } from './session-files.js';
+import { forkData, searchSessions, storedMessages } from './session-history.js';
+import { exportConversation } from './session-export.js';
 
 // Proxy IPC must listen during startup, which also drains Node's queued Host
 // commands. Deliver those commands exactly once after opening the session.
@@ -33,12 +36,14 @@ process.on('message', (command: HostCommand | import('../network/proxy.js').Prox
 await configureProxy();
 const cursorPath = 'active.json';
 interface Entry {
-  id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number;
+  id: string; title: string; updatedAt: number; pinned?: boolean; pending?: string; offset?: number;
   guidance?: string[];
   permissionMode?: PermissionMode;
   hasMessages?: boolean;
 }
 let entries: Entry[] = [];
+let cursorSessionId = '';
+let removals: string[] = [];
 let directoryReady = false;
 // Track native first inputs until their directory markers have been committed.
 const admittedSessions = new Set<string>();
@@ -60,7 +65,8 @@ async function readDirectory(): Promise<Entry | undefined> {
     throw error;
   }
   const cursor = JSON.parse(source);
-  const rows: Entry[] = cursor.sessions;
+  const rows: Array<Entry & { deleted?: boolean }> = cursor.sessions;
+  const queued: unknown = cursor.removals ?? [];
   if (!Array.isArray(rows) || rows.some(row => typeof row.id !== 'string' || !row.id ||
       typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
       (row.hasMessages !== undefined && typeof row.hasMessages !== 'boolean') ||
@@ -68,12 +74,15 @@ async function readDirectory(): Promise<Entry | undefined> {
       (row.guidance !== undefined && (!row.pending || !Array.isArray(row.guidance) ||
         row.guidance.some(id => typeof id !== 'string' || !id || row.pending === id) ||
         new Set(row.guidance).size !== row.guidance.length))) ||
-      new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Invalid session directory');
+      new Set(rows.map(row => row.id)).size !== rows.length || !Array.isArray(queued) ||
+      queued.some(id => typeof id !== 'string' || !id || rows.some(row => row.id === id)) ||
+      new Set(queued).size !== queued.length) throw new Error('Invalid session directory');
   const active = rows.find(row => row.id === cursor.sessionId);
   if (!active || active.deleted) throw new Error('Invalid active session');
   // A pending first input can reach native storage before its directory marker.
   // Classify those entries and cursors without markers before publishing the list.
-  for (const row of rows) {
+  const remaining = rows.filter(row => !row.deleted);
+  for (const row of remaining) {
     if (row.hasMessages || (!row.pending && row.hasMessages !== undefined)) continue;
     try {
       const reader = await ctx.sessionPersistence.open(SessionId(row.id), 'read');
@@ -86,7 +95,9 @@ async function readDirectory(): Promise<Entry | undefined> {
       console.warn('[SessionStore] Could not read conversation history');
     }
   }
-  entries = rows;
+  entries = remaining;
+  cursorSessionId = active.id;
+  removals = queued;
   return active;
 }
 
@@ -95,21 +106,38 @@ function hasListedMessages(entry: Entry) {
 }
 
 function sessionList() {
-  return entries.filter(row => !row.deleted && hasListedMessages(row))
+  return entries.filter(hasListedMessages)
     .map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned }));
+}
+
+function writeDirectory(sessions: Entry[], sessionId: string, pendingRemovals: string[]) {
+  if (!sessions.some(row => row.id === sessionId)) throw new Error('Missing active session');
+  writeFileSync(cursorPath + '.tmp', JSON.stringify({ sessionId, sessions,
+    ...(pendingRemovals.length && { removals: pendingRemovals }) }), { flush: true });
+  replaceFileSync(cursorPath + '.tmp', cursorPath);
+  entries = sessions;
+  cursorSessionId = sessionId;
+  removals = pendingRemovals;
+}
+
+async function finishRemoval(id: string) {
+  try {
+    await removeSessionFiles(ctx, id);
+    writeDirectory(entries, cursorSessionId, removals.filter(value => value !== id));
+  } catch {
+    // The conversation is already gone from the directory. Resume file cleanup on next launch.
+    console.warn('[SessionStore] Conversation file cleanup pending');
+  }
 }
 
 // A pending identity stays with its own session, including while another is active.
 // Only replace the in-memory directory after the atomic file replacement succeeds.
-function persist(entry: Entry, sessionId = entry.id, trashId?: string) {
-  const sessions = [entry, ...entries.filter(row => row.id !== entry.id)
-    .map(row => row.id === trashId ? { ...row, deleted: true } : row)]
+function persist(entry: Entry, sessionId = entry.id, removedId?: string) {
+  const sessions = [entry, ...entries.filter(row => row.id !== entry.id && row.id !== removedId)]
     .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt);
-  if (!sessions.some(row => row.id === sessionId && !row.deleted)) throw new Error('Missing active session');
-  writeFileSync(cursorPath + '.tmp', JSON.stringify({ sessionId, sessions }), { flush: true });
-  replaceFileSync(cursorPath + '.tmp', cursorPath);
-  entries = sessions;
+  writeDirectory(sessions, sessionId, removedId ? [...removals, removedId] : removals);
   if (entry.hasMessages) admittedSessions.delete(entry.id);
+  if (removedId) admittedSessions.delete(removedId);
   return sessionList();
 }
 
@@ -181,18 +209,17 @@ function publish(update: Partial<SessionView>) {
   state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined &&
     activeTurn.signal?.aborted === false && !state.question && !state.approval || undefined;
   if (update.sessions) {
-    state.deletedSessions = entries.filter(row => row.deleted && hasListedMessages(row)).map(({ id, title }) => ({ id, title }));
-    state.draftSessionIds = entries.filter(row => !row.deleted && !hasListedMessages(row)).map(row => row.id);
+    state.draftSessionIds = entries.filter(row => !hasListedMessages(row)).map(row => row.id);
   }
   if (process.connected) process.send?.(state);
 }
 
-async function open(entry?: Entry, trashId?: string) {
+async function open(entry?: Entry, removedId?: string) {
   const id = SessionId(entry?.id ?? randomUUID());
   const permissionMode = permissionModeOf(entry);
   const status = state.status;
   const previous = handle;
-  if (trashId) publish({ status: Status.Starting });
+  if (removedId) publish({ status: Status.Starting });
   else {
     publish({
       sessionId: id, permissionMode, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
@@ -202,23 +229,23 @@ async function open(entry?: Entry, trashId?: string) {
     await previous?.dispose();
     handle = undefined;
   }
-  // A failed trash commit must leave the user in the original, usable session.
+  // Keep the original handle until both replacement and deletion commit.
   let next: AgentHandle | undefined;
   let view: SessionView;
   try {
     const recovered = await recoverPending(id, entry);
     if (entry && recovered.status === Status.Unknown) {
       const { hasMessages, ...session } = recovered;
-      view = { ...session, permissionMode, sessions: persist({ ...entry, hasMessages }, id, trashId) };
+      view = { ...session, permissionMode, sessions: persist({ ...entry, hasMessages }, id, removedId) };
     } else {
       next = entry
         ? await ctx.agents.resume({ resumeSessionId: id, agentOptions })
         : await ctx.agents.create({ sessionId: id, agentOptions });
       if (permissionMode === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
-      view = { ...await ready(next, entry, trashId), ...recovered };
+      view = { ...await ready(next, entry, removedId), ...recovered };
     }
   } catch (error) {
-    if (trashId) publish({ status });
+    if (removedId) publish({ status });
     await next?.dispose();
     throw error;
   }
@@ -227,10 +254,13 @@ async function open(entry?: Entry, trashId?: string) {
     registeredTools: undefined, runId: undefined, outcome: undefined, failure: undefined,
     question: undefined, approval: undefined, ...view,
   });
-  if (trashId) {
-    // A cleanup failure cannot reverse a committed directory update.
+  if (removedId) {
     try { await previous?.dispose(); }
-    catch { console.warn('[SessionStore] Previous session cleanup failed'); }
+    catch {
+      console.warn('[SessionStore] Previous session cleanup failed');
+      return;
+    }
+    await finishRemoval(removedId);
   }
 }
 
@@ -261,7 +291,7 @@ async function recoverPending(id: SessionId, entry?: Entry) {
   return { ...recovered, status: Status.Ready };
 }
 
-async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Promise<SessionView> {
+async function ready(active: AgentHandle, entry?: Entry, removedId?: string): Promise<SessionView> {
   const { session } = active.agent;
   const id = session.id;
   if (!await ctx.sessions.flush(session)) throw new Error('Persistence unavailable');
@@ -271,7 +301,7 @@ async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Prom
   const permissionMode = permissionModeOf(entry);
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
   const sessions = persist({ id, title, pinned: entry?.pinned, permissionMode, hasMessages: hasNativeMessages(events),
-    updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, trashId);
+    updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
   return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools,
     usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
@@ -521,6 +551,7 @@ function failed() {
 
 try {
   const active = await readDirectory();
+  for (const id of removals) await finishRemoval(id);
   directoryReady = true;
   await open(active);
 } catch {
@@ -533,7 +564,7 @@ startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -567,6 +598,18 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'read': break;
+    case 'diagnostics': {
+      const target = entries.find(row => row.id === command.targetId && hasListedMessages(row));
+      const current = () => !closing && directoryReady && command.sessionId === state.sessionId && state.status !== Status.Starting;
+      if (!target || !current()) return reply(false);
+      void readSessionDiagnostics(ctx, target.id).then(summary => {
+        const entry = entries.find(row => row.id === target.id && hasListedMessages(row));
+        if (!entry || !current()) return reply(false);
+        reply(true, { diagnostics: { ...summary, permissionMode: permissionModeOf(entry),
+          status: entry.id === state.sessionId ? state.status : entry.pending ? Status.Unknown : undefined } });
+      }).catch(() => reply(false));
+      return;
+    }
     case 'search': {
       if (command.sessionId !== state.sessionId || !directoryReady) return reply(false);
       const id = ++searchId;
@@ -579,13 +622,15 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'export': {
-      const target = entries.find(row => row.id === command.targetId && !row.deleted && hasListedMessages(row));
+      const target = entries.find(row => row.id === command.targetId && hasListedMessages(row));
       const current = () => !closing && command.sessionId === state.sessionId && !state.runId &&
         state.status !== Status.Starting;
       if (!target || !current()) return reply(false);
-      void visibleMessages(target.id).then(messages => {
+      void visibleMessages(target.id).then(async messages => {
         if (!current() || !entries.includes(target)) return reply(false);
-        reply(true, { document: exportMarkdown(target, messages, command.language) });
+        const document = await exportConversation(target.title, messages, command.language, command.format);
+        if (!current() || !entries.includes(target)) return reply(false);
+        reply(true, { document });
       }).catch(() => reply(false));
       return;
     }
@@ -602,7 +647,7 @@ function dispatch(command: HostCommand) {
     }
     case 'permissionMode': {
       const agent = handle?.agent;
-      const entry = entries.find(row => row.id === command.sessionId && !row.deleted && !row.pending);
+      const entry = entries.find(row => row.id === command.sessionId && !row.pending);
       if (!entry || !agent || command.sessionId !== state.sessionId || agent.session.id !== state.sessionId ||
           state.status !== Status.Ready || agent.status !== 'idle' || activeTurn || !isPermissionMode(command.mode)) {
         return reply(false);
@@ -695,8 +740,7 @@ function dispatch(command: HostCommand) {
     case 'manage': {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
-      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId ||
-          state.status === Status.Starting || !!target.deleted !== (action.type === 'restore')) {
+      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId || state.status === Status.Starting) {
         accepted = false;
         break;
       }
@@ -706,12 +750,15 @@ function dispatch(command: HostCommand) {
           if (sessionId !== targetId || state.status !== Status.Ready) throw new Error('Inactive conversation');
           return branch(target, command.language, action);
         }
-        if (action.type === 'delete' && targetId === sessionId) {
-          // Publish the replacement and move the previous session to trash in one directory commit.
-          return open(entries.find(row => row.id !== targetId && !row.deleted && hasListedMessages(row)), targetId);
+        if (action.type === 'delete') {
+          if (targetId === sessionId) return open(entries.find(row => row.id !== targetId && hasListedMessages(row)), targetId);
+          writeDirectory(entries.filter(row => row.id !== targetId), sessionId, [...removals, targetId]);
+          admittedSessions.delete(targetId);
+          publish({ sessions: sessionList() });
+          await finishRemoval(targetId);
+          return;
         }
-        const patch = action.type === 'rename' ? { title: action.title.trim() } :
-          action.type === 'pin' ? { pinned: action.pinned } : { deleted: action.type === 'delete' };
+        const patch = action.type === 'rename' ? { title: action.title.trim() } : { pinned: action.pinned };
         publish({ sessions: persist({ ...target, ...patch }, state.sessionId) });
       };
       pending = change();
@@ -723,7 +770,7 @@ function dispatch(command: HostCommand) {
     }
     case 'new':
     case 'select': {
-      const target = command.type === 'select' ? entries.find(row => !row.deleted && row.id === command.targetId) : undefined;
+      const target = command.type === 'select' ? entries.find(row => row.id === command.targetId) : undefined;
       accepted = directoryReady && command.sessionId === state.sessionId && !state.runId &&
         state.status !== Status.Starting && (command.type === 'new' || !!target);
       if (accepted) pending = open(target).catch(failed);

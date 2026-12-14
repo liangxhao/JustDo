@@ -480,9 +480,8 @@ export function Desktop() {
         onDraw: model.drawEnabled ? () => openDrawing() : undefined,
       }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
-      deleted={state.deletedSessions ?? []}
+      draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {
-        if (action.type === 'delete') return removeChats([targetId]);
         if (locked) return;
         const manage = () => api.manage(sessionId, targetId, action);
         if (action.type === 'duplicate') changeSession(manage);

@@ -18,6 +18,7 @@ import { isLoopback, ModelProfile } from './profile.js';
 import { loadWorkspaceHistory } from './workspace-history.js';
 import { Attachments } from './attachments.js';
 import { saveConversation } from './session-export.js';
+import { isSessionExportFormat, SessionExportFormat } from '../session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './replace-file.js';
 import { sessionGroups } from './groups.js';
 import { connectBrowser } from './browser.js';
@@ -132,14 +133,15 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe'>> {
+function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
     function finish(reply?: Reply) {
       child.off('close', exited);
       child.off('message', receive);
       if (reply?.accepted && (child === host || side.owns(child))) accept({
-        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document, appResult: reply.appResult, mcpProbe: reply.mcpProbe,
+        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
+        appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics,
       });
       else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
       else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
@@ -398,7 +400,7 @@ async function connectRenderer() {
     if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
     const state = await request(host, { type: 'read' });
     if (state.sessionId !== id) throw new Error('Inactive session');
-    const ids = new Set([...(state.sessions ?? []), ...(state.deletedSessions ?? [])].map(row => row.id));
+    const ids = new Set(state.sessions?.map(row => row.id));
     for (const draftId of state.draftSessionIds ?? []) ids.add(draftId);
     return sessionGroups(directory, value, ids);
   });
@@ -484,17 +486,28 @@ async function connectRenderer() {
     const result = await request(host, { type: 'search', sessionId, query });
     return result.matches ?? [];
   });
+  listen(Channel.Diagnostics, async (targetId, sessionId) => {
+    const current = host;
+    const generation = workspaceGeneration;
+    if (switching || closing || !current?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
+        sessionId !== workspaceSession) throw new Error('Invalid diagnostics target');
+    const { diagnostics } = await request(current, { type: 'diagnostics', sessionId, targetId });
+    if (!diagnostics || current !== host || generation !== workspaceGeneration || switching || closing)
+      throw new Error('Diagnostics target changed');
+    return diagnostics;
+  });
   listen(Channel.Export, async payload => {
-    const { sessionId, targetId } = (payload ?? {}) as Extract<Command, { type: 'export' }>;
-    if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string')
+    const { sessionId, targetId, format = SessionExportFormat.Markdown } = (payload ?? {}) as Extract<Command, { type: 'export' }>;
+    if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
+        !isSessionExportFormat(format))
       throw new Error('Invalid export');
     const current = host;
     const job = { sessionId, targetId, title: undefined as string | undefined };
     pendingExports.add(job);
     try {
-      const { document, sessions } = await request(current, { type: 'export', sessionId, targetId, language: preferences.language() });
+      const { document, sessions } = await request(current, { type: 'export', sessionId, targetId, format, language: preferences.language() });
       const target = sessions?.find(row => row.id === targetId);
-      if (!document || !target) throw new Error('No conversation to export');
+      if (!document || !target || document.format !== format) throw new Error('No conversation to export');
       job.title = target.title;
       return await saveConversation(win, document, () => pendingExports.has(job) && current === host &&
         current.connected && !switching && !closing && !win.isDestroyed());
@@ -506,7 +519,7 @@ async function connectRenderer() {
     const { sessionId, targetId, action } = (payload ?? {}) as Extract<Command, { type: 'manage' }>;
     const history = action?.type === 'fork' || action?.type === 'edit';
     if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
-        !action || !(action.type === 'delete' || action.type === 'restore' || action.type === 'duplicate' ||
+        !action || !(action.type === 'delete' || action.type === 'duplicate' ||
           (history && sessionId === targetId && typeof action.messageId === 'string' && action.messageId.length > 0 && action.messageId.length <= 256) ||
           (action.type === 'pin' && typeof action.pinned === 'boolean') ||
           (action.type === 'rename' && typeof action.title === 'string' && action.title.trim() && action.title.length <= 120)))

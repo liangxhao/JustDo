@@ -1,23 +1,31 @@
 import { type BrowserWindow, dialog } from 'electron';
 
-import type { Reply } from '../protocol.js';
+import { type SessionExportDocument, SessionExportFormat } from '../session-export.js';
 import { writeDocument } from './replace-file.js';
 
-function filename(title: string) {
+const filters = {
+  [SessionExportFormat.Markdown]: { name: 'Markdown', extensions: ['md'] },
+  [SessionExportFormat.Json]: { name: 'OpenAI JSON', extensions: ['json'] },
+  [SessionExportFormat.Html]: { name: 'HTML', extensions: ['html'] },
+};
+
+function filename(title: string, extension: string) {
   const base = title.replace(/[<>:"/\\|?*\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, '_')
     .trim().slice(0, 90).replace(/[. ]+$/g, '');
-  return 'Chat - ' + (base || 'Conversation') + '.md';
+  return 'Chat - ' + (base || 'Conversation') + '.' + extension;
 }
 
-export async function saveConversation(win: BrowserWindow, document: NonNullable<Reply['document']>,
+export async function saveConversation(win: BrowserWindow, document: SessionExportDocument,
   current: () => boolean) {
   if (!current()) throw new Error('Conversation changed');
+  const filter = filters[document.format];
+  const extension = filter.extensions[0];
   const path = (await dialog.showSaveDialog(win, {
-    defaultPath: filename(document.title),
-    filters: [{ name: 'Markdown', extensions: ['md'] }],
+    defaultPath: filename(document.title, extension),
+    filters: [filter],
   })).filePath;
   if (!path) return false;
-  if (!/\.md$/i.test(path)) throw new Error('Invalid export destination');
-  await writeDocument(path, document.markdown, current);
+  if (!path.toLowerCase().endsWith('.' + extension)) throw new Error('Invalid export destination');
+  await writeDocument(path, document.content, current);
   return true;
 }

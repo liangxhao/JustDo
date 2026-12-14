@@ -4,8 +4,8 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
-import { dialog } from 'electron';
+import { dirname, resolve, sep } from 'node:path';
+import { type BaseWindow, BrowserWindow, dialog, type SaveDialogOptions } from 'electron';
 import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
 
 interface Harness {
@@ -21,7 +21,25 @@ interface Harness {
 
 export async function verifyManagement({ run, click, check, send, reply, restart, capture, directory }: Harness) {
   const state = () => run<Snapshot>('window.harness.state()');
-  const original = (await state()).sessionId;
+  const profiles = resolve(directory, 'profiles');
+  function cursorFor(id: string) {
+    const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
+      .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === id);
+    assert.ok(cursor);
+    return cursor;
+  }
+  function nativeDirectory(cursor: string, id: string) {
+    const base = resolve(dirname(cursor), 'sessions');
+    const found = readdirSync(base, { recursive: true, encoding: 'utf8' }).find(path => path.split(sep).at(-1) === id);
+    assert.ok(found, 'session must have a materialized native directory before deletion');
+    return resolve(base, found);
+  }
+  async function checkFilesRemoved(path: string) {
+    for (let i = 0; i < 100 && existsSync(path); i++) await delay(50);
+    assert.equal(existsSync(path), false, 'selected session files must be removed');
+  }
+  const previous = await state();
+  const original = previous.sessionId;
   await click('#new-session');
   await check('blank for management', "q('#prompt:enabled') && !root");
   const selected = (await state()).sessionId;
@@ -46,10 +64,108 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     dialog.showSaveDialog = originalPicker;
   }
   const manage = '.session-item:has([aria-current=page]) .manage-chat';
+  const other = '[data-session-id="' + original + '"]';
+  const press = (key: string) => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+    key: '${key}', shiftKey: ${key === 'F10'}, bubbles: true, cancelable: true
+  }))`);
+  const actions = () => run<string[]>(`Array.from(document.querySelectorAll('.session-menu [role=menuitem]'), item => item.id)`);
+  const order = ['batch-select', 'session-details', 'session-diagnostics', 'pin-chat', 'rename-chat',
+    'copy-session-id', 'export-chat', 'duplicate-chat'];
+  // Exercise the actual platform context-menu gesture in the isolated, hidden test window.
+  const point = await run<{ x: number; y: number }>(`(() => {
+    const row = q('${other}');
+    row.scrollIntoView({ block: 'nearest' });
+    const rect = row.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+  const mouse = BrowserWindow.getAllWindows()[0].webContents.debugger;
+  mouse.attach('1.3');
+  try {
+    await mouse.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'right', buttons: 2, clickCount: 1, ...point });
+    await mouse.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'right', buttons: 0, ...point });
+  } finally { mouse.detach(); }
+  await check('right click opens the session menu without selecting the row', `
+    q('.session-menu[role=menu]')?.checkVisibility() && document.activeElement === q('#batch-select') &&
+    q('[data-session-id="${selected}"][aria-current=page]')
+  `);
+  assert.deepEqual(await actions(), [...order, 'delete-chat']);
+  await capture('desktop-session-menu.png');
+  await press('End');
+  await check('keyboard reaches delete', "document.activeElement === q('#delete-chat')");
+  await press('Escape');
+  await check('escape restores the target row', `!q('.session-menu') && document.activeElement === q('${other}')`);
+
+  const inspect = async (action: string, ready: string) => {
+    await run(`q('${other}').focus()`);
+    await press('F10');
+    await check('keyboard opens ' + action, `q('.session-menu #${action}:enabled')`);
+    await click('#' + action);
+    const selector = '#' + action + '-dialog[open]';
+    await check('inspect the inactive conversation via ' + action, `q('${selector}')?.checkVisibility() && (${ready})`);
+    await run(`q('${selector}').requestClose()`);
+    await check('return without changing conversations', `!q('#${action}-dialog') && q('[data-session-id="${selected}"][aria-current=page]')`);
+    assert.equal((await state()).sessionId, selected);
+  };
+  await inspect('session-details', `q('#session-details-dialog').textContent.includes('${original}')`);
+  await inspect('session-diagnostics', `
+    q('#session-diagnostics-dialog').textContent.includes('${original}') &&
+    [...document.querySelectorAll('#session-diagnostics-summary dd')].some(row =>
+      row.textContent === '${previous.messages.filter(row => row.role === 'user').length}')
+  `);
+  await run(`q('${other}').focus()`);
+  await press('F10');
+  assert.equal(await run(`(async () => {
+    const clipboard = navigator.clipboard;
+    const original = clipboard.writeText;
+    let value;
+    clipboard.writeText = async text => { value = text; };
+    try { q('#copy-session-id').click(); return value; }
+    finally { clipboard.writeText = original; }
+  })()`), original);
   await click(manage);
-  await check('rename dialog', "q('#chat-title')");
+  await check('export formats', "q('#export-chat:enabled')");
+  await click('#export-chat');
+  await check('choose an export format before saving',
+    `q('#session-export-dialog[open] input[name=session-export-format]:checked')?.value === 'json'`);
+  assert.deepEqual(await run(`Array.from(document.querySelectorAll('input[name=session-export-format]'), el => el.value)`),
+    ['json', 'html', 'markdown']);
+  await click('#session-export-dialog button[type=button]');
+  await check('cancel the export chooser', "!q('#session-export-dialog')");
+  assert.equal(readFileSync(output, 'utf8'), priorExport);
+
+  for (const format of ['json', 'html']) {
+    const destination = resolve(directory, 'conversation.' + format);
+    let offeredExtension: string | undefined;
+    dialog.showSaveDialog = async (_window: BaseWindow | SaveDialogOptions, options?: SaveDialogOptions) => {
+      offeredExtension = options?.filters?.[0]?.extensions[0];
+      return { canceled: false, filePath: destination };
+    };
+    try {
+      await click(manage);
+      await click('#export-chat');
+      await click(`#session-export-dialog input[value=${format}]`);
+      await click('#session-export-dialog button[type=submit]');
+      for (let i = 0; i < 100 && !existsSync(destination); i++) await delay(50);
+      assert.equal(offeredExtension, format);
+      const contents = readFileSync(destination, 'utf8');
+      if (format === 'json') assert.deepEqual(JSON.parse(contents).messages[0], { role: 'user', content: '会话管理测试' });
+      else assert.match(contents, /<article class="user">.*会话管理测试/);
+    } finally {
+      dialog.showSaveDialog = originalPicker;
+    }
+  }
+
+  await click(manage);
+  await click('#rename-chat');
+  await check('rename in the selected row', "q('.session-item #chat-title')?.value === '临时标题' && document.activeElement === q('#chat-title')");
+  await run("input('#chat-title', '不保存')");
+  await press('Escape');
+  await check('cancel inline rename', "!q('#chat-title') && q('.room header strong')?.textContent === '临时标题'");
+  await click(manage);
+  await click('#rename-chat');
+  await check('restart inline rename', "q('#chat-title')?.value === '临时标题' && document.activeElement === q('#chat-title')");
   await run("input('#chat-title', '管理验收')");
-  await click('.chat-actions .primary-action');
+  await press('Enter');
   await check('rename saved', "q('.room header strong')?.textContent === '管理验收' && q('#new-session:enabled')");
   await click(manage);
   await check('pin button', "q('#pin-chat:enabled')");
@@ -61,10 +177,21 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await run("input('#group-name', '项目分组')");
   await click('.group-editor .primary-action');
   await check('group created', "q('.group-line span')?.textContent === '项目分组'");
-  await click(manage);
-  await check('move to group', "q('#move-group option:nth-child(2)')");
-  await run("(() => {const el=q('#move-group');el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}));})()");
-  await check('group contains chat', "q('.chat-section:first-of-type .session-item b')");
+  const move = async (grouped: boolean) => {
+    await check('ready to move a chat', "q('#new-group:enabled')");
+    await click(manage);
+    await check('move action after creating a group', "q('#move-group:enabled')");
+    assert.deepEqual(await actions(), [...order, 'move-group', 'delete-chat']);
+    await click('#move-group');
+    const option = grouped ? '.session-group-option:not([data-group-id=""])' : '.session-group-option[data-group-id=""]';
+    await check('group destination', `q('${option}')?.checkVisibility()`);
+    await click(option);
+    await check('move chat while keeping its pin', `!q('.session-menu') && q('.sessions button b') &&
+      !!q('.chat-section:first-of-type .session-item b') === ${grouped}`);
+  };
+  await move(true);
+  await move(false);
+  await move(true);
   await restart();
   assert.equal((await state()).sessions?.[0].id, selected);
   assert.equal((await state()).sessions?.[0].pinned, true);
@@ -79,19 +206,47 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await check('history text search', "q('.search-hit small')?.textContent.includes('断开工作目录后继续')");
   await click('.find-chats form button');
   await check('search closed and cleared', "!q('.find-chats[open]') && !q('#session-search').value && !q('.search-hit')");
-  await click(manage);
-  await check('delete button', "q('.chat-actions[open] .chat-delete')");
-  await click('.chat-delete');
-  await check('confirm delete', "!q('#pin-chat')");
-  await click('.chat-delete');
-  await check('soft delete', "q('.chat-trash button:enabled') && q('#prompt:enabled')");
-  assert.equal((await state()).sessionId, original);
-  await click('.chat-trash summary');
-  await click('.chat-trash button');
-  await check('restore chat', "q('.sessions button b') && !q('.chat-trash')");
-  await click('[data-session-id="' + selected + '"]');
-  await check('restored pinned', "q('#prompt:enabled') && root?.textContent.includes('会话管理测试')");
+  await click('#new-session');
+  await check('blank for permanent delete', "q('#prompt:enabled') && !root");
+  const doomed = (await state()).sessionId;
+  await send('验证永久删除');
+  await reply(1);
+  const cursor = cursorFor(doomed);
+  const doomedFiles = nativeDirectory(cursor, doomed);
+  const keptFiles = nativeDirectory(cursor, selected);
+  const target = `[data-session-id="${doomed}"]`;
+  await click(`[data-session-id="${selected}"]`);
+  await check('select the conversation to keep', `q('#prompt:enabled') && (await window.harness.state()).sessionId === '${selected}'`);
+  const remove = `.session-item:has(${target}) .manage-chat`;
+  await click(remove);
+  await check('delete button', "q('.session-menu #delete-chat:enabled')");
+  await click('#delete-chat');
+  await check('delete requires confirmation', "!q('.session-menu') && q('#session-delete-dialog[open] .chat-delete:enabled')");
+  await capture('desktop-session-delete.png');
+  await click('#session-delete-dialog button[type=button]');
+  await check('cancel keeps the target visible', `!q('#session-delete-dialog[open]') && q('${target}')`);
+  assert.ok(existsSync(doomedFiles));
+  await click(remove);
+  await click('#delete-chat');
   assert.equal((await state()).sessionId, selected);
+  await click('#session-delete-dialog .chat-delete');
+  await check('delete without switching the active conversation', `!q('${target}') && !q('.chat-trash') && q('#new-session:enabled') &&
+    root?.textContent.includes('会话管理测试') && (await window.harness.state()).sessionId === '${selected}'`);
+  await checkFilesRemoved(doomedFiles);
+  assert.ok(existsSync(keptFiles));
+  assert.equal(await run(`window.harness.select('${selected}', '${doomed}').then(() => true, () => false)`), false);
+
+  // Recreate the disk state after the JSONL has been removed but a cleanup was interrupted.
+  const staged = resolve(dirname(cursor), '.session-removal-' + doomed);
+  mkdirSync(staged);
+  writeFileSync(resolve(staged, 'auxiliary-file'), 'Interrupted cleanup');
+  const savedDirectory = JSON.parse(readFileSync(cursor, 'utf8'));
+  writeFileSync(cursor, JSON.stringify({ ...savedDirectory, removals: [doomed] }));
+  await restart();
+  await check('restart keeps only surviving conversations', `q('#new-session:enabled') && !q('${target}') &&
+    (await window.harness.state()).sessionId === '${selected}'`);
+  assert.ok(!existsSync(staged) && existsSync(keptFiles));
+  assert.equal(JSON.parse(readFileSync(cursor, 'utf8')).removals, undefined);
 
   let calls = 0;
   const token = process.platform === 'win32' ? randomUUID() : '';
@@ -319,6 +474,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click(manage);
     await check('export action', "q('#export-chat')");
     await click('#export-chat');
+    await check('Markdown format available', "q('#session-export-dialog[open] input[name=session-export-format][value=markdown]')");
+    await click('#session-export-dialog input[value=markdown]');
+    await click('#session-export-dialog button[type=submit]');
     const exported = resolve(directory, 'conversation.md');
     for (let i = 0; i < 100; i++) {
       if (existsSync(exported) && readFileSync(exported, 'utf8').includes('调用外部服务')) break;
@@ -331,28 +489,31 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('duplicate opens', "q('#prompt:enabled') && (await window.harness.state()).sessionId !== " + JSON.stringify(selected));
     const copy = await state();
     assert.equal(copy.messages.filter(m => m.role === 'user').length, 5);
-    const profiles = resolve(directory, 'profiles');
-    const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
-      .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === copy.sessionId);
-    assert.ok(cursor);
-    mkdirSync(cursor + '.tmp');
+    const copyCursor = cursorFor(copy.sessionId);
+    const copyFiles = nativeDirectory(copyCursor, copy.sessionId);
+    mkdirSync(copyCursor + '.tmp');
     try {
       const id = JSON.stringify(copy.sessionId);
       assert.equal(await run(`window.harness.manage(${id}, ${id}, {type:'delete'}).then(() => false, () => true)`), true);
       const retained = await state();
       assert.equal(retained.sessionId, copy.sessionId);
       assert.equal(retained.status, 'ready');
-      assert.deepEqual(retained.deletedSessions, copy.deletedSessions);
+      assert.deepEqual(retained.sessions, copy.sessions);
+      assert.ok(existsSync(copyFiles));
     } finally {
-      rmdirSync(cursor + '.tmp');
+      rmdirSync(copyCursor + '.tmp');
     }
     await click(manage);
     await check('batch action', "q('#batch-select')");
     await click('#batch-select');
-    await check('batch controls', "q('.batch-tools button:enabled')");
-    await run("(() => {const old=window.confirm;try{window.confirm=()=>true;q('.batch-tools button').click()}finally{window.confirm=old}})()");
-    await check('batch moved to trash', "q('#prompt:enabled') && q('.chat-trash button')");
-    assert.ok((await state()).deletedSessions?.some(row => row.id === copy.sessionId));
+    await check('batch controls', "q('#batch-delete:enabled')");
+    await click('#batch-delete');
+    await check('batch deletion requires confirmation', "q('#session-batch-delete-dialog[open] .chat-delete:enabled')");
+    await click('#session-batch-delete-dialog .chat-delete');
+    await check('batch selects a remaining conversation', `q('#prompt:enabled') && !q('.chat-trash') &&
+      (await window.harness.state()).sessionId === '${selected}'`);
+    await checkFilesRemoved(copyFiles);
+    assert.ok(!(await state()).sessions?.some(row => row.id === copy.sessionId));
     assert.equal(calls, 1);
     console.info('[DesktopVerify] Passed chat management, skill import, plugin toggling and MCP approval');
   } finally {

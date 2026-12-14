@@ -70,34 +70,3 @@ export async function searchSessions(entries: Entry[], query: string, read: (id:
   }
   return matches;
 }
-
-// Keep untrusted message text literal, even if a tool returned HTML, a
-// remote image or a Markdown closing fence.
-function block(text: string) {
-  let fence = '~~~';
-  for (const [run] of text.matchAll(/~{3,}/g)) {
-    if (run.length >= fence.length) fence = run + '~';
-  }
-  return fence + '\n' + text + '\n' + fence;
-}
-
-export function exportMarkdown(entry: Entry, rows: Rows, language: 'zh' | 'en') {
-  const zh = language === 'zh';
-  const labels = zh ? { user: '用户', assistant: '助手', thinking: '思考', tool: '工具' } :
-    { user: 'User', assistant: 'Assistant', thinking: 'Thinking', tool: 'Tool' };
-  const title = entry.title || (zh ? '新对话' : 'New chat');
-  const heading = title.replace(/\s+/g, ' ').replace(/[\\<>[\]*_!~]/g, '\\$&');
-  const sections = ['# ' + heading];
-  for (const row of rows) {
-    const date = row.timestamp === undefined ? '' : ' · ' + new Date(row.timestamp).toISOString();
-    sections.push('## ' + labels[row.role] + date);
-    if (row.role === 'tool') {
-      sections.push(block([row.toolName, row.phase, row.args].filter(Boolean).join('\n')));
-    }
-    if (row.text) sections.push(block(row.text));
-    if (row.attachments?.length) {
-      sections.push(zh ? '附件' : 'Attachments', block(row.attachments.map(file => file.name).join('\n')));
-    }
-  }
-  return { title, markdown: sections.join('\n\n') + '\n' };
-}

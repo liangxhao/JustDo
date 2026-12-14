@@ -26,7 +26,7 @@
 .app-token-legend i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
 .app-token-legend b { font-weight: 500; margin-left: auto; color: var(--foreground); }
 #application-directory { overflow-wrap: anywhere; user-select: text; }
-#storage-refresh, #storage-open, #storage-export, #copy-build, .app-deleted button {
+#storage-refresh, #storage-open, #storage-export, #copy-build {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -35,11 +35,9 @@
 }
 :is(#storage-refresh, #storage-open, #copy-build) svg { width: 16px; height: 16px; }
 #storage-conversations { width: 100%; margin: 6px 0; text-overflow: ellipsis; }
-.app-deleted, .app-help details { padding-block: 12px; border-top: 1px solid var(--border); }
-.settings-card:has(.app-token-legend, #usage-unreported, #application-directory, .app-deleted) > p:last-child { margin-bottom: 14px; }
-.app-deleted { margin-top: 8px; }
-.app-deleted summary, .app-help summary { cursor: pointer; font-weight: 500; }
-.app-deleted .settings-row > div { min-width: 0; overflow-wrap: anywhere; }
+.app-help details { padding-block: 12px; border-top: 1px solid var(--border); }
+.settings-card:has(.app-token-legend, #usage-unreported, #application-directory) > p:last-child { margin-bottom: 14px; }
+.app-help summary { cursor: pointer; font-weight: 500; }
 .settings-card .app-build { display: grid; grid-template-columns: auto auto; column-gap: 13px; align-items: center; }
 .app-build img { grid-row: span 2; width: 48px; height: 48px; object-fit: contain; }
 .settings-card .app-build strong { font-size: 18px; }

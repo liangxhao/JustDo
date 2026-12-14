@@ -105,7 +105,6 @@ export interface SessionView {
   status: RunStatus;
   permissionMode?: PermissionMode;
   registeredTools?: string[];
-  deletedSessions?: Array<{ id: string; title: string }>;
   draftSessionIds?: string[];
   runId?: string;
   steerAvailable?: boolean;
@@ -137,10 +136,19 @@ export interface SessionView {
   settledRunId?: string;
 }
 
-export type MessageHistoryAction = { type: 'fork' | 'edit'; messageId: string };
+export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'edit'; messageId: string };
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
-  { type: 'delete' | 'restore' | 'duplicate' } | MessageHistoryAction;
+  { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;
 export type SessionMatch = { id: string; snippet: string; messageId?: string };
+
+export interface SessionDiagnostics {
+  status?: RunStatus;
+  permissionMode: PermissionMode;
+  inputs: number;
+  replies: number;
+  toolCalls: number;
+  lastTurn?: { number: number; time: number; result: 'completed' | 'aborted' | 'blocked' | 'error' | 'max-tokens' | 'interrupted' | 'forked' };
+}
 
 export interface AppPermission { id: string; server: string; name: string; content: string }
 
@@ -195,7 +203,8 @@ export type Command =
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
-  | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en' }
+  | { type: 'diagnostics'; sessionId: string; targetId: string }
+  | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./session-export.js').SessionExportFormat }
   | { type: 'read' }
   | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
@@ -215,7 +224,8 @@ export interface Reply {
   mcpProbe?: McpProbe;
   preview?: Upload;
   matches?: SessionMatch[];
-  document?: { title: string; markdown: string };
+  diagnostics?: SessionDiagnostics;
+  document?: import('./session-export.js').SessionExportDocument;
   requestId: number;
   accepted: boolean;
   state: SessionView;
@@ -269,6 +279,7 @@ export const Channel = {
   Select: 'harness:select',
   Manage: 'harness:manage',
   Search: 'harness:search',
+  Diagnostics: 'harness:session-diagnostics',
   Export: 'harness:export',
   Extensions: 'harness:extensions',
   Install: 'harness:install',

@@ -33,7 +33,8 @@ interface Window {
     manage(sessionId: string, targetId: string, action: import('../protocol.js').MessageHistoryAction): Promise<string>;
     manage(sessionId: string, targetId: string, action: import('../protocol.js').SessionAction): Promise<void>;
     search(sessionId: string, query: string): Promise<import('../protocol.js').SessionMatch[]>;
-    exportSession(sessionId: string, targetId: string): Promise<boolean>;
+    sessionDiagnostics(sessionId: string, targetId: string): Promise<import('../protocol.js').SessionDiagnostics>;
+    exportSession(sessionId: string, targetId: string, format?: import('../session-export.js').SessionExportFormat): Promise<boolean>;
     modelInfo(): Promise<import('../protocol.js').ModelInfo>;
     workspace(selection: import('../protocol.js').WorkspaceSelection): Promise<import('../protocol.js').ModelInfo>;
     permissionMode(sessionId: string, mode: import('../protocol.js').PermissionMode): Promise<void>;

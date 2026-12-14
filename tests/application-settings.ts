@@ -26,8 +26,7 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
   await check('real app data directory and sizes', "q('#storage-open:enabled') && q('#application-directory')?.textContent && Number(q('#storage-size')?.dataset.bytes) > 0");
   await click('#storage-refresh');
   await check('refresh storage summary', "q('#storage-refresh:enabled') && q('#storage-size')");
-  await click('.app-deleted summary');
-  await check('inspect recently deleted chats', "q('.app-deleted[open]')");
+  await check('storage omits deleted conversations', "q('#storage-conversations') && !q('.app-deleted')");
   if (state.messages.length && state.status === 'ready') {
     assert.equal(await run("q('#storage-conversations')?.value"), state.sessionId);
     await click('#storage-export');

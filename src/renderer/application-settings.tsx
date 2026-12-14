@@ -22,15 +22,14 @@ const labels = {
     attachmentBytes: '图片与附件文件', scope: '对话按服务地址、模型、密钥、助手和工作目录分开存放。',
     noProfile: '连接模型后可查看当前分区。', directory: '数据目录', open: '打开目录', openingFailed: '无法打开数据目录。',
     privacy: '会话、附件和工具结果可能含有敏感内容。请勿在应用运行时移动或修改数据文件。',
-    manage: '管理对话', active: '对话', deleted: '最近删除', empty: '暂无可恢复的对话。', untitled: '新对话',
-    export: '导出 Markdown', exported: '已导出对话。', restore: '恢复', restored: '已恢复对话。',
-    retained: '移到最近删除的对话仍占用存储空间。恢复会保留原有记录和分组。',
+    manage: '管理对话', active: '对话', untitled: '新对话',
+    export: '导出 Markdown', exported: '已导出对话。',
     failure: '未能完成操作，请重试。', about: '关于', version: '版本', platform: '系统平台', copy: '复制版本信息',
     copied: '已复制', guide: '使用帮助', model: '如何连接模型？', chats: '为什么找不到先前的对话？',
     assistants: '切换或归档助手后会发生什么？', sharing: '哪些数据会发送给服务？',
     connect: '在模型设置中填写兼容 Chat Completions 的服务地址、模型 ID 和所需的密钥，保存后即可开始对话。',
     switchAssistant: '本机的助手库可供所有模型配置使用，每份配置会单独记住所选助手。切换助手后会打开对应分区的上次对话，首次使用时显示空白对话。归档当前助手后会切回默认助手。恢复档案后可重新选择该助手查看历史。',
-    find: '请切回原来的模型配置、助手和工作目录，再查找最近对话或会话存储中的最近删除。切换配置不会移动历史。',
+    find: '请切回原来的模型配置、助手和工作目录，再从会话列表中查找。',
     sent: '发送消息时，当前助手的角色指令、相关上下文和附件会交给当前模型。工作目录工具读取的内容和命令输出也可能发送给模型。请只选择可共享的内容。',
   },
   en: {
@@ -44,15 +43,14 @@ const labels = {
     attachmentBytes: 'Image and attachment files', scope: 'The service URL, model, key, assistant and working folder determine the conversation profile.',
     noProfile: 'Connect a model to view this profile.', directory: 'Data directory', open: 'Open folder', openingFailed: 'Cannot open the data directory.',
     privacy: 'Chats, attachments and tool results can contain sensitive information. Avoid moving or editing these files while the app is running.',
-    manage: 'Manage conversations', active: 'Chats', deleted: 'Recently deleted', empty: 'No conversations to restore.', untitled: 'New chat',
-    export: 'Export Markdown', exported: 'Conversation exported.', restore: 'Restore', restored: 'Conversation restored.',
-    retained: 'Recently deleted chats still take up space. Restoring preserves their history and group.',
+    manage: 'Manage conversations', active: 'Chats', untitled: 'New chat',
+    export: 'Export Markdown', exported: 'Conversation exported.',
     failure: 'Could not complete this action. Try again.', about: 'About', version: 'Version', platform: 'Platform', copy: 'Copy version info',
     copied: 'Copied', guide: 'Help', model: 'How do I connect a model?', chats: 'Where are my previous conversations?',
     assistants: 'What happens when I switch or archive an assistant?', sharing: 'What data goes to a service?',
     connect: 'In model settings, enter the Chat Completions service URL, model ID and any required key. Save to start a conversation.',
     switchAssistant: 'All model profiles share this device’s assistant library. Each profile remembers its own selection. Switching assistants opens the last conversation for that combination, or a blank chat the first time. Archiving the current assistant switches you to the default. Restore and select the assistant again to see its history.',
-    find: 'Return to the same model profile, assistant and working folder. Check recent conversations and Recently deleted in Storage. Switching profiles leaves history in place.',
+    find: 'Return to the same model profile, assistant and working folder, then look in the conversation list.',
     sent: 'Sending a message shares the selected assistant’s instructions, relevant context and attachments with the model. Workspace file contents and command output may also be sent. Only choose content you can share.',
   },
 };
@@ -130,38 +128,26 @@ function Conversations({ state }: Props) {
   const [target, select] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, report] = useState('');
-  const deleted = state.deletedSessions ?? [];
   const sessions = state.sessions ?? [];
   const selected = sessions.find(item => item.id === target) ?? sessions.find(item => item.id === state.sessionId);
   const disabled = busy || !!state.runId || state.status !== Status.Ready;
-  async function act(id: string, restore: boolean) {
+  async function exportConversation(id: string) {
     setBusy(true);
     report('');
     try {
-      if (restore) {
-        await window.harness.manage(state.sessionId, id, { type: 'restore' });
-        report(t.restored);
-      } else if (await window.harness.exportSession(state.sessionId, id)) report(t.exported);
+      if (await window.harness.exportSession(state.sessionId, id)) report(t.exported);
     } catch { report(t.failure); }
     finally { setBusy(false); }
   }
   return <section className="settings-card">
     <h3>{t.manage}</h3>
     <div className="settings-row"><div><strong>{t.active} · {number(sessions.length)}</strong></div>
-      <button id="storage-export" disabled={disabled || !selected} onClick={() => selected && act(selected.id, false)}>{t.export}</button>
+      <button id="storage-export" disabled={disabled || !selected} onClick={() => selected && exportConversation(selected.id)}>{t.export}</button>
     </div>
     {selected && <select id="storage-conversations" aria-label={t.active} value={selected.id}
       onChange={event => { select(event.target.value); report(''); }}>
       {sessions.map(row => <option key={row.id} value={row.id}>{row.title || t.untitled}</option>)}
     </select>}
-    <details className="app-deleted">
-      <summary>{t.deleted} · {number(deleted.length)}</summary>
-      <p>{deleted.length ? t.retained : t.empty}</p>
-      {deleted.map(item => <div key={item.id} className="settings-row">
-        <div><strong>{item.title || t.untitled}</strong></div>
-        <button disabled={disabled} onClick={() => act(item.id, true)}>{t.restore}</button>
-      </div>)}
-    </details>
     {feedback && <p role="status" id={feedback === t.exported ? 'storage-exported' : undefined}>{feedback}</p>}
   </section>;
 }

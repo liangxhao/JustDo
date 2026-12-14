@@ -1,6 +1,7 @@
 import { runDesktop } from '../src/main/desktop.js';
 import { app, nativeImage } from 'electron';
 import { verifyDesktop } from './desktop.js';
+import { verifySessionExportFormatting } from './session-export.js';
 
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 let observed = false;
@@ -17,4 +18,7 @@ runDesktop({ executor: {
     if (observed && action.action === 'click' && action.x === 8 && action.y === 7) return { text: 'Fixture click' };
     throw new Error('Unexpected action');
   },
-}, run: verifyDesktop, live: process.argv.includes('--live-test') });
+}, async run(...args) {
+  await verifySessionExportFormatting();
+  await verifyDesktop(...args);
+}, live: process.argv.includes('--live-test') });

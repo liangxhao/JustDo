@@ -35,7 +35,7 @@ const pages = [
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 history recent pin tab limit proxy network search engine provider downloads'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 token statistics'],
-  ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 回收站 导出 data sessions trash export'],
+  ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 导出 data sessions export'],
   ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
 ] as const;
 
