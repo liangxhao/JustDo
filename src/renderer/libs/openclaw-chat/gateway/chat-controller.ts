@@ -2457,11 +2457,12 @@ export class ChatController {
   private historyReloadRequested = new Set<string>();
   private immediateHistoryReloadRequested = new Set<string>();
 
-  private resolveTranscriptImageUrl(mediaPath: string, sessionKey: string): Promise<string | null> {
+  private resolveTranscriptImageUrl(mediaPath: string, sessionKey: string, messageId?: string): Promise<string | null> {
     return chatControllerHistory.resolveTranscriptImageUrl.call(
       this.chatControllerHistoryContext,
       mediaPath,
       sessionKey,
+      messageId,
     );
   }
 

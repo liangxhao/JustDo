@@ -464,7 +464,15 @@ test('reports only the radio selection retained after filling the same group', a
   ]);
   document.body.innerHTML = '<input type="radio" name="region"><input type="radio" name="region">';
   const [first, second] = Array.from(document.querySelectorAll('input'));
-  for (const element of [first, second]) Object.defineProperty(element, 'getClientRects', { value: () => [{}] });
+  for (const [index, element] of [first, second].entries()) {
+    Object.defineProperty(element, 'getClientRects', { value: () => [{}] });
+    Object.defineProperty(element, 'getBoundingClientRect', {
+      value: () => ({ left: index * 20, right: (index + 1) * 20, top: 0, bottom: 20 }),
+    });
+  }
+  Object.defineProperty(document, 'elementFromPoint', {
+    configurable: true, value: (x: number) => x < 20 ? first : second,
+  });
 
   try {
     const snapshot = await client.request({ grant, command: { action: 'snapshot' } });
@@ -479,6 +487,7 @@ test('reports only the radio selection retained after filling the same group', a
   } finally {
     client.releaseAll();
     document.body.replaceChildren();
+    Reflect.deleteProperty(document, 'elementFromPoint');
   }
 });
 

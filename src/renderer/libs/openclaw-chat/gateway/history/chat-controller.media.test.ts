@@ -52,22 +52,24 @@ test.each([
   vi.stubGlobal('window', { electron: { openclaw: { engine: { readAssistantMediaDataUrl } } } });
   const content = `这是截图。\n\n![当前页面](${path})\n\n![其他图](C:/Users/fixture/private.png)`;
   const controller = new ChatController();
-  const [assistant, user] = await (
+  const [assistant, user, noIdentity] = await (
     controller as unknown as {
       resolveManagedHistoryImages(messages: unknown[], sessionKey: string): Promise<unknown[]>;
     }
   ).resolveManagedHistoryImages([
-    { role: 'assistant', content },
+    { role: 'assistant', content, __openclaw: { id: 'historic-answer' } },
     { role: 'user', content },
+    { role: 'assistant', content },
   ], 'agent:main:session');
   expect(readAssistantMediaDataUrl).toHaveBeenCalledExactlyOnceWith({
-    source: path.replaceAll('\\', '%5C'), sessionKey: 'agent:main:session',
+    source: path.replaceAll('\\', '%5C'), sessionKey: 'agent:main:session', messageId: 'historic-answer',
   });
   expect(normalizeMessage(assistant).content).toContainEqual({
     type: 'attachment',
     attachment: { kind: 'image', label: '当前页面', url: 'data:image/png;base64,YWJj' },
   });
   expect(user).toEqual({ role: 'user', content });
+  expect(noIdentity).toEqual({ role: 'assistant', content });
 });
 
 test('preserves unrelated inline images alongside original assistant delivery paths', async () => {

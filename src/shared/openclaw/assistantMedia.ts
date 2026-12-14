@@ -78,6 +78,8 @@ export interface OpenClawAssistantMediaRequest {
   source: string;
   /** Session scope used by Gateway authorization and verified against outgoing routes. */
   sessionKey: string;
+  /** Native assistant message ID required for legacy staged screenshot paths. */
+  messageId?: string;
 }
 
 export type OpenClawAssistantMediaResult =

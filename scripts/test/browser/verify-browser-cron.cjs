@@ -799,7 +799,9 @@ async function main() {
   };
   assert.equal(report.rpcMethods.includes('cron.run'), scenario.manual);
   assert.equal(report.rpcMethods.includes('agent'), false);
-  electron.send({ type: 'finish' });
+  await new Promise((resolve, reject) => {
+    electron.send({ type: 'finish' }, error => error ? reject(error) : resolve());
+  });
   await until(() => childFinished, 'Electron owned-resource cleanup');
   report.ok = true;
 }
@@ -812,7 +814,7 @@ main()
   })
   .finally(async () => {
     if (electron?.exitCode === null && electron?.signalCode === null) {
-      if (electron.connected) electron.send({ type: 'finish' });
+      if (!childFinished && electron.connected) electron.send({ type: 'finish' }, () => {});
       await new Promise(resolve => {
         const timer = setTimeout(() => {
           report.electronForceKilled = true;

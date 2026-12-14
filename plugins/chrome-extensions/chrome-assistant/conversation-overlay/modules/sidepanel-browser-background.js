@@ -211,6 +211,13 @@ function executePageAction(grant, command) {
     }
   }
 
+  function revealClickPoint(element) {
+    const point = viewportPoint(element);
+    if (point) return point;
+    element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    return viewportPoint(element);
+  }
+
   if (command.pointerToken) {
     const element = preparedPointer?.element.deref();
     if (preparedPointer?.token !== command.pointerToken || preparedPointer?.grant !== grant ||
@@ -289,10 +296,11 @@ function executePageAction(grant, command) {
     const visible = element => element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility === 'visible';
     const check = () => {
+      // Validate the selector on the first observation even while text is absent.
+      if (command.waitSelector && !Array.from(document.querySelectorAll(command.waitSelector)).some(visible))
+        return false;
       const text = command.text || command.textGone ? (document.body?.innerText ?? '') : '';
-      return (!command.text || text.includes(command.text)) &&
-        (!command.textGone || !text.includes(command.textGone)) &&
-        (!command.waitSelector || Array.from(document.querySelectorAll(command.waitSelector)).some(visible));
+      return (!command.text || text.includes(command.text)) && (!command.textGone || !text.includes(command.textGone));
     };
     try {
       if (check()) return { matched: true };
@@ -397,8 +405,19 @@ function executePageAction(grant, command) {
       if (!stillCurrent || (field.type === 'select' && !selectOptions(element, field.value))) break;
       const expected = field.type === 'text' ? setText(element, field.value, field.ref) : field.value;
       if (expected === undefined) break;
-      if (field.type === 'checkbox' || field.type === 'radio') element.checked = field.value;
-      if (!element.matches(editableHost)) notifyChange(element);
+      if (field.type === 'checkbox' || field.type === 'radio') {
+        // Radio selection can clear another member of the group. Check that
+        // outcome after all requested fields have run.
+        if (element.checked !== expected && (field.type === 'checkbox' || expected)) {
+          const point = revealClickPoint(element);
+          const reachableLabel = !point && Array.from(element.labels).some(label =>
+            exposed(label) && label.checkVisibility?.({ opacityProperty: true }) !== false &&
+            revealClickPoint(label) && label.control === element,
+          );
+          if ((!point && !reachableLabel) || reference(field.ref) !== element || !writable(element, field.type)) break;
+          element.click();
+        }
+      } else if (!element.matches(editableHost)) notifyChange(element);
       applied.push({ element, field, expected });
       stoppedAt = undefined;
     }
@@ -436,12 +455,7 @@ function executePageAction(grant, command) {
     if (typeof element.click !== 'function') return { error: 'This Chrome element cannot be clicked.' };
     if (command.preparePointer) {
       const identity = identifyControl(element);
-      let point = viewportPoint(element);
-      if (!point) {
-        element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-        point = viewportPoint(element);
-      }
-      if (!point) return { error: 'The Chrome control is outside the visible page or covered.' };
+      if (!revealClickPoint(element)) return { error: 'The Chrome control is outside the visible page or covered.' };
       const token = crypto.randomUUID();
       globalThis[pointerKey] = { grant, token, element: new WeakRef(element), identity };
       return { pointerToken: token };

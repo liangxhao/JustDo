@@ -24,7 +24,7 @@ import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import type { ExternalSessionMetadata } from '../../shared/integrations/externalSession';
 import { PayloadKind, SessionTarget } from '../../shared/scheduledTask/constants';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
-import type { ChromeBrowserExecution, ChromeBrowserTarget } from '../chrome/chromeBrowserTurns';
+import { type ChromeBrowserExecution, type ChromeBrowserTarget,isEmptyChromeTabList } from '../chrome/chromeBrowserTurns';
 import { type BrowserExecutionScope, normalizeNavigationUrl } from './agent/browserAgentProtocol';
 import { sanitizeBrowserUrl } from './data/browserDataSanitizers';
 
@@ -549,27 +549,32 @@ export class EmbeddedBrowserGatewayBridge {
       if (keepChrome && browser === BrowserLinkTarget.Embedded)
         throw new Error('This browser task already owns a Chrome tab.');
       if (wantsChrome || keepChrome) {
-        if (
-          !claimChrome || !chromeThreadId || command.headless === true ||
-          (chromeTarget && !chromeTarget.bound && !mayChooseBrowser)
-        ) {
-          throw new Error('Chrome tab control requires an authenticated desktop chat, Chrome side panel, or scheduled assistant task.');
+        const authorityError = 'Chrome tab control requires an authenticated desktop chat, Chrome side panel, or scheduled assistant task.';
+        if (!claimChrome || !chromeThreadId || command.headless === true) throw new Error(authorityError);
+        if (action === 'open' || action === 'navigate') {
+          const url = await normalizeNavigationUrl(command.url ?? command.targetUrl, { webOnly: true });
+          assertCurrent();
+          command = { ...command, url };
+          chromeTarget = this.chromeTargets.get(key);
         }
+        if (chromeTarget && !chromeTarget.bound && !mayChooseBrowser) throw new Error(authorityError);
         if (this.runs.has(key)) {
           throw new Error('This browser task already owns a built-in browser scope. Start a new turn to use Chrome.');
         }
+        const listTabsWithoutBinding = action === 'tabs' && mayChooseBrowser;
+        const inspectWithoutBinding = unboundStatus || listTabsWithoutBinding;
         if (!chromeTarget) {
           const lifetime = new AbortController();
           chromeTarget = {
             threadId: chromeThreadId,
-            bound: !unboundStatus,
+            bound: !inspectWithoutBinding,
             admissionRevision: event.admissionRevision,
             controller: lifetime,
             target: claimChrome(chromeThreadId, JSON.stringify([key, event.admissionRevision]), lifetime.signal),
           };
           this.chromeTargets.set(key, chromeTarget);
-        } else if (!unboundStatus) {
-          // Reuse the status connection for a Chrome page action, including its CDP authorization.
+        } else if (!inspectWithoutBinding) {
+          // Reuse the inspection connection for a Chrome page action, including its CDP authorization.
           chromeTarget.bound = true;
         }
         let target: ChromeBrowserTarget;
@@ -582,16 +587,10 @@ export class EmbeddedBrowserGatewayBridge {
         assertCurrent();
         const signal = AbortSignal.any([controller.signal, chromeTarget.controller.signal]);
         signal.throwIfAborted();
-        if ((action === 'open' || action === 'navigate') &&
-          (command.url !== undefined || command.targetUrl !== undefined)) {
-          const url = await normalizeNavigationUrl(command.url ?? command.targetUrl, { webOnly: true });
-          assertCurrent();
-          signal.throwIfAborted();
-          command = { ...command, url };
-        }
         const result = await target.execute(command, signal);
         signal.throwIfAborted();
         assertCurrent();
+        if (listTabsWithoutBinding && !isEmptyChromeTabList(result)) chromeTarget.bound = true;
         await this.options.resolve(event.requestId, { ok: true, result });
         return;
       }
@@ -606,7 +605,7 @@ export class EmbeddedBrowserGatewayBridge {
         await this.options.resolve(event.requestId, { ok: true, result });
         return;
       }
-      // A page action has now selected the built-in browser instead of the Chrome probe.
+      // A page action has selected the built-in browser instead of the Chrome inspection.
       if (action !== 'status' && chromeTarget && !chromeTarget.bound && mayChooseBrowser)
         this.releaseChromeTarget(key);
       // Source preparation yields. Another call may already have admitted this
@@ -699,7 +698,10 @@ export class EmbeddedBrowserGatewayBridge {
             source,
           });
       }
-      this.latestRuns.set(entry.scope.sessionId, runKey(event.run));
+      // Read-only inspections select a browser without retiring another desktop run's effects.
+      if (!usesBrowserPreference || (action !== 'status' && action !== 'tabs')) {
+        this.latestRuns.set(entry.scope.sessionId, runKey(event.run));
+      }
       if (entry.scope.headlessOnly && command.headless === false)
         throw new Error(
           'This execution has no foreground browser page. Use headless=true for background browsing.',

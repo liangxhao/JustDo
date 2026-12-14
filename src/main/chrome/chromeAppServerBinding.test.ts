@@ -273,12 +273,14 @@ describe('browser app-server observation lifecycle', () => {
     await expect(f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget)).resolves.toBeUndefined();
   });
 
-  it('falls back before dispatch when the desktop extension disconnects after browser status', async () => {
+  it.each([
+    { action: 'status', result: { enabled: true, running: true, browser: 'chrome', connection: 'extension' } },
+    { action: 'tabs', result: { ok: true, tabs: [], tabCount: 0 } },
+  ])('falls back before dispatch when the desktop extension disconnects after unbound $action', async ({ action, result }) => {
     const f = fixture();
-    const status = { enabled: true, running: true, browser: 'chrome', connection: 'extension' };
     const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
       .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
-      .mockResolvedValueOnce({ ok: true, result: status });
+      .mockResolvedValueOnce({ ok: true, result });
     const peer = f.connect(request, 'browser-web-launch-background');
     await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
     const open = { action: 'open', url: 'https://example.test/' };
@@ -290,7 +292,7 @@ describe('browser app-server observation lifecycle', () => {
     const signal = new AbortController().signal;
     const target = await f.hub.claimDesktopBrowser('one', signal, createDailyTarget);
 
-    await expect(target!.execute({ action: 'status' }, signal)).resolves.toEqual(status);
+    await expect(target!.execute({ action }, signal)).resolves.toEqual(result);
     expect(createDailyTarget).not.toHaveBeenCalled();
     await peer.detach();
     await expect(target!.execute(open, AbortSignal.abort())).rejects.toThrow();
@@ -304,6 +306,23 @@ describe('browser app-server observation lifecycle', () => {
     ]);
     await target!.close?.();
     expect(daily.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the extension route after listing a shared Chrome tab', async () => {
+    const f = fixture();
+    const list = { ok: true, tabs: [{ targetId: 'shared-tab' }] };
+    const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
+      .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockResolvedValueOnce({ ok: true, result: list });
+    const peer = f.connect(request, 'browser-web-launch-background');
+    await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
+    const signal = new AbortController().signal;
+    const target = await f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget);
+    await expect(target!.execute({ action: 'tabs' }, signal)).resolves.toEqual(list);
+
+    await peer.detach();
+    await expect(target!.execute({ action: 'snapshot', targetId: 'shared-tab' }, signal)).rejects.toThrow();
+    expect(f.createDailyTarget).not.toHaveBeenCalled();
   });
 
   it('keeps the desktop extension route after an unconfirmed page request', async () => {

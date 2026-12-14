@@ -190,23 +190,26 @@ describe('authenticated embedded browser Gateway boundary', () => {
     expect(probeChrome).toHaveBeenCalledOnce();
   });
 
-  it('reuses and retains the status authorization for a concurrent Chrome page action', async () => {
+  it.each([
+    { action: 'status', result: { running: true } },
+    { action: 'tabs', result: { tabs: [], tabCount: 0 } },
+  ])('reuses and retains Chrome authorization for a page action concurrent with $action', async ({ action, result }) => {
     const { options, bridge } = setup();
-    const probeResponse = Promise.withResolvers<{ running: boolean }>();
+    const probeResponse = Promise.withResolvers<typeof result>();
     const close = vi.fn();
-    const execute = vi.fn(async (command: Record<string, unknown>) => command.action === 'status'
+    const execute = vi.fn(async (command: Record<string, unknown>) => command.action === action
       ? probeResponse.promise : { targetId: 'chrome-tab' });
     options.claimDesktopChrome.mockResolvedValue({ execute, close });
 
-    bridge.handleEvent(desktopRequest('probe', { action: 'status', browser: 'chrome' }));
+    bridge.handleEvent(desktopRequest('probe', { action, browser: 'chrome' }));
     await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
     bridge.handleEvent(desktopRequest('open', { action: 'open', browser: 'chrome', url: 'https://example.test/' }));
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
       'open', { ok: true, result: { targetId: 'chrome-tab' } },
     ));
-    probeResponse.resolve({ running: true });
+    probeResponse.resolve(result);
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
-      'probe', { ok: true, result: { running: true } },
+      'probe', { ok: true, result },
     ));
 
     bridge.handleEvent(desktopRequest('switch-after-open', { action: 'open', browser: 'embedded', url: 'https://example.test/' }));
@@ -214,7 +217,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
       'switch-after-open', { ok: false, error: 'This browser task already owns a Chrome tab.' },
     ));
     expect(options.claimDesktopChrome).toHaveBeenCalledOnce();
-    expect(execute.mock.calls.map(([command]) => command.action)).toEqual(['status', 'open']);
+    expect(execute.mock.calls.map(([command]) => command.action)).toEqual([action, 'open']);
     expect(close).not.toHaveBeenCalled();
     bridge.revoke();
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -1665,6 +1668,50 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
   });
 
+  it('keeps the Chrome status lease unbound when a scheduled Chrome URL fails validation', async () => {
+    const { options, bridge } = setup();
+    const execute = vi.fn(async () => ({ running: true }));
+    const close = vi.fn();
+    options.claimDesktopChrome.mockResolvedValue({ execute, close });
+    bridge.handleEvent(request(cronRun, 'status', { action: 'status', browser: 'chrome' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('status', { ok: true, result: { running: true } }));
+
+    bridge.handleEvent(request(cronRun, 'invalid', { action: 'open', browser: 'chrome', url: 'file:///report.html' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('invalid', {
+      ok: false, error: 'Chrome launch requires an HTTP(S) URL.',
+    }));
+    bridge.handleEvent(request(cronRun, 'embedded', { action: 'open', browser: 'embedded', url: 'https://example.test/' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('embedded', { ok: true, result: { ok: true } }));
+    expect(execute).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('does not claim Chrome for a scheduled Chrome open without a URL', async () => {
+    const { options, bridge } = setup();
+    bridge.handleEvent(request(cronRun, 'invalid', { action: 'open', browser: 'chrome' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('invalid', { ok: false, error: 'url is required.' }));
+    expect(options.claimDesktopChrome).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { tabs: [], allowsEmbedded: true },
+    { tabs: [{ targetId: 'shared-tab' }], allowsEmbedded: false },
+  ])('allows a scheduled turn to select embedded after a Chrome tab list only if no tab is returned ($allowsEmbedded)', async ({ tabs, allowsEmbedded }) => {
+    const { options, bridge } = setup();
+    const list = { tabs, tabCount: tabs.length };
+    const close = vi.fn();
+    options.claimDesktopChrome.mockResolvedValue({ execute: vi.fn(async () => list), close });
+    bridge.handleEvent(request(cronRun, 'list', { action: 'tabs', browser: 'chrome' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('list', { ok: true, result: list }));
+
+    bridge.handleEvent(request(cronRun, 'embedded', { action: 'open', browser: 'embedded', url: 'https://example.test/' }));
+    const response = allowsEmbedded
+      ? { ok: true, result: { ok: true } }
+      : { ok: false, error: 'This browser task already owns a Chrome tab.' };
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('embedded', response));
+    expect(close).toHaveBeenCalledTimes(Number(allowsEmbedded));
+  });
+
   it('respects disabled built-in browser control on a scheduled request that explicitly needs it', async () => {
     const { options, bridge } = setup();
     options.isDesktopEmbeddedBrowserEnabled.mockReturnValue(false);
@@ -1832,6 +1879,32 @@ describe('authenticated embedded browser Gateway boundary', () => {
       payload: { run: cronRun, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenCalledWith(expect.stringMatching(/^browser-run:/), true);
+  });
+
+  it('keeps built-in chooser ownership when another desktop run settles after listing tabs', async () => {
+    const { options, bridge } = setup();
+    bridge.handleEvent(desktopRequest('page', { action: 'open', url: 'https://example.com/' }));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('page', { ok: true, result: { ok: true } }));
+
+    const inspectionRun = { ...userRun, runId: 'inspection-run' };
+    const inspection = request(inspectionRun, 'inspection', { action: 'tabs' });
+    bridge.handleEvent({ ...inspection, payload: { ...inspection.payload, requesterDeviceId: desktopGatewayDeviceId } });
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('inspection', { ok: true, result: { ok: true } }));
+    const status = request(inspectionRun, 'inspection-status', { action: 'status' });
+    bridge.handleEvent({ ...status, payload: { ...status.payload, requesterDeviceId: desktopGatewayDeviceId } });
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('inspection-status', { ok: true, result: { ok: true } }));
+
+    bridge.handleEvent({
+      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      payload: { run: inspectionRun, reason: 'settled', discardPages: false },
+    });
+    expect(options.releaseScope).not.toHaveBeenCalled();
+
+    bridge.handleEvent({
+      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      payload: { run: userRun, reason: 'settled', discardPages: false },
+    });
+    expect(options.releaseScope).toHaveBeenCalledExactlyOnceWith('conversation', false);
   });
 
   it('keeps a run revocation signal alive after the request result for armed callbacks', async () => {

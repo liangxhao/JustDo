@@ -28,6 +28,7 @@ const pageHtml = [
   '<aside id="submission"><a href="#submission"><span>去投稿</span></a></aside>',
   '<aside id="delegated"><div class="custom" style="cursor:pointer"><span>去</span><span hidden>提示</span><span>投稿</span></div></aside>',
   '<button style="display:none">去投稿</button><p>普通正文</p>',
+  '<div id="controlled-form" style="position:relative"></div><script defer src="/controlled-form.js"></script>',
   '<script>',
   'const state = document.querySelector("#state");',
   'document.querySelector("#first").onclick = () => state.textContent = "first";',
@@ -138,6 +139,11 @@ async function runScenario({ url, shared }) {
     const badNumber = await act({ kind: 'type', ref: await refFor('#quantity'), text: 'eleven' });
     const selected = await act({ kind: 'select', ref: await refFor('#region'), values: ['au'] });
     const [standard, express] = await refsFor('#choices');
+    const radioClear = await act({ kind: 'fill', fields: [{ ref: standard, type: 'radio', value: false }] });
+    const replacementRadio = await act({ kind: 'fill', fields: [
+      { ref: standard, type: 'radio', value: false },
+      { ref: express, type: 'radio', value: true },
+    ] });
     const radio = await act({ kind: 'fill', fields: [
       { ref: standard, type: 'radio', value: true },
       { ref: express, type: 'radio', value: true },
@@ -200,6 +206,22 @@ async function runScenario({ url, shared }) {
       scroller.remove();
       return position;
     });
+    const agreementRef = await refFor('#controlled-checkbox');
+    const fillAgreement = () => act({ kind: 'fill', fields: [{ ref: agreementRef, type: 'checkbox', value: true }] });
+    await inDocument(() => {
+      const cover = document.createElement('div');
+      cover.id = 'form-cover';
+      cover.style.cssText = 'position:absolute;inset:0;z-index:1';
+      document.querySelector('#controlled-form').append(cover);
+    });
+    const coveredFill = await fillAgreement();
+    await inDocument(() => document.querySelector('#form-cover').remove());
+    const controlledFill = await fillAgreement();
+    const repeatedFill = await fillAgreement();
+    const [controlledState] = await inDocument(() => document.querySelector('#controlled-state').textContent);
+    const invalidWait = await act({
+      kind: 'wait', text: 'Text not yet shown', selector: '[', timeoutMs: 500,
+    });
     const raceReference = await refFor('#first');
     replacePreparedControl = true;
     const replacement = await act(shared ? { kind: 'click', text: 'First action' } : { kind: 'click', ref: raceReference });
@@ -214,7 +236,8 @@ async function runScenario({ url, shared }) {
     const navigation = await invoke({ action: 'navigate', url: url + '&same-origin=1' });
     return {
       status, crowded, filtered, ambiguousText, inexactText, staticText, submission, delegated, oldRef, newRef, staleClick, afterStale: afterStale.result, clicked, typed, badNumber, selected,
-      express, radio, unreachable, scrolled, scrollY: scrollPosition.result, hiddenClick, behindModal,
+      express, radio, radioClear, replacementRadio, unreachable, scrolled, scrollY: scrollPosition.result, hiddenClick, behindModal,
+      coveredFill, controlledFill, repeatedFill, controlledState: controlledState.result, invalidWait,
       insideModal, focusBlocked,
       observed: observed.result,
       accessible, accessibleOutcome: accessibleOutcome.result, editor, editorOutcome: editorOutcome.result,
@@ -277,10 +300,41 @@ async function main() {
     'globalThis.runScenario = ' + runScenario.toString() + ';',
   ].join('\n'));
 
-  const server = http.createServer((request, response) =>
+  const controlledForm = require('esbuild').buildSync({
+    stdin: {
+      contents: `
+        import React, { useState } from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+
+        function ControlledForm() {
+          const [checked, setChecked] = useState(false);
+          const [clicks, setClicks] = useState(0);
+          return <>
+            <label>Agreement <input id="controlled-checkbox" type="checkbox" checked={checked} style={{ pointerEvents: 'none' }}
+              onClick={() => setClicks(clicks + 1)} onChange={event => setChecked(event.target.checked)} /></label>
+            <output id="controlled-state">{String(checked)}:{clicks}</output>
+          </>;
+        }
+
+        flushSync(() => createRoot(document.querySelector('#controlled-form')).render(<ControlledForm />));
+      `,
+      loader: 'jsx',
+      resolveDir: repo,
+    },
+    bundle: true,
+    minify: true,
+    write: false,
+    define: { 'process.env.NODE_ENV': '"production"' },
+  }).outputFiles[0].text;
+  const server = http.createServer((request, response) => {
+    if (request.url === '/controlled-form.js') {
+      response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(controlledForm);
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      .end(request.url === '/report' ? '<h1>Report opened</h1>' : pageHtml),
-  );
+      .end(request.url === '/report' ? '<h1>Report opened</h1>' : pageHtml);
+  });
   let context;
   try {
     await listenOnLoopback(server);
@@ -328,7 +382,14 @@ async function main() {
         mode + ': invalid number was reported as typed',
       );
       assert.deepEqual(result.selected.result?.selected, ['au']);
+      assert.equal(result.radioClear.result?.completed, false);
+      assert.equal(result.replacementRadio.result?.completed, true);
       assert.equal(result.radio.result?.completed, false);
+      assert.equal(result.coveredFill.result?.completed, false);
+      assert.equal(result.controlledFill.result?.completed, true);
+      assert.equal(result.repeatedFill.result?.completed, true);
+      assert.equal(result.controlledState, 'true:1');
+      assert.deepEqual(result.invalidWait, { ok: false, error: 'Invalid CSS selector for the Chrome page wait.' });
       assert.deepEqual(result.radio.result?.filled, [result.express]);
       assert.equal(result.unreachable.result?.inViewport, false);
       assert.equal(result.scrolled.result?.scrolled, true);

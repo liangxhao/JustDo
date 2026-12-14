@@ -36,6 +36,7 @@ import {
   type ChromeBrowserTarget,
   ChromeBrowserTurns,
   isChromeBrowserConnectionUnavailable,
+  isEmptyChromeTabList,
   requestChromeBrowserAction,
 } from './chromeBrowserTurns';
 import { ChromeDeliveryOpenError } from './chromeExtensionDelivery';
@@ -214,7 +215,7 @@ export class ChromeAppServerHub {
               pageRequestsInFlight += 1;
             },
           );
-          pageRequestSent ||= dispatchedPage;
+          pageRequestSent ||= dispatchedPage && !(command.action === 'tabs' && isEmptyChromeTabList(result));
           return result;
         } catch (error) {
           if (!(error instanceof ChromeBrowserConnectionUnavailableError)) {

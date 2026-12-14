@@ -208,7 +208,7 @@ test('does not assign a child debugger session input through the root debugger',
   await expect(bridge.executeCommand('justdo:session-1', { action: 'errors' })).resolves.toMatchObject({ details: { errorCount: 1 } });
 });
 
-test('keeps a file chooser owned by the original run after another run checks status', async () => {
+test.each(['status', 'tabs'])('keeps a file chooser owned by the original run after another run checks %s', async action => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-chooser-status-'));
   temporaryRoots.push(workspace);
   const filePath = path.join(workspace, 'file.txt');
@@ -233,10 +233,10 @@ test('keeps a file chooser owned by the original run after another run checks st
   const browser = bridge;
   const execute = vi.spyOn(browser as unknown as { executeOnGuest(): Promise<unknown> }, 'executeOnGuest');
   execute.mockImplementationOnce(async () => {
-    const status = await browser.executeCommand('justdo:session-1', { action: 'status' }, undefined, {
-      ...owner, runId: 'status-run',
+    const inspection = await browser.executeCommand('justdo:session-1', { action }, undefined, {
+      ...owner, runId: 'inspection-run',
     });
-    expect(status).toMatchObject({ enabled: true, tabCount: 1 });
+    expect(inspection).toMatchObject({ tabCount: 1 });
     listeners.get('message')!({}, 'Page.fileChooserOpened', { backendNodeId: 42, mode: 'selectSingle' });
     return { details: {}, content: [] };
   });

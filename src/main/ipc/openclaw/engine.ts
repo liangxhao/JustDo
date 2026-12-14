@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { getChromeAssistantDeliverables } from '../../../shared/chrome/chromeExtensionDeliverables';
 import {
   OpenClawAssistantMediaIpc,
   type OpenClawAssistantMediaRequest,
@@ -11,6 +12,10 @@ import {
   parseStagedBrowserScreenshotSource,
 } from '../../../shared/openclaw/assistantMedia';
 import { type EngineCommandResult, EngineIpc } from '../../../shared/openclaw/engineStatus';
+import {
+  readStagedBrowserScreenshotMarkdown,
+  readStagedBrowserScreenshotMessageId,
+} from '../../../shared/openclaw/stagedBrowserScreenshotMarkdown';
 import {
   type ManagedWorktree,
   WorktreeIpc,
@@ -47,6 +52,7 @@ const ASSISTANT_MEDIA_TIMEOUT_MS = 15_000;
 const MAX_ASSISTANT_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_ASSISTANT_MEDIA_SOURCE_LENGTH = 2_048;
 const MAX_ASSISTANT_MEDIA_SESSION_KEY_LENGTH = 512;
+const MAX_STAGED_SCREENSHOT_MESSAGE_ID_LENGTH = 512;
 const MANAGED_INBOUND_MEDIA_PATTERN = /^media:\/\/inbound\/([^/?#]+)$/i;
 const MANAGED_OUTGOING_MEDIA_PATTERN =
   /^\/api\/chat\/media\/outgoing\/([^/?#]+)\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/full$/i;
@@ -134,14 +140,36 @@ const isCanonicalManagedOutgoingMediaSource = (source: string, sessionKey: strin
 
 async function resolveStagedBrowserScreenshot(
   manager: OpenClawEngineManager,
-  source: string,
+  request: OpenClawAssistantMediaRequest,
+  requestGateway?: OpenClawEngineHandlerDependencies['requestGateway'],
 ): Promise<string | null> {
+  const { source, sessionKey, messageId } = request;
   const candidate = parseStagedBrowserScreenshotSource(source);
-  if (!candidate || !path.isAbsolute(candidate)) return null;
+  if (!candidate || !path.isAbsolute(candidate) || !requestGateway ||
+      typeof messageId !== 'string' || !messageId.trim() ||
+      messageId.length > MAX_STAGED_SCREENSHOT_MESSAGE_ID_LENGTH ||
+      /[\x00-\x1f\x7f]/u.test(messageId)) return null;
   const outbound = path.join(manager.getStateDir(), 'media', 'outbound');
   const name = path.basename(candidate);
   if (path.relative(outbound, candidate) !== name) return null;
   try {
+    // The standalone media endpoint verifies its roots but does not scope
+    // legacy Markdown references to the conversation.
+    const history = await requestGateway<{ ok?: boolean; message?: unknown }>('chat.message.get', {
+      sessionKey, messageId,
+    });
+    if (history?.ok !== true ||
+        readStagedBrowserScreenshotMessageId(history.message) !== messageId) return null;
+    const references = [
+      ...readStagedBrowserScreenshotMarkdown(history.message).map(reference => reference.path),
+      ...getChromeAssistantDeliverables(history.message).flatMap(attachment => {
+        const reference = attachment.kind === 'image'
+          ? parseStagedBrowserScreenshotSource(attachment.source)
+          : null;
+        return reference ? [reference] : [];
+      }),
+    ];
+    if (!references.some(reference => path.relative(reference, candidate) === '')) return null;
     const [realOutbound, realFile] = await Promise.all([
       fs.promises.realpath(outbound),
       fs.promises.realpath(candidate),
@@ -156,6 +184,7 @@ export async function readOpenClawAssistantMedia(
   manager: OpenClawEngineManager,
   request: OpenClawAssistantMediaRequest,
   signal?: AbortSignal,
+  requestGateway?: OpenClawEngineHandlerDependencies['requestGateway'],
 ): Promise<OpenClawAssistantMediaResult> {
   const source = typeof request?.source === 'string' ? request.source.trim() : '';
   const sessionKey = typeof request?.sessionKey === 'string' ? request.sessionKey.trim() : '';
@@ -170,7 +199,9 @@ export async function readOpenClawAssistantMedia(
   const isManagedInbound = isCanonicalManagedInboundMediaSource(source);
   const isManagedOutgoing = isCanonicalManagedOutgoingMediaSource(source, sessionKey);
   const stagedScreenshot = isManagedInbound || isManagedOutgoing
-    ? null : await resolveStagedBrowserScreenshot(manager, source);
+    ? null : await resolveStagedBrowserScreenshot(
+        manager, { source, sessionKey, messageId: request.messageId }, requestGateway,
+      );
   if (!isManagedInbound && !isManagedOutgoing && !stagedScreenshot) {
     return { success: false, error: 'Invalid Gateway image request' };
   }
@@ -845,7 +876,7 @@ export const registerOpenClawEngineHandlers = ({
   ipcMain.handle(
     OpenClawAssistantMediaIpc.ReadDataUrl,
     async (_event, request: OpenClawAssistantMediaRequest) =>
-      readOpenClawAssistantMedia(getManager(), request),
+      readOpenClawAssistantMedia(getManager(), request, undefined, requestGateway),
   );
 
   ipcMain.handle('openclaw:engine:setPort', async (_event, port: number) => {

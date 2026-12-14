@@ -36,6 +36,9 @@ export function describeChromeBrowserOutcome(opened: unknown, navigated: unknown
   };
 }
 
+export const isEmptyChromeTabList = (value: unknown): boolean =>
+  isAppServerRecord(value) && Array.isArray(value.tabs) && value.tabs.length === 0;
+
 function sanitizeResultUrls(value: unknown): unknown {
   if (!isAppServerRecord(value)) return value;
   const { openedTabs, navigatedToUrl, ...result } = value;
