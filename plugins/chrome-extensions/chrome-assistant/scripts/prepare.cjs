@@ -13,9 +13,9 @@ const CHROME_EXTENSION_VERSION = '2.5.3';
 const CHROME_EXTENSION_ID = 'jboajogplelmaahjbomgflnfngpolgcb';
 const CHROME_EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskQFUZFtJ36I7FXfGPJj+twgXrJgQDKju1ZFrXBQo+UgapYI3c+kcVgBbq+nNbivgYHHV30B/5iI7AxJcJSa1xxa5h34AzKrmg5CoFjdykj3qWZUyDLtueEiJVIKSKLZTdpphy6yqE8IIu7b5l5ZhRwFBio17S+Fo+M/oRzearW+qxYWioIrdF4qRu7KSdKYSHE1grVLI1PCl0g04rY22ITyuBLup13NlJM8w2I20O+Alk4Pe/uO2nxBnaKwB+LrDgQ7U8P6/AO5D/hN+xNVQLgS/gMhEf+W7WpQXjpCadi8xOdpb5YlKXfQtcg9jvDzbSvqNaWIqKlPup54R8hR0wIDAQAB';
-// OpenClaw v2026.12.6 / d2bdde99bd3e4ff2907e70c001901982f83492ce.
+// OpenClaw v2026.12.10 / 0f68edcaed4adacaf1ce2df4d887bf603949b664.
 const LOCKED_OPENCLAW_FILES = {
-  'THIRD_PARTY_NOTICES.txt': '0002bf8a764c7d5cd41c059e0cf1a9eae5add9c5cbe0e2e7175c11a044eaec9a',
+  'THIRD_PARTY_NOTICES.txt': '63365771b5bab79aa9cad1b3900085b2411f2d3e5bb920f5491b860623bc5d67',
   'background.js': 'e567d7ea71a97c8ca278bd84cae18a94bdd135019a7ab6a0fd8c2325226e62cf',
   'icons/icon128.png': 'a745c50e0ecc40e1b0ef9c0e841ed7c968078c218a5ef15818ba661c7310a04d',
   'icons/icon16.png': 'f374c44036f3ac0a30b9e5f99d6e902548616f7b11886bef18d20b8b8ce084a0',
@@ -40,7 +40,7 @@ const LOCKED_OPENCLAW_FILES = {
     'e92c4b80f461deb9836f850e2d0c9d33afe80926bc9b79651603a665ac08b9a7',
   'modules/tab-access-events.js':
     'c2f64fe04f17e41269f56c80e3b6a3cbd3d2e119bc943b84098b32e583759975',
-  'modules/tab-access.js': 'ef86333d155a6ea8597679529be5b9897daab9ac5e2fedf81a3841f366f47207',
+  'modules/tab-access.js': '5f3c988164be5d4b7f043a4c768e6eb66d74f40eb53bfcb8cecad1d2baa44200',
   'modules/tab-document-provenance.js':
     'ef9b98cae4d8ab536a565def6bf315774ee43806f07582f187ca9cad7a40bb12',
   'modules/tab-eligibility.js': 'dae0c6ed52e639ec8cec82362d39b78c76244a065fb27a606917f472e7db40bf',

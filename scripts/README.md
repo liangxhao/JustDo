@@ -368,15 +368,15 @@ wait/resume, text encoding, errors, and cancellation without model/API calls.
 It defaults to `vendor/openclaw-runtime/current` and does not modify the runtime.
 
 `node scripts/test/openclaw/verify-peer-compaction-runtime.mjs [runtime-directory]` starts
-a real Gateway with disposable state and a deterministic loopback model. A main
-turn sends work to a peer through native `sessions_send`, the peer sends an
-acknowledgment, and large native tool results trigger automatic compaction while
-history is polled. It checks continued execution, the persisted final reply and
-unchanged native session identity. `--provider-overflow` exercises provider-side
-overflow; `--abort-during-compaction` checks cancellation; `--provider-failure`
-checks durable error persistence after compaction. With an older runtime,
-`--expect-writer-error` asserts the original transcript-writer failure. Artifacts
-remain under `.agent-tasks/runtime/peer-compaction/<uuid>/`; no live configuration, credentials or transcripts
+a real Gateway with disposable state and a deterministic loopback model. Seed
+history through chat.send so the Gateway owns every write. The fixture performs
+concurrent list and history reads once, checks peer execution through native
+sessions_send, and verifies checkpoint compaction, the persisted reply and
+unchanged session identity. Run --manual alone to verify early cancellation,
+HTTP abort, confirmed settlement, a successful next checkpoint and receipt replay.
+Use --provider-overflow for provider context errors, --abort-during-compaction for
+whole-run cancellation or --provider-failure for durable failure after compaction.
+Artifacts remain under `.agent-tasks/runtime/peer-compaction/<uuid>/`; no live configuration, credentials or transcripts
 are read or modified. The model is a fixture, so this does not validate a real
 provider's summary quality or the complete product UI.
 
@@ -406,7 +406,7 @@ databases. Run with the standalone Node shipped in the target runtime. Successfu
 are removed; failures report and retain only their isolated state for diagnosis.
 
 `<runtime-directory>/node-runtime/node[.exe] tests/openclaw/runtime/plugin-session-current.native-smoke.mjs <runtime-directory>`
-verifies the frozen v2026.10.7 execution-session guard using actual native workers and SQLite.
+verifies the execution-session guard in the selected frozen runtime using actual native workers and SQLite.
 An owner-only update with the same session ID/revision must invalidate the live assertion;
 stale initial reads and lifecycle replacement must also fail. It retains synthetic evidence
 under `.agent-tasks/runtime/plugin-session-current/` and never starts a Gateway.
@@ -414,8 +414,8 @@ under `.agent-tasks/runtime/plugin-session-current/` and never starts a Gateway.
 The SQLite retirement probes use the current locked runtime: final maintenance stop is awaited, rollback uses
 backup-bound migration write receipts, and logical writes invalidate stale authority.
 The contention probe imports the current 025 transformer. See the
-[current patch inventory](patches/v2026.12.6/README.md) and
-[upgrade evidence](../docs/openclaw-upgrades/v2026.12.6/README.md) for executed
+[current patch inventory](patches/v2026.12.10/README.md) and
+[upgrade evidence](../docs/openclaw-upgrades/v2026.12.10/README.md) for executed
 cases and the remaining validation scope. Historical 10.4 Node/Electron results
 remain in their own upgrade record and do not establish target-version acceptance.
 

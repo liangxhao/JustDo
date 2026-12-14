@@ -1,9 +1,9 @@
 {
   "formatVersion": 1,
-  "openclawVersion": "v2026.12.6",
+  "openclawVersion": "v2026.12.10",
   "schemaVersions": {
     "state": 42,
-    "agent": 45
+    "agent": 47
   },
   "sourceSchemaVersions": {
     "state": [
@@ -13,120 +13,121 @@
     "agent": [
       24,
       25,
-      45
+      45,
+      47
     ]
   },
   "modules": {
     "agent": {
-      "path": "dist/openclaw-agent-db-Doo1H5w4.mjs",
-      "sha256": "629f378c51f2e427ba19030e9e8a375ec27127988ea734e8b2150aaec7b10a94",
+      "path": "dist/openclaw-agent-db-GJ6CMTWB.mjs",
+      "sha256": "0657121d4ed75bba74172f53a28451fbc56ab1219efa9a47ff1fba12c6876a52",
       "exports": {
         "clearOpenClawAgentDatabaseOpenFailure": "n"
       }
     },
     "agentLeases": {
-      "path": "dist/openclaw-agent-db-lease-inspection-DEYnS8BM.mjs",
-      "sha256": "a811eecd10b78a8fd6354c1646722066d8f9942b688a6276d2e893e8a8fd0d6a",
+      "path": "dist/openclaw-agent-db-lease-inspection-DF0ZsnxP.mjs",
+      "sha256": "df205bc39c808cf6b3ed8ac7915df3096ca2860b90f47f8b9abd09655bbe1e5f",
       "exports": {
         "assertNoOpenClawAgentDatabaseLeasesReadOnly": "t"
       }
     },
     "agentLifecycle": {
-      "path": "dist/openclaw-agent-db-lifecycle-B8ZBokY-.mjs",
-      "sha256": "bed15748bb4a5c66b9f9402aa46d80445316fa04a3b5fd91752ad1ac0cb8f8ad",
+      "path": "dist/openclaw-agent-db-lifecycle-DkIIR1K2.mjs",
+      "sha256": "e9685d5033e49e973f98d0030ed4ef4b57dcc0deac6a08e12d729f03a6fe4556",
       "exports": {
-        "closeOpenClawAgentDatabasesAsync": "s"
+        "closeOpenClawAgentDatabasesAsync": "c"
       }
     },
     "backup": {
-      "path": "dist/doctor-migration-backup-D2etY66y.mjs",
-      "sha256": "2e94a4f067a4bbf37c56e5a06c445ebdf5f4b63ddb221d7da90871aab0473f66",
+      "path": "dist/doctor-migration-backup-BVzj8es4.mjs",
+      "sha256": "e574d0b25feee5055da94c79fce789907eacd0590bb73360b93394e56427cc5b",
       "exports": {
         "backupDoctorSqliteDatabases": "n",
         "captureFreshDoctorMigrationTables": "r"
       }
     },
     "backupCompletion": {
-      "path": "dist/doctor-migration-backup-artifacts-DTXZFNTn.mjs",
-      "sha256": "1312e73d3c4572e4fb4322196f77cffb2d324f835f2008ce352fbd470c653f94",
+      "path": "dist/doctor-migration-backup-artifacts-D14yXFbC.mjs",
+      "sha256": "55f670dc2682cbcd495e70f5eb41886f1adbefadb5dccba2fecf4fbe709d1d22",
       "exports": {
         "completeDoctorMigrationBackups": "n"
       }
     },
     "canonicalValidation": {
-      "path": "dist/session-canonical-validation-readiness-CrNNFYs_.mjs",
-      "sha256": "5d7ec48d39559f8025407d4d43da4b2a27253cef94d4a0d8d9fa2ae6d8ff79ba",
+      "path": "dist/session-canonical-validation-readiness-oTUK77Eh.mjs",
+      "sha256": "f8fa1b1fb9ccfe04e9fc43e1a00e30717b66018f37c0f8caf743eaf5d9143015",
       "exports": {
         "certifySessionCanonicalValidationPending": "certifySessionCanonicalValidationPending"
       }
     },
     "canonicalWorker": {
-      "path": "dist/session-accessor.sqlite-reclamation-worker-DnuMuKRc.mjs",
-      "sha256": "f7679aaf3266b0ef402d2f37a5ee48660ab8378eea7d2d0c2bb1fb74f9f3f056",
+      "path": "dist/session-accessor.sqlite-reclamation-worker-DNjx31i6.mjs",
+      "sha256": "6bbcf127978f31949d9449e9218896f344c97b9af136fd9c6354158e80726b2b",
       "exports": {
         "withSqliteCanonicalValidationWorker": "t"
       }
     },
     "lease": {
-      "path": "dist/openclaw-agent-db-maintenance-lease-qnnIEXpP.mjs",
-      "sha256": "84604aa15e5df206b2e3a68a488e2d9240ded482ce1d08e10716a23516c2f6f9",
+      "path": "dist/openclaw-agent-db-maintenance-lease-f4I5-x3l.mjs",
+      "sha256": "f597eff12151791f2defe4a0f52ab2630e15453b9e04ea9f71d3c344f2691ca7",
       "exports": {
         "withAgentDatabaseMaintenanceLease": "t"
       }
     },
     "maintenanceLock": {
-      "path": "dist/doctor-sqlite-maintenance-lock-BBCDgxZx.mjs",
-      "sha256": "4ae6ac469cc68cc4a765d6daffc233eba9efe00dad5131796e8d0b95f3e2e358",
+      "path": "dist/doctor-sqlite-maintenance-lock-DL2nL4vo.mjs",
+      "sha256": "cd414c68ca6ae1916624321a52edcbcb43bb0f4c95d25c6b31dec38d9148a882",
       "exports": {
         "withDoctorSqliteMaintenanceLock": "i"
       }
     },
     "migration": {
-      "path": "dist/openclaw-agent-db-maintenance-BCp9ejZC.mjs",
-      "sha256": "a402cddf4186bd0f5b05d44556f65a602250637a4fe340131df6da1907b3c9a4",
+      "path": "dist/openclaw-agent-db-maintenance-CkrRC3BW.mjs",
+      "sha256": "3e32d130e82b806adaec74eb75bc39688a45675f58c4f21cbe9c52f550fa7565",
       "exports": {
         "migrateOpenClawAgentDatabaseForMaintenance": "r"
       }
     },
     "migrationBackupScope": {
-      "path": "dist/update-doctor-result-CTWfMvnX.mjs",
-      "sha256": "9eb1ec82c0d559952b9fc1c7dffcb6b903ded925cc54f6e7bb78dc2428012efc",
+      "path": "dist/update-doctor-result-r4XAurLi.mjs",
+      "sha256": "90f915f32132d67076a5802783d7e37add5a482bc872212cbb20b2c0b55696f0",
       "exports": {
         "runWithDoctorMigrationBackup": "v"
       }
     },
     "paths": {
-      "path": "dist/openclaw-state-db.paths-DvqxPQzD.mjs",
-      "sha256": "12a5710fc193eff2f19ed70597c4fc660d3c6af5c8d001cc1212ef91b05f1407",
+      "path": "dist/openclaw-state-db.paths-B3PykkMQ.mjs",
+      "sha256": "139f5236d43db7e74eeb3c45bb49a48f60d835a7127ce1fda11b99d657653555",
       "exports": {
         "resolveOpenClawStateSqlitePath": "s"
       }
     },
     "preflight": {
-      "path": "dist/doctor-database-preflight-CdHICXe-.mjs",
-      "sha256": "a71cb068fc4e93a3c3098c3e5eef8521d52d6304bef33df22071e86051d8d6da",
+      "path": "dist/doctor-database-preflight-DQasqmQr.mjs",
+      "sha256": "bb753c73e529668b3af09b71238659aef1f3ac10fd9fb76777eb6da886fbccc8",
       "exports": {
         "prepareDoctorDatabasePreflight": "n"
       }
     },
     "readiness": {
-      "path": "dist/openclaw-database-preflight-D4-R3Tn1.mjs",
-      "sha256": "ab0b739e2692d34255ed32e8efcfaf78dfbfe03f88a7759f4d7f9c806a003bb3",
+      "path": "dist/openclaw-database-preflight-Ct4uVLYY.mjs",
+      "sha256": "006949e8a79f142cb7c355eba3814b07b7d43b76da756568e06fa6ec960c642a",
       "exports": {
         "assertOpenClawDatabasesReady": "t",
         "preflightOpenClawDatabaseSchemas": "r"
       }
     },
     "readScope": {
-      "path": "dist/sqlite-readonly-worker-BmgApd__.mjs",
-      "sha256": "57050bd9b074670bc4ea86ed00b78458d6a9757a449eb29913de1545ed65e516",
+      "path": "dist/sqlite-readonly-worker-CjGjtsAf.mjs",
+      "sha256": "bf139bfba2da1cb7692030eea4ce5a214620041c369be70499e3a777034dd059",
       "exports": {
         "withSqliteReadOnlyWorkerScope": "_"
       }
     },
     "registry": {
-      "path": "dist/openclaw-agent-db-registry-Cj67TQ_p.mjs",
-      "sha256": "6407faea5ae13ef369707b70e2038c6b3f9079cb63717ce30af59240ab23d0d1",
+      "path": "dist/openclaw-agent-db-registry-ChGQGODx.mjs",
+      "sha256": "ab99d5ecc368245592bfaeae4203656d15d94b13a1077a5a57e618fe25dc9089",
       "exports": {
         "registerOpenClawAgentDatabase": "t"
       }
@@ -139,44 +140,44 @@
       }
     },
     "state": {
-      "path": "dist/openclaw-state-db-BH5hXiKJ.mjs",
-      "sha256": "04cff13c61bb666a209cc8d39917e1502fee220101208b5bfa12a4676104d211",
+      "path": "dist/openclaw-state-db-CFhYAORU.mjs",
+      "sha256": "784a1643d484dfca2b680b28728b993c5f57ea2731d5965e9c1e604f18b38870",
       "exports": {
         "prepareOpenClawStateDatabaseSchema": "i",
         "repairDoctorStateSchemaAsync": "h"
       }
     },
     "stateLifecycle": {
-      "path": "dist/openclaw-state-db-cache-DCUgg7Ln.mjs",
-      "sha256": "d3d07ca60e5a7818d171d1d1c8731a39bcc99aa502436cbdb820fff3b478a93e",
+      "path": "dist/openclaw-state-db-cache-DUXegeH8.mjs",
+      "sha256": "fe77df5b5625f0c4e19fd898ae4ac349d353d7b18729635a3db5ef5e0d9fd242",
       "exports": {
         "closeOpenClawStateDatabaseAsync": "s"
       }
     },
     "stateReadAdmission": {
-      "path": "dist/openclaw-state-db-doctor-schema-D7kD-ltk.mjs",
-      "sha256": "49615e4dbb703f6e79ebb025931d06c4236d90425742025e5cc6f0e9b8b26c03",
+      "path": "dist/openclaw-state-db-doctor-schema-CdhpSh0V.mjs",
+      "sha256": "dfe02a183cb028d814c52c86ce0f31ae11663fbcf66fd88e34bfe3972a9eac55",
       "exports": {
         "openDoctorStateSchemaReadAdmission": "n"
       }
     },
     "stateReadOnly": {
-      "path": "dist/openclaw-state-db-readonly-PO4Bjnfg.mjs",
-      "sha256": "89477d5be12172ed2f9d16561035e6f4937159b09f07a58405b294ce9c94d80c",
+      "path": "dist/openclaw-state-db-readonly-XBkrdYus.mjs",
+      "sha256": "0840bb606ea6accc0ea35f09b13bbd26a09c9ca0b79fa468ff631cab895af5a0",
       "exports": {
         "withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync": "m"
       }
     },
     "stateSchema": {
-      "path": "dist/openclaw-state-db-schema-helpers-DwVrW8ro.mjs",
-      "sha256": "c2f0b042d1dc41276548b8461b94085414bc1a379f97e0d098c27c477e868c5a",
+      "path": "dist/openclaw-state-db-schema-helpers-djRfMZ2I.mjs",
+      "sha256": "ca9f5d128d7b121452fe4c09bd75e1a54cb464e19b6794955850eb4be474d034",
       "exports": {
         "readTableColumns": "i"
       }
     },
     "userProfiles": {
-      "path": "dist/user-profiles-internal-DpFu_pOJ.mjs",
-      "sha256": "ead2e2ee5d88868ef8c5d9f75095feb8e31e7e0fd9e139c1b1e1eec23c09bf8b",
+      "path": "dist/user-profiles-internal-Cwfk-0dW.mjs",
+      "sha256": "d425754aca492126d7db4f2e1d71b2e14bb877961789085c8958c55ce294d2c9",
       "exports": {
         "ensureUserProfilesSchema": "M"
       }

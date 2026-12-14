@@ -11,3 +11,33 @@ export const resolveSubagentPollInterval = (
   parentRunning || statuses.some(isActiveSubagentStatus)
     ? ACTIVE_SUBAGENT_POLL_INTERVAL_MS
     : IDLE_SUBAGENT_POLL_INTERVAL_MS;
+
+/** Pause passive reads while minimized. Explicit actions and native notifications stay live. */
+export function pollVisibleSubagents(
+  ownerDocument: Document,
+  refresh: (resumed: boolean) => void,
+  interval = ACTIVE_SUBAGENT_POLL_INTERVAL_MS,
+) {
+  const ownerWindow = ownerDocument.defaultView ?? window;
+  let timer: number | undefined;
+  const stop = () => {
+    if (timer !== undefined) ownerWindow.clearInterval(timer);
+    timer = undefined;
+  };
+  const start = () => {
+    timer = ownerWindow.setInterval(() => refresh(false), interval);
+  };
+  const onVisibilityChange = () => {
+    if (ownerDocument.hidden) stop();
+    else if (timer === undefined) {
+      start();
+      refresh(true);
+    }
+  };
+  if (!ownerDocument.hidden) start();
+  ownerDocument.addEventListener('visibilitychange', onVisibilityChange);
+  return () => {
+    stop();
+    ownerDocument.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+}

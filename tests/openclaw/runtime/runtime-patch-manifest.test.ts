@@ -351,19 +351,19 @@ module.exports = { applyPatch, verifyPatch };
       tarballSha256: 'a'.repeat(64),
     }),
   );
-  if (version === 'v2026.12.6') writeProviderFixture(runtimeRoot);
+  if (version === 'v2026.12.10') writeProviderFixture(runtimeRoot);
   writeFixtureBuildInfo(repoRoot, runtimeRoot);
   return { patchRoot, repoRoot, runtimeRoot };
 }
 
 function addLockedAiDependency(runtimeRoot: string) {
   const root = path.join(runtimeRoot, 'node_modules', '@openclaw', 'ai');
-  const transport = 'openai-completions-transport-DTnyHx7f.mjs';
-  const provider = 'openai-completions-qxiaHEl8.mjs';
+  const transport = 'openai-completions-transport-BZVRZ0bi.mjs';
+  const provider = 'openai-completions-CCeFiIgj.mjs';
   const target = path.join(root, 'dist', transport);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
-    name: '@openclaw/ai', version: '2026.12.6',
+    name: '@openclaw/ai', version: '2026.12.10',
     exports: {
       './transports': { import: './dist/transports.mjs' },
       './providers': { import: './dist/providers.mjs' },
@@ -387,7 +387,7 @@ afterEach(() => {
 describe('OpenClaw runtime patch manifest', () => {
   test.each(['.openclaw-lifecycle-pending', 'dist/openclaw-install-guard', '.openclaw-lifecycle-lock'])(
     'rejects incomplete or unsettled lifecycle before trusting build proof: %s', marker => {
-      const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
       fs.mkdirSync(path.dirname(path.join(runtimeRoot, marker)), { recursive: true });
       fs.writeFileSync(path.join(runtimeRoot, marker), 'pending');
@@ -399,7 +399,7 @@ describe('OpenClaw runtime patch manifest', () => {
   test.each(['producer', 'managed importer', 'provider registry', 'direct provider', 'metadata'] as const)(
     'freezes the exact dependency %s independently of the Gateway bundle',
     artifact => {
-      const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       const target = path.join(runtimeRoot, PROVIDER_TRANSPORT_PATH);
       writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
       const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, PATCH_MANIFEST_FILENAME), 'utf8'));
@@ -408,7 +408,7 @@ describe('OpenClaw runtime patch manifest', () => {
         FS_SAFE_MOVE_PATH, FS_SAFE_GUARDED_MUTATION_PATH,
         'node_modules/@openclaw/ai/dist/transports.mjs',
         'node_modules/@openclaw/ai/dist/providers.mjs',
-        'node_modules/@openclaw/ai/dist/openai-completions-qxiaHEl8.mjs',
+        'node_modules/@openclaw/ai/dist/openai-completions-CCeFiIgj.mjs',
         PLUGIN_PUBLICATION_SUPPORT_PATH,
       ]);
       expect(() => verifyOpenClawPatchManifest(runtimeRoot, { repoRoot })).not.toThrow();
@@ -416,7 +416,7 @@ describe('OpenClaw runtime patch manifest', () => {
       const proofTarget = artifact === 'producer' ? target : path.join(path.dirname(target), {
         'managed importer': 'transports.mjs',
         'provider registry': 'providers.mjs',
-        'direct provider': 'openai-completions-qxiaHEl8.mjs',
+        'direct provider': 'openai-completions-CCeFiIgj.mjs',
         metadata: '../package.json',
       }[artifact]);
       fs.appendFileSync(proofTarget, artifact === 'metadata' ? '\n ' : '\n// stale artifact\n');
@@ -429,7 +429,7 @@ describe('OpenClaw runtime patch manifest', () => {
     const { patchRoot, repoRoot, runtimeRoot } = createFixture();
     const target = addLockedAiDependency(runtimeRoot);
     const original = fs.readFileSync(target);
-    const patchUtils = path.resolve(__dirname, '../../../scripts/patches/v2026.12.6/_patch-utils.js');
+    const patchUtils = path.resolve(__dirname, '../../../scripts/patches/v2026.12.10/_patch-utils.js');
     const pristineContracts = path.resolve(__dirname, '../../../scripts/openclaw/verify-openclaw-pristine-contracts.cjs');
     fs.writeFileSync(path.join(patchRoot, '_patch-utils.js'), `module.exports = require(${JSON.stringify(patchUtils)});`);
     fs.writeFileSync(path.join(patchRoot, '001-example.cjs'), `
@@ -543,9 +543,9 @@ describe('OpenClaw runtime patch manifest', () => {
     expect(() =>
       verifyFrozenOpenClawRuntime(runtimeRoot, {
         expectedTarget: 'win-x64',
-        expectedVersion: 'v2026.12.6',
+        expectedVersion: 'v2026.12.10',
       }),
-    ).toThrow(/OpenClaw version is v2026\.6\.11, expected v2026\.12\.6/);
+    ).toThrow(/OpenClaw version is v2026\.6\.11, expected v2026\.12\.10/);
   });
 
   test('rejects missing native workers in an otherwise valid frozen bundle', () => {
@@ -631,7 +631,7 @@ describe('OpenClaw runtime patch manifest', () => {
       '../../..',
       'scripts',
       'patches',
-      'v2026.12.6',
+      'v2026.12.10',
       '_patch-utils.js',
     );
     fs.writeFileSync(
@@ -689,7 +689,7 @@ describe('OpenClaw runtime patch manifest', () => {
   )(
     'indexes the exact provider module $target and restores its bytes after $failure failure',
     ({ target, failure }) => {
-      const { patchRoot, repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { patchRoot, repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       const provider = path.join(runtimeRoot, target);
       const foreign = path.join(path.dirname(provider), 'unowned-provider.mjs');
       const original = fs.readFileSync(provider);
@@ -698,7 +698,7 @@ describe('OpenClaw runtime patch manifest', () => {
       const bundle = fs.readFileSync(path.join(runtimeRoot, 'gateway-bundle.mjs'));
       fs.writeFileSync(
         path.join(patchRoot, '_patch-utils.js'),
-        `module.exports = require(${JSON.stringify(path.resolve('scripts/patches/v2026.12.6/_patch-utils.js'))});\n`,
+        `module.exports = require(${JSON.stringify(path.resolve('scripts/patches/v2026.12.10/_patch-utils.js'))});\n`,
       );
       fs.writeFileSync(
         path.join(patchRoot, '001-example.cjs'),
@@ -748,7 +748,7 @@ describe('OpenClaw runtime patch manifest', () => {
   test.each(['transport', 'partitioner', 'metadata', 'missing-transport', 'missing-partitioner'])(
     'rejects a changed provider %s in both current and frozen runtime proofs',
     change => {
-      const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       patchOpenClawRuntime(runtimeRoot, { repoRoot, freshBundlePass: true });
       const manifest = JSON.parse(
         fs.readFileSync(path.join(runtimeRoot, PATCH_MANIFEST_FILENAME), 'utf8'),
@@ -762,7 +762,7 @@ describe('OpenClaw runtime patch manifest', () => {
         FS_SAFE_GUARDED_MUTATION_PATH,
         'node_modules/@openclaw/ai/dist/transports.mjs',
         'node_modules/@openclaw/ai/dist/providers.mjs',
-        'node_modules/@openclaw/ai/dist/openai-completions-qxiaHEl8.mjs',
+        'node_modules/@openclaw/ai/dist/openai-completions-CCeFiIgj.mjs',
         PLUGIN_PUBLICATION_SUPPORT_PATH,
       ]);
       const target = path.join(
@@ -786,19 +786,19 @@ describe('OpenClaw runtime patch manifest', () => {
   );
 
   test('rejects provider package identity mismatches before creating proof', () => {
-    const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+    const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
     fs.writeFileSync(
       path.join(runtimeRoot, PROVIDER_PACKAGE_PATH),
       JSON.stringify({ name: '@openclaw/ai', version: '2026.10.3' }),
     );
     expect(() => writeOpenClawPatchManifest(runtimeRoot, { repoRoot })).toThrow(
-      'Runtime patch dependency must be @openclaw/ai@2026.12.6',
+      'Runtime patch dependency must be @openclaw/ai@2026.12.10',
     );
   });
 
   test.each([FS_SAFE_MOVE_PATH, FS_SAFE_GUARDED_MUTATION_PATH, FS_SAFE_PACKAGE_PATH, PLUGIN_PUBLICATION_SUPPORT_PATH])(
     'rejects changed filesystem publication dependency %s', artifact => {
-      const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
       fs.appendFileSync(path.join(runtimeRoot, artifact), '\n ');
       expect(() => verifyOpenClawPatchManifest(runtimeRoot, { repoRoot })).toThrow(/dependencies/);
@@ -807,7 +807,7 @@ describe('OpenClaw runtime patch manifest', () => {
   );
 
   test('rejects an unproven filesystem package version', () => {
-    const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+    const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
     fs.writeFileSync(path.join(runtimeRoot, FS_SAFE_PACKAGE_PATH), JSON.stringify({ name: '@openclaw/fs-safe', version: '0.24.1' }));
     expect(() => writeOpenClawPatchManifest(runtimeRoot, { repoRoot })).toThrow('@openclaw/fs-safe@0.28.2');
   });
@@ -952,7 +952,7 @@ describe('OpenClaw runtime patch manifest', () => {
   });
 
   test('freezes selected native database owners separately from complete runtime source proof', () => {
-    const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+    const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
     const { manifestPath } = writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src/main/startup/upgrade/nativeDatabaseContract.json'), 'utf8'));
@@ -968,16 +968,16 @@ describe('OpenClaw runtime patch manifest', () => {
   test('locks canonical preparation and participant profile owners into the producer proof', () => {
     const target = JSON.parse(fs.readFileSync(path.resolve('src/main/startup/upgrade/nativeDatabaseContract.json'), 'utf8'));
     expect(target.modules.canonicalValidation).toEqual({
-      path: 'dist/session-canonical-validation-readiness-CrNNFYs_.mjs',
-      sha256: '5d7ec48d39559f8025407d4d43da4b2a27253cef94d4a0d8d9fa2ae6d8ff79ba',
+      path: 'dist/session-canonical-validation-readiness-oTUK77Eh.mjs',
+      sha256: 'f8fa1b1fb9ccfe04e9fc43e1a00e30717b66018f37c0f8caf743eaf5d9143015',
       exports: { certifySessionCanonicalValidationPending: 'certifySessionCanonicalValidationPending' },
     });
     expect(target.modules.canonicalWorker).toEqual({
-      path: 'dist/session-accessor.sqlite-reclamation-worker-DnuMuKRc.mjs',
-      sha256: 'f7679aaf3266b0ef402d2f37a5ee48660ab8378eea7d2d0c2bb1fb74f9f3f056',
+      path: 'dist/session-accessor.sqlite-reclamation-worker-DNjx31i6.mjs',
+      sha256: '6bbcf127978f31949d9449e9218896f344c97b9af136fd9c6354158e80726b2b',
       exports: { withSqliteCanonicalValidationWorker: 't' },
     });
-    const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+    const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
     const { manifestPath } = writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     for (const role of ['canonicalValidation', 'canonicalWorker', 'stateReadOnly', 'stateSchema', 'userProfiles']) {
@@ -991,13 +991,13 @@ describe('OpenClaw runtime patch manifest', () => {
     ['canonicalValidation', 'canonicalWorker'].flatMap(role =>
       ['source-bytes', 'archive-bytes', 'export-alias', 'imported-facade'].map(damage => ({ role, damage }))),
   )('rejects damaged canonical owner $role: $damage', ({ role, damage }) => {
-    const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+    const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
     const contractPath = path.join(repoRoot, 'src/main/startup/upgrade/nativeDatabaseContract.json');
     const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
     const owner = contract.modules[role];
     const file = path.join(runtimeRoot, owner.path);
     const { verifyNativeDatabaseContract } = require('../../../scripts/openclaw/native-database-contract.cjs');
-    const options = { repoRoot, version: 'v2026.12.6' };
+    const options = { repoRoot, version: 'v2026.12.10' };
     expect(() => verifyNativeDatabaseContract(runtimeRoot, options)).not.toThrow();
     if (damage === 'source-bytes') fs.appendFileSync(file, '// damaged canonical source\n');
     if (damage === 'archive-bytes') {
@@ -1021,13 +1021,13 @@ describe('OpenClaw runtime patch manifest', () => {
 
   test.each(['owner-bytes', 'archive-bytes', 'export-alias', 'imported-facade', 'escaped-path', 'schema-generation'])(
     'rejects a damaged selected native database contract: %s', damage => {
-      const { repoRoot, runtimeRoot } = createFixture('v2026.12.6');
+      const { repoRoot, runtimeRoot } = createFixture('v2026.12.10');
       const contractPath = path.join(repoRoot, 'src/main/startup/upgrade/nativeDatabaseContract.json');
       const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
       const owner = contract.modules.preflight;
       const ownerPath = path.join(runtimeRoot, owner.path);
       const { verifyNativeDatabaseContract } = require('../../../scripts/openclaw/native-database-contract.cjs');
-      const options = { repoRoot, version: 'v2026.12.6' };
+      const options = { repoRoot, version: 'v2026.12.10' };
       expect(() => verifyNativeDatabaseContract(runtimeRoot, options)).not.toThrow();
       if (damage === 'owner-bytes') fs.appendFileSync(ownerPath, '// changed\n');
       if (damage === 'archive-bytes') {
@@ -1459,8 +1459,8 @@ describe('OpenClaw runtime patch manifest', () => {
     ...['valid', 'changed'].map(assetChange =>
       ({ includeCompanion: true, providerChange: 'none', nativeChange: 'none', assetChange })),
   ].map(entry => ({ bundledChange: 'none', assetChange: 'absent', ...entry })))('checks archived proof: companion=$includeCompanion provider=$providerChange native=$nativeChange bundled=$bundledChange assets=$assetChange', async ({ includeCompanion, providerChange, nativeChange, bundledChange, assetChange }) => {
-    const { repoRoot: repositoryRoot } = createFixture('v2026.12.6');
-    const sourceLock = readOpenClawSourceLock(repositoryRoot, 'v2026.12.6');
+    const { repoRoot: repositoryRoot } = createFixture('v2026.12.10');
+    const sourceLock = readOpenClawSourceLock(repositoryRoot, 'v2026.12.10');
     const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-packaged-patch-test-'));
     temporaryRoots.push(appOutDir);
     const archiveRoot = path.join(appOutDir, 'archive-source');
@@ -1494,7 +1494,7 @@ describe('OpenClaw runtime patch manifest', () => {
     const workerPath = path.join(runtimeRoot, 'dist', 'agents', 'archive-proof.worker.js');
     fs.mkdirSync(path.dirname(workerPath), { recursive: true });
     fs.writeFileSync(workerPath, 'export {};\n');
-    writeNativeDatabaseFixture(repositoryRoot, runtimeRoot, 'v2026.12.6');
+    writeNativeDatabaseFixture(repositoryRoot, runtimeRoot, 'v2026.12.10');
     fs.writeFileSync(path.join(runtimeRoot, 'npm-shrinkwrap.json'), '{}\n');
     writeProviderFixture(runtimeRoot);
     for (const name of cliRuntimeFiles) {
@@ -1555,15 +1555,15 @@ describe('OpenClaw runtime patch manifest', () => {
     fs.writeFileSync(
       path.join(runtimeRoot, 'runtime-build-info.json'),
       JSON.stringify({
-        openclawVersion: 'v2026.12.6',
+        openclawVersion: 'v2026.12.10',
         installMethod: 'npm-package',
         target: 'win-x64',
         nodeRuntimeManifestSha256: writeNodeFixture(runtimeRoot),
         npmPackageVersion: sourceLock.version,
         npmIntegrity: sourceLock.integrity,
         npmTarballSha256: sourceLock.tarballSha256,
-        patchSetSha256: buildOpenClawPatchSetFingerprint(repositoryRoot, 'v2026.12.6'),
-        buildRecipeSha256: buildOpenClawBuildRecipeFingerprint(repositoryRoot, 'v2026.12.6'),
+        patchSetSha256: buildOpenClawPatchSetFingerprint(repositoryRoot, 'v2026.12.10'),
+        buildRecipeSha256: buildOpenClawBuildRecipeFingerprint(repositoryRoot, 'v2026.12.10'),
         gatewayAsarSha256: crypto
           .createHash('sha256')
           .update(fs.readFileSync(path.join(runtimeRoot, 'gateway.asar')))
@@ -1661,7 +1661,7 @@ describe('OpenClaw runtime patch manifest', () => {
   });
 
   test.each(['win32', 'linux'])('rejects retired widget assets in the final %s payload', async electronPlatformName => {
-    const { repoRoot: repositoryRoot } = createFixture('v2026.12.6');
+    const { repoRoot: repositoryRoot } = createFixture('v2026.12.10');
     const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-retired-packaging-'));
     temporaryRoots.push(appOutDir);
     const resourcesRoot = path.join(appOutDir, 'resources');

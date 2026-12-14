@@ -397,7 +397,7 @@ function bundleProductExtension(sourceDir, targetDir, runtimeRoot) {
       ? {
           // Required Runtime Services ships its MCP client and schema validator
           // from the root lockfile. Only the native public SDK stays external.
-          external: ['openclaw/plugin-sdk', 'openclaw/plugin-sdk/*'],
+          external: ['openclaw/plugin-sdk/*'],
           nodePaths: [path.join(resolveRepoRoot(), 'node_modules')],
           banner: {
             js: "import { createRequire as createRuntimeRequire } from 'node:module'; const require = createRuntimeRequire(import.meta.url);",

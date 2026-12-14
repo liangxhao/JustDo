@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 const pluginPatch = require('../../../scripts/openclaw/patch-mxc-sandbox-plugin.cjs');
-const runtimePatch = require('../../../scripts/patches/v2026.12.6/013-mxc-external-skill-paths.cjs');
+const runtimePatch = require('../../../scripts/patches/v2026.12.10/013-mxc-external-skill-paths.cjs');
 const { NATIVE_CONTRACTS, SEAMS } = pluginPatch.__testing;
 const nativeContracts = NATIVE_CONTRACTS.join('\n');
 const pristine = () => [...SEAMS.map(([original]: [string, string]) => original), nativeContracts].join('\n');
@@ -113,7 +113,7 @@ describe('MXC native readiness and retained integration', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-patch-'));
     try {
       fs.mkdirSync(path.join(directory, 'dist'));
-      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '2026.12.6' }));
+      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ version: '2026.12.10' }));
       const entry = path.join(directory, 'dist/index.js');
       fs.writeFileSync(entry, current);
       expect(() => pluginPatch.verifyMxcSandboxPlugin(directory)).not.toThrow();

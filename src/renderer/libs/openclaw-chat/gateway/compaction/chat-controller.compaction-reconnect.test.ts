@@ -538,3 +538,42 @@ test('retires a delayed live manual terminal without changing the newer run rest
   expect(controller.state.chatMessages).toBe(messages);
   expect(request).toHaveBeenCalledTimes(callCount);
 });
+
+test('recovers a lost Stop terminal by reading the same operation once', async () => {
+  const { controller, lifecycle, operationId } = await interruptedCompaction();
+  let cancelled = false;
+  const request = reconnect(controller, lifecycle, (method, params) => {
+    if (cancelled) return { ...params, phase: 'settled', outcome: 'aborted' };
+    cancelled = method === 'sessions.compaction.abort';
+    return { ...params, phase: 'in-progress' };
+  });
+  await flush();
+  request.mockClear();
+  const stopping = controller.cancelManualCompaction(sessionKey);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await stopping;
+  const identity = { key: sessionKey, operationId };
+  expect(request.mock.calls).toEqual([
+    ['sessions.compaction.abort', identity],
+    ['sessions.compaction.status', identity],
+  ]);
+  expect(controller.state.chatSending).toBe(false);
+  expect(controller.state.compactionInFlight).toBe(false);
+});
+
+test('ignores a Stop receipt from the preceding connection generation', async () => {
+  const { controller, lifecycle, operationId } = await interruptedCompaction();
+  const abort = Promise.withResolvers<unknown>();
+  reconnect(controller, lifecycle, (method, params) =>
+    method === 'sessions.compaction.status' ? { ...params, phase: 'in-progress' } : abort.promise,
+  );
+  await flush();
+  const stopping = controller.cancelManualCompaction(sessionKey);
+  lifecycle.handleClose();
+  lifecycle.handleHello({});
+  await flush();
+  abort.resolve({ key: sessionKey, operationId, phase: 'settled', outcome: 'aborted' });
+  await expect(stopping).rejects.toThrow();
+  expect(controller.state.chatSending).toBe(true);
+  expect(controller.state.compactionInFlight).toBe(true);
+});

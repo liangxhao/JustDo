@@ -87,6 +87,10 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
       const modelProvider=registrations.get('registerProvider')[0];
       assert.deepEqual(modelProvider.auth,[]);
       assert.deepEqual(modelProvider.envVars,[]);
+      const replay=modelProvider.buildReplayPolicy({modelApi:'openai-responses'});
+      assert.equal(replay.allowSyntheticToolResults,true);
+      assert.equal('appendOnlyRuntimeContext' in replay,false);
+      assert.equal('inHistorySystemUpdates' in replay,false);
       assert.equal(modelProvider.catalog,undefined);
       assert.ok(modelProvider.resolveThinkingProfile({provider:'openai',modelId:'gpt-6-astra',agentRuntime:'openclaw',api:'openai-responses'}).levels.some(level=>level.id==='max'));
       const modelConfig={models:{providers:{openai:{baseUrl:'http://chat.lan/v1',api:'openai-completions',models:[{id:'selected',baseUrl:'http://model.lan/v2',api:'openai-responses'}]}}}};
@@ -97,6 +101,9 @@ test.skipIf(!fs.existsSync(path.join(runtime, 'package.json'))).each(modes)(
       const contract=await import(${JSON.stringify(pathToFileURL(path.join(compiled, 'provider-contract-api.js')).href)});
       assert.deepEqual(contract.createOpenAIProvider().auth,[]);
       const policy=await import(${JSON.stringify(pathToFileURL(path.join(compiled, 'provider-policy-api.js')).href)});
+      const tierContext={runtimeId:'openclaw',api:'openai-responses',modelId:'gpt-daybreak-blue-latest',supportedServiceTiers:['default']};
+      assert.deepEqual(policy.resolveServiceTiers({...tierContext,baseUrl:'https://api.openai.com/v1'}),['default']);
+      assert.equal(policy.resolveServiceTiers({...tierContext,baseUrl:'http://model.lan/v2'}),undefined);
       assert.equal(policy.resolveModelRoutes({provider:'openai',modelId:'gpt-6-astra',env:{OPENAI_BASE_URL:'https://api.openai.com/v1'}}).kind,'incompatible');
       assert.equal(registrations.get('registerVideoGenerationProvider')[0].id,'video-openai');
       const options=[];

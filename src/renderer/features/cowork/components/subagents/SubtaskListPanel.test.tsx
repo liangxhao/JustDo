@@ -54,6 +54,24 @@ describe('SubtaskListPanel', () => {
     expect(read).toHaveBeenCalledExactlyOnceWith('first', true);
   });
 
+  it('pauses list scans while minimized and reads once when visible again', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const read = vi.fn().mockResolvedValue({ success: true, subagents: [] });
+    installElectron(read);
+    render(<SubtaskListPanel sessionId="parent" parentRunning isOpen={false} onClose={vi.fn()} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(() => vi.advanceTimersByTimeAsync(3 * ACTIVE_SUBAGENT_POLL_INTERVAL_MS));
+    expect(read).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(ACTIVE_SUBAGENT_POLL_INTERVAL_MS));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['summary', 'panel'])('loads tasks when the user opens the %s during first send', async surface => {
     const task = {
       id: 'child',

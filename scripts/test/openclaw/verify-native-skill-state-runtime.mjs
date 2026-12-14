@@ -159,7 +159,7 @@ const config = {
       skipBootstrap: true,
       heartbeat: { every: '0m' },
       model: { primary: 'fixture/fixture' },
-      compaction: { mode: 'safeguard', memoryFlush: { enabled: false } },
+      compaction: { keepRecentTokens: 8_000, memoryFlush: { enabled: false } },
     },
   },
   models: {
@@ -528,7 +528,7 @@ try {
     const canceledOutcome = canceledTerminal.payload.data;
     assert.ok(['end', 'error'].includes(canceledOutcome.phase), JSON.stringify(canceledOutcome));
     assert.equal(canceledOutcome.aborted, true);
-    assert.equal(canceledOutcome.stopReason, 'aborted');
+    assert.equal(canceledOutcome.stopReason, 'stop');
     scenario.heldResponse.destroy();
     checks.push('cancellation settles without completing cell');
     console.log('PASS cancellation settles without completing cell');

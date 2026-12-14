@@ -2488,25 +2488,23 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.entries.main.identity.name).toBe('Main');
   });
 
-  test('writes the managed safeguard compaction policy before model setup', () => {
+  test('writes the managed checkpoint compaction policy before model setup', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-minimal-compaction-config-'));
     temporaryDirectories.push(directory);
     const configPath = path.join(directory, 'openclaw.json');
+    fs.writeFileSync(configPath, JSON.stringify({ agents: { defaults: { compaction: {
+      mode: 'safeguard', recentTurnsPreserve: 1, midTurnPrecheck: { enabled: true }, maxSummaryChars: 4000,
+    } } } }));
 
     const result = writeMinimalConfig(configPath, BuiltinModelSyncReason.ManualRefresh);
 
     expect(result.ok).toBe(true);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    expect(config.agents.defaults.compaction).toMatchObject({
-      mode: 'safeguard',
+    expect(config.agents.defaults.compaction).toEqual({
       timeoutSeconds: 30 * 60,
       keepRecentTokens: 8_000,
-      recentTurnsPreserve: 1,
       memoryFlush: {
         enabled: false,
-      },
-      midTurnPrecheck: {
-        enabled: true,
       },
     });
     expect(config.agents.defaults.modelSelectionScope).toBe('session');
@@ -3289,7 +3287,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.secrets.providers).not.toHaveProperty('justdo_login');
     expect(config.customFeature).toEqual(existing.customFeature);
     expect(config.models.catalogRefresh).toEqual({ enabled: false });
-    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000, recentTurnsPreserve: 1 });
+    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000 });
     expect(config.agents.defaults.modelSelectionScope).toBe('session');
     expect(config.agents.defaults.subagents).toMatchObject({
       allowAgents: ['worker'],
@@ -3677,7 +3675,7 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.agents.defaults.model.primary).toBe('custom-provider/custom-model');
     expect(config.agents.defaults).not.toHaveProperty('thinkingDefault');
     expect(config.agents.defaults.compaction.memoryFlush).toEqual({ enabled: false });
-    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000, recentTurnsPreserve: 1 });
+    expect(config.agents.defaults.compaction).toMatchObject({ keepRecentTokens: 8_000 });
     expect(config.gateway).toEqual({ mode: 'local', bind: 'loopback', customSetting: 'keep-me',
       controlUi: { allowExternalEmbedUrls: true, enabled: false, experimental: { customPlugins: false } } });
     expect(config.customFeature).toEqual({ enabled: true });

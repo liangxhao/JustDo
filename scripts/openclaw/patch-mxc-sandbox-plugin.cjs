@@ -7,8 +7,8 @@ const crypto = require('crypto');
 const { createRequire } = require('node:module');
 const nativeBinaries = require('../../src/shared/security/mxcNativeBinaries.json');
 const SUPPORTED_VERSION = nativeBinaries.pluginVersion;
-const MARKER = 'SANDBOX_EXTERNAL_READONLY_SKILLS_V2026_12_6';
-const HOST_PREP_MARKER = 'SANDBOX_CAPABILITY_SID_HOST_PREP_V2026_12_6';
+const MARKER = 'SANDBOX_EXTERNAL_READONLY_SKILLS_V2026_12_10';
+const HOST_PREP_MARKER = 'SANDBOX_CAPABILITY_SID_HOST_PREP_V2026_12_10';
 const POLICY_ORIGINAL =
   '\tfor (const mount of resolveReadOnlyWorkspaceSkillMounts(context)) {';
 const POLICY_REPLACEMENT =

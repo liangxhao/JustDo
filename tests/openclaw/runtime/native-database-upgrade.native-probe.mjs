@@ -70,12 +70,10 @@ const openAgent = await owner(path.basename(contract.modules.agent.path), 'openO
 const closeAgents = await owner(path.basename(contract.modules.agentLifecycle.path), 'closeOpenClawAgentDatabasesAsync');
 const closeState = await owner(path.basename(contract.modules.stateLifecycle.path), 'closeOpenClawStateDatabaseAsync');
 const schema = contract.schemaVersions;
-// v2026.12.6 dropped these legacy fixtures. Read their exact bytes from the
-// previous app runtime's source commit while keeping the target checkout intact.
-const legacyFixture = (file, hash) => {
-  const bytes = execFileSync('git', ['show',
-    '157d8c2bc3ea2fa183afdc11088e69690bf8e64e:' + file],
-  { cwd: upstream, windowsHide: true, timeout: 30_000 });
+// Read each released fixture without switching the target checkout.
+const legacyFixture = (file, hash, commit = '157d8c2bc3ea2fa183afdc11088e69690bf8e64e') => {
+  const bytes = execFileSync('git', ['show', commit + ':' + file],
+    { cwd: upstream, windowsHide: true, timeout: 30_000 });
   assert.equal(digest(bytes), hash);
   return bytes.toString('utf8');
 };
@@ -83,6 +81,8 @@ const agentFixtures = {
   22: legacyFixture('test/fixtures/sqlite/openclaw-agent-schema-v22.sql', '23f2a1e85494a512bce3f32623aed2beaf4e82bbeeb4362f6cc33d5dd3b8a6ea'),
   24: legacyFixture('test/fixtures/sqlite/openclaw-agent-schema-v24.sql', 'dde8e6165f12b428f9fdbae0e8e4ce4d76802fc2f6f0443232b7a303bd6fe087'),
   25: legacyFixture('src/state/openclaw-agent-schema.sql', '287a109afc7b49a9f6cb9d9789674d143d7ce78bbef8d3ef0dce8c8723ec8470'),
+  45: legacyFixture('src/state/openclaw-agent-schema.sql', '65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55',
+    'd2bdde99bd3e4ff2907e70c001901982f83492ce'),
 };
 function seedLegacyProfiles(p) {
   const shared = legacyFixture('src/state/openclaw-state-schema.sql', '9bf78cfeeb62c36796d3c3eac9e5db904058d919c8ed2fd3c184c269721e137b');
@@ -176,6 +176,18 @@ try {
   await closeAgents(); await closeState();
   report.checks.push(`fresh no-write inspect; native create state${schema.state}/agent${schema.agent}; joined close, actual startup readiness and reopen`);
 
+  const previous = await seed(45);
+  const previousUpgrade = adapter(previous);
+  assert.deepEqual(await previousUpgrade.inspect(), { needsUpgrade: true });
+  await previousUpgrade.upgrade();
+  assert.deepEqual(inspectSeed(previous), expectedCurrent);
+  assert.deepEqual(await adapter(previous).inspect(), { needsUpgrade: false });
+  const migrated = new DatabaseSync(previous.agent, { readOnly: true });
+  try {
+    assert.equal(migrated.prepare("SELECT min_reader FROM schema_meta WHERE meta_key='primary'").get().min_reader, 45);
+  } finally { migrated.close(); }
+  report.checks.push('agent45 upgrade preserves history and publishes the previous reader floor');
+
   const legacy = await seed(25);
   const legacyBytes = fs.readFileSync(legacy.shared);
   const legacyUpgrade = adapter(legacy);
@@ -188,7 +200,7 @@ try {
   assertOwnerIdentity(legacy);
   assert.deepEqual(inspectSeed(legacy), expectedCurrent);
   await adapter(legacy).prepareCanonical();
-  const recordParticipant = await owner('session-accessor-DxZc_7c7.mjs', 'recordSessionParticipantInWorker');
+  const recordParticipant = await owner('session-accessor-Cj_DJZUh.mjs', 'recordSessionParticipantInWorker');
   const scope = { env: legacy.env, agentId: 'main', sessionKey: 'agent:main:main',
     storePath: path.join(legacy.root, 'agents/main/sessions/sessions.json') };
   const contribution = { identity: { type: 'profile', id: 'gateway-owner' }, sessionAgentId: 'main' };

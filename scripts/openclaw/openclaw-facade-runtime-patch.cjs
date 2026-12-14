@@ -1,13 +1,13 @@
 'use strict';
-// Packaging-only seam for the locked 2026.12.6 npm artifact. Native require cannot
+// Packaging-only seam for the locked 2026.12.10 npm artifact. Native require cannot
 // discover this companion once the Gateway entry is bundled at the runtime root.
 const fs = require('fs');
 const path = require('path');
-const { assertCurrentPatchContract, replaceNamedFunction, writeIfChanged } = require('../patches/v2026.12.6/_patch-utils.js');
-const CONTRACT = 'RUNTIME_FACADE_STATIC_IMPORT_V2026_12_6';
+const { assertCurrentPatchContract, replaceNamedFunction, writeIfChanged } = require('../patches/v2026.12.10/_patch-utils.js');
+const CONTRACT = 'RUNTIME_FACADE_STATIC_IMPORT_V2026_12_10';
 const STATIC_IMPORT = `// ${CONTRACT}\nimport * as _facadeActivationCheckStatic from "./facade-activation-check.runtime.js";`;
 function findFacadeRuntime(root) {
-  return path.join(root, 'dist', 'facade-runtime-CxZ-D7R0.mjs');
+  return path.join(root, 'dist', 'facade-runtime-CiJSHsRs.mjs');
 }
 function transform(source, file) {
   assertCurrentPatchContract(source, CONTRACT, file, false);

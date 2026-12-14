@@ -50,6 +50,8 @@ Chrome 扩展侧栏通过自身的已认证连接绑定本轮当前文档。通�
 
 ### 扩展包版本与连接状态
 
+Chrome 扩展将暂停访问的标签 ID 与配对信息一起保存在本地存储。扩展重新加载、更新或重新启用后，仍打开的标签保留暂停状态。初始化时清理已关闭标签的 ID。
+
 「安装 Chrome 扩展」标题旁显示“随包扩展版本”，由 Main 读取实际开发组装或安装资源中的 `manifest.version`，表示当前扩展包自身的版本，不代表 Chrome 已安装版本。应用发布版本不注入扩展的 `version_name`，读取时也不使用该显示别名替代实际版本；读取失败显示版本暂不可用，不影响浏览器设置。元数据通过既有 `BrowserStatusResult.bundledExtensionVersion` 返回，即使 Chrome 状态检测失败也保留；Renderer 按刷新请求代次接纳。版本悬停说明、正文短提示和默认收起的“安装与更新步骤”均指出，已安装版本可在 Chrome 扩展管理页 → 详情 → 版本核对。
 
 应用升级后若无法连接，先重新加载，仍失败时从当前应用附带目录重新安装；不能仅凭版本相同认定连接正常，也不根据版本差异推断协议不兼容。
@@ -664,7 +666,7 @@ TCP 成功只证明 Main 进程到代理的传输层可达，不能证明 Chromi
 浏览器扩展 pristine 基线、锁定校验和与产品 overlay 分开维护；升级时整体核对
 `plugins/chrome-extensions/chrome-assistant/` 中的来源记录和组装测试，不能以旧版人工
 通过推定当前运行时仍然通过。当前产物的实际重验范围和未验收项见
-[锁定版本验证记录](../../openclaw-upgrades/v2026.12.6/validation.md)。
+[锁定版本验证记录](../../openclaw-upgrades/v2026.12.10/validation.md)。
 
 真实 Chrome 自动/手动配对、Tab Access、企业认证与代理，以及 WebContentsView 的
 DPI、焦点、输入和销毁仍应分别验收。

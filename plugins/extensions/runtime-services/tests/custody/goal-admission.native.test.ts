@@ -49,7 +49,7 @@ describe.skipIf(!runtimeRoot)('Runtime Services and locked native Goal admission
   test('does not obstruct Goal start/resume while native work and storage ownership guards remain active', () => {
     const metadata = JSON.parse(readFileSync(path.join(runtimeRoot!, 'package.json'), 'utf8'));
     expect(metadata.name).toBe('openclaw');
-    expect(metadata.version).toBe('2026.12.6');
+    expect(metadata.version).toBe('2026.12.10');
     const hooks = new Set<string>();
     const api = {
       id: 'runtime-services',

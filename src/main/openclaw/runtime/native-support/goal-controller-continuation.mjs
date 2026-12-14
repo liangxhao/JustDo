@@ -93,7 +93,6 @@ export async function commitControllerGoalContinuation(params, native, accepted,
     signal.throwIfAborted();
   };
   const assertUnblocked = () => {
-    assertOwner();
     if (native.competingWork(lifecycleStorePath, identities, agentId)) deferred('main-running');
     if (native.queuedWork(lifecycleStorePath, identities, agentId)) deferred('queued-input');
     if (native.hasHandoff(sessionKey, agentId)) deferred('native-handoff');
@@ -153,7 +152,10 @@ export async function commitControllerGoalContinuation(params, native, accepted,
         signal,
         workerGuard: {
           assertCurrent: assertOwner,
-          assertMutationAllowed: assertUnblocked,
+          assertMutationAllowed() {
+            assertOwner();
+            assertUnblocked();
+          },
         },
         onCommitted: current => {
           committed = current.goalContinuationAccepted;

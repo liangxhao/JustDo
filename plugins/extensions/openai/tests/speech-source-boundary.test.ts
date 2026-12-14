@@ -11,7 +11,7 @@ test('ships generic speech entry points without account, browser-media or privat
   const lock = JSON.parse(fs.readFileSync(path.join(source, 'package-lock.json'), 'utf8'));
   expect(pkg.openclaw.build.workerEntries ?? []).toEqual([]);
   expect(lock.packages[''].dependencies).toEqual(pkg.dependencies);
-  expect(Object.keys(pkg.dependencies).sort()).toEqual(['jose', 'ws', 'zod']);
+  expect(Object.keys(pkg.dependencies).sort()).toEqual(['ws']);
   const result = await build({
     entryPoints: [
       'speech-provider.ts',

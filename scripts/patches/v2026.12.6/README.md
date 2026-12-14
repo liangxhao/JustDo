@@ -78,7 +78,7 @@ v2026.12.6 的核心 Agent 数据库关闭和共享状态库关闭会先把该�
 
 ### 其他具体故障证据
 
-- 031 自动后续进入原生 `prepareAgentRunDispatch` 时，`retainAgentTurnOperatorRun` 返回的权限对象通过 `signal` 表达撤销。旧接点调用了该对象上不存在的方法，后续在写入前失败。回归通过打补丁后的入口执行本次接纳和 worker 写入守卫，验证正常接受及撤销后无写入、无接纳回执。[Goal 接纳回归](../../../tests/openclaw/patches/v2026.12.6/goal-continuation-admission.test.ts)
+- 031 自动后续进入原生 `prepareAgentRunDispatch` 时，`retainAgentTurnOperatorRun` 返回的权限对象通过 `signal` 表达撤销。旧接点调用了该对象上不存在的方法，后续在写入前失败。回归通过打补丁后的入口执行本次接纳和 worker 写入守卫，验证正常接受及撤销后无写入、无接纳回执。历史回归见提交 ba8c4774 的 `tests/openclaw/patches/v2026.12.6/goal-continuation-admission.test.ts`。
 
 - 024 在 Windows 复制夹具中验证了普通目录和外部 junction 恢复后的目标更新差异。
 - 029 对实际 v2026.12.6 Completions 传输输入相同的完整错误批次。原包和补丁均确认零个工具事件，只有补丁提供可供运行时策略消费的完整证明，并实际得到三次纠错后终止。该对照覆盖传输和纠错策略。

@@ -41,10 +41,10 @@ if (observe >= 0) {
   const p = bind(path.resolve(process.argv[observe + 1]));
   const options = { agentId: process.argv[observe + 3] ?? 'main', env: p.env,
     ...(process.argv[observe + 2] !== '-' ? { path: path.resolve(process.argv[observe + 2]) } : {}) };
-  const open = await owner('openclaw-agent-db-readonly-open-DhO46_ZX.mjs', 'openOpenClawAgentDatabaseReadOnly');
-  const ready = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'hasOpenClawAgentCanonicalValidation');
-  const validation = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'getOpenClawAgentDatabaseValidation');
-  const pending = await owner('session-canonical-validation-B-_GikJf.mjs', 'hasPendingCanonicalSessionValidation');
+  const open = await owner('openclaw-agent-db-readonly-open-Da8qRW-I.mjs', 'openOpenClawAgentDatabaseReadOnly');
+  const ready = await owner('openclaw-agent-db-validation-cache-BmbMJNCp.mjs', 'hasOpenClawAgentCanonicalValidation');
+  const validation = await owner('openclaw-agent-db-validation-cache-BmbMJNCp.mjs', 'getOpenClawAgentDatabaseValidation');
+  const pending = await owner('session-canonical-validation-CAWpx8_f.mjs', 'hasPendingCanonicalSessionValidation');
   const certify = await owner(path.basename(contract.modules.canonicalValidation.path), 'certifySessionCanonicalValidationPending');
   const closeAgents = await owner(path.basename(contract.modules.agentLifecycle.path), 'closeOpenClawAgentDatabasesAsync');
   const closeState = await owner(path.basename(contract.modules.stateLifecycle.path), 'closeOpenClawStateDatabaseAsync');
@@ -91,12 +91,12 @@ if (observe >= 0) {
   const openState = await owner(path.basename(contract.modules.state.path), 'openOpenClawStateDatabase');
   const openAgent = await owner(path.basename(contract.modules.agent.path), 'openOpenClawAgentDatabase');
   const write = await owner(path.basename(contract.modules.agent.path), 'runOpenClawAgentWriteTransaction');
-  const revoke = await owner('openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'invalidateOpenClawAgentCanonicalValidation');
+  const revoke = await owner('openclaw-agent-db-validation-cache-BmbMJNCp.mjs', 'invalidateOpenClawAgentCanonicalValidation');
   const closeAgents = await owner(path.basename(contract.modules.agentLifecycle.path), 'closeOpenClawAgentDatabasesAsync');
   const closeState = await owner(path.basename(contract.modules.stateLifecycle.path), 'closeOpenClawStateDatabaseAsync');
-  const create = await owner('session-accessor.entry-mutation-DzCFM0NG.mjs', 'createSessionEntryWithTranscript');
-  const append = await owner('session-accessor-C-tehOx2.mjs', 'appendTranscriptMessage');
-  const capture = await owner('io-DiPqvxAO.mjs', 'captureRuntimeConfigAsyncReader');
+  const create = await owner('session-accessor.entry-mutation-CLQhq4mj.mjs', 'createSessionEntryWithTranscript');
+  const append = await owner('session-accessor-JPwEUR21.mjs', 'appendTranscriptMessage');
+  const capture = await owner('io-DbDr1yE0.mjs', 'captureRuntimeConfigAsyncReader');
   async function seed() {
     const p = bind(fs.mkdtempSync(path.join(os.tmpdir(), 'canonical-preparation-'))); report.profiles.push(p.root);
     fs.writeFileSync(p.config, JSON.stringify(cfg));

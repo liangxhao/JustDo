@@ -308,3 +308,33 @@ test('uses the native terminal after transport loss without aborting newer sessi
     1,
   );
 });
+
+test.each(['failure', 'rejection', 'not-sent'])(
+  'wakes Stop immediately on a definitive compact %s and keeps the failure visible',
+  async outcome => {
+    vi.useFakeTimers();
+    const { controller } = setup();
+    const compact = Promise.withResolvers<unknown>();
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) =>
+      method === 'sessions.compact' ? compact.promise : { ...params, phase: 'in-progress' },
+    );
+    controller.state.client = { request } as never;
+    const onLocalCommandSettled = vi.fn();
+    const compacting = controller.sendMessage('/compact', [], undefined, { onLocalCommandSettled });
+    const stopping = controller.cancelManualCompaction(controller.state.sessionKey);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onLocalCommandSettled).not.toHaveBeenCalled();
+    if (outcome === 'failure') {
+      compact.resolve({ ok: false, outcome: 'failed', reason: 'model unavailable' });
+    } else {
+      const evidence = outcome === 'rejection' ? { gatewayCode: 'INVALID_REQUEST' } : { requestSent: false };
+      compact.reject(Object.assign(new Error('rejected'), evidence));
+    }
+    await Promise.all([compacting, stopping]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(onLocalCommandSettled).toHaveBeenCalledOnce();
+    expect(controller.state.compactionInFlight).toBe(false);
+    expect(controller.state.chatMessages[0]).toMatchObject({ __openclaw: { phase: 'failed' } });
+  },
+);

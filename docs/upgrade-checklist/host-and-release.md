@@ -160,7 +160,7 @@
 
 依据：[插件系统](../architecture/07-plugin-system.md)、[Plugin Hub](../features/plugins/plugin-hub.md)、
 [App 插件运行时](../plugins/sdk/app-plugin-runtime.md)、
-[补丁总账](../../scripts/patches/v2026.12.6/README.md)、[离线准备](../offline-downloads.md)。
+[补丁总账](../../scripts/patches/v2026.12.10/README.md)、[离线准备](../offline-downloads.md)。
 
 ## 会话导出
 

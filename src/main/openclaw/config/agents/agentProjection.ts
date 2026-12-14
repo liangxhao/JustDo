@@ -252,19 +252,11 @@ export function projectRetiredManagedHeartbeat(
   };
 }
 
-/** Keep a smaller raw history tail when the native safeguard compacts. */
-export const buildManagedOpenClawCompactionConfig = (existing?: unknown) => ({
-  ...(isRecord(existing) && Object.hasOwn(existing, 'maxSummaryChars')
-    ? { maxSummaryChars: existing.maxSummaryChars }
-    : {}),
-  mode: 'safeguard',
+/** Native checkpoint compaction owns turn selection and preflight. */
+export const buildManagedOpenClawCompactionConfig = () => ({
   timeoutSeconds: OPENCLAW_COMPACTION_TIMEOUT_SECONDS,
   keepRecentTokens: 8_000,
-  recentTurnsPreserve: 1,
   memoryFlush: {
     enabled: false,
-  },
-  midTurnPrecheck: {
-    enabled: true,
   },
 });

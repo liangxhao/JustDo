@@ -25,8 +25,8 @@ const { verifyPristineOpenClawContracts, verifyNativeSessionStopContracts, verif
   };
 
 const temporaryRoots: string[] = [];
-const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-DTnyHx7f.mjs';
-const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-qxiaHEl8.mjs';
+const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-BZVRZ0bi.mjs';
+const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-CCeFiIgj.mjs';
 
 function createProviderTransportFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-contract-'));
@@ -34,7 +34,7 @@ function createProviderTransportFixture() {
   const ai = path.join(root, 'node_modules', '@openclaw', 'ai');
   fs.mkdirSync(path.join(ai, 'dist'), { recursive: true });
   const metadata = {
-    name: '@openclaw/ai', version: '2026.12.6',
+    name: '@openclaw/ai', version: '2026.12.10',
     exports: {
       './transports': { import: './dist/transports.mjs' },
       './providers': { import: './dist/providers.mjs' },
@@ -74,7 +74,6 @@ const EXPECTED_PATCH_FILES = [
   '020-shared-terminal-launch.cjs',
   '022-native-compaction-lifecycle.cjs',
   '023-computer-overlay-activity.cjs',
-  '024-windows-plugin-recovery-junctions.cjs',
   '025-nonblocking-sqlite-retirement.cjs',
   '026-scoped-finalize-hook-admission.cjs',
   '028-reasoning-completions-streaming.cjs',
@@ -112,54 +111,54 @@ const UPSTREAM_CONTRACTS = [
   "native-main-session-restart-recovery"
 ];
 const NATIVE_STOP_FILES = [
-  "sessions-abort-DCsZT3tI.mjs",
-  "session-controller.stop-DRUqi0C8.mjs",
-  "cancel-descendants-3FFYWaUD.mjs",
-  "subagent-control-kill-lf4d5t1U.mjs",
-  "chat-abort-Bbq4kmrp.mjs",
+  "sessions-abort-D-NZMzHs.mjs",
+  "session-controller.stop-DJFOw5cU.mjs",
+  "cancel-descendants-DGKU1yKf.mjs",
+  "subagent-control-kill-CNk9dPeW.mjs",
+  "chat-abort-CZlLsRDW.mjs",
   "chat-abort-ops-DdRRuMGO.mjs",
-  "server-aux-handlers-CeWS3nQY.mjs"
+  "server-aux-handlers-DWSmq5xS.mjs"
 ];
 const NATIVE_RECOVERY_FILES = [
-  "session-lifecycle-projection-BRsrDQNe.mjs",
-  "session-restart-resume-D1ZKaANO.mjs"
+  "session-lifecycle-projection-ctO83qDr.mjs",
+  "session-restart-resume-DS-OizrV.mjs"
 ];
 const EXACT_OWNER_FIXTURES = {
-  "embedded-agent-subscribe-B9i2WbO8.mjs": "i===`thinking_start`||i===`thinking_delta`\nopenReasoningStream(e)\nconst emitReasoningStream=",
-  "chat-display-projection.sanitize-Cy5-A9W0.mjs": "for(const e of[`thinkingSignature`,`openclawReasoningReplay`])if(e in n){delete n[e]",
-  "chat-message-content-BwODI7B3.mjs": "t?.type===`redacted_thinking`",
-  "replay-history-ChjzBV1I.mjs": "new Set([`attachment`,`attachment_error`,`audio`,`image`,`video`])\nMANAGED_DISPLAY_BLOCK_TYPES.has(",
-  "attempt-transcript-helpers-BiWXK6jz.mjs": 'from"./replay-history-ChjzBV1I.mjs"\nstripToolResultDetails(normalizeAssistantReplayContent(',
-  "tool-search-DU_KR4yQ.mjs": "function applyToolSchemaDirectoryCatalog(e)\nresolveToolSearchConfig(e.config)",
-  "tool-surface-bridge-CuHlMZ2Q.mjs": "createToolSearchTools\ntoolSearchCatalogRef:u\nclearToolSearchCatalog({catalogRef:u})",
-  "inbound-meta-xPs_sZfl.mjs": "ACTIVE_GOAL_CONTEXT_PREFIX\nActive goal: ",
-  "openclaw-tools-CRE-C_AA.mjs": "create_goal\nupdate_goal\nget_goal\ndecision_evaluate\nfunction createDecisionTool(",
-  "sessions-goal-B7Me2L4H.mjs": "validateSessionsGoalUpdateParams\nvalidateSessionsGoalClearParams\nhandleSessionGoalMutation",
-  "session-create-root-CIJMdFHK.mjs": "action:`start`,operationId:s.idempotencyKey\nissuedAtMs:s.intent.issuedAtMs,objective:s.message",
-  "subagent-spawn-BLnEx5-u.mjs": "lane:AGENT_LANE_SUBAGENT\nstatus:`accepted`,childSessionKey:\nswarmCollector",
-  "agents-wait-tool-DS1WQsUi.mjs": "agents_wait\ncompleted\npending",
-  "session-followup-completion-B7c5wMnf.mjs": "requesterSessionKey\ncaptureSessionTarget({storeScope:\nincarnation:a.entry.sessionId\nrequesterSettleWake",
-  "code-mode-state-DgYklGO1.mjs": "function observeAgentRunApprovalWait(\npausedMs",
-  "bash-tools-CXO8w-Bu.mjs": "resolveExecApprovalWaitOutcome\nresolveTimedOut\napprovalId",
+  "embedded-agent-subscribe-D-UjNTCF.mjs": "i===`thinking_start`||i===`thinking_delta`\nopenReasoningStream(e)\nconst emitReasoningStream=",
+  "chat-display-projection.sanitize-DAOZDF0v.mjs": "for(const e of[`thinkingSignature`,`openclawReasoningReplay`])if(e in n){delete n[e]",
+  "chat-message-content-DFcpM6sm.mjs": "t?.type===`redacted_thinking`",
+  "replay-history-Cq9TJxtb.mjs": "new Set([`attachment`,`attachment_error`,`audio`,`image`,`video`])\nMANAGED_DISPLAY_BLOCK_TYPES.has(",
+  "attempt-transcript-helpers-R6FUGqA_.mjs": 'from"./replay-history-Cq9TJxtb.mjs"\nstripToolResultDetails(normalizeAssistantReplayContent(',
+  "tool-search-BbvKb0Cy.mjs": "function applyToolSchemaDirectoryCatalog(e)\nresolveToolSearchConfig(e.config)",
+  "tool-surface-runtime-CQQhBlfl.mjs": "createToolSearchTools\ntoolSearchCatalogRef:l\nclearToolSearchCatalog({catalogRef:l})",
+  "inbound-meta-CNJHLW0z.mjs": "ACTIVE_GOAL_CONTEXT_PREFIX\nActive goal: ",
+  "openclaw-tools-RKMPLDJn.mjs": "create_goal\nupdate_goal\nget_goal\ndecision_evaluate\nfunction createDecisionTool(",
+  "sessions-goal-CLSEAkvw.mjs": "validateSessionsGoalUpdateParams\nvalidateSessionsGoalClearParams\nhandleSessionGoalMutation",
+  "session-create-root-Ce-pQ8Nm.mjs": "action:`start`,operationId:s.idempotencyKey\nissuedAtMs:s.intent.issuedAtMs,objective:s.message",
+  "subagent-spawn-BIk79FDS.mjs": "lane:AGENT_LANE_SUBAGENT\nstatus:`accepted`,childSessionKey:\nswarmCollector",
+  "agents-wait-tool-B7ODeLMX.mjs": "agents_wait\ncompleted\npending",
+  "session-followup-completion-8MXwvTM2.mjs": "requesterSessionKey\ncaptureSessionTarget({storeScope:\nincarnation:a.entry.sessionId\nrequesterSettleWake",
+  "code-mode-state-BvP5-f1j.mjs": "function observeAgentRunApprovalWait(\npausedMs",
+  "bash-tools-Dhdbtkie.mjs": "resolveExecApprovalWaitOutcome\nresolveTimedOut\napprovalId",
   "exec-approvals-core-TIP1_5L3.mjs": "DEFAULT_EXEC_APPROVAL_TIMEOUT_MS=18e5",
-  "plugin-approvals-i_02dc8L.mjs": "DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS=12e4\nMAX_PLUGIN_APPROVAL_TIMEOUT_MS=6e5\nMath.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS,Math.max(1,Math.floor(",
-  "preemptive-compaction-vIjFAcUD.mjs": "shouldPreemptivelyCompactBeforePrompt\nbuildPrePromptContextBudgetStatus",
-  "tool-schema-quarantine-DH4Q0jr7.mjs": "summarizeCompactionHistory\npreviousSummary\nreconcileRequestSelection(s)\nbuildStructuredFallbackSummary(",
-  "in-process-gateway-OSlbkdnX.mjs": "AsyncLocalStorage.snapshot()\nbindSessionSendDeliveryContext(()=>callAgentToolGatewayRequestBound(",
-  "server-plugin-in-process-dispatch-Hj2f8QUt.mjs": "runWithoutOwnedSessionTranscriptWrites(()=>runOutsideOperatorToolGatewayAuthority(\nwithoutGatewayToolCallerIdentity(",
+  "plugin-approvals-C7G0F_Lt.mjs": "DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS=12e4\nMAX_PLUGIN_APPROVAL_TIMEOUT_MS=6e5\nMath.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS,Math.max(1,Math.floor(",
+  "preemptive-compaction-qC-9DgwG.mjs": "shouldPreemptivelyCompactBeforePrompt\nbuildPrePromptContextBudgetStatus",
+  "request-budget-DkrCAv_x.mjs": "async function runCheckpointCompaction(\nreadPreviousCheckpoint(n.previousSummary)\nvalidateCheckpoint(n.text,f,m)\nsummary:renderCheckpointSummary(",
+  "in-process-gateway-B3v9cRH_.mjs": "AsyncLocalStorage.snapshot()\nbindSessionSendDeliveryContext(()=>callAgentToolGatewayRequestBound(",
+  "server-plugin-in-process-dispatch-C3pGF279.mjs": "runWithoutOwnedSessionTranscriptWrites(()=>runOutsideOperatorToolGatewayAuthority(\nwithoutGatewayToolCallerIdentity(",
   "transcript-write-context-store-bmRa65AY.mjs": "function runWithoutOwnedSessionTranscriptWrites(e){return ownedTranscriptWriteContext.exit(e)}",
-  "sqlite-worker-identity-D1VOcLyg.mjs": "function resolveDatabasePathKey(\npath.join(realpathSync.native(\n=missingAncestorParent(",
-  "openclaw-agent-db-validation-cache-JfV5e7b9.mjs": "function canonicalValidationReceipt(\nfindOpenClawAgentDatabaseIdentity(e)?.canonicalPath\nvalidatedPaths.set(",
-  "attempt-SHPSUEs_.mjs": "installStreamWrapper(wrapStreamFnSanitizeMalformedToolCalls,\nwrapStreamFnPromoteStandaloneTextToolCalls(\nwrapStreamFnHandleSensitiveStopReason(",
-  "sessions-abort-DCsZT3tI.mjs": "\"sessions.abort\":\n...!f?{cascadeDescendants:true}:{}\nclearQueued===true\nawait retireSessionMcpRuntime(",
-  "session-controller.stop-DRUqi0C8.mjs": "function stopSession(e)\nSESSION_STOP_POLICY[e.source]\nn.cancelQueued?t.selectPendingInputs():[]\nn.stopChildren?e.stopChildren?.(applyParentStop)",
-  "cancel-descendants-3FFYWaUD.mjs": "async function abortControlledSubagents(e)\ne.beforeKill\nfailed:",
-  "subagent-control-kill-lf4d5t1U.mjs": "await e.beforeKill(t.sealRootSelection)\nawait t.refresh()\ne.tree.canTraverse()\nkillSubagentRunTree(",
-  "chat-abort-Bbq4kmrp.mjs": "releaseAgentRunDelegatedAuthority(i.adapter.agentRunDelegatedAuthority)\nrequestRpcSourceCancellation(i,createChatAbortSignalReason(r,t.diagnosticReason),t.assertCurrent)\ne.broadcast(`chat`,u,\nif(!t.preserveTerminal&&isRpcSourceRegistered(i)",
+  "sqlite-worker-identity-kzL74rET.mjs": "function resolveDatabasePathKey(\npath.join(realpathSync.native(\n=missingAncestorParent(",
+  "openclaw-agent-db-validation-cache-BmbMJNCp.mjs": "function canonicalValidationReceipt(\nfindOpenClawAgentDatabaseIdentity(e)?.canonicalPath\nvalidatedPaths.set(",
+  "attempt-BZi8em0O.mjs": "installStreamWrapper(wrapStreamFnSanitizeMalformedToolCalls,\nwrapStreamFnPromoteStandaloneTextToolCalls(\nwrapStreamFnHandleSensitiveStopReason(",
+  "sessions-abort-D-NZMzHs.mjs": "\"sessions.abort\":\n...!f?{cascadeDescendants:true}:{}\nclearQueued===true\nawait retireSessionMcpRuntime(",
+  "session-controller.stop-DJFOw5cU.mjs": "function stopSession(e)\nSESSION_STOP_POLICY[e.source]\nn.cancelQueued?t.selectPendingInputs():[]\nn.stopChildren?e.stopChildren?.(applyParentStop)",
+  "cancel-descendants-DGKU1yKf.mjs": "async function abortControlledSubagents(e)\ne.beforeKill\nfailed:",
+  "subagent-control-kill-CNk9dPeW.mjs": "await e.beforeKill(t.sealRootSelection)\nawait t.refresh()\ne.tree.canTraverse()\nkillSubagentRunTree(",
+  "chat-abort-CZlLsRDW.mjs": "releaseAgentRunDelegatedAuthority(i.adapter.agentRunDelegatedAuthority)\nrequestRpcSourceCancellation(i,createChatAbortSignalReason(r,t.diagnosticReason),t.assertCurrent)\ne.broadcast(`chat`,u,\nif(!t.preserveTerminal&&isRpcSourceRegistered(i)",
   "chat-abort-ops-DdRRuMGO.mjs": "function createChatAbortOps(e)\ne.cancelRunBoundApprovals?.(t).catch(",
-  "server-aux-handlers-CeWS3nQY.mjs": "function cancelAgentRuntimeBoundApprovals(e)\nfunction cancelUnboundRunApprovals(\ne.manager.forceDenyDetailed(t.id,`run-aborted`,",
-  "session-lifecycle-projection-BRsrDQNe.mjs": "function deriveGatewaySessionLifecycleSnapshot(\nderiveSessionLifecycleSnapshot({...e,",
-  "session-restart-resume-D1ZKaANO.mjs": "async function continueSessionQueuedInputs(\ncaptureSessionQueuedInputsForRestart(\nracePromiseWithAbortSignal(\nrunWithGatewayIndependentRootWorkAdmission(\nsessionKey:t.sessionKey,sessionId:t.sessionId,idempotencyKey:r.run_id\n`restart-unrecoverable`\nfunction resolveStartupRestartMarker(\n!hasAgentRunContextExecutionOwner(\ncaptureSessionEventTargetForHost(\nif(o.sessionId!==u.sessionId)throw new Error(`Session changed before restart resume admission`)\nsource:`restart`,sourceRunId:h.sourceRunId,expectedTarget:o"
+  "server-aux-handlers-DWSmq5xS.mjs": "function cancelAgentRuntimeBoundApprovals(e)\nfunction cancelUnboundRunApprovals(\ne.manager.forceDenyDetailed(t.id,`run-aborted`,",
+  "session-lifecycle-projection-ctO83qDr.mjs": "function deriveGatewaySessionLifecycleSnapshot(\nderiveSessionLifecycleSnapshot({...e,",
+  "session-restart-resume-DS-OizrV.mjs": "async function continueSessionQueuedInputs(\ncaptureSessionQueuedInputsForRestart(\nracePromiseWithAbortSignal(\nrunWithGatewayIndependentRootWorkAdmission(\nsessionKey:t.sessionKey,sessionId:t.sessionId,idempotencyKey:r.run_id\n`restart-unrecoverable`\nfunction resolveStartupRestartMarker(\n!hasAgentRunContextExecutionOwner(\ncaptureSessionEventTargetForHost(\nif(o.sessionId!==u.sessionId)throw new Error(`Session changed before restart resume admission`)\nsource:`restart`,sourceRunId:h.sourceRunId,expectedTarget:o"
 };
 
 function writeDistFile(root: string, name: string, content: string) {
@@ -171,7 +170,7 @@ function createPristineFixture() {
   temporaryRoots.push(root);
   fs.mkdirSync(path.join(root, 'dist'));
   fs.writeFileSync(path.join(root,'package.json'),
-    JSON.stringify({ name: 'openclaw', version: '2026.12.6', dependencies: { '@openclaw/ai': '2026.12.6' } }),
+    JSON.stringify({ name: 'openclaw', version: '2026.12.10', dependencies: { '@openclaw/ai': '2026.12.10' } }),
   );
   for (const [file, content] of Object.entries(EXACT_OWNER_FIXTURES)) writeDistFile(root, file, content);
   return root;
@@ -196,7 +195,7 @@ describe('OpenClaw pristine artifact contracts', () => {
   test('requires connected native recovery evidence and rejects the retired host boundary', () => {
     const root = createPristineFixture();
     expect(verifyNativeMainSessionRestartRecoveryContracts(root)).toEqual(NATIVE_RECOVERY_FILES);
-    const file = path.join(root, 'dist/session-restart-resume-D1ZKaANO.mjs');
+    const file = path.join(root, 'dist/session-restart-resume-DS-OizrV.mjs');
     const original = fs.readFileSync(file, 'utf8');
     fs.writeFileSync(file, original.replace('captureSessionQueuedInputsForRestart(', ''));
     writeDistFile(root, 'disconnected-resume.js', 'captureSessionQueuedInputsForRestart(');
@@ -216,10 +215,10 @@ describe('OpenClaw pristine artifact contracts', () => {
       proofFiles: [packagePath, sourcePath, ...['transports.mjs', 'providers.mjs', COMPLETIONS_PROVIDER_BASENAME]
         .map(name => path.join(ai, 'dist', name))].sort(),
     });
-    const { runtimeJavaScriptFiles } = require('../../../scripts/patches/v2026.12.6/_patch-utils.js');
+    const { runtimeJavaScriptFiles } = require('../../../scripts/patches/v2026.12.10/_patch-utils.js');
     expect(runtimeJavaScriptFiles(root)).toEqual([sourcePath]);
     fs.writeFileSync(packagePath, JSON.stringify({ ...metadata, version: '2026.9.8' }));
-    expect(() => verifyNativeProviderTransportContracts(root)).toThrow('Expected @openclaw/ai@2026.12.6');
+    expect(() => verifyNativeProviderTransportContracts(root)).toThrow('Expected @openclaw/ai@2026.12.10');
     fs.writeFileSync(packagePath, JSON.stringify(metadata));
     fs.writeFileSync(sourcePath, source.replace('finalizeTerminalToolCallArguments(output);', ''));
     fs.writeFileSync(path.join(ai, 'dist/unrelated.mjs'), 'finalizeTerminalToolCallArguments(output);');
@@ -248,7 +247,7 @@ describe('OpenClaw pristine artifact contracts', () => {
     temporaryRoots.push(root);
     expect(resolveNativeProviderTransportArtifact(root)).toBeNull();
     expect(() => resolveNativeProviderTransportArtifact(root, { required: true })).toThrow('missing');
-    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { '@openclaw/ai': '2026.12.6' } }));
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { '@openclaw/ai': '2026.12.10' } }));
     expect(() => resolveNativeProviderTransportArtifact(root)).toThrow('missing');
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { '@openclaw/ai': '2026.9.8' } }));
     expect(() => resolveNativeProviderTransportArtifact(root)).toThrow('must pin');
@@ -285,8 +284,8 @@ describe('OpenClaw pristine artifact contracts', () => {
     );
   });
 
-  test('keeps the independently auditable v2026.12.6 patch inventory exact', () => {
-    const patchDir = path.resolve('scripts', 'patches', 'v2026.12.6');
+  test('keeps the independently auditable v2026.12.10 patch inventory exact', () => {
+    const patchDir = path.resolve('scripts', 'patches', 'v2026.12.10');
     const patchFiles = fs
       .readdirSync(patchDir)
       .filter(name => /^\d.*\.cjs$/.test(name))
@@ -330,7 +329,7 @@ describe('OpenClaw pristine artifact contracts', () => {
       patchFiles: [writePatch(root, false)],
     });
 
-    expect(result.version).toBe('2026.12.6');
+    expect(result.version).toBe('2026.12.10');
     expect(Object.keys(result.upstream)).toEqual(UPSTREAM_CONTRACTS);
     expect(result.retainedGaps).toEqual(['required.cjs']);
   });
@@ -350,7 +349,7 @@ describe('OpenClaw pristine artifact contracts', () => {
 
   test('rejects keyword-only evidence split across unrelated files', () => {
     const root = createPristineFixture();
-    const thinkingPath = path.join(root, 'dist', 'embedded-agent-subscribe-B9i2WbO8.mjs');
+    const thinkingPath = path.join(root, 'dist', 'embedded-agent-subscribe-D-UjNTCF.mjs');
     const thinking = fs.readFileSync(thinkingPath, 'utf8');
     fs.writeFileSync(thinkingPath, thinking.replace('openReasoningStream(e)', ''));
     writeDistFile(root, 'unrelated.js', 'openReasoningStream(e)');

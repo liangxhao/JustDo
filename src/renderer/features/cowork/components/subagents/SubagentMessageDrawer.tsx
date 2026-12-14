@@ -24,7 +24,7 @@ import { useOwnerDocument, useOwnerWindow } from '@/shared/dom/ownerDocument';
 
 import { startSubagentGatewayConnection } from '../shared/subagentGatewayConnection';
 import { reconcileSubagentLabel } from './subagentLabel';
-import { ACTIVE_SUBAGENT_POLL_INTERVAL_MS, isActiveSubagentStatus } from './subagentPolling';
+import { isActiveSubagentStatus, pollVisibleSubagents } from './subagentPolling';
 import SubagentTokenUsage from './SubagentTokenUsage';
 import SubtaskControls from './SubtaskControls';
 import { useSubagentConversation } from './useSubagentConversation';
@@ -300,14 +300,14 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
     };
 
     void refreshStatus();
-    const timer = shouldPollStatus
-      ? window.setInterval(() => void refreshStatus(), ACTIVE_SUBAGENT_POLL_INTERVAL_MS)
+    const stopPolling = shouldPollStatus
+      ? pollVisibleSubagents(ownerDocument, () => void refreshStatus())
       : undefined;
     return () => {
       cancelled = true;
-      if (timer !== undefined) window.clearInterval(timer);
+      stopPolling?.();
     };
-  }, [hasActiveChildTurn, pollingParentSessionId, shouldPollStatus, subagent?.id, subagentSessionKey]);
+  }, [hasActiveChildTurn, ownerDocument, pollingParentSessionId, shouldPollStatus, subagent?.id, subagentSessionKey]);
 
   useEffect(() => {
     if (!isInfoOpen || !isActiveSubagentStatus(displaySubagent?.status)) return;
@@ -346,7 +346,7 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
     let refreshInFlight = false;
     let retryTimer: number | undefined;
     if (!detailStatsRef.current) setIsDetailStatsLoading(true);
-    const isActive = displaySubagent?.status === 'pending' || displaySubagent?.status === 'running';
+    const isActive = isActiveSubagentStatus(displaySubagent?.status);
     const refreshDetails = async (attempt = 0): Promise<void> => {
       if (refreshInFlight) return;
       refreshInFlight = true;
@@ -394,11 +394,11 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
       }
     };
     void refreshDetails();
-    const timer = isActive ? window.setInterval(() => void refreshDetails(), 5000) : undefined;
+    const stopPolling = isActive ? pollVisibleSubagents(ownerDocument, () => void refreshDetails()) : undefined;
     return () => {
       cancelled = true;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      if (timer !== undefined) window.clearInterval(timer);
+      stopPolling?.();
     };
   }, [
     detailReloadKey,
@@ -406,6 +406,7 @@ const SubagentMessageDrawer: React.FC<SubagentMessageDrawerProps> = ({
     displaySubagent?.sessionKey,
     displaySubagent?.status,
     isInfoOpen,
+    ownerDocument,
   ]);
 
   useEffect(() => {

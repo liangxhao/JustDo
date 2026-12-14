@@ -1321,7 +1321,7 @@ export class OpenClawConfigSync {
             primary: primaryModel,
           },
           sandbox: buildManagedOpenClawSandboxConfig(coworkConfig.executionMode || 'local'),
-          compaction: buildManagedOpenClawCompactionConfig(existingAgentDefaults.compaction),
+          compaction: buildManagedOpenClawCompactionConfig(),
           workspace: resolveManagedAgentWorkspaceRoot(this.engineManager.getStateDir()),
           cwd: resolvedWorkspaceDir,
           // Seed main in its role home explicitly; never scaffold task projects.
@@ -1749,7 +1749,7 @@ export class OpenClawConfigSync {
               : { maxConcurrent: agentRuntimeSettings.agent.maxConcurrent }),
             ...buildManagedOpenClawAgentThinkingConfig(agentRuntimeSettings),
             systemAgent: { agentId: 'main' },
-            compaction: buildManagedOpenClawCompactionConfig(configRecord(configRecord(previousConfig?.agents).defaults).compaction),
+            compaction: buildManagedOpenClawCompactionConfig(),
             subagents: buildManagedOpenClawSubagentConfig(agentRuntimeSettings, false),
             workspace: resolveManagedAgentWorkspaceRoot(this.engineManager.getStateDir()),
             cwd: resolvedWorkspaceDir,
@@ -1948,7 +1948,7 @@ export class OpenClawConfigSync {
             modelSelectionScope: 'session',
             timeoutSeconds: agentRuntimeSettings.agent.runTimeoutSeconds,
             systemAgent: { agentId: 'main' },
-            compaction: buildManagedOpenClawCompactionConfig(existingDefaults.compaction),
+            compaction: buildManagedOpenClawCompactionConfig(),
             subagents: mergeManagedOpenClawSubagentConfig(
               existingDefaults.subagents,
               buildManagedOpenClawSubagentConfig(agentRuntimeSettings, false),

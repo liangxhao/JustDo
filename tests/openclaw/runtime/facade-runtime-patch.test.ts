@@ -21,7 +21,7 @@ const liveRuntimeHasContract = (() => {
       fs.readFileSync(path.join(runtimeRoot, 'runtime-build-info.json'), 'utf8'),
     ) as { openclawVersion?: string };
     return (
-      info.openclawVersion === 'v2026.12.6' &&
+      info.openclawVersion === 'v2026.12.10' &&
       fs
         .readdirSync(path.join(runtimeRoot, 'dist'))
         .some(
@@ -71,15 +71,15 @@ function pristineFacadeFixture(): string {
 }
 
 describe('OpenClaw facade runtime packaging transform', () => {
-  test('rewrites the v2026.12.6 loader shape, verifies it, and rejects historical markers', () => {
+  test('rewrites the v2026.12.10 loader shape, verifies it, and rejects historical markers', () => {
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-facade-runtime-'));
     const distRoot = path.join(fixtureRoot, 'dist');
-    const facadePath = path.join(distRoot, 'facade-runtime-CxZ-D7R0.mjs');
+    const facadePath = path.join(distRoot, 'facade-runtime-CiJSHsRs.mjs');
     fs.mkdirSync(distRoot, { recursive: true });
     try {
       fs.writeFileSync(facadePath, pristineFacadeFixture());
       expect(patchFacadeRuntime(fixtureRoot)).toEqual([
-        path.join('dist', 'facade-runtime-CxZ-D7R0.mjs'),
+        path.join('dist', 'facade-runtime-CiJSHsRs.mjs'),
       ]);
       expect(() => verifyFacadeRuntime(fixtureRoot)).not.toThrow();
       expect(patchFacadeRuntime(fixtureRoot)).toEqual([]);

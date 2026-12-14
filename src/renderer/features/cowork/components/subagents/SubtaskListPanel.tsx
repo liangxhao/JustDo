@@ -18,7 +18,7 @@ import { isDomNode, OwnerDocumentContext, useOwnerDocument } from '@/shared/dom/
 import { useDraggableModal } from '../../../../shared/hooks/useDraggableModal';
 import SubagentIcon from './SubagentIcon';
 import { reconcileSubagentLabel, type SubagentLabelSource } from './subagentLabel';
-import { resolveSubagentPollInterval } from './subagentPolling';
+import { pollVisibleSubagents, resolveSubagentPollInterval } from './subagentPolling';
 import { subagentReadMessage } from './subagentReadMessage';
 import SubagentTokenUsage from './SubagentTokenUsage';
 import SubtaskChildren from './SubtaskChildren';
@@ -287,22 +287,14 @@ const SubtaskListPanel: React.FC<SubtaskListPanelProps> = ({
     const force = pendingNotificationRef.current?.sessionId === sessionId;
     pendingNotificationRef.current = null;
     void refresh(force);
-    const handleVisibilityChange = () => {
-      if (!ownerDocument.hidden && !refreshContextRef.current.deferPassiveRefresh) void refresh(true);
-    };
-    ownerDocument.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      ownerDocument.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [canReadSubtasks, deferPassiveRefresh, refresh, ownerDocument, sessionId]);
+  }, [canReadSubtasks, deferPassiveRefresh, refresh, sessionId]);
 
   useEffect(() => {
     if (!canReadSubtasks || deferPassiveRefresh) return;
-    const timer = window.setInterval(() => {
-      if (!refreshContextRef.current.deferPassiveRefresh) void refresh();
+    return pollVisibleSubagents(ownerDocument, resumed => {
+      if (!refreshContextRef.current.deferPassiveRefresh) void refresh(resumed);
     }, statusPollInterval);
-    return () => window.clearInterval(timer);
-  }, [canReadSubtasks, deferPassiveRefresh, refresh, statusPollInterval]);
+  }, [canReadSubtasks, deferPassiveRefresh, ownerDocument, refresh, statusPollInterval]);
 
   useEffect(() => {
     if (!canReadSubtasks) return;
@@ -427,13 +419,13 @@ const SubtaskListPanel: React.FC<SubtaskListPanelProps> = ({
       }
     };
     void refreshDetails();
-    const timer = isActive ? window.setInterval(() => void refreshDetails(), 5_000) : undefined;
+    const stopPolling = isActive ? pollVisibleSubagents(ownerDocument, () => void refreshDetails()) : undefined;
     return () => {
       cancelled = true;
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      if (timer !== undefined) window.clearInterval(timer);
+      stopPolling?.();
     };
-  }, [detailReloadKey, detailSubtask?.id, detailSubtask?.sessionKey, detailSubtask?.status]);
+  }, [detailReloadKey, detailSubtask?.id, detailSubtask?.sessionKey, detailSubtask?.status, ownerDocument]);
 
   useEffect(() => {
     if (!detailSessionKey) return;

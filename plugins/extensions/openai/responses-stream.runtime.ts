@@ -1,37 +1,48 @@
-import { streamSimple, type SimpleStreamOptions } from 'openclaw/plugin-sdk/llm';
+import { streamSimple } from 'openclaw/plugin-sdk/llm';
 import type { ProviderWrapStreamFnContext } from 'openclaw/plugin-sdk/plugin-entry';
 import { buildProviderStreamFamilyHooks } from 'openclaw/plugin-sdk/provider-stream-family';
-import { createOpenAIHostedWebSearchWrapper } from 'openclaw/plugin-sdk/provider-stream-shared';
+import {
+  createOpenAIHostedWebSearchWrapper,
+  wrapProviderPayloadHook,
+} from 'openclaw/plugin-sdk/provider-stream-shared';
 import { asOptionalRecord, normalizeFastMode } from 'openclaw/plugin-sdk/string-coerce-runtime';
 import { resolveNativeWebSearch } from './native-web-search-policy.js';
-import { resolveOpenAIModelServiceTiers } from './service-tier-policy.js';
-import { TOKEN_SHARING_AUTH_FLOW } from './token-sharing.js';
+import { resolveOpenAIServiceTierPolicy } from './service-tier-policy.js';
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks('openai-responses-defaults');
-const SIWC_SERVICE_TIERS = ['default', 'priority', 'ultrafast', 'slow'];
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
-  const serviceTiers = ctx.model
-    ? resolveOpenAIModelServiceTiers({
+  const tierPolicy = ctx.model
+    ? resolveOpenAIServiceTierPolicy({
         modelId: ctx.model.id,
+        supportedServiceTiers: ctx.model.compat?.supportedServiceTiers,
         api: ctx.model.api,
         baseUrl: ctx.model.baseUrl,
       })
     : undefined;
-  if (serviceTiers) {
-    // Resolve each call so timed Auto still expires; explicit API tiers remain operator-owned.
+  const fastAllowed = tierPolicy?.tiers.includes('priority') ?? true;
+  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
+    const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
+        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+          ? {
+              serviceTier:
+                ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? 'default',
+            }
+          : {}),
         fastMode: () => {
-          const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
           const requested = normalizeFastMode(typeof raw === 'function' ? raw() : raw);
+          if (tierPolicy.enforceDeclaredTiers) {
+            return requested === true ? false : requested;
+          }
           if (requested === undefined) {
             return undefined;
           }
-          if (!serviceTiers.includes('priority')) {
+          if (!fastAllowed) {
             return false;
           }
           return requested === 'ultrafast' ? true : requested;
@@ -39,59 +50,42 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       },
     };
   }
-  if (ctx.auth?.mode === 'oauth' && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW) {
-    const underlying = streamContext.streamFn ?? streamSimple;
+  if (tierPolicy?.enforceDeclaredTiers) {
+    const underlying = ctx.streamFn ?? streamSimple;
     streamContext = {
       ...streamContext,
-      extraParams: {
-        ...streamContext.extraParams,
-        transport: 'sse',
-        responsesServerCompaction: false,
-      },
-      streamFn: (model, context, options) => {
-        const headers = new Headers(options?.headers);
-        // Required by the OSS preview; remove when OpenAI retires this header.
-        headers.set('x-openai-chatpass-test', 'codex-direct');
-        // Shared provider policy can enable item references. This grant requires
-        // complete-context replay before request payload transforms run.
-        const sharingOptions: SimpleStreamOptions & { replayResponsesItemIds: false } = {
-          ...options,
-          headers: Object.fromEntries(headers.entries()),
-          transport: 'sse',
-          replayResponsesItemIds: false,
-          onPayload: async (payload, payloadModel) => {
-            // Run caller and normal provider transforms first; scoped credential policy wins last.
-            const transformed = await options?.onPayload?.(payload, payloadModel);
-            const request = asOptionalRecord(transformed ?? payload);
-            if (!request) {
-              throw new Error('ChatGPT token sharing requires a Responses request object.');
-            }
-            if (
-              request.service_tier != null &&
-              !SIWC_SERVICE_TIERS.some(tier => tier === request.service_tier)
-            ) {
-              throw new Error(
-                'Sign in with ChatGPT does not support this service tier. ' +
-                  `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(', ')}.`,
-              );
-            }
-            request.store = false;
-            // Direct SIWC rejects these API request controls, including the model's default token cap.
-            for (const field of [
-              'context_management',
-              'metadata',
-              'max_output_tokens',
-              'temperature',
-              'top_p',
-              'prompt_cache_retention',
-            ]) {
-              delete request[field];
-            }
-            return request;
+      streamFn: (model, context, options) =>
+        underlying(
+          !fastAllowed &&
+            tierPolicy.tiers.includes('ultrafast') &&
+            model.compat !== ctx.model?.compat
+            ? {
+                ...model,
+                compat: { ...model.compat, supportedServiceTiers: [...tierPolicy.tiers] },
+              }
+            : model,
+          context,
+          {
+            ...options,
+            onPayload: wrapProviderPayloadHook(
+              options?.onPayload,
+              (payload, transformed) => {
+                const tier = asOptionalRecord(transformed ?? payload)?.service_tier;
+                if (
+                  (tier === 'ultrafast' || tier === 'priority') &&
+                  !tierPolicy.tiers.includes(tier)
+                ) {
+                  throw new Error(
+                    `${model.id} does not support ${tier === 'ultrafast' ? 'Ultrafast' : 'Fast'}. Choose a supported speed.`,
+                  );
+                }
+                return transformed;
+              },
+              undefined,
+              true,
+            ),
           },
-        };
-        return underlying(model, context, sharingOptions);
-      },
+        ),
     };
   }
   return createOpenAIHostedWebSearchWrapper(

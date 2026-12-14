@@ -6,12 +6,13 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import shutdownPolicy from '../../../src/shared/app/shutdownPolicy.json' with { type: 'json' };
 import { resolveNativeSmokeTarget } from '../../../tests/openclaw/runtime/native-smoke-target.mjs';
 
 // Real native peer execution against a loopback model and disposable state.
 // No user configuration, transcript, credentials or live runtime is modified.
 // Usage: node scripts/test/openclaw/verify-peer-compaction-runtime.mjs [runtime-directory]
-// Optional: --expect-writer-error (old runtime), --provider-overflow,
+// Optional: --provider-overflow,
 // --abort-during-compaction, --provider-failure, or --manual (on its own).
 // Artifacts stay in .agent-tasks/.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -20,7 +21,6 @@ const flags = new Set(process.argv.slice(3));
 for (const flag of flags)
   assert.ok(
     [
-      '--expect-writer-error',
       '--provider-overflow',
       '--abort-during-compaction',
       '--provider-failure',
@@ -75,7 +75,6 @@ return bindings[request.targetSessionKey] ? {expectedSessionId:bindings[request.
 const events = [],
   requests = [];
 const manualCompactionGates = [];
-let manualSuccessFollowups = false;
 let ordinary = 0,
   sourceStarted = false,
   acknowledged = false,
@@ -94,19 +93,15 @@ const model = http.createServer(async (req, res) => {
         ['ORGANIZER_ONLY', 'WORKER_ACK', 'WORKER_READ', 'WARMUP_ONLY'].some(label =>
           JSON.stringify(message.content).includes(label),
         ),
-    )?.content,
+    )?.content ?? '',
   );
-  const compact = body.metadata?.request_purpose === 'context_compaction' || !body.tools?.length;
+  // Warm checkpoints can carry tools and the earlier fixture task labels.
+  const compact = JSON.stringify(body.messages).includes('Write the context checkpoint for this session now.');
   const names = (body.tools ?? []).map(tool => tool.function?.name);
   const assertDispatcherOffered = () => {
     assert.ok(names.includes('dispatch_action'), 'The model must be offered the current catalog dispatcher.');
     assert.ok(!names.includes('tool_call'), 'The obsolete dispatcher must not be advertised.');
   };
-  const summaryKind = compact
-    ? JSON.stringify(body.messages).includes('## Original Request')
-      ? 'turn-prefix'
-      : 'history'
-    : undefined;
   // Fixture-model routing, separate from the exact-session grant above. Native
   // peer envelopes can include quoted source context as well as the new task.
   if (!compact && (userText.includes('ORGANIZER_ONLY') || userText.includes('WORKER_ACK'))) {
@@ -152,7 +147,7 @@ const model = http.createServer(async (req, res) => {
     );
     return;
   }
-  if (!compact && userText.includes('WARMUP_ONLY')) {
+  if (!compact && ordinary === 0 && userText.includes('WARMUP_ONLY')) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end(
       'data: ' +
@@ -174,7 +169,6 @@ const model = http.createServer(async (req, res) => {
   }
   requests.push({
     compact,
-    summaryKind,
     purpose: body.metadata?.request_purpose,
     toolCount: body.tools?.length,
     promptChars: JSON.stringify(body.messages).length,
@@ -210,14 +204,7 @@ const model = http.createServer(async (req, res) => {
   }
   const tool = !compact && ordinary <= 5 && !requests.some(request => request.compact);
   if (compact && flags.has('--manual')) {
-    if (
-      manualSuccessFollowups &&
-      (manualCompactionGates.length !== 2 || summaryKind !== 'turn-prefix')
-    ) {
-      res.writeHead(500);
-      res.end('Unexpected manual summarizer successor');
-      return;
-    }
+    assert.ok(manualCompactionGates.length < 2, 'only one checkpoint per manual operation');
     const held = { closed: false, releasedBy: undefined, release: undefined };
     await new Promise(resolve => {
       held.release = reason => {
@@ -230,24 +217,19 @@ const model = http.createServer(async (req, res) => {
         held.closed = true;
         held.release('response-close');
       });
-      // Native manual compaction separately summarizes the cut turn prefix.
-      // Only the already observed, explicitly released success operation may
-      // continue its own provider calls; no Gateway request is resubmitted.
-      if (manualSuccessFollowups) held.release('controlled-success-followup');
     });
     if (res.destroyed) return;
   } else if (compact) await new Promise(resolve => setTimeout(resolve, 2500));
   const summary = [
-    '## Decisions',
-    'The worker has read the isolated fixture file. Preserve completed work and continue the current task.',
-    '## Open TODOs',
-    'Finish the worker request and report completion.',
-    '## Constraints/Rules',
-    'Use only the isolated fixture workspace.',
-    '## Pending user asks',
-    'None.',
-    '## Exact identifiers',
-    path.join(workspace, 'fixture.txt'),
+    '## Goal', 'Complete the fixture task.',
+    '## Pending asks', 'Report completion.',
+    '## In progress', 'Reviewing the local file.',
+    '## Next', 'Return the result.',
+    '## Done', '(none)',
+    '## Decisions', '(none)',
+    '## Constraints', 'Use only the isolated fixture workspace.',
+    '## Exact identifiers', path.join(workspace, 'fixture.txt'),
+    '## Unverified', '(none)',
   ].join('\n');
   if (tool) assertDispatcherOffered();
   const delta = tool
@@ -322,9 +304,8 @@ const config = {
       model: { primary: 'fixture/fixture' },
       systemAgent: { agentId: 'main' },
       compaction: {
-        mode: 'safeguard',
+        keepRecentTokens: 8_000,
         memoryFlush: { enabled: false },
-        midTurnPrecheck: { enabled: true },
       },
     },
   },
@@ -343,7 +324,8 @@ const config = {
             id: 'fixture',
             name: 'Fixture',
             input: ['text'],
-            contextWindow: 200000,
+            // Leave room for a provider-side overflow before native preflight intervenes.
+            contextWindow: flags.has('--provider-overflow') ? 200_000 : 100_000,
             maxTokens: 1000,
           },
         ],
@@ -398,7 +380,6 @@ const { GatewayClient } = await import(
 );
 let child,
   client,
-  poll,
   output = '';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label, timeout = 120000) {
@@ -491,9 +472,6 @@ try {
   const store = await import(
     pathToFileURL(path.join(runtime, 'dist/plugin-sdk/session-store-runtime.js'))
   );
-  const transcript = await import(
-    pathToFileURL(path.join(runtime, 'dist/plugin-sdk/session-transcript-runtime.js'))
-  );
   const entry = await store.getSessionEntryAsync({
     agentId: 'researcher',
     sessionKey: key,
@@ -507,28 +485,20 @@ try {
       [sourceKey]: (await store.getSessionEntryAsync({ agentId: 'main', sessionKey: sourceKey })).sessionId,
     }),
   );
-  for (let index = 0; index < 6; index++) {
-    await transcript.appendSessionTranscriptMessageByIdentity({
-      agentId: 'researcher',
+  // Keep the Gateway as the only transcript writer, including during fixture setup.
+  for (let index = 0; index < 3; index++) {
+    const historyTurn = await client.request('chat.send', {
       sessionKey: key,
-      sessionId: entry.sessionId,
-      config,
-      message: {
-        role: index % 2 === 0 ? 'user' : 'assistant',
-        content: [
-          {
-            type: 'text',
-            text:
-              index % 2 === 0
-                ? 'Earlier fixture request ' + index
-                : 'Earlier fixture answer ' + ('Historical content ' + index + '. ').repeat(3600),
-          },
-        ],
-        timestamp: Date.now() - 10000 + index,
-      },
+      message: 'WARMUP_ONLY ' + ('Historical content ' + index + '. ').repeat(3200),
       idempotencyKey: 'fixture-history-' + index,
     });
+    const terminal = await until(() => events.find(event =>
+      event.event === 'agent' && event.payload?.stream === 'lifecycle' &&
+      event.payload.runId === historyTurn.runId && event.payload.data?.executionSettled === true,
+    ), 'history fixture terminal');
+    assert.equal(terminal.payload.data.phase, 'end');
   }
+  events.length = 0;
   if (flags.has('--manual')) {
     await client.request('sessions.subscribe', {});
     const operationEvents = id =>
@@ -597,16 +567,14 @@ try {
     assert.equal((await status(completedId)).phase, 'in-progress');
     assert.equal(manualCompactionGates.length, 2);
     assert.equal(manualCompactionGates[1].releasedBy, undefined);
-    manualSuccessFollowups = true;
     manualCompactionGates[1].release('controlled-success');
     const completedRpc = await completedPending;
-    manualSuccessFollowups = false;
     assert.equal(
       completedRpc.error,
       undefined,
       'Native handler custody must survive asynchronous preparation',
     );
-    assert.equal(completedRpc.value?.compacted, true);
+    assert.equal(completedRpc.value?.compacted, true, completedRpc.value?.reason);
     assert.equal(completedRpc.value?.outcome, 'completed');
     const completed = await status(completedId);
     assert.equal(completed.phase, 'settled');
@@ -651,15 +619,11 @@ try {
     );
     assert.equal(
       requests.filter(request => request.compact).length,
-      3,
-      'One cancelled request and the native successful summary plus cut-turn prefix summary',
+      2,
+      'One cancelled and one successful checkpoint',
     );
-    assert.deepEqual(
-      requests.filter(request => request.compact).map(request => request.summaryKind),
-      ['history', 'history', 'turn-prefix'],
-    );
-    assert.equal(manualCompactionGates.length, 3);
-    assert.equal(manualCompactionGates[2].releasedBy, 'controlled-success-followup');
+    assert.equal(manualCompactionGates.length, 2);
+    assert.equal(manualCompactionGates[1].releasedBy, 'controlled-success');
     await writeFile(
       path.join(base, 'result.json'),
       JSON.stringify(
@@ -704,8 +668,7 @@ try {
             event.event === 'agent' &&
             event.payload?.sessionKey === key &&
             event.payload?.stream === 'lifecycle' &&
-            event.payload?.data?.phase === 'start' &&
-            event.payload?.runId !== warmup.runId,
+            event.payload?.data?.phase === 'start',
         ),
       'peer start',
     );
@@ -715,15 +678,15 @@ try {
           event.event === 'agent' &&
           event.payload?.sessionKey === key &&
           event.payload?.stream === 'lifecycle' &&
-          event.payload?.data?.phase === 'start' &&
-          event.payload?.runId !== warmup.runId,
+          event.payload?.data?.phase === 'start',
       ).payload.runId,
     };
     console.log('ACCEPTED', accepted);
-    poll = setInterval(() => {
-      void client.request('sessions.list', {}).catch(() => {});
-      void client.request('chat.history', { sessionKey: key, limit: 100 }).catch(() => {});
-    }, 300);
+    // Exercise concurrent reads without a continuous scan during model latency.
+    await Promise.all([
+      client.request('sessions.list', {}),
+      client.request('chat.history', { sessionKey: key, limit: 100 }),
+    ]);
     if (flags.has('--abort-during-compaction')) {
       await until(() => requests.some(request => request.compact), 'compaction model request');
       const aborted = await client.request('chat.abort', {
@@ -753,21 +716,20 @@ try {
           event.payload?.data?.executionSettled === true,
       )
       .map(event => event.payload.data);
-    const history = await client.request('chat.history', { sessionKey: key, limit: 100 });
+    const hasFailure = message =>
+      message.role === 'custom' && message.customType === 'run-failed-before-reply' &&
+      message.__openclaw?.runId === accepted.runId && message.display === true &&
+      typeof message.content === 'string' && message.content.trim().length > 0;
+    const history = await until(async () => {
+      const page = await client.request('chat.history', { sessionKey: key, limit: 100 });
+      assert.equal(page.sessionId, entry.sessionId, 'native session identity unchanged');
+      if (!flags.has('--provider-failure') || page.messages.some(hasFailure)) return page;
+    }, 'exact run failure notice committed', 5000);
     const compactions = events
-      .filter(event => event.event === 'agent' && event.payload?.stream === 'compaction')
+      .filter(event => event.event === 'agent' && event.payload?.runId === accepted.runId &&
+        event.payload?.stream === 'compaction')
       .map(event => event.payload.data);
-    // Native display history omits provider error fields. Use the same bounded
-    // detail RPC as the product, rather than reading the transcript database.
-    const failureDetails = flags.has('--provider-failure')
-      ? await client.request('runtimeServices.historyDetails', {
-          sessionKey: key,
-          failureMessageIds: history.messages
-            .filter(message => message.role === 'assistant')
-            .map(message => message.__openclaw?.id)
-            .filter(id => typeof id === 'string'),
-        })
-      : undefined;
+    // A pre-reply failure has a display notice, not an assistant message with a failure detail.
     const result = {
       base,
       requests,
@@ -777,16 +739,10 @@ try {
       providerOverflowResponses,
       providerFailureResponses,
       historyHasCompletion: JSON.stringify(history.messages).includes('RECOVERY_COMPLETE'),
-      historyHasFailure: Boolean(
-        (terminals[0]?.error && JSON.stringify(history.messages).includes(terminals[0].error)) ||
-        JSON.stringify(failureDetails?.failureDetails ?? {}).includes(
-          'Fixture post-compaction provider failure.',
-        ),
-      ),
+      historyHasFailure: history.messages.some(hasFailure),
     };
     console.log('RESULT', JSON.stringify(result, null, 2));
     await writeFile(path.join(base, 'result.json'), JSON.stringify(result, null, 2));
-    assert.equal(history.sessionId, entry.sessionId, 'native session identity unchanged');
     assert.equal(terminals.length, 1, 'exactly one whole-run terminal');
     if (flags.has('--provider-overflow'))
       assert.equal(
@@ -794,13 +750,7 @@ try {
         1,
         'provider-side overflow response actually injected',
       );
-    if (flags.has('--expect-writer-error')) {
-      assert.match(
-        terminals[0].error ?? '',
-        /session writer claim changed before transcript persistence/,
-        'old runtime reproduces the writer failure',
-      );
-    } else if (flags.has('--abort-during-compaction')) {
+    if (flags.has('--abort-during-compaction')) {
       assert.equal(terminals[0].aborted, true, 'whole-run cancellation settles');
       assert.equal(result.historyHasCompletion, false, 'cancelled work did not publish completion');
     } else if (flags.has('--provider-failure')) {
@@ -816,9 +766,17 @@ try {
       assert.equal(terminals[0].phase, 'error', 'whole-run provider error settles');
       assert.equal(terminals[0].errorObservation?.providerRuntimeFailureKind, 'schema');
       assert.equal(terminals[0].errorObservation?.failoverReason, 'format');
-      assert.ok(result.historyHasFailure, 'native failure reason persisted in history');
+      const { session } = await client.request('sessions.describe', { key });
+      assert.equal(session.sessionId, entry.sessionId);
+      assert.equal(session.lastRunId, accepted.runId);
+      assert.equal(session.status, 'failed');
+      assert.equal(session.lastRunError, terminals[0].error);
+      assert.match(session.lastRunError, /Fixture post.*compaction provider failure/);
       assert.equal(result.historyHasCompletion, false, 'failed work did not publish completion');
-      assert.ok(output.includes('outcome=compacted'), 'native compaction actually succeeded');
+      assert.ok(
+        compactions.some(event => event.phase === 'end' && event.outcome === 'completed'),
+        'native compaction actually succeeded',
+      );
     } else {
       assert.ok(
         requests.some(request => request.compact),
@@ -838,20 +796,18 @@ try {
         sourceTerminal.endedAt <= terminals[0].endedAt,
         'peer continued after its source turn settled',
       );
-      assert.ok(output.includes('outcome=compacted'), 'native compaction actually succeeded');
-    }
-    if (!flags.has('--expect-writer-error'))
       assert.ok(
-        !output.includes('SessionTranscriptWriterClaimReboundError'),
-        'no writer scope failure',
+        compactions.some(event => event.phase === 'end' && event.outcome === 'completed'),
+        'native compaction actually succeeded',
       );
+    }
+    assert.ok(!output.includes('SessionTranscriptWriterClaimReboundError'), 'no writer scope failure');
   }
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
 } finally {
   for (const gate of manualCompactionGates) gate.release('fixture-finally');
-  clearInterval(poll);
   const cleanupResults = await Promise.allSettled([
     client?.stopAndWait(),
     (async () => {
@@ -860,11 +816,11 @@ try {
       const ended = new Promise(resolve =>
         child.once('exit', (code, signal) => resolve({ code, signal })),
       );
-      // The native active-work drain allows 20 seconds, followed by server and database close.
+      // Use the same native drain and exit allowance as the application.
       const timer = setTimeout(() => {
         forced = true;
         child.kill('SIGKILL');
-      }, 45000);
+      }, shutdownPolicy.nativeShutdownMs + shutdownPolicy.nativeExitMarginMs);
       let sendError;
       try {
         await new Promise((resolve, reject) =>

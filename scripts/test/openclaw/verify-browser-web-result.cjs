@@ -143,7 +143,7 @@ const textOf = content =>
   typeof content === 'string'
     ? content
     : Array.isArray(content)
-      ? content.map(block => block.text ?? '').join('\n')
+      ? content.flatMap(block => typeof block.text === 'string' ? [block.text] : []).join('\n')
       : '';
 const messageText = message => textOf(message.content ?? message.text);
 const messageId = message =>
@@ -368,7 +368,6 @@ async function run(name, key, steps, expectedText) {
         : null;
     }, `${name} committed final history`);
   } else {
-    await sleep(1000);
     snapshot = await history(key);
   }
   assert.equal(scenario.cursor, steps.length);
@@ -429,7 +428,7 @@ async function run(name, key, steps, expectedText) {
       authoritativeEmptyProven: false,
       terminalReply: terminal.payload.data.terminalReply,
       reason:
-        'Ordinary user turns require a final reply. NO_REPLY can trigger a native recovery turn; neither silence tokens nor absence from history prove a successful empty result.',
+        'Ordinary user turns require a final reply. Neither silence tokens nor absence from history prove a successful empty result.',
     };
     report.checks.push(
       `${name}: exact terminal observed without inferring successful empty from silence`,
@@ -474,7 +473,7 @@ async function main() {
           skipBootstrap: true,
           heartbeat: { every: '0m' },
           model: { primary: 'fixture/fixture' },
-          compaction: { mode: 'safeguard', memoryFlush: { enabled: false } },
+          compaction: { keepRecentTokens: 8_000, memoryFlush: { enabled: false } },
         },
       },
       models: {
@@ -613,7 +612,7 @@ async function main() {
   report.checks.push(
     'Tool-before text excluded and earlier exact result remains isolated after successor turn',
   );
-  await run('native-no-reply', key, [{ text: 'NO_REPLY' }, { text: 'NO_REPLY' }]);
+  await run('native-no-reply', key, [{ text: 'NO_REPLY' }]);
   report.finalResultCapability = {
     exactText: true,
     toolIntermediateIsolation: true,

@@ -67,7 +67,7 @@
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[媒体与文件工具](../architecture/chat-runtime-presentation.md#5-媒体与文件工具)、
 [Chrome 历史](../plugins/chrome-extensions/chrome-assistant/side-panel.md#空历史与待处理输入)、
 [ACP 过程投影](../architecture/chat-runtime-presentation.md#acp-thinking-与工具进度)、
-[028 审计](../features/execution/session-diagnostics.md)、[补丁总账](../../scripts/patches/v2026.12.6/README.md)。
+[028 审计](../features/execution/session-diagnostics.md)、[补丁总账](../../scripts/patches/v2026.12.10/README.md)。
 
 ## 首发、重连与整轮结算
 
@@ -93,7 +93,7 @@
       从主会话提交普通新消息，核对新 run 与既有子任务的归属，以及活动摘要刷新时输入仍可提交。
 
 依据：[聊天渲染](../architecture/15-chat-rendering.md)、[自动重试](../features/execution/automatic-error-retry.md)、
-[助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.12.6/README.md)。
+[助手与子任务](../features/assistants/profiles-and-subagents.md)、[补丁总账](../../scripts/patches/v2026.12.10/README.md)。
 
 ## 已登记错误的自动续跑
 

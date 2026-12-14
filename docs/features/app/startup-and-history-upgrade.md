@@ -184,8 +184,8 @@ ASAR 支持。归档存在时必须通过整包与逐模块双重校验，省略
 
 ### schema、备份与退出
 
-原生维护按目标运行时声明的 schema 和宿主的来源合同准入。v2026.12.6 的 shared schema 为 42，
-agent schema 为 45，支持从已发布的 shared 20 与 agent 24、25 向前升级，也接受目标代际的维护和复验。
+原生维护按目标运行时声明的 schema 和宿主的来源合同准入。v2026.12.10 的 shared schema 为 42，
+agent schema 为 47，支持从已发布的 shared 20 与 agent 24、25、45 向前升级，也接受目标代际的维护和复验。
 未知、更老或更新的结构保留原件并报告原因。迁移升级的 JSONL 导入和全新安装直接建立当前结构。
 
 维护先取得原生 Gateway 排他锁。需要更新 shared schema 时，原生只读检查确认旧 agent writer
@@ -297,7 +297,7 @@ Migration 的 `Backup`/`Isolate` 尚未写入目标
 shared 20 搭配 agent 25 或待升级的 agent 24 的只读检查证据记录在
 [旧版验证](../../openclaw-upgrades/v2026.10.7/validation.md)。
 目标版独立记录交付包身份、旧库升级和原生会话准备的验证范围。
-[v2026.12.6 接口审计](../../openclaw-upgrades/v2026.12.6/module-api-audit.md)
+[v2026.12.10 接口审计](../../openclaw-upgrades/v2026.12.10/module-api-audit.md)
 
 #### 降级确认
 

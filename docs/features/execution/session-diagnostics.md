@@ -633,7 +633,7 @@ Responses 和最终答复继续显示。旧运行时没有该事实时，不按�
 
 核对原始 JSON，不能把诊断摘要补出的 null 当成
 实际传输字段。相关最小原生缺陷、删除条件和回归入口见
-[当前补丁总账的 034 条目](../../../scripts/patches/v2026.12.6/README.md#保留的能力)。
+[当前补丁总账的 034 条目](../../../scripts/patches/v2026.12.10/README.md#保留的能力)。
 
 ### Chat 兜底先到时的正文交接
 
@@ -655,7 +655,7 @@ Tool/item flush，不能当成正文身份。两路正文分别累积，完整�
 commentary 先行和撤回；不包含原始用户日志或工具参数。临时正文/DOM详细抓取日志
 已移除，日常诊断继续使用现有可选时间线跟踪。
 
-补丁的原生缺陷、能力扩展、保留理由与移除条件统一维护在[当前补丁总账](../../../scripts/patches/v2026.12.6/README.md)，本页只维护诊断取证与用户操作。
+补丁的原生缺陷、能力扩展、保留理由与移除条件统一维护在[当前补丁总账](../../../scripts/patches/v2026.12.10/README.md)，本页只维护诊断取证与用户操作。
 
 ## 正文在结束时集中出现
 
@@ -711,7 +711,7 @@ node tests/openclaw/runtime/completions-stream-latency.native-smoke.mjs --expect
 
 正文仍需原生终态确定 final/commentary，失败或被归为 commentary
 的预览会按原 message/item 身份撤回，不提前触发持久回复。
-范围、原生接口不足的证据与移除条件见[补丁总账](../../../scripts/patches/v2026.12.6/README.md)。
+范围、原生接口不足的证据与移除条件见[补丁总账](../../../scripts/patches/v2026.12.10/README.md)。
 
 探针输出仅有相对耗时、事件类别和字符数，没有真实请求、凭据或用户正文。
 

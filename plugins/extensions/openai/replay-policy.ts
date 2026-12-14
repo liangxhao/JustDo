@@ -22,8 +22,6 @@ export function buildOpenAIReplayPolicy(ctx: ProviderReplayPolicyContext): Provi
     ...(isResponsesFamily
       ? {
           allowSyntheticToolResults: true,
-          appendOnlyRuntimeContext: true,
-          ...(ctx.inHistorySystemUpdates ? { inHistorySystemUpdates: true } : {}),
         }
       : {}),
     ...(ctx.modelApi === 'openai-completions'

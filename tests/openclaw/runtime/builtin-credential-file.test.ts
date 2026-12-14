@@ -52,8 +52,8 @@ test.skipIf(!fs.existsSync(dist))('native JWT references protect tokens without 
       import { validateConfigObjectRaw } from ${url('config/config.js')};
       import { setRuntimeConfigSnapshot } from ${url('plugin-sdk/runtime-config-snapshot.js')};
       import { ensureOpenClawModelsJson } from ${url('agents/models-config.runtime.js')};
-      import { prepareSecretsRuntimeSnapshot } from ${url('runtime-DFFswa25.mjs')};
-      import { redactToolPayloadTextWithConfig } from ${url('redact-dEOa7ctv.mjs')};
+      import { prepareSecretsRuntimeSnapshot } from ${url('runtime-B_WMWDFQ.mjs')};
+      import { redactToolPayloadTextWithConfig } from ${url('redact-DlwSM7DC.mjs')};
       const source = ${JSON.stringify(config)};
       const resolve = async ref => {
         const values = await resolveSecretRefValues([ref], { config: source, env: process.env });

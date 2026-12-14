@@ -110,6 +110,7 @@ function fixture() {
     startupWindowHandoff: { setBootstrap: vi.fn(), showBootstrap: vi.fn() },
     createStartupWindow: () => { calls.push('failure-window'); return { loaded: Promise.resolve() }; },
     createWindow: () => { calls.push('main-window'); },
+    repairApplication: { markInitializationFailed: vi.fn() },
     startupPreparationError: undefined,
     APP_NAME: 'TestApp', isDev: false, isWindows: true, devServerUrl: '',
   };

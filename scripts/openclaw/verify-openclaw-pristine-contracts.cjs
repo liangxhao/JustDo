@@ -6,11 +6,11 @@ const {
   beginRuntimePatchPhase,
   endRuntimePatchPhase,
   readRuntimeTextFile,
-} = require('../patches/v2026.12.6/_patch-utils.js');
+} = require('../patches/v2026.12.10/_patch-utils.js');
 
-const TARGET_VERSION = '2026.12.6';
-const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-DTnyHx7f.mjs';
-const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-qxiaHEl8.mjs';
+const TARGET_VERSION = '2026.12.10';
+const PROVIDER_TRANSPORT_BASENAME = 'openai-completions-transport-BZVRZ0bi.mjs';
+const COMPLETIONS_PROVIDER_BASENAME = 'openai-completions-CCeFiIgj.mjs';
 
 function walkJavaScriptFiles(dir, output = []) {
   if (!fs.existsSync(dir)) return output;
@@ -102,29 +102,29 @@ function verifyNativeProviderTransportContracts(runtimeDir) {
 
 
 const STOP_OWNERS = [
-  ['sessions-abort-DCsZT3tI.mjs', '"sessions.abort":', '...!f?{cascadeDescendants:true}:{}',
+  ['sessions-abort-D-NZMzHs.mjs', '"sessions.abort":', '...!f?{cascadeDescendants:true}:{}',
     'clearQueued===true', 'await retireSessionMcpRuntime('],
-  ['session-controller.stop-DRUqi0C8.mjs', 'function stopSession(e)',
+  ['session-controller.stop-DJFOw5cU.mjs', 'function stopSession(e)',
     'SESSION_STOP_POLICY[e.source]', 'n.cancelQueued?t.selectPendingInputs():[]',
     'n.stopChildren?e.stopChildren?.(applyParentStop)'],
-  ['cancel-descendants-3FFYWaUD.mjs', 'async function abortControlledSubagents(e)',
+  ['cancel-descendants-DGKU1yKf.mjs', 'async function abortControlledSubagents(e)',
     'e.beforeKill', 'failed:'],
-  ['subagent-control-kill-lf4d5t1U.mjs', 'await e.beforeKill(t.sealRootSelection)',
+  ['subagent-control-kill-CNk9dPeW.mjs', 'await e.beforeKill(t.sealRootSelection)',
     'await t.refresh()', 'e.tree.canTraverse()', 'killSubagentRunTree('],
-  ['chat-abort-Bbq4kmrp.mjs',
+  ['chat-abort-CZlLsRDW.mjs',
     'releaseAgentRunDelegatedAuthority(i.adapter.agentRunDelegatedAuthority)',
     'requestRpcSourceCancellation(i,createChatAbortSignalReason(r,t.diagnosticReason),t.assertCurrent)',
     'e.broadcast(`chat`,u,', 'if(!t.preserveTerminal&&isRpcSourceRegistered(i)'],
   ['chat-abort-ops-DdRRuMGO.mjs', 'function createChatAbortOps(e)',
     'e.cancelRunBoundApprovals?.(t).catch('],
-  ['server-aux-handlers-CeWS3nQY.mjs', 'function cancelAgentRuntimeBoundApprovals(e)',
+  ['server-aux-handlers-DWSmq5xS.mjs', 'function cancelAgentRuntimeBoundApprovals(e)',
     'function cancelUnboundRunApprovals(', 'e.manager.forceDenyDetailed(t.id,`run-aborted`,'],
 ];
 
 const RESTART_OWNERS = [
-  ['session-lifecycle-projection-BRsrDQNe.mjs', 'function deriveGatewaySessionLifecycleSnapshot(',
+  ['session-lifecycle-projection-ctO83qDr.mjs', 'function deriveGatewaySessionLifecycleSnapshot(',
     'deriveSessionLifecycleSnapshot({...e,'],
-  ['session-restart-resume-D1ZKaANO.mjs', 'async function continueSessionQueuedInputs(',
+  ['session-restart-resume-DS-OizrV.mjs', 'async function continueSessionQueuedInputs(',
     'captureSessionQueuedInputsForRestart(', 'racePromiseWithAbortSignal(',
     'runWithGatewayIndependentRootWorkAdmission(', 'sessionKey:t.sessionKey,sessionId:t.sessionId,idempotencyKey:r.run_id',
     '`restart-unrecoverable`', 'function resolveStartupRestartMarker(',
@@ -134,74 +134,74 @@ const RESTART_OWNERS = [
 
 const UPSTREAM_OWNERS = {
   'live-thinking-stream': [
-    ['embedded-agent-subscribe-B9i2WbO8.mjs', 'i===`thinking_start`||i===`thinking_delta`',
+    ['embedded-agent-subscribe-D-UjNTCF.mjs', 'i===`thinking_start`||i===`thinking_delta`',
       'openReasoningStream(e)', 'const emitReasoningStream='],
   ],
   'history-display-projection': [
-    ['chat-display-projection.sanitize-Cy5-A9W0.mjs',
+    ['chat-display-projection.sanitize-DAOZDF0v.mjs',
       'for(const e of[`thinkingSignature`,`openclawReasoningReplay`])if(e in n){delete n[e]'],
-    ['chat-message-content-BwODI7B3.mjs', 't?.type===`redacted_thinking`'],
-    ['replay-history-ChjzBV1I.mjs', 'new Set([`attachment`,`attachment_error`,`audio`,`image`,`video`])',
+    ['chat-message-content-DFcpM6sm.mjs', 't?.type===`redacted_thinking`'],
+    ['replay-history-Cq9TJxtb.mjs', 'new Set([`attachment`,`attachment_error`,`audio`,`image`,`video`])',
       'MANAGED_DISPLAY_BLOCK_TYPES.has('],
-    ['attempt-transcript-helpers-BiWXK6jz.mjs', 'from"./replay-history-ChjzBV1I.mjs"',
+    ['attempt-transcript-helpers-R6FUGqA_.mjs', 'from"./replay-history-Cq9TJxtb.mjs"',
       'stripToolResultDetails(normalizeAssistantReplayContent('],
   ],
   'native-tool-directory': [
-    ['tool-search-DU_KR4yQ.mjs', 'function applyToolSchemaDirectoryCatalog(e)',
+    ['tool-search-BbvKb0Cy.mjs', 'function applyToolSchemaDirectoryCatalog(e)',
       'resolveToolSearchConfig(e.config)'],
-    ['tool-surface-bridge-CuHlMZ2Q.mjs', 'createToolSearchTools', 'toolSearchCatalogRef:u',
-      'clearToolSearchCatalog({catalogRef:u})'],
+    ['tool-surface-runtime-CQQhBlfl.mjs', 'createToolSearchTools', 'toolSearchCatalogRef:l',
+      'clearToolSearchCatalog({catalogRef:l})'],
   ],
   'native-session-goals': [
-    ['inbound-meta-xPs_sZfl.mjs', 'ACTIVE_GOAL_CONTEXT_PREFIX', 'Active goal: '],
-    ['openclaw-tools-CRE-C_AA.mjs', 'create_goal', 'update_goal', 'get_goal'],
-    ['sessions-goal-B7Me2L4H.mjs', 'validateSessionsGoalUpdateParams',
+    ['inbound-meta-CNJHLW0z.mjs', 'ACTIVE_GOAL_CONTEXT_PREFIX', 'Active goal: '],
+    ['openclaw-tools-RKMPLDJn.mjs', 'create_goal', 'update_goal', 'get_goal'],
+    ['sessions-goal-CLSEAkvw.mjs', 'validateSessionsGoalUpdateParams',
       'validateSessionsGoalClearParams', 'handleSessionGoalMutation'],
-    ['session-create-root-CIJMdFHK.mjs', 'action:`start`,operationId:s.idempotencyKey',
+    ['session-create-root-Ce-pQ8Nm.mjs', 'action:`start`,operationId:s.idempotencyKey',
       'issuedAtMs:s.intent.issuedAtMs,objective:s.message'],
   ],
   'native-decision-tool': [
-    ['openclaw-tools-CRE-C_AA.mjs', 'decision_evaluate', 'function createDecisionTool('],
+    ['openclaw-tools-RKMPLDJn.mjs', 'decision_evaluate', 'function createDecisionTool('],
   ],
   'subagent-queue-and-wait': [
-    ['subagent-spawn-BLnEx5-u.mjs', 'lane:AGENT_LANE_SUBAGENT',
+    ['subagent-spawn-BIk79FDS.mjs', 'lane:AGENT_LANE_SUBAGENT',
       'status:`accepted`,childSessionKey:', 'swarmCollector'],
-    ['agents-wait-tool-DS1WQsUi.mjs', 'agents_wait', 'completed', 'pending'],
-    ['session-followup-completion-B7c5wMnf.mjs', 'requesterSessionKey',
+    ['agents-wait-tool-B7ODeLMX.mjs', 'agents_wait', 'completed', 'pending'],
+    ['session-followup-completion-8MXwvTM2.mjs', 'requesterSessionKey',
       'captureSessionTarget({storeScope:', 'incarnation:a.entry.sessionId', 'requesterSettleWake'],
   ],
   'persistent-approval-lifecycle': [
-    ['code-mode-state-DgYklGO1.mjs', 'function observeAgentRunApprovalWait(', 'pausedMs'],
-    ['bash-tools-CXO8w-Bu.mjs', 'resolveExecApprovalWaitOutcome', 'resolveTimedOut', 'approvalId'],
+    ['code-mode-state-BvP5-f1j.mjs', 'function observeAgentRunApprovalWait(', 'pausedMs'],
+    ['bash-tools-Dhdbtkie.mjs', 'resolveExecApprovalWaitOutcome', 'resolveTimedOut', 'approvalId'],
   ],
   'native-approval-timeouts': [
     ['exec-approvals-core-TIP1_5L3.mjs', 'DEFAULT_EXEC_APPROVAL_TIMEOUT_MS=18e5'],
-    ['plugin-approvals-i_02dc8L.mjs', 'DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS=12e4',
+    ['plugin-approvals-C7G0F_Lt.mjs', 'DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS=12e4',
       'MAX_PLUGIN_APPROVAL_TIMEOUT_MS=6e5', 'Math.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS,Math.max(1,Math.floor('],
   ],
   'compaction-and-context-budget': [
-    ['preemptive-compaction-vIjFAcUD.mjs', 'shouldPreemptivelyCompactBeforePrompt',
+    ['preemptive-compaction-qC-9DgwG.mjs', 'shouldPreemptivelyCompactBeforePrompt',
       'buildPrePromptContextBudgetStatus'],
-    ['tool-schema-quarantine-DH4Q0jr7.mjs', 'summarizeCompactionHistory', 'previousSummary',
-      'reconcileRequestSelection(s)', 'buildStructuredFallbackSummary('],
+    ['request-budget-DkrCAv_x.mjs', 'async function runCheckpointCompaction(', 'readPreviousCheckpoint(n.previousSummary)',
+      'validateCheckpoint(n.text,f,m)', 'summary:renderCheckpointSummary('],
   ],
   'native-peer-writer-scope': [
-    ['in-process-gateway-OSlbkdnX.mjs', 'AsyncLocalStorage.snapshot()',
+    ['in-process-gateway-B3v9cRH_.mjs', 'AsyncLocalStorage.snapshot()',
       'bindSessionSendDeliveryContext(()=>callAgentToolGatewayRequestBound('],
-    ['server-plugin-in-process-dispatch-Hj2f8QUt.mjs',
+    ['server-plugin-in-process-dispatch-C3pGF279.mjs',
       'runWithoutOwnedSessionTranscriptWrites(()=>runOutsideOperatorToolGatewayAuthority(',
       'withoutGatewayToolCallerIdentity('],
     ['transcript-write-context-store-bmRa65AY.mjs',
       'function runWithoutOwnedSessionTranscriptWrites(e){return ownedTranscriptWriteContext.exit(e)}'],
   ],
   'canonical-readiness-path-identity': [
-    ['sqlite-worker-identity-D1VOcLyg.mjs', 'function resolveDatabasePathKey(',
+    ['sqlite-worker-identity-kzL74rET.mjs', 'function resolveDatabasePathKey(',
       'path.join(realpathSync.native(', '=missingAncestorParent('],
-    ['openclaw-agent-db-validation-cache-JfV5e7b9.mjs', 'function canonicalValidationReceipt(',
+    ['openclaw-agent-db-validation-cache-BmbMJNCp.mjs', 'function canonicalValidationReceipt(',
       'findOpenClawAgentDatabaseIdentity(e)?.canonicalPath', 'validatedPaths.set('],
   ],
   'openai-visible-stop-tool-safety': [
-    ['attempt-SHPSUEs_.mjs', 'installStreamWrapper(wrapStreamFnSanitizeMalformedToolCalls,',
+    ['attempt-BZi8em0O.mjs', 'installStreamWrapper(wrapStreamFnSanitizeMalformedToolCalls,',
       'wrapStreamFnPromoteStandaloneTextToolCalls(', 'wrapStreamFnHandleSensitiveStopReason('],
   ],
 };

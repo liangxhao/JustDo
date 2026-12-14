@@ -1,6 +1,6 @@
 # 执行引擎：配置、准入与 Gateway 恢复
 
-当前 Cowork 执行引擎是 OpenClaw。Router 提供稳定产品接口，Adapter 隔离原生 wire 与生命周期，Manager 托管运行时进程。原生版本以 `package.json.openclaw` 为准，运行时补丁清单只维护在[版本目录](../../scripts/patches/v2026.12.6/README.md)。目标产物及尚未验收的范围见[本版验证](../openclaw-upgrades/v2026.12.6/validation.md)；文中较早版本的复现记录不自动扩展为本版通过证据。
+当前 Cowork 执行引擎是 OpenClaw。Router 提供稳定产品接口，Adapter 隔离原生 wire 与生命周期，Manager 托管运行时进程。原生版本以 `package.json.openclaw` 为准，运行时补丁清单只维护在[版本目录](../../scripts/patches/v2026.12.10/README.md)。目标产物及尚未验收的范围见[本版验证](../openclaw-upgrades/v2026.12.10/validation.md)；文中较早版本的复现记录不自动扩展为本版通过证据。
 
 Agent 实时事件使用原生 payload 的 `seq`。Main、Renderer 与浏览器侧聊共用该契约，
 不再接受旧 `aseq`，也不使用 WebSocket frame 序号或本地计数补造 agent 序号。
@@ -710,7 +710,7 @@ admission 检查，也必须在启动前的原生会话写入中保存深度、�
 
 ### 执行观测与结果投递
 
-原生接收者按已确认的投递状态结算批次。无需续跑的已交付批次先结清，再处理仍需等待后代的批次。仍需续跑时，已交付的普通结果只引用其运行 ID，保留未交付和重启中断后需要核对的结果。显式 `sessions_yield` 保留续跑资格，批次成员和身份由原生结算流程核对。当前版本采用原生结算流程，见[补丁 042 退役依据](../../scripts/patches/v2026.12.6/README.md#已退役的能力)。
+原生接收者按已确认的投递状态结算批次。无需续跑的已交付批次先结清，再处理仍需等待后代的批次。仍需续跑时，已交付的普通结果只引用其运行 ID，保留未交付和重启中断后需要核对的结果。显式 `sessions_yield` 保留续跑资格，批次成员和身份由原生结算流程核对。当前版本采用原生结算流程，见[补丁 042 退役依据](../../scripts/patches/v2026.12.10/README.md#已退役的能力)。
 
 结算续轮按 OpenClaw 的规则将已交付子任务结果放入模型上下文。确证空响应由[模型请求级恢复](../features/execution/automatic-error-retry.md#模型请求级响应恢复)重发当前请求，沿用该请求已有的工具和子任务结果。
 

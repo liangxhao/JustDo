@@ -28,20 +28,20 @@ function fixture() {
   mkdirSync(path.dirname(sdkCore), { recursive: true });
   mkdirSync(path.dirname(profileFile), { recursive: true });
   writeFileSync(sdkCore, 'export {};');
-  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'openclaw', version: '2026.12.6' }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'openclaw', version: '2026.12.10' }));
   const bundle = 'export const fixture = "prepared execution baseline";';
   writeFileSync(bundleFile, bundle);
   const gatewayBundle = { path: 'gateway-bundle.mjs', size: Buffer.byteLength(bundle),
     sha256: createHash('sha256').update(bundle).digest('hex') };
-  const executionPatch = { file: 'scripts/patches/v2026.12.6/019-plugin-owned-execution.cjs',
-    sha256: '551814704ffdbe3381809b8e0f05cefc4ad2398e9c9270b84c1cb03651c75b21' };
-  const profile = { formatVersion: 1, capability: 'managed-execution-v1', openclawVersion: 'v2026.12.6',
+  const executionPatch = { file: 'scripts/patches/v2026.12.10/019-plugin-owned-execution.cjs',
+    sha256: '193290a88d7fe840a4bc6b77126f0a00c1c606e37b64e899486bbb4a54a4aa11' };
+  const profile = { formatVersion: 1, capability: 'managed-execution-v1', openclawVersion: 'v2026.12.10',
     gatewayBundle, executionPatch };
-  const manifest = { formatVersion: 2, openclawVersion: 'v2026.12.6', gatewayBundle,
+  const manifest = { formatVersion: 2, openclawVersion: 'v2026.12.10', gatewayBundle,
     patches: [executionPatch] };
   writeFileSync(manifestFile, JSON.stringify(manifest));
   writeFileSync(profileFile, JSON.stringify(profile));
-  const api = { rootDir: pluginRoot, runtime: { version: '2026.12.6',
+  const api = { rootDir: pluginRoot, runtime: { version: '2026.12.10',
     subagent: { run() {}, describeRun() {}, cancelRun() {} } } };
   const environment = { resolveSdkCore: () => sdkCore, argvEntry: bundleFile };
   return { root, api, environment, bundleFile, manifestFile, profileFile, profile, manifest,

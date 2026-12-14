@@ -9,7 +9,7 @@
 执行恢复优先核对[重试缺口验收](streaming-and-execution.md#重试缺口验收)，覆盖普通桌面、
 排队、子任务抽屉和模型传输的不同结果。
 
-当前仓库基线为 `openclaw@2026.12.6`；后续升级以 `package.json.openclaw.version`
+当前仓库基线为 `openclaw@2026.12.10`；后续升级以 `package.json.openclaw.version`
 为准。源包 integrity 以目标版本补丁目录的 `source-lock.json` 为准，逐补丁能力、
 上游证据、依赖与删除条件以该目录 `README.md` 为唯一总账。本文不固定补丁数量，
 也不把历史版本验收结果当作目标版本的通过记录。
@@ -43,7 +43,7 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
       若使用上游 checkout，核对 tag/commit 与目标 npm 包；同时比较发布包的 dist、
       worker、CLI、SDK exports 和 manifest，不能只依据源码或发布说明。
 - [ ] 跨越 2026 年 12 月 31 日的同步 SQLite SDK 兼容期时，逐项核对
-      [上游替换表](https://github.com/openclaw/openclaw/blob/v2026.12.6/docs/plugins/sdk-migration/sqlite-async.md)。
+      [上游替换表](https://github.com/openclaw/openclaw/blob/v2026.12.10/docs/plugins/sdk-migration/sqlite-async.md)。
       在目标实际发布包中验证常规启动、历史回读，以及开启可选执行插件后的准入和终态。
       [Goal 工具](../features/execution/goal-mode.md)、[ACPX 独立委派](../plugins/extensions/acpx/adapters.md#工具进度)、
       [失败回执](../plugins/extensions/runtime-services/services.md#精确执行失败代码) 和
@@ -214,6 +214,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
 及 Cowork chat/composer；完整契约见[聊天渲染](../architecture/15-chat-rendering.md)。
 
 ## 4. 上下文压缩、预算与物理会话切换
+
+- [ ] 对照原包的 agents.defaults.compaction 严格 schema，验证旧配置经完整、最小和仅认证同步后均可原生加载。覆盖旧字段残留、热重载与新建配置。
 
 - [ ] 分别验收用户手动压缩、模型/预算触发的自动压缩，以及溢出、超时等恢复压缩。
       对照开始、准备、进度、完成、失败、取消和跳过的原生生命周期及原因；不能只测
@@ -740,7 +742,7 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
 
 ## 13. 本地 OpenAI 完整源码替换
 
-`plugins/extensions/openai` 以原生 OpenAI 的 v2026.12.6 源码为起点，包含
+`plugins/extensions/openai` 以原生 OpenAI 的 v2026.12.10 源码为起点，包含
 MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-256；
 它描述上游基线，不要求已修改的本地文件等于原始 hash。测试辅助源码不发布。
 本地依赖使用独立 `package-lock.json`，不引用上游 `workspace:*` 开发依赖。
@@ -780,7 +782,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 ## 14. 运行时补丁与宿主接缝复核
 
-逐项读取[当前版本总账](../../scripts/patches/v2026.12.6/README.md)和 transformer，
+逐项读取[当前版本总账](../../scripts/patches/v2026.12.10/README.md)和 transformer，
 升级后将链接更新为目标版本总账。下表按集成风险组织验证，不替代逐补丁删除条件。
 
 应用插件另外核对公开 `registerGatewayMethod`、lifecycle、`gateway-method-runtime` 和配置管理 API。用注册收据与源码摘要核对已批准代码、受管进程及当前注册，执行字节需要独立证据。保留原生 caller、instance、session incarnation/generation 与提交围栏。同包热启停复用原 Gateway，Native 改包先确认旧进程退出。
@@ -796,7 +798,7 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 | 共享终端（020）                                    | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；桌面欢迎语替换需验证首次输出和原生重连回放                                                   |
 | 压缩/转发（022/原生）                              | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
 | 上下文与补答（031/053）                            | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑 |
-| 电脑提示/Windows 恢复（023/024）                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
+| 电脑提示（023）/Windows 原生恢复                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
 | SQLite 退休/历史发布（025/原生）                   | 分别验证原生核心库存储和独立扩展库关闭时的写入争用，保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布响应                              |
 | 流式交接（026/028/032/034）                        | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
 | 格式恢复/Goal（029/031）                           | 同一原生循环按目标版本核对纠正预算和精确整轮结算；Goal 前驱、回交 owner 和累计次数原子准入，未知发送不重放                                                                       |
@@ -920,7 +922,7 @@ git diff --check
 补丁测试集中在当前锁定版本目录，缺失的关键场景直接补入该版本。复现历史版本验证时，从对应 Git 版本取用测试。
 技能/Code Mode 探针使用隔离状态与本机合成模型；分阶段续验应分别保留前序失败与
 续验结果，不冒充一次全量通过。此类验证不证明真实模型会主动选择技能、正确编排
-Code Mode 或通过 MXC 实机准入；本版专项证据见[升级记录](../openclaw-upgrades/v2026.12.6/README.md)。
+Code Mode 或通过 MXC 实机准入；本版专项证据见[升级记录](../openclaw-upgrades/v2026.12.10/README.md)。
 
 插件还需按目标版本适配并运行 `tests/openclaw/runtime/` 下的实际原生验证：
 `plugin-management.native-smoke.mjs`（安装/更新/启停/卸载）、

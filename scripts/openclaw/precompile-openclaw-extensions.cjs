@@ -19,14 +19,6 @@ const path = require('path');
 
 const rootDir = path.resolve(__dirname, '../..');
 
-// SDK imports that must stay external — jiti resolves them via alias at runtime.
-const SDK_EXTERNALS = [
-  'openclaw/plugin-sdk',
-  'openclaw/plugin-sdk/*',
-  'clawdbot/plugin-sdk',
-  'clawdbot/plugin-sdk/*',
-];
-
 // Preserve the native SDK loaders and their package-relative binary resolution.
 const NATIVE_EXTERNALS = ['@trycua/cua-driver', '@trycua/cua-driver-*', 'rastermill'];
 
@@ -207,7 +199,7 @@ async function precompileOpenClawExtensions(runtimeDir, options = {}) {
           // Match resource sync for source-bundled packages so dependencies can
           // still load their workers and native assets next to their own modules.
           // Other extensions continue to inline dependencies except native SDKs.
-          external: [...SDK_EXTERNALS, ...NATIVE_EXTERNALS],
+          external: ['openclaw/plugin-sdk/*', ...NATIVE_EXTERNALS],
           ...(preservePackageLayout ? { packages: 'external' } : {}),
           plugins: [appSdkSourcesPlugin, openclawInternalsPlugin],
           // Silence warnings about __dirname/__filename in ESM

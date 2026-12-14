@@ -1,5 +1,5 @@
 // The parser names retain the contract family. Diagnostics name the bundled runtime.
-export const OPENCLAW_WIRE_VERSION = 'v2026.12.6' as const;
+export const OPENCLAW_WIRE_VERSION = 'v2026.12.10' as const;
 export const OPENCLAW_COMPACT_SESSION_ROW_MODE = 'compact' as const;
 
 type UnknownRecord = Record<string, unknown>;

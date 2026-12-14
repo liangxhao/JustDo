@@ -16,17 +16,10 @@ test('waits for native preparation to settle instead of using a session-wide no-
   const compact = new Promise(resolve => {
     finishCompact = resolve;
   });
-  let abortCount = 0;
   const request = vi.fn(async (method: string, params: { key: string; operationId: string }) => {
     if (method === 'sessions.compact') return compact;
     if (method === 'sessions.compaction.abort') {
-      abortCount += 1;
-      if (abortCount === 2) finishCompact({ ok: false, compacted: false, reason: 'aborted' });
-      return {
-        ...params,
-        phase: abortCount === 1 ? 'in-progress' : 'settled',
-        outcome: abortCount === 1 ? undefined : 'aborted',
-      };
+      return { ...params, phase: 'in-progress' };
     }
     throw new Error('Unexpected RPC: ' + method);
   });
@@ -41,9 +34,15 @@ test('waits for native preparation to settle instead of using a session-wide no-
   await vi.advanceTimersByTimeAsync(0);
   expect(stopped).toBe(false);
   expect(controller.state.compactionInFlight).toBe(true);
-  await vi.advanceTimersByTimeAsync(500);
-  await Promise.all([compacting, stopping]);
-  expect(abortCount).toBe(2);
+  const repeatedStop = controller.cancelManualCompaction('session-a');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(stopped).toBe(false);
+  finishCompact({ ok: false, compacted: false, reason: 'aborted' });
+  await Promise.all([compacting, stopping, repeatedStop]);
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    'sessions.compact',
+    'sessions.compaction.abort',
+  ]);
   expect(controller.state.compactionInFlight).toBe(false);
   expect(controller.state.chatSending).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
@@ -1236,5 +1235,11 @@ test('releases an unconfirmed compaction Stop for retry without admitting replac
   const retry = controller.cancelManualCompaction('session-a');
   await vi.advanceTimersByTimeAsync(250);
   await Promise.all([retry, compacting]);
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    'sessions.compact',
+    'sessions.compaction.abort',
+    'sessions.compaction.status',
+    'sessions.compaction.status',
+  ]);
   expect(controller.state.compactionInFlight).toBe(false);
 });

@@ -1,6 +1,6 @@
 'use strict';
 
-// Read-only desktop smoke. Run only after the Electron native ABI is restored.
+// Desktop smoke in a disposable profile. Run only after the Electron native ABI is restored.
 // PLAYWRIGHT_MODULE may point at an existing externally provisioned playwright package.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,13 +18,6 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
   const localAppData = path.join(fixture, 'local');
   const profile = path.join(fixture, 'profile');
   for (const directory of [home, appData, localAppData, profile]) fs.mkdirSync(directory);
-  // Exercise the optional board with an explicit choice in this disposable
-  // profile. The native default remains disabled in ordinary fresh profiles.
-  const nativeConfigDirectory = path.join(profile, 'openclaw', 'state');
-  fs.mkdirSync(nativeConfigDirectory, { recursive: true });
-  fs.writeFileSync(path.join(nativeConfigDirectory, 'openclaw.json'), JSON.stringify({
-    plugins: { entries: { workboard: { enabled: true } } },
-  }));
   const dist = path.join(root, 'dist');
   const server = http.createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
@@ -61,15 +54,26 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
     result.paths = paths;
     app.process().stdout.on('data', data => fs.appendFileSync(path.join(fixture, 'stdout.log'), data));
     app.process().stderr.on('data', data => fs.appendFileSync(path.join(fixture, 'stderr.log'), data));
-    const page = await app.firstWindow({ timeout: 90000 });
-    page.on('pageerror', error => result.rendererErrors.push(error.message));
-    await page.waitForLoadState('domcontentloaded');
-    await page.getByRole('button', { name: /^(设置|Settings)$/ }).waitFor({ timeout: 90000 });
+    // The bootstrap and initialization windows can close before the main shell opens.
+    const page = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Main shell did not appear')), 360000);
+      const observe = candidate => {
+        candidate.on('pageerror', error => result.rendererErrors.push(error.message));
+        candidate.getByRole('button', { name: /^(设置|Settings)$/ }).waitFor({ timeout: 360000 })
+          .then(() => {
+            clearTimeout(timer);
+            app.off('window', observe);
+            resolve(candidate);
+          }, () => {});
+      };
+      app.on('window', observe);
+      app.windows().forEach(observe);
+    });
     const deadline = Date.now() + 90000;
     while (true) {
       const status = await page.evaluate(() => globalThis.electron.openclaw.engine.getStatus());
       if (status.success && status.status?.phase === 'running') {
-        assert.equal(status.status.version?.replace(/^v/, ''), '2026.10.4');
+        assert.equal(status.status.version?.replace(/^v/, ''), metadata.openclaw.version.replace(/^v/, ''));
         result.engine = { phase: status.status.phase, version: status.status.version };
         break;
       }
@@ -106,6 +110,15 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
     await page.getByRole('button', { name: /^(插件|Plugins)$/ }).click();
     await page.getByText(/^(系统内置|System & built-in)$/).waitFor({ timeout: 45000 });
     await snapshot('06-plugins');
+    const board = await page.evaluate(async () => {
+      const inventory = await globalThis.electron.extensions.list();
+      return inventory.extensions?.find(extension => extension.id === 'workboard')?.enabled;
+    });
+    assert.equal(board, false, 'a new profile starts with the optional board disabled');
+    const enabled = await page.evaluate(() =>
+      globalThis.electron.extensions.setEnabled({ extensionId: 'workboard', enabled: true }));
+    assert.equal(enabled.success, true, enabled.error);
+    result.checks.push('06-enable-workboard');
     await page.getByRole('button', { name: /^(定时任务|Scheduled Tasks)/ }).click();
     await page.getByRole('button', { name: /^(新建任务|New task|Create task)$/i }).waitFor();
     await snapshot('07-tasks');
@@ -118,6 +131,10 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
     assert.deepEqual(result.rendererErrors, [], 'unexpected renderer page errors');
     result.ok = true;
   } catch (error) {
+    for (const [index, page] of (app?.windows() ?? []).entries()) {
+      await page.screenshot({ path: path.join(fixture, 'failure-' + index + '.png'), timeout: 5000 }).catch(() => {});
+      fs.writeFileSync(path.join(fixture, 'failure-' + index + '.txt'), await page.locator('body').innerText({ timeout: 3000 }).catch(() => ''));
+    }
     result.error = error.stack || String(error);
     process.exitCode = 1;
   } finally {

@@ -29,7 +29,13 @@ import {
 export interface ManualCompactionOperation {
   sessionKey: string;
   operationId: string;
-  client: NonNullable<ChatController['state']['client']>;
+  stop?: {
+    client: NonNullable<ChatController['state']['client']>;
+    generation: number;
+    pending?: Promise<void>;
+    acknowledged: boolean;
+    wake?: () => void;
+  };
   nativeSettled: boolean;
   onSettled?: () => void;
   status: LocalCompactionStatus;
@@ -38,6 +44,7 @@ export interface ManualCompactionOperation {
 
 function confirmManualCompactionSettlement(operation: ManualCompactionOperation): void {
   operation.nativeSettled = true;
+  operation.stop?.wake?.();
   operation.error = undefined;
   const onSettled = operation.onSettled;
   operation.onSettled = undefined;
@@ -465,6 +472,21 @@ export function restorePendingManualCompactions(
   }
 }
 
+function validateCompactionReceipt(
+  operation: ManualCompactionOperation,
+  receipt: CompactionOperationSnapshot,
+): void {
+  if (
+    receipt?.operationId !== operation.operationId ||
+    receipt.key !== operation.sessionKey ||
+    !['in-progress', 'settled', 'unknown'].includes(receipt.phase) ||
+    (receipt.phase === 'settled' &&
+      !['completed', 'skipped', 'failed', 'aborted'].includes(receipt.outcome ?? ''))
+  ) {
+    throw new Error(i18nService.t('coworkStopFailed'));
+  }
+}
+
 export async function reconcileManualCompactions(
   this: ChatControllerCompactionContext,
   client: NonNullable<ChatController['state']['client']>,
@@ -487,20 +509,6 @@ export async function reconcileManualCompactions(
         this.state.client === client &&
         this.manualCompactionRecoveryGeneration === generation &&
         this.manualCompactionOperations.get(id) === operation;
-      const validate = (receipt: CompactionOperationSnapshot) => {
-        if (receipt?.operationId !== operation.operationId || receipt.key !== key) {
-          throw new Error(i18nService.t('coworkStopFailed'));
-        }
-        if (
-          receipt.phase === 'settled' &&
-          !['completed', 'skipped', 'failed', 'aborted'].includes(receipt.outcome ?? '')
-        ) {
-          throw new Error(i18nService.t('coworkStopFailed'));
-        }
-        if (!['in-progress', 'settled', 'unknown'].includes(receipt.phase)) {
-          throw new Error(i18nService.t('coworkStopFailed'));
-        }
-      };
       try {
         let receipt = await client.request<CompactionOperationSnapshot>(
           'sessions.compaction.status',
@@ -510,7 +518,7 @@ export async function reconcileManualCompactions(
           },
         );
         if (!isCurrent()) return;
-        validate(receipt);
+        validateCompactionReceipt(operation, receipt);
         const resultUnknown = receipt.phase === 'unknown';
         if (resultUnknown) {
           // A restarted Gateway cannot attest to the old process's result.
@@ -520,7 +528,7 @@ export async function reconcileManualCompactions(
             operationId: operation.operationId,
           });
           if (!isCurrent()) return;
-          validate(receipt);
+          validateCompactionReceipt(operation, receipt);
         }
         if (receipt.phase === 'in-progress') return;
         if (receipt.phase !== 'settled') throw new Error(i18nService.t('coworkStopFailed'));
@@ -751,6 +759,69 @@ export function handleCompactionPhase(
   this.notify();
 }
 
+function stopManualOperation(
+  context: ChatControllerCompactionContext,
+  operation: ManualCompactionOperation,
+): Promise<void> {
+  const client = context.state.client;
+  const generation = context.manualCompactionRecoveryGeneration;
+  if (!context.state.connected || !client) throw new Error(i18nService.t('coworkStopFailed'));
+  if (operation.stop?.client !== client || operation.stop.generation !== generation) {
+    operation.stop = { client, generation, acknowledged: false };
+  }
+  const stop = operation.stop;
+  if (stop.pending) return stop.pending;
+
+  const params = { key: operation.sessionKey, operationId: operation.operationId };
+  const isCurrent = () =>
+    context.state.connected &&
+    context.state.client === client &&
+    context.manualCompactionRecoveryGeneration === generation;
+  const settled = new Promise<void>(resolve => { stop.wake = resolve; });
+  const request = async (method: 'sessions.compaction.abort' | 'sessions.compaction.status') => {
+    const receipt = await Promise.race([client.request<CompactionOperationSnapshot>(method, params), settled]);
+    if (operation.nativeSettled) return;
+    if (!receipt || !isCurrent()) throw new Error(i18nService.t('coworkStopFailed'));
+    validateCompactionReceipt(operation, receipt);
+    if (receipt.phase === 'settled') {
+      handleCompactionPhase.call(context, 'end', params.key, {
+        ...receipt,
+        completed: receipt.outcome === 'completed',
+      });
+    } else if (receipt.phase !== 'in-progress') {
+      throw new Error(i18nService.t('coworkStopFailed'));
+    }
+  };
+
+  async function cancel() {
+    // A confirmed abort reaches the native controller even during preparation.
+    // Wait for the original RPC or end event, then read once if both were lost.
+    if (!stop.acknowledged) {
+      await request('sessions.compaction.abort');
+      if (operation.nativeSettled) return;
+      stop.acknowledged = true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([settled, new Promise<void>(resolve => {
+          timer = setTimeout(resolve, MANUAL_COMPACTION_STOP_RETRY_WINDOW_MS);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (operation.nativeSettled) return;
+    if (!isCurrent()) throw new Error(i18nService.t('coworkStopFailed'));
+    await request('sessions.compaction.status');
+    if (!operation.nativeSettled) throw new Error(i18nService.t('coworkStopFailed'));
+  }
+
+  stop.pending = cancel().finally(() => {
+    stop.wake = undefined;
+    stop.pending = undefined;
+  });
+  return stop.pending;
+}
+
 export async function cancelManualCompaction(
   this: ChatControllerCompactionContext,
   sessionKey: string,
@@ -758,47 +829,8 @@ export async function cancelManualCompaction(
   const operations = [...this.manualCompactionOperations.values()].filter(
     operation => operation.sessionKey === sessionKey,
   );
-  // The native operation registry covers preparation and queued admission too.
-  // Never use a session-wide no-active-run reply as proof this operation stopped.
-  const needsConfirmation = (operation: (typeof operations)[number]) => !operation.nativeSettled;
-  const retryDeadline = Date.now() + MANUAL_COMPACTION_STOP_RETRY_WINDOW_MS;
-  while (operations.some(needsConfirmation)) {
-    // Preparation may never register a native handle. Keep its admission
-    // uncertain, but release the Stop control so the user can retry instead
-    // of polling forever behind a disabled button. Each RPC is also bounded
-    // by the Gateway client's transport timeout.
-    if (Date.now() >= retryDeadline) throw new Error(i18nService.t('coworkStopFailed'));
-    const operation = operations.find(needsConfirmation)!;
-    const client = this.state.connected && this.state.client ? this.state.client : operation.client;
-    let result: CompactionOperationSnapshot;
-    try {
-      result = await client.request<CompactionOperationSnapshot>('sessions.compaction.abort', {
-        key: sessionKey,
-        operationId: operation.operationId,
-      });
-    } catch (error) {
-      if (operation.nativeSettled) continue;
-      throw error;
-    }
-    if (operation.nativeSettled) continue;
-    if (result.operationId !== operation.operationId || result.key !== sessionKey) {
-      throw new Error(i18nService.t('coworkStopFailed'));
-    }
-    if (result.phase === 'settled') {
-      if (!['completed', 'skipped', 'failed', 'aborted'].includes(result.outcome ?? '')) {
-        throw new Error(i18nService.t('coworkStopFailed'));
-      }
-      confirmManualCompactionSettlement(operation);
-      handleCompactionPhase.call(this, 'end', sessionKey, {
-        ...result,
-        completed: result.outcome === 'completed',
-      });
-    } else if (result.phase !== 'in-progress') {
-      throw new Error(i18nService.t('coworkStopFailed'));
-    }
-    if (operations.some(needsConfirmation)) {
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
+  for (const operation of operations) {
+    if (!operation.nativeSettled) await stopManualOperation(this, operation);
   }
   const uncertain = operations.find(
     operation => operation.error && !isDefinitiveSessionGoalGatewayError(operation.error),
@@ -838,14 +870,13 @@ export async function compactSession(
   if (hasPendingManualCompaction.call(this)) {
     throw new Error(i18nService.t('coworkCompactionInProgress'));
   }
-  // The v2026.9.8 native lifecycle patch binds Stop to this single submission.
+  // Stop is bound to this single submission.
   // Inline instructions are not supported by the manual compaction RPC.
   const localStatus = this.beginLocalCompactionStatus(sessionKey, { forceNew: true });
   const statusId = localStatus.id;
   const operation: ManualCompactionOperation = {
     sessionKey,
     operationId: crypto.randomUUID(),
-    client,
     nativeSettled: false,
     onSettled,
     status: localStatus,
@@ -929,7 +960,6 @@ export async function compactSession(
       result.outcome !== 'skipped' &&
       !isBenignCompactionNoopReason(result.reason)
     ) {
-      operation.nativeSettled = true;
       throw new Error(result.reason || i18nService.t('coworkCompactUnknownError'));
     }
     confirmManualCompactionSettlement(operation);
@@ -980,7 +1010,7 @@ export async function compactSession(
     operation.error = err;
     if (!requestStillCurrent()) return;
     const message = (err as Error).message;
-    if (!operation.nativeSettled && asRecord(err)?.requestSent !== false && !isDefinitiveSessionGoalGatewayError(err)) {
+    if (!responseReceived && asRecord(err)?.requestSent !== false && !isDefinitiveSessionGoalGatewayError(err)) {
       if (this.isSelectedSession(sessionKey)) {
         this.state.lastError = readCompactionFailureDisplay(message) ?? message;
         this.notify();
@@ -995,10 +1025,7 @@ export async function compactSession(
   } finally {
     // A lost transport does not end native work. Keep its identity until a
     // terminal event, receipt or definitive admission failure establishes it.
-    if (
-      operation.nativeSettled ||
-      (isDefinitiveSessionGoalGatewayError(operation.error) && requestStillCurrent())
-    ) {
+    if (operation.nativeSettled) {
       this.manualCompactionOperations.delete(statusId);
       if (this.manualCompactionRequestIdsBySession.get(sessionKey) === statusId) {
         this.manualCompactionRequestIdsBySession.delete(sessionKey);

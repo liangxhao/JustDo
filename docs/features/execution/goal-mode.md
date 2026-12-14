@@ -127,7 +127,7 @@ UTF-16 字符；结构检查最多深度 12、2,048 个节点。公开只读核�
 当前锁定的原生 SDK 以同步工具工厂决定是否提供结束工具。工厂上下文尚无预备的当前 Goal 状态，
 因此发现阶段仍通过 `runtime.agent.session.getSessionEntry` 核对活动 Goal。升级到移除该废弃成员
 的版本前，需要原生工具工厂提供当前会话的 Goal 状态或可等待的准备入口，以保持工具只向活动 Goal
-公开。详见[上游退役说明](https://github.com/openclaw/openclaw/blob/v2026.12.6/src/plugin-sdk/AGENTS.md#L51)。
+公开。详见[上游退役说明](https://github.com/openclaw/openclaw/blob/v2026.12.10/src/plugin-sdk/AGENTS.md#L51)。
 
 ### 原生最终接纳与累计额度
 
@@ -299,4 +299,4 @@ INVALID_REQUEST 结合结构化 details.reason 分类。receipt-invalid 和未�
 ## 实现核对入口
 
 工具超时测试通过实际事件准入验证条件后继、拒绝旧身份和重复终态，以及未知回执的恢复。
-[续跑协调](../../../src/main/openclaw/goals/goalContinuationCoordinator.ts) · [共享回执](../../../src/shared/cowork/sessionGoal.ts) · [协调回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.test.ts) · [工具超时回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.toolTimeout.test.ts) · [版本验证](../../openclaw-upgrades/v2026.12.6/validation.md)
+[续跑协调](../../../src/main/openclaw/goals/goalContinuationCoordinator.ts) · [共享回执](../../../src/shared/cowork/sessionGoal.ts) · [协调回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.test.ts) · [工具超时回归](../../../src/main/openclaw/goals/goalContinuationCoordinator.toolTimeout.test.ts) · [版本验证](../../openclaw-upgrades/v2026.12.10/validation.md)

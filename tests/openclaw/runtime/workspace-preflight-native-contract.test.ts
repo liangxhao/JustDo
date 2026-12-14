@@ -83,7 +83,7 @@ test.skipIf(!available)('the actual target describe handler distinguishes an abs
   const handler = object.properties.find(node => ts.isPropertyAssignment(node) &&
     ts.isStringLiteral(node.name) && node.name.text === 'sessions.describe') as ts.PropertyAssignment;
   expect(ts.isArrowFunction(handler.initializer)).toBe(true);
-  let record: { key: string; entry: Record<string, unknown> } | undefined;
+  let record: { key: string; entry: Record<string, unknown>; materialized: { row: object } } | undefined;
   const key = 'agent:main:controlled-reservation';
   const dependencies: Record<string, unknown> = {
     validateSessionsDescribeParams: () => true,
@@ -110,7 +110,7 @@ test.skipIf(!available)('the actual target describe handler distinguishes an abs
   const respond = vi.fn();
   await describe({ params: { key, agentId: 'main' }, respond, context: {}, client: null });
   expect(respond).toHaveBeenLastCalledWith(true, { session: null });
-  record = { key, entry: { sessionId: 'existing-native-id' } };
+  record = { key, entry: { sessionId: 'existing-native-id' }, materialized: { row: {} } };
   await describe({ params: { key, agentId: 'main' }, respond, context: {}, client: null });
   expect(respond).toHaveBeenLastCalledWith(true, { session: record.entry });
 });

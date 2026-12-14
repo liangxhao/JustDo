@@ -35,7 +35,7 @@ async function native(role, symbol) {
 }
 async function loadFixtureRuntimeConfig() {
   const { captureRuntimeConfigAsyncReader } = await import(
-    pathToFileURL(path.join(runtimeRoot, 'dist/io-DiPqvxAO.mjs')).href
+    pathToFileURL(path.join(runtimeRoot, 'dist/io-DbDr1yE0.mjs')).href
   );
   await captureRuntimeConfigAsyncReader()();
 }
@@ -50,7 +50,7 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
   const bundled = process.argv[5];
   const installed = path.join(state, 'extensions/relocation-installed-skill');
   const { o: resolvePluginSkillRoots } = await import(
-    pathToFileURL(path.join(runtimeRoot, 'dist/plugin-skills-BHWjeVFF.mjs')).href
+    pathToFileURL(path.join(runtimeRoot, 'dist/plugin-skills-DQazvhc2.mjs')).href
   );
   const ids = ['relocation-bundled-skill', 'relocation-installed-skill'];
   const roots = resolvePluginSkillRoots({
@@ -103,7 +103,7 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
     assert.equal(await fs.realpath(peerLink), await fs.realpath(runtimeRoot));
   }
   const { a: loadInstalledPluginIndex } = await import(pathToFileURL(
-    path.join(runtimeRoot, 'dist/installed-plugin-index-X_LwXQUa.mjs')).href);
+    path.join(runtimeRoot, 'dist/installed-plugin-index-0_T3NJpO.mjs')).href);
   const cfg = createRequire(path.join(runtimeRoot, 'package.json'))('json5').parse(await fs.readFile(configPath, 'utf8'));
   const index = loadInstalledPluginIndex({ stateDir, config: cfg });
   assert.ok(index.plugins.some(plugin => plugin.pluginId === installedSkillId && plugin.rootDir === installed),
@@ -137,7 +137,7 @@ if (process.argv[3] === 'rebuild-skills-fixture') {
   }
   await loadFixtureRuntimeConfig();
   const accessor = await import(
-    pathToFileURL(path.join(runtimeRoot, 'dist/session-accessor-C-tehOx2.mjs')).href
+    pathToFileURL(path.join(runtimeRoot, 'dist/session-accessor-JPwEUR21.mjs')).href
   );
   const scope = { agentId: 'main', sessionKey: syntheticSessionKey, env: process.env };
   if (process.argv[3] === 'fixture') {
@@ -402,7 +402,7 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
         );
         const [command, parameters, settings] = args;
         const stagingModule = pathToFileURL(
-          path.join(runtimeRoot, 'dist/sqlite-snapshot-staging-DTFwFmvb.mjs'),
+          path.join(runtimeRoot, 'dist/sqlite-snapshot-staging-B2lKQQ5o.mjs'),
         ).href;
         // Probe-only metadata witness: root still prepends its real admission handshake first.
         const diagnostic = `const __probeStaging=(await import(${JSON.stringify(stagingModule)})).d();
