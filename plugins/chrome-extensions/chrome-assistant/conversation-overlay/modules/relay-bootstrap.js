@@ -1,5 +1,12 @@
 import { APP_NOT_RUNNING_CODE, ensureAppServer } from './app-server-background.js';
 
+const unavailablePairing = { v: 1, ok: false, code: 'pairing_unavailable' };
+const retryableDiscoveryErrors = new Set([
+  APP_NOT_RUNNING_CODE,
+  'NATIVE_HOST_UNAVAILABLE',
+  'NATIVE_HOST_TIMEOUT',
+]);
+
 function isLocalRelay(value, pathname) {
   try {
     const url = new URL(value);
@@ -31,10 +38,9 @@ export async function requestLocalBootstrap(_chromeApi, request) {
   try {
     ({ localAppServerUrl } = await ensureAppServer('browser-bootstrap'));
   } catch (error) {
-    if (error?.code === APP_NOT_RUNNING_CODE) {
-      return { v: 1, ok: false, code: 'pairing_unavailable' };
-    }
-    throw error;
+    return retryableDiscoveryErrors.has(error?.code)
+      ? unavailablePairing
+      : { v: 1, ok: false, code: 'manual_required' };
   }
   return new Promise(resolve => {
     const socket = new WebSocket(localAppServerUrl);
@@ -48,7 +54,7 @@ export async function requestLocalBootstrap(_chromeApi, request) {
       socket.close();
       resolve(response);
     };
-    const unavailable = () => finish({ v: 1, ok: false, code: 'pairing_unavailable' });
+    const unavailable = () => finish(unavailablePairing);
     const timer = setTimeout(unavailable, 30_000);
     socket.addEventListener('error', unavailable);
     socket.addEventListener('close', unavailable);

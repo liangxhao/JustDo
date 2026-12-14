@@ -122,7 +122,7 @@ describe('Chrome extension preparation', () => {
           {
             randomRelayBase64Url: () => 'nonce',
             parsePairingString: () => ({ relayUrl: 'fixture' }),
-            ACCESS_MODE_ALL: 'all',
+            ACCESS_MODE_SELECTED: 'selected',
             crypto: {},
             hasExactKeys,
             chrome,
@@ -243,7 +243,7 @@ describe('Chrome extension preparation', () => {
       expect(second.productName).toBe(projectProductName);
       expect(manifest).toMatchObject({
         name: projectProductName,
-        version: '2.5.2',
+        version: '2.5.3',
         action: { default_title: projectProductName },
       });
       expect(manifest.description).toContain(projectProductName);
@@ -672,7 +672,7 @@ describe('Chrome extension preparation', () => {
       prepareChromeExtension({ repoRoot });
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       expect(manifest).toEqual(initialManifest);
-      expect(manifest).toMatchObject({ version: '2.5.2' });
+      expect(manifest).toMatchObject({ version: '2.5.3' });
       expect(manifest).not.toHaveProperty('version_name');
       const versions = fs.readFileSync(versionsPath, 'utf8');
       expect(versions).toContain(JSON.stringify(nextVersion));

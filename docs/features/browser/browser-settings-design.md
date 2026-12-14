@@ -546,7 +546,7 @@ Automatic connection 点击后立即显示连接进度，失败提示允许重�
 
 资源分别位于 chrome-extension/openclaw 基线与 conversation-overlay。升级先整体更新对应版本的 pristine relay 基线，再审查 manifest/background/options 显式接缝，最后组合 overlay；不能从 build 混合产物反向覆盖源码。
 
-自动配对的构建接缝仅为原生 bootstrap controller 增加可注入请求函数，并由 background 注入产品发现／配对传输。默认上游传输、原生去重、手动配对优先、Disconnect 的迟到响应撤销与旧任务保护保持不变；产品桥不读取或控制 Tab，也不创建聊天会话。失败仍由原生状态机决定重试或提示手动连接，不能将请求已发出显示成配对成功。
+组装时向原生 bootstrap controller 注入产品发现与配对传输。应用未启动、Native Messaging 不可用或超时时，由现有 watchdog 重试。已保存的 `native_host_error` 也允许重新发现。协议不兼容或发现结果无效时显示需要手动设置。Disconnect 停用自动配对并撤销迟到结果。首次自动配对使用 Selected tabs，已有配对沿用用户设置的范围。
 
 ### 扩展设置页
 

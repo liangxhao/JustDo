@@ -9,7 +9,7 @@ const ICON_SIZES = [16, 32, 48, 128];
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PRODUCT_NAME_TOKEN = '__PRODUCT_NAME__';
 const DESKTOP_VERSION_TOKEN = '__BUNDLED_DESKTOP_VERSION__';
-const CHROME_EXTENSION_VERSION = '2.5.2';
+const CHROME_EXTENSION_VERSION = '2.5.3';
 const CHROME_EXTENSION_ID = 'jboajogplelmaahjbomgflnfngpolgcb';
 const CHROME_EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskQFUZFtJ36I7FXfGPJj+twgXrJgQDKju1ZFrXBQo+UgapYI3c+kcVgBbq+nNbivgYHHV30B/5iI7AxJcJSa1xxa5h34AzKrmg5CoFjdykj3qWZUyDLtueEiJVIKSKLZTdpphy6yqE8IIu7b5l5ZhRwFBio17S+Fo+M/oRzearW+qxYWioIrdF4qRu7KSdKYSHE1grVLI1PCl0g04rY22ITyuBLup13NlJM8w2I20O+Alk4Pe/uO2nxBnaKwB+LrDgQ7U8P6/AO5D/hN+xNVQLgS/gMhEf+W7WpQXjpCadi8xOdpb5YlKXfQtcg9jvDzbSvqNaWIqKlPup54R8hR0wIDAQAB';
@@ -407,6 +407,24 @@ function buildExpectedExtensionFiles(repoRoot, { productName, desktopVersion }) 
     'response = await sendNativeBootstrap(chrome, {\n          v: 1,\n          op: "bootstrap",',
     'response = await requestBootstrap(chrome, {\n          v: 1,\n          op: "bootstrap",',
     'native bootstrap transport call',
+  );
+  bootstrap = replaceIntegrationAnchor(
+    bootstrap,
+    'if (state.state === "manual_required") {',
+    'if (state.state === "manual_required" && state.failureCode !== "native_host_error") {',
+    'allow a new discovery attempt after a previously stored native host error',
+  );
+  bootstrap = replaceIntegrationAnchor(
+    bootstrap,
+    'import { ACCESS_MODE_ALL, parsePairingString } from "./relay-core.js";',
+    'import { ACCESS_MODE_SELECTED, parsePairingString } from "./relay-core.js";',
+    'limit initial automatic pairing to selected tabs',
+  );
+  bootstrap = replaceIntegrationAnchor(
+    bootstrap,
+    'accessMode: ACCESS_MODE_ALL,',
+    'accessMode: ACCESS_MODE_SELECTED,',
+    'apply selected tab access when automatically pairing',
   );
   files.set('modules/native-bootstrap.js', Buffer.from(bootstrap));
   for (const size of ICON_SIZES) {

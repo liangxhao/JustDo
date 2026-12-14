@@ -151,14 +151,26 @@ describe('product relay bootstrap transport', () => {
     }
   });
 
-  it('retains missing-host errors for the upstream retry policy', async () => {
-    vi.mocked(ensureAppServer).mockRejectedValue(
-      new Error('Specified native messaging host not found.'),
-    );
-    await expect(requestLocalBootstrap({}, request)).rejects.toThrow('host not found');
+  it.each([APP_NOT_RUNNING_CODE, 'NATIVE_HOST_UNAVAILABLE', 'NATIVE_HOST_TIMEOUT'])(
+    'keeps discovery errors of type %s retryable',
+    async code => {
+      vi.mocked(ensureAppServer).mockRejectedValue(Object.assign(new Error('Discovery failed.'), { code }));
+      await expect(requestLocalBootstrap({}, request)).resolves.toEqual({
+        v: 1, ok: false, code: 'pairing_unavailable',
+      });
+    },
+  );
+
+  it('requires manual setup for incompatible native discovery', async () => {
+    vi.mocked(ensureAppServer).mockRejectedValue(Object.assign(new Error('Incompatible host.'), {
+      code: 'INCOMPATIBLE_VERSION',
+    }));
+    await expect(requestLocalBootstrap({}, request)).resolves.toEqual({
+      v: 1, ok: false, code: 'manual_required',
+    });
   });
 
-  it('keeps automatic pairing retryable until the user starts the desktop app', async () => {
+  it('recovers a stored native host failure with selected tab access once the host responds', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-bootstrap-recovery-'));
     try {
       const projectRoot = path.resolve(__dirname, '../../../..');
@@ -182,7 +194,10 @@ describe('product relay bootstrap transport', () => {
         path.join(prepared.outputDir, 'modules/native-bootstrap.js'),
         'utf8',
       );
-      const stored: Record<string, unknown> = {};
+      const stored: Record<string, unknown> = {
+        nativeBootstrapState: 'manual_required',
+        nativeBootstrapFailureCode: 'native_host_error',
+      };
       const chrome = {
         storage: {
           local: {
@@ -202,7 +217,7 @@ describe('product relay bootstrap transport', () => {
           randomRelayBase64Url: () => request.nonce,
           parsePairingString,
           hasExactKeys,
-          ACCESS_MODE_ALL: 'all',
+          ACCESS_MODE_SELECTED: 'selected',
           chrome,
           crypto: {},
         },
@@ -214,7 +229,7 @@ describe('product relay bootstrap transport', () => {
         requestBootstrap: requestLocalBootstrap,
       });
       vi.mocked(ensureAppServer).mockRejectedValueOnce(
-        Object.assign(new Error('App is not running.'), { code: APP_NOT_RUNNING_CODE }),
+        Object.assign(new Error('Native host pipe closed.'), { code: 'NATIVE_HOST_UNAVAILABLE' }),
       );
 
       expect(await controller.attempt()).toEqual({
@@ -233,12 +248,15 @@ describe('product relay bootstrap transport', () => {
       socket.emit('message', { id: `relay:init:${request.nonce}`, result: {} });
       socket.emit('message', {
         id: `relay:pair:${request.nonce}`,
-        result: { pairingString: `ws://127.0.0.1:42870/browser/extension#${'c'.repeat(64)}` },
+        result: { pairingString: `ws://127.0.0.1:42870/extension#${'c'.repeat(64)}` },
       });
 
       expect(await recovered).toEqual({ status: 'paired' });
       expect(applyPairing).toHaveBeenCalledOnce();
-      expect(stored.nativeBootstrapState).toBe('ready');
+      expect(applyPairing).toHaveBeenCalledWith(expect.objectContaining({
+        accessMode: 'selected', source: 'native',
+      }));
+      expect(await controller.status()).toEqual({ disabled: false, state: 'ready' });
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
