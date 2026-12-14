@@ -95,9 +95,9 @@ export async function verifySpeech({ run, click, check, capture }: Harness) {
     await click('#speech-input');
     await click('#speech-output');
     await click('#speech-save');
-    await check('speech cleared', "!q('.speech-form .speak-button') && q('#speech-save:disabled')");
+    await check('speech preferences saved', "q('.speech-form [role=status]') && q('#close-settings:enabled')");
     await click('#close-settings');
-    await check('speech tools hidden', "!q('#dictate') && !q('.speak-button')");
+    await check('speech tools hidden', "!q('#model-settings') && !q('#dictate') && !q('.speak-button')");
     assert.deepEqual(await run('window.harness.speech.settings()'), {});
   } finally {
     server.close();

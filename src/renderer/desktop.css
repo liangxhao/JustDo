@@ -117,14 +117,14 @@
 .room > header strong, .workspace > header strong { font-weight: 600; }
 .room > header button { flex: none; color: var(--text-secondary); font-size: 13px; }
 .room > header button:disabled { opacity: .45; }
-.room > header button:is(:hover:enabled, [aria-expanded=true]), #open-settings:hover {
+.room > header button:is(:hover:enabled, [aria-expanded=true]) {
   background: var(--surface-raised);
   color: var(--foreground);
 }
 .workspace { flex: none; border-left: 1px solid var(--border); }
 .workspace > header { border-bottom: 1px solid var(--border); }
 .workspace[data-drawing=true] { flex-basis: clamp(360px, 60%, calc(100% - 320px)); overflow: hidden; }
-.diagrams button, #open-settings {
+.diagrams button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -169,21 +169,21 @@
 .controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.controls > span:last-child { margin-left: auto; }
+.composer-actions { display: flex; align-items: center; max-width: 100%; min-width: 0; gap: 4px; margin-left: auto; }
+#send, #stop { flex: none; }
 .messages [data-file-path] { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; text-align: left; overflow-wrap: anywhere; }
 #queued-input { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--primary-muted); font-size: 12px; }
 #queued-input span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #queue-next, #queued-input button { flex: none; color: var(--primary); font-size: 12px; }
 #queued-input button:disabled { opacity: .45; }
 #queue-next:disabled { opacity: .55; }
-#open-settings { max-width: min(70%, 340px); font-size: 13px; padding: 5px 8px; gap: 4px; background: transparent; }
-#open-settings svg { width: 12px; height: 16px; flex: none; }
-#open-settings[data-configured=false], #send button, #stop button {
+#send button, #stop button {
   color: var(--primary-foreground);
   background: var(--primary);
 }
@@ -211,7 +211,6 @@
 
 @container workbench (max-width: 650px) {
   .composer { width: calc(100% - 16px); }
-  .controls { flex-wrap: wrap; }
 }
 @media (max-height: 630px) {
   .welcome { margin-block: 16px 22px; }

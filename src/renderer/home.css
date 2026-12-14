@@ -85,21 +85,12 @@
   padding: 8px 16px;
   font-size: 15px;
 }
-.home-column .controls { margin: 0; padding: 2px 12px 8px; gap: 4px; flex-wrap: wrap; }
+.home-column .controls { margin: 0; padding: 2px 12px 8px; gap: 4px; }
 .home-column #attach-files svg { display: none; }
 .home-column #attach-files::before { content: '+'; font-size: 20px; font-weight: 400; line-height: 1; }
 .home-column #draw-new { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; }
 .home-column #draw-new svg { width: 16px; height: 16px; }
 .home-column #draw-new:hover { background: var(--surface-raised); color: var(--foreground); }
-.home-column #open-settings {
-  margin-left: auto;
-  max-width: min(224px, calc(100% - 96px));
-  padding: 4px 10px;
-  font-size: 14px;
-  line-height: 20px;
-  border-radius: 14px;
-}
-.home-column .controls > span:last-child { margin-left: 0; }
 @media (max-height: 610px) {
   .room .thread[data-empty=true] { padding-block: 16px; }
   .thread[data-empty=true] .welcome { margin-bottom: 28px; }

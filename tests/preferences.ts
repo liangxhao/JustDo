@@ -57,7 +57,8 @@ export async function verifyPreferences({ run, click, check, capture, restart }:
   await click('#close-settings');
   await check('draft after language change', "!q('#model-settings') && q('#prompt:enabled')?.value === '语言切换保留这段草稿'");
   await restart();
-  await check('host restart keeps desktop preferences', "q('#prompt:enabled') && q('html.dark[data-layout=bubble]')");
+  await check('host restart keeps desktop preferences', "q('#prompt:enabled') && q('html.dark[data-layout=bubble]') && " +
+    "(await window.harness.state()).status === 'ready'");
   await click('#nav-settings');
   await check('reopen general settings', "q('#language')?.value === 'zh'");
   await click('#settings-appearance');

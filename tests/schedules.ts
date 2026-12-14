@@ -96,9 +96,10 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await check('inactive task remains visible for management',
     card(manualTask) + ".querySelector('[data-schedule-action=run]:disabled')");
   await click('#schedule-results');
-  await check('receipt opens a conversation in this profile', result(manualTask, 'sent'));
-  await run(`Array.from(document.querySelectorAll('#schedule-inbox [data-schedule-result][data-delivery=sent]'))
-    .find(el => el.textContent.includes(${JSON.stringify(manualTask)})).querySelector('[data-open-session]').click()`);
+  const receiptLink = `Array.from(document.querySelectorAll('#schedule-inbox [data-schedule-result][data-delivery=sent]'))
+    .find(el => el.textContent.includes(${JSON.stringify(manualTask)}))?.querySelector('[data-open-session]:enabled')`;
+  await check('receipt opens a conversation in this profile', receiptLink);
+  await run(receiptLink + '.click()');
   await check('receipt returns to its original conversation',
     `q('#prompt:enabled')?.checkVisibility() && (await window.harness.state()).sessionId === ${JSON.stringify(sessionId)}`);
 }

@@ -406,7 +406,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       model.preparing.resume();
       await check('waiting while browsing plugins', "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] [role=switch]:disabled')");
       await click('#return-to-question');
-      await check('visible answer form', "q('#pending-question')?.checkVisibility()");
+      await check('visible answer form focused', "q('#pending-question')?.checkVisibility() && " +
+        "document.activeElement === q('#pending-question input:enabled')");
       await check('DSH question', "q('#pending-question input[type=radio]')");
       await check('live tool progress', progress + ".includes('等待') && chat('.process-summary__tool-status--running')");
       const batch = await state();
@@ -418,6 +419,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         assert.equal((await state()).question?.id, batch.question.id);
       }
       await click('#pending-question input[type=radio]');
+      await check('first answer marked as reviewed', "q('fieldset[data-reviewed=true] input[type=radio]:checked')");
       await click('#next-question');
       await check('jump to unanswered', "document.activeElement === q('fieldset[data-reviewed=false] input[type=text]')");
       await check('unanswered item', "q('#reply-question:disabled')");
@@ -497,7 +499,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('resave diagram', "q('[data-drawio-saved=drawio]')");
       assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
       await click('#drawio-close');
-      await click('#open-settings');
+      await click('#nav-settings');
+      await check('settings open for drawing configuration', "q('#settings-security')?.checkVisibility()");
       await click('#settings-security');
       await check('change drawing setting', "q('#draw-enabled:checked')?.checkVisibility()");
       await click('#draw-enabled');

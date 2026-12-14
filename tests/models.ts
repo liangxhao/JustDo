@@ -62,8 +62,18 @@ export async function verifyModels({ run, click, check, capture, restart, direct
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
+  const picker = async () => {
+    await check('composer model picker ready', "q('#composer-model-picker:enabled')");
+    await click('#composer-model-picker');
+    await check('composer model picker opens above the trigger', `
+      q('#composer-model-picker[aria-expanded=true]') && q('.composer-model-menu')?.checkVisibility() &&
+      q('.composer-model-menu').getBoundingClientRect().bottom <= q('#composer-model-picker').getBoundingClientRect().top
+    `);
+  };
   const open = async () => {
-    await click('#open-settings');
+    await click('#nav-settings');
+    await check('language model settings available', "q('#settings-model')?.checkVisibility()");
+    await click('#settings-model');
     await check('model provider list', "q('[data-provider-id]:enabled') && q('#model-url')?.checkVisibility()");
   };
   const selectProvider = async (id: string) => {
@@ -117,6 +127,33 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await check('connect second model', "!q('#model-settings') && q('#attach-files:enabled') && !root");
     const active = await run<ModelInfo>('window.harness.modelInfo()');
     assert.ok(active.activeId && active.hasKey && active.profiles.length === initial.profiles.length + 1);
+    const modelOption = (id: string) => '[data-composer-model="' + id + '"]';
+    const option = (id: string) => 'q(' + JSON.stringify(modelOption(id)) + ')';
+    await picker();
+    await check('only model choices appear in provider groups with the active row checked', `
+      q('.composer-model-menu [role=group]') &&
+      document.querySelectorAll('.composer-model-menu [role=group]').length === 2 &&
+      !q('.composer-model-menu button:not([role=menuitemradio])') &&
+      ${option(active.activeId)}?.getAttribute('aria-checked') === 'true' &&
+      ${option(initial.activeId)}?.getAttribute('aria-checked') === 'false'
+    `);
+    await capture('desktop-composer-model-menu.png');
+    await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+    await check('Escape closes the model menu and restores focus', "!q('.composer-model-menu') && document.activeElement === q('#composer-model-picker')");
+    await picker();
+    await click(modelOption(initial.activeId));
+    await check('switch to original model and conversation', `
+      !q('.composer-model-menu') && q('#prompt:enabled') &&
+      (await window.harness.modelInfo()).activeId === ${JSON.stringify(initial.activeId)} &&
+      (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}
+    `);
+    await picker();
+    await click(modelOption(active.activeId));
+    await check('activate the second model from the composer', `
+      !q('.composer-model-menu') && q('#attach-files:enabled') &&
+      (await window.harness.modelInfo()).activeId === ${JSON.stringify(active.activeId)} &&
+      q('#composer-model-picker').textContent.includes('local-vision')
+    `);
     assert.equal(active.execution?.contextWindow, 65536);
     assert.equal(active.execution?.timeoutSeconds, 120);
     assert.equal(active.execution?.workspaceAccess, 'read');

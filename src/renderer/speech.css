@@ -7,4 +7,3 @@
 #dictate, #cancel-dictation { padding: 5px; }
 #dictate:hover, #cancel-dictation:hover { background: var(--surface-raised); }
 #dictate[data-phase=recording], .speak-button[aria-pressed=true] { color: var(--primary); }
-.controls:has(#cancel-dictation) { flex-wrap: wrap; }

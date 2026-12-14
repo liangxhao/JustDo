@@ -2,7 +2,7 @@ import './desktop.css';
 import './dialogs.css';
 
 import {
-  ArrowUpIcon, ArrowUpRightIcon, ChevronDownIcon, FolderIcon, ShareIcon,
+  ArrowUpIcon, ArrowUpRightIcon, FolderIcon, ShareIcon,
 } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -11,6 +11,7 @@ import type { Diagram } from '../drawio/contracts.js';
 import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
 import { AttachButton, attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
+import { ComposerModelPicker } from './composer-model-picker';
 import { Conversation } from './conversation';
 import { FileScope } from './chat/file-links';
 import { Dictation } from './speech';
@@ -38,7 +39,7 @@ const labels = {
     steerAccepted: '引导已接纳。',
     steerUnavailable: '当前还不能引导新步骤，消息已退回草稿。',
     steerUnknown: '无法确认引导是否已接纳，请先查看本轮记录。',
-    newChat: '新对话', workspace: '工作区', plugins: '插件', settings: '设置', configure: '设置模型',
+    newChat: '新对话', workspace: '工作区', plugins: '插件',
     selectFolder: '选择工作目录', changeFolder: '更改工作目录', cancel: '取消',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
@@ -62,7 +63,7 @@ const labels = {
     steerAccepted: 'Steering accepted.',
     steerUnavailable: 'Steering is unavailable at this point. The message is back in your draft.',
     steerUnknown: 'Could not confirm whether steering was accepted. Check this turn before sending again.',
-    newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins', settings: 'Settings', configure: 'Set up model',
+    newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins',
     selectFolder: 'Choose working directory', changeFolder: 'Change working directory', cancel: 'Cancel',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
@@ -261,7 +262,8 @@ export function Desktop() {
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
   const canQueue = status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const busy = status === Status.Running || status === Status.Stopping;
-  const locked = !configured || waiting || busy || status === Status.Starting;
+  const modelSwitchBlocked = waiting || busy || status === Status.Starting;
+  const locked = !configured || modelSwitchBlocked;
   const folderAction = model.workspace ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? t.failed :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
@@ -341,6 +343,15 @@ export function Desktop() {
     locate(undefined);
     closeDrawing();
     void perform(action);
+  }
+  function chooseModel(id: string) {
+    if (id === model?.activeId || modelSwitchBlocked || pending.current || !canLeave()) return;
+    void perform(async () => {
+      const next = await api.configure({ type: 'activate', id });
+      locate(undefined);
+      closeDrawing();
+      setModel(next);
+    });
   }
   function returnToChat() {
     setPage('chat');
@@ -586,22 +597,23 @@ export function Desktop() {
                 {!messages.length && model.drawEnabled && !canvas && <button id="draw-new" title={t.newDrawing}
                   aria-label={t.newDrawing} onClick={() => openDrawing()}><ShareIcon /></button>}
                 {ready && showingChat && !settings && !canvas && <Dictation key={sessionId} append={appendDraft} />}
-                <button id="open-settings" title={t.settings} onClick={() => showSettings('model')} data-configured={configured}>
-                  <span>{model.model || t.configure}</span><ChevronDownIcon />
-                </button>
-                {status === Status.Starting && <span>{t.starting}</span>}
-                {state.outcome === 'aborted' && <span>{t.stopped}</span>}
-                {status === Status.Stopping && <span>{t.stopping}</span>}
-                {status === Status.Running && runId && !queued &&
-                  <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
-                {busy ? <span id="stop">
-                  <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
-                    onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>
-                </span> : <span id="send">
-                  <button title={t.send} aria-label={t.send} disabled={!canSubmit} onClick={submit}>
-                    <ArrowUpIcon />
-                  </button>
-                </span>}
+                <div className="composer-actions">
+                  <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !showingChat || !!settings}
+                    choose={chooseModel} />
+                  {status === Status.Starting && <span>{t.starting}</span>}
+                  {state.outcome === 'aborted' && <span>{t.stopped}</span>}
+                  {status === Status.Stopping && <span>{t.stopping}</span>}
+                  {status === Status.Running && runId && !queued &&
+                    <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
+                  {busy ? <span id="stop">
+                    <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
+                      onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>
+                  </span> : <span id="send">
+                    <button title={t.send} aria-label={t.send} disabled={!canSubmit} onClick={submit}>
+                      <ArrowUpIcon />
+                    </button>
+                  </span>}
+                </div>
               </div>
             </div>
           </ComposerColumn>
