@@ -189,7 +189,7 @@
 .process-summary__tool-status--completed { background: #22c55e; }
 .process-summary__tool-status--failed { background: #ef4444; }
 
-[data-chat] summary, .chat-tool-line, .chat-thinking-title {
+[data-chat] summary, .chat-thinking-title {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -470,8 +470,7 @@
 .chat-question-receipt > div + div { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .chat-question-receipt dt { color: var(--text-secondary); font-size: 13px; }
 .chat-question-receipt dd { margin: 3px 0 0; white-space: pre-wrap; }
-.chat-question-receipt em, .chat-question-source summary { color: var(--text-secondary); font-size: 12px; }
-.chat-question-source .process-disclosure-content { margin-inline-start: 0; }
+.chat-question-receipt em { color: var(--text-secondary); font-size: 12px; }
 
 .chat-code {
   min-width: 0;

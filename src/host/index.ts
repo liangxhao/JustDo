@@ -284,7 +284,7 @@ async function recoverPending(id: SessionId, entry?: Entry) {
       }
       if (!recovered.outcome) {
         return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
-          messages: project(id, events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
+          messages: project(id, events, workspaceMutationTools), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
       }
     } finally {
       await reader.close();
@@ -299,7 +299,7 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string): Pr
   const id = session.id;
   if (!await ctx.sessions.flush(session)) throw new Error('Persistence unavailable');
   const events = await session.readEvents();
-  const messages = project(id, events);
+  const messages = project(id, events, workspaceMutationTools);
   const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
   const permissionMode = permissionModeOf(entry);
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
@@ -494,7 +494,8 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   const messages: SessionView['messages'] = [
     ...state.messages, { id: runId, role: 'user', ...input, timestamp: entry.updatedAt },
   ];
-  projection = new MessageProjection(session.id, agentOptions.provider, messages);
+  projection = new MessageProjection(session.id, agentOptions.provider,
+    permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
   const turn = { agent, runId, permissionMode, guidance: [] as MessageId[] };
   activeTurn = turn;
   agent.followup(message);
@@ -515,7 +516,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   if (outcome) persist({ ...entry, hasMessages });
   else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance });
   publish({
-    messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    messages: project(session.id, events, workspaceMutationTools), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
     contextUsage: reportedContextUsage(events, contextModel),
     settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,

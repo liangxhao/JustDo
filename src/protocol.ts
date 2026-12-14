@@ -21,6 +21,11 @@ export const Phase = {
 } as const;
 export type MessagePhase = typeof Phase[keyof typeof Phase];
 
+export type ToolPreview =
+  | { kind: 'edit'; path: string; before: string; after: string }
+  | { kind: 'write'; path: string; content: string }
+  | { kind: 'command'; path: string; command: string };
+
 export interface QuestionBatch {
   id: string;
   questions: Array<{
@@ -130,6 +135,7 @@ export interface SessionView {
     args?: string;
     isError?: boolean;
     diagramXml?: string;
+    toolPreview?: ToolPreview;
     mcpView?: { key: string; seq: number };
   }>;
   outcome?: 'completed' | 'aborted' | 'error' | 'blocked';

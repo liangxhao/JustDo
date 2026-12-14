@@ -4,7 +4,8 @@ import {
   ArrowPathIcon, Bars3BottomLeftIcon, ChevronRightIcon, ClipboardDocumentIcon,
   FolderIcon, ViewColumnsIcon,
 } from '@heroicons/react/24/outline';
-import { formatPatch, structuredPatch, type StructuredPatchHunk } from 'diff';
+import { formatPatch, structuredPatch } from 'diff';
+import { DiffLines } from './file-diff-lines';
 import { memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 
@@ -29,7 +30,7 @@ const labels = {
     scope: '自连接目录以来的变更，包含其他程序的改动。', omitted: '部分文件过大、不可读或超出扫描范围。',
     filter: '筛选文件路径', wrap: '自动换行', split: '并排比较', unchanged: '暂无文件变更',
     nothing: '没有匹配文件', added: '新增', deleted: '删除', modified: '修改', copy: '复制差异',
-    copied: '已复制', failed: '复制失败', limitDiff: '差异过大，已省略对比。', noEnd: '文件末尾无换行',
+    copied: '已复制', failed: '复制失败', limitDiff: '差异过大，已省略对比。',
   },
   en: {
     refresh: 'Refresh', loading: 'Loading…', open: 'Open a file', choose: 'Choose a file from the workspace tree',
@@ -40,7 +41,7 @@ const labels = {
     scope: 'Changes since connecting the folder, including edits from other apps.', omitted: 'Some files were large, unreadable or outside the scan limit.',
     filter: 'Filter by path', wrap: 'Wrap lines', split: 'Compare side by side', unchanged: 'No file changes',
     nothing: 'No matching files', added: 'Added', deleted: 'Deleted', modified: 'Modified', copy: 'Copy diff',
-    copied: 'Copied', failed: 'Copy failed', limitDiff: 'Diff too large to display.', noEnd: 'No newline at end of file',
+    copied: 'Copied', failed: 'Copy failed', limitDiff: 'Diff too large to display.',
   },
 };
 
@@ -385,52 +386,6 @@ function patchFor({ path, before, after, status }: FileChange, t: typeof labels.
   return patch;
 }
 
-function Hunk({ hunk, split }: { hunk: StructuredPatchHunk; split: boolean }) {
-  const t = labels[useLanguage()];
-  let left = hunk.oldStart;
-  let right = hunk.newStart;
-  const lines = hunk.lines.flatMap((line, index) => {
-    const sign = line[0];
-    if (sign === '\\') return [];
-    return [{
-      old: sign === '+' ? undefined : left++,
-      next: sign === '-' ? undefined : right++,
-      sign, text: line.slice(1), noEnd: hunk.lines[index + 1]?.startsWith('\\'),
-    }];
-  });
-  const cell = (line: typeof lines[number], side?: 'old' | 'next') =>
-    <div className="file-line" data-sign={line.sign}>
-      {side !== 'next' && <i>{line.old}</i>}{side !== 'old' && <i>{line.next}</i>}
-      <b>{line.sign}</b><code>{line.text}{line.noEnd && <small>{t.noEnd}</small>}</code>
-    </div>;
-  // Pair adjacent replacements. Keep the original sequence in unified mode.
-  const rows = [];
-  for (let i = 0; i < lines.length;) {
-    if (!split || !['-', '+'].includes(lines[i].sign)) {
-      const line = lines[i];
-      rows.push(<div className="file-pair" key={i++}>
-        {split ? <>{cell(line, 'old')}{cell(line, 'next')}</> : cell(line)}
-      </div>);
-      continue;
-    }
-    const start = i;
-    while (lines[i]?.sign === '-') i++;
-    const middle = i;
-    while (lines[i]?.sign === '+') i++;
-    for (let j = 0; j < Math.max(middle - start, i - middle); j++) {
-      rows.push(<div className="file-pair" key={start + j}>
-        {start + j < middle ? cell(lines[start + j], 'old') : <div />}
-        {middle + j < i ? cell(lines[middle + j], 'next') : <div />}
-      </div>);
-    }
-  }
-  return <>
-    <div className="file-hunk">@@ -{hunk.oldStart - Number(!hunk.oldLines)},{hunk.oldLines}
-      {' +'}{hunk.newStart - Number(!hunk.newLines)},{hunk.newLines} @@</div>
-    {rows}
-  </>;
-}
-
 function Difference({ change, split, wrap }: { change: FileChange; split: boolean; wrap: boolean }) {
   const t = labels[useLanguage()];
   const patch = useMemo(() => patchFor(change, t), [change, t]);
@@ -448,17 +403,23 @@ function Difference({ change, split, wrap }: { change: FileChange; split: boolea
       }}><ClipboardDocumentIcon />{t.copy}</button>
     </div>
     <div className="file-code"><div>{patch.hunks.map((hunk, i) =>
-      <Hunk key={i} hunk={hunk} split={split} />)}</div></div>
+      <DiffLines key={i} hunk={hunk} split={split} />)}</div></div>
   </div>;
 }
 
-const Changes = memo(function Changes({ workspace }: { workspace: string }) {
+const Changes = memo(function Changes({ workspace, focus }: { workspace: string; focus?: { path: string } }) {
   const t = labels[useLanguage()];
   const [revision, refresh] = useState(0);
   const [filter, setFilter] = useState('');
   const [selected, select] = useState('');
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useState(true);
+  useEffect(() => {
+    if (!focus) return;
+    setFilter('');
+    select(focus.path);
+    refresh(value => value + 1);
+  }, [focus]);
   const result = useRead({ workspace, revision, path: '' }, window.harness.files.review);
   const query = filter.trim().toLowerCase();
   const visible = result?.changes.filter(change => change.path.toLowerCase().includes(query));
@@ -492,6 +453,6 @@ const Changes = memo(function Changes({ workspace }: { workspace: string }) {
   </section>;
 });
 
-export function Review({ workspace }: { workspace?: string }) {
-  return workspace ? <Changes workspace={workspace} key={workspace} /> : null;
+export function Review({ workspace, focus }: { workspace?: string; focus?: { path: string } }) {
+  return workspace ? <Changes workspace={workspace} focus={focus} key={workspace} /> : null;
 }

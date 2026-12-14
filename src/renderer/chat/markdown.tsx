@@ -44,6 +44,11 @@ function highlight(text: string, language: string) {
   return '';
 }
 
+export function CodeText({ text, language }: { text: string; language: string }) {
+  const highlighted = highlight(text, language);
+  return highlighted ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} /> : <code>{text}</code>;
+}
+
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
 md.use(texmath, {
   engine: katex,
@@ -142,7 +147,6 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
   const wrap = wrapCode !== savedWrap ? wrapCode : override ?? savedWrap;
   const [preview, setPreview] = useState(false);
   const chart = language === 'mermaid' && complete;
-  const highlighted = highlight(source, language);
   return (
     <div className="chat-code">
       <div className="chat-code__header">
@@ -161,9 +165,7 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
       </div>
       {preview && chart ? <MermaidDiagram source={source} /> : (
         <pre className={wrap ? 'chat-pre--wrap' : undefined}>
-          {highlighted
-            ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
-            : <code>{source}</code>}
+          <CodeText text={source} language={language} />
         </pre>
       )}
     </div>

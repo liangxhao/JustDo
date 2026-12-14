@@ -20,8 +20,8 @@ const labels = {
   },
 };
 const LIMIT = 1000;
-const source = '.chat-plain, .chat-markdown, .chat-code > pre, .chat-tool strong, .chat-tool-line strong, ' +
-  '.chat-question-receipt dt, .chat-question-receipt dd, .chat-tool pre';
+const source = '.chat-plain, .chat-markdown, .chat-code > pre, .chat-tool strong, ' +
+  '.chat-question-receipt dt, .chat-question-receipt dd, .chat-tool pre, .process-tool-preview pre, .edit-diff .file-line code';
 
 // Search rendered text across inline emphasis and syntax highlighting. Ranges
 // keep React's tree, the Markdown sanitizer and all clipboard sources intact.
@@ -29,6 +29,15 @@ function matches(root: HTMLElement, term: string, exact: boolean) {
   const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), exact ? 'gu' : 'giu');
   const found: Range[] = [];
   for (const body of root.querySelectorAll(source)) {
+    if (body.closest('.edit-diff[data-mode=split] .file-pair > :nth-child(2)[data-sign=" "]')) continue;
+    const tool = body.closest('.chat-tool');
+    if (tool && body.matches('pre')) {
+      const mirror = tool.parentElement?.querySelectorAll('.chat-question-receipt :is(dt,dd), .process-tool-preview pre, .edit-diff .file-line code');
+      if (mirror && [...mirror].some(node => {
+        const text = node.textContent ?? '';
+        return exact ? text.includes(term) : text.toLowerCase().includes(term.toLowerCase());
+      })) continue;
+    }
     const nodes: Text[] = [];
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
@@ -55,7 +64,7 @@ function matches(root: HTMLElement, term: string, exact: boolean) {
 
 function reveal(root: HTMLElement, hit: Range) {
   const parent = hit.startContainer.parentElement;
-  for (const el of [parent?.closest('pre'), parent?.closest('table'), root]) {
+  for (const el of [parent?.closest('pre, .edit-diff .file-code'), parent?.closest('table'), root]) {
     const rect = hit.getClientRects()[0];
     if (!el || !rect) continue;
     const bounds = el.getBoundingClientRect();

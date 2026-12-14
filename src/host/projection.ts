@@ -167,26 +167,39 @@ function resultPhase({ error, message }: SessionEvent<'tool/result'>['data']) {
 
 // Only expose inputs understood by the desktop. Diagram XML goes through
 // diagramXml on successful dispatch, never through a live argument preview.
-function publicArguments(call: Call['data']) {
-  if (['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'run_command'].includes(call.name)) {
-    try {
-      const { path, query } = JSON.parse(call.arguments);
-      return JSON.stringify({
-        path: typeof path === 'string' ? path : '.',
-        query: call.name === 'search_files' && typeof query === 'string' ? query : undefined,
-      });
-    } catch {
-      return;
-    }
-  }
-  if (call.name !== 'ask_user_question') return;
+function publicArguments(call: Call['data'], includePreview: boolean): Pick<Row, 'args' | 'toolPreview'> {
+  if (!['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'run_command', 'ask_user_question', 'load_skill']
+    .includes(call.name) || call.arguments.length > 800_000) return {};
   try {
-    const { questions } = JSON.parse(call.arguments);
-    if (Array.isArray(questions)) return JSON.stringify({ questions }, [
-      'questions', 'id', 'question', 'header', 'options', 'label', 'description', 'multi_select',
-    ]);
+    const input: unknown = JSON.parse(call.arguments);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+    const { path: rawPath, query, questions, name, content, old_text, new_text, command } = input as Record<string, unknown>;
+    if (call.name === 'ask_user_question') {
+      return Array.isArray(questions) ? { args: JSON.stringify({ questions }, [
+        'questions', 'id', 'question', 'header', 'options', 'label', 'description', 'multi_select',
+      ]) } : {};
+    }
+    if (call.name === 'load_skill') return typeof name === 'string' && name.length <= 512
+      ? { args: JSON.stringify({ name }) } : {};
+    const path = rawPath === undefined && ['list_files', 'search_files', 'run_command'].includes(call.name)
+      ? '.' : rawPath;
+    if (typeof path !== 'string' || !path || path.length > 4096) return {};
+    const args = JSON.stringify({ path, query: call.name === 'search_files' && typeof query === 'string' ? query.slice(0, 200) : undefined });
+    if (!includePreview) return { args };
+    // Keep file bodies and commands out of generic history search and export.
+    // The timeline preview uses only these bounded fields of the exact native call.
+    const fileText = (value: unknown): value is string =>
+      typeof value === 'string' && value.length <= 65536 && Buffer.byteLength(value) <= 65536 && !value.includes('\0');
+    if (call.name === 'write_file' && fileText(content))
+      return { args, toolPreview: { kind: 'write', path, content } };
+    if (call.name === 'edit_file' && fileText(old_text) && old_text && fileText(new_text))
+      return { args, toolPreview: { kind: 'edit', path, before: old_text, after: new_text } };
+    if (call.name === 'run_command' && typeof command === 'string' && command.length <= 4096 && command.trim())
+      return { args, toolPreview: { kind: 'command', path, command } };
+    return { args };
   } catch {
     // Invalid arguments are reported separately by the execution result.
+    return {};
   }
 }
 
@@ -198,7 +211,8 @@ export class MessageProjection {
   private readonly tools = new Map<string, { index: number; call?: Call }>();
   private stream?: Attempt;
 
-  constructor(private readonly sessionId: string, private readonly provider: string, history: Row[] = []) {
+  constructor(private readonly sessionId: string, private readonly provider: string,
+    private readonly workspaceTools: readonly string[], history: Row[] = []) {
     this.rows = history.slice();
   }
 
@@ -262,7 +276,7 @@ export class MessageProjection {
       this.rows[index] = {
         id: proposal?.id ?? this.scope(event.data) + ':call:' + event.seq,
         role: 'tool', text: '', timestamp: proposal?.timestamp ?? event.time, model: proposal?.model,
-        toolName: name, callId, args: publicArguments(event.data), phase: Phase.Running,
+        toolName: name, callId, ...publicArguments(event.data, this.workspaceTools.includes(name)), phase: Phase.Running,
       };
     } else if (event.type === 'tool/result') {
       const { message, error } = event.data;
@@ -274,9 +288,11 @@ export class MessageProjection {
       if (!call && error?.code !== 'TOOL_NOT_STARTED') return false;
       const text = message.content.map(block => block.type === 'text' ? block.text : '').join('');
       const view = call && !message.isError ? viewKey(event.data.meta) : undefined;
+      const phase = resultPhase(event.data);
       this.rows[index] = {
         mcpView: view ? { key: view, seq: event.seq } : undefined,
-        ...this.rows[index], phase: resultPhase(event.data), argumentChars: undefined,
+        ...this.rows[index], phase, argumentChars: undefined,
+        toolPreview: phase === Phase.Completed ? this.rows[index].toolPreview : undefined,
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
         diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
       };
@@ -298,12 +314,12 @@ export class MessageProjection {
     // Scan all rows, including malformed duplicate call ids with no unique match.
     return this.rows.map(row => row.role === 'tool' &&
       (row.phase === Phase.Preparing || row.phase === Phase.Running || row.phase === Phase.Waiting)
-      ? { ...row, phase: Phase.Unknown, argumentChars: undefined } : row);
+      ? { ...row, phase: Phase.Unknown, argumentChars: undefined, toolPreview: undefined } : row);
   }
 }
 
-export function project(sessionId: string, events: readonly SessionEvent[]) {
-  const projection = new MessageProjection(sessionId, '');
+export function project(sessionId: string, events: readonly SessionEvent[], workspaceTools: readonly string[] = []) {
+  const projection = new MessageProjection(sessionId, '', workspaceTools);
   for (const event of events) projection.append(event);
   const points = historyPoints(events);
   return projection.finish().map(row => row.role === 'user' ? {

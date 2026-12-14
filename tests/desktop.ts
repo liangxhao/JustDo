@@ -745,7 +745,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     await send(live ? '刚才说的茶杯是什么颜色？请简短回答。' : '请展示表格和代码');
     const second = await reply(2);
     assert.ok(live ? second.includes('蓝') : second === report, 'Unexpected follow-up answer');
-    if (!live) await check('render table and code', "chat('table tbody td:last-child')?.textContent.trim() === '2' && chat('pre code.hljs')?.textContent.includes('const total')");
+    if (!live) await check('render table and code', "chat('table tbody td:last-child')?.textContent.trim() === '2' && chat('.chat-answer .chat-code pre code.hljs')?.textContent.includes('const total')");
     if (!live) await verifyCodeWrap({ run, click, check });
     await check('visible follow-up', `[...root.querySelectorAll('.chat-group--assistant')].at(-1)
       .querySelector('.chat-answer')?.getAnimations().length === 0`);
@@ -929,6 +929,28 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const toolNames = [...diagramTools, ...workspaceTools].toSorted();
       assert.deepEqual(connected.registeredTools?.toSorted(), toolNames);
 
+      async function revealTool(messageId: string) {
+        const escaped = JSON.stringify(messageId);
+        const tool = `q(${JSON.stringify('[data-message-id=' + escaped + ']')})`;
+        await run("chat('.chat-turn:last-child .completed-process:not([open]) > summary')?.click()");
+        await check('tool process contains its group', `Array.from(root.querySelectorAll('[data-process-summary-last-tool]'))
+          .some(summary => JSON.parse(summary.dataset.processSummaryLastTool)[1] === ${escaped})`);
+        await run(`Array.from(root.querySelectorAll('.process-summary-group:not([open]) > [data-process-summary-last-tool]'))
+          .find(summary => JSON.parse(summary.dataset.processSummaryLastTool)[1] === ${escaped})?.click()`);
+        await check('tool visible in process', `${tool}?.querySelector('.chat-tool summary')?.checkVisibility()`);
+        return tool;
+      }
+      async function openToolDetails(tool: string) {
+        await run(`${tool}.querySelector('.chat-tool:not([open]) > summary')?.click()`);
+        await check('only arguments and result in tool details', `(() => {
+          const detail = ${tool}.querySelector('.chat-tool[open] .process-summary__tool-detail');
+          return detail?.children.length === 2 && detail.children[0].matches('.process-summary__tool-args') &&
+            detail.children[1].matches('.process-summary__tool-result') &&
+            !detail.querySelector('button[data-file-path], .process-tool-preview, .chat-question-receipt');
+        })()`);
+      }
+      let writtenTool = '';
+
       for (const [index, test] of fileCases.entries()) {
         const offset = (await state()).messages.length;
         await send(test.prompt);
@@ -981,6 +1003,26 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           await check('file tool shows its native name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === 'read_file' &&
             ${latest}.querySelector('.process-summary__tool-input')?.textContent === ${JSON.stringify(source.path)} &&
             ${latest}.querySelector('.process-summary__tool-status[aria-label=已完成]')`);
+          await openToolDetails('(' + latest + ')');
+          assert.equal(await run(`${latest}.querySelector('.process-summary__tool-result pre').textContent`), source.content);
+        }
+        if (test.approval === 'allow') {
+          writtenTool = calls[0].id;
+          const tool = await revealTool(writtenTool);
+          await check('write preview is visible with folded details', `${tool}.querySelector('details:not([open]) + [data-preview-kind=write] pre')?.checkVisibility() &&
+            ${tool}.querySelector('[data-preview-kind=write] pre').textContent === ${JSON.stringify(proposal.content)} &&
+            !${tool}.querySelector('[data-preview-kind=write] b')`);
+          await run(`${tool}.scrollIntoView({ block: 'center' })`);
+          await capture('desktop-tool-write.png');
+          await openToolDetails(tool);
+          assert.deepEqual(await run(`JSON.parse(${tool}.querySelector('.process-summary__tool-args pre').textContent)`), proposal);
+        }
+        if (test.approval === 'deny') {
+          const tool = await revealTool(calls[0].id);
+          await openToolDetails(tool);
+          assert.deepEqual(await run(`JSON.parse(${tool}.querySelector('.process-summary__tool-args pre').textContent)`),
+            { path: proposal.path });
+          assert.equal(await run(`!!${tool}.querySelector('.process-tool-preview')`), false);
         }
         if (test.result) {
           assert.ok(calls[0].text.includes(test.result));
@@ -997,6 +1039,24 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#allow-once');
       await reply(fileCases.length + 1);
       assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content.replace('三件', '四件'));
+      const editedTool = (await state()).messages.findLast(row => row.toolName === 'edit_file')!.id;
+      const edit = await revealTool(editedTool);
+      await check('edit diff is visible with folded details', `${edit}.querySelector('details:not([open]) + [data-preview-kind=edit] .edit-diff')?.checkVisibility() &&
+        ${edit}.querySelector('.file-line[data-sign="-"] code')?.textContent.trim() === '三件' &&
+        ${edit}.querySelector('.file-line[data-sign="+"] code')?.textContent.trim() === '四件'`);
+      await run(`${edit}.scrollIntoView({ block: 'center' })`);
+      await capture('desktop-tool-edit.png');
+      await run(`${edit}.querySelector('.edit-diff__mode-switch button:last-child').click()`);
+      await check('edit diff supports side by side', `${edit}.querySelector('.edit-diff[data-mode=split] .file-pair')?.children.length === 2`);
+      await openToolDetails(edit);
+      assert.deepEqual(await run(`JSON.parse(${edit}.querySelector('.process-summary__tool-args pre').textContent)`),
+        { path: source.path, old_text: '三件', new_text: '四件' });
+      assert.ok(await run(`${edit}.querySelector('[data-preview-kind=edit]').checkVisibility()`));
+      await run(`${edit}.querySelector('.edit-diff__review').click()`);
+      await check('edit preview opens the matching file in Review', `q('[data-change="${source.path}"][aria-expanded=true]') &&
+        q('#review-diff')?.checkVisibility()`);
+      await click('#panel-close');
+      await check('review dismisses back to the workspace launcher', "q('#tool-files')?.checkVisibility()");
       await send('输出测试标识');
       await check('command proposal', "q('#approval-content')?.textContent === 'echo sample-command-819'");
       await click('#nav-plugins');
@@ -1006,6 +1066,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#allow-once');
       await reply(fileCases.length + 2);
       assert.ok(model.fileResult.includes('sample-command-819'));
+      const command = await revealTool((await state()).messages.findLast(row => row.toolName === 'run_command')!.id);
+      await check('command and result use the inline terminal', `${command}.querySelector('details:not([open]) + [data-preview-kind=command] .tool-terminal-command pre')
+        ?.textContent === 'echo sample-command-819' && ${command}.querySelector('.tool-terminal .tool-output-bubble pre')?.textContent.includes('sample-command-819')`);
       await verifyFiles({ run, click, check, capture, directory });
       await verifyFilePreviews({ run, click, check, capture, directory });
       await verifyChatNavigation({ run, click, check, capture, send, reply,
@@ -1057,6 +1120,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(reopened.permissionMode, PermissionMode.Full);
       assert.ok(!reopened.approval);
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
+      await click('#chat-expand');
+      await check('reopened history rebuilds the original diff and write preview',
+        `chat('[data-message-id="${editedTool}"] .file-line[data-sign="-"] code')?.textContent.trim() === '三件' &&
+        chat('[data-message-id="${editedTool}"] .file-line[data-sign="+"] code')?.textContent.trim() === '四件' &&
+        chat('[data-message-id="${writtenTool}"] [data-preview-kind=write] pre')?.textContent === ${JSON.stringify(proposal.content)}`);
+      await click('#chat-expand');
       await verifyWorktrees({ run, click, check, capture, directory });
       await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");
       await click('#chat-workspace');

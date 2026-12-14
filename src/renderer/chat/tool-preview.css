@@ -1,0 +1,73 @@
+.process-tool-preview, .process-tool-preview-layout > .chat-question-receipt { margin: 4px 0 0 14px; min-width: 0; }
+.process-tool-preview .tool-output-bubble { margin: 0; }
+.process-tool-preview-layout > .chat-question-receipt { margin-top: 6px; }
+
+.tool-output-bubble .tool-placeholder, .edit-diff .tool-placeholder {
+  margin: 0; padding: 8px 10px; font-size: 11px; color: var(--text-secondary);
+}
+.tool-output-bubble pre code.hljs { display: block; padding: 0; font: inherit; background: transparent; }
+[data-chat] .tool-output-bubble[data-tool-collapsed] > pre {
+  max-height: calc(10lh + 16px); overflow-y: hidden;
+  mask-image: linear-gradient(#000 85%, transparent);
+}
+.tool-content-toggle {
+  grid-column: 1 / -1; justify-self: center; display: grid; place-items: center;
+  width: 27px; height: 21px; margin-bottom: 2px; border-radius: 5px; color: var(--text-secondary);
+}
+.tool-content-toggle[aria-expanded=true] > svg { transform: rotate(180deg); }
+.tool-content-toggle:hover { background: var(--primary-muted); color: var(--primary); }
+[data-tool-error] > .tool-output-bubble { border-left: 2px solid var(--destructive); }
+
+.edit-diff {
+  --file-add: #178044;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 7px; overflow: hidden;
+}
+.dark .edit-diff { --file-add: #69cb97; }
+.edit-diff__header {
+  display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px;
+  background: var(--surface-raised); border-bottom: 1px solid var(--border);
+}
+.edit-diff__path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edit-diff__mode-switch {
+  display: flex; flex: none; overflow: hidden; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--surface);
+}
+.edit-diff__mode-switch > button, .edit-diff__review {
+  display: grid; place-items: center; width: 23px; height: 21px; color: var(--text-secondary);
+}
+.edit-diff__review { flex: none; border-radius: 5px; }
+.edit-diff__mode-switch > button:is(:hover,[aria-pressed=true]), .edit-diff__review:hover { background: var(--primary-muted); color: var(--primary); }
+.edit-diff__stats {
+  display: flex; align-items: center; gap: 5px; padding-inline-start: 6px; border-inline-start: 1px solid var(--border);
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.edit-diff__added { color: var(--file-add); }
+.edit-diff__removed { color: var(--destructive); }
+.edit-diff__split-header {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--border);
+  color: var(--text-secondary); background: var(--surface-raised); font-size: 11px;
+}
+.edit-diff__split-header > span { padding: 4px 8px; }
+.edit-diff__split-header > span:first-child { border-inline-end: 1px solid var(--border); }
+.edit-diff > .file-code { max-height: 320px; overflow: auto; font: 11px / 1.6 var(--chat-mono); }
+.edit-diff .file-line b { width: 3ch; color: var(--text-secondary); background: color-mix(in srgb, var(--surface) 40%, transparent); }
+.edit-diff .file-line code { padding-inline: 5px; }
+
+.tool-terminal {
+  --terminal-background: #191b1f;
+  border: 1px solid #34373d; border-radius: 7px; background: var(--terminal-background); color: #e0e3e9; overflow: hidden;
+}
+.tool-terminal > header {
+  display: flex; align-items: center; gap: 10px; min-height: 29px; padding: 4px 10px;
+  border-bottom: 1px solid #34373d; background: #23262c; color: #b6bac5;
+}
+.tool-terminal > header span { display: flex; gap: 4px; }
+.tool-terminal > header i { width: 7px; height: 7px; border-radius: 50%; background: #f16667; }
+.tool-terminal > header i:nth-child(2) { background: #efb844; }
+.tool-terminal > header i:nth-child(3) { background: #56c06e; }
+.tool-terminal-command { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid #34373d; }
+[data-chat] .tool-terminal-command pre { padding: 8px; color: #b5dda6; font: 11px / 1.5 var(--chat-mono); }
+.tool-terminal-command > .chat-copy { margin: 5px 8px; }
+.tool-terminal .tool-output-bubble { background: var(--terminal-background); }
+.tool-terminal .tool-output-bubble pre { color: inherit; }
+.tool-terminal .chat-copy, .tool-terminal .tool-content-toggle, .tool-terminal .tool-placeholder { color: #b6bac5; }

@@ -114,7 +114,7 @@ export function Desktop() {
   const showingChat = page === 'chat';
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
-  const [fileRequest, openFile] = useState<{ sessionId: string; path: string }>();
+  const [fileRequest, openFile] = useState<{ sessionId: string; path: string; review?: true }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
@@ -565,10 +565,12 @@ export function Desktop() {
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={event => {
-            const path = (event.target as Element).closest<HTMLElement>('button[data-file-path]')?.dataset.filePath;
+            const action = (event.target as Element).closest<HTMLElement>('button[data-file-path], button[data-review-path]');
+            const review = action?.dataset.reviewPath;
+            const path = review ?? action?.dataset.filePath;
             if (!path || !model.workspace) return;
             showWorkspace(true);
-            openFile({ sessionId, path });
+            openFile({ sessionId, path, review: review ? true : undefined });
           }}><FileScope.Provider value={model.workspace}>
             <Conversation key={sessionId} state={state} onQuote={appendDraft} onHistory={ready && !queued ? useMessageHistory : undefined}
               jump={jump?.sessionId === sessionId ? jump : undefined} />
@@ -677,7 +679,11 @@ export function Desktop() {
           showWorkspace(false);
           requestAnimationFrame(() => {
             const button = workspaceToggle.current;
-            if (button?.getAttribute('aria-expanded') === 'false') button.focus({ preventScroll: true });
+            const focused = document.activeElement;
+            if (button?.getAttribute('aria-expanded') === 'false' &&
+                (!focused || focused === document.body || focused.closest('[data-testid=right-workspace]'))) {
+              button.focus({ preventScroll: true });
+            }
           });
         }}
         onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}

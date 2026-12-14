@@ -5,7 +5,7 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '../../protocol.js';
 import { useLanguage } from '../i18n';
 import { CopyButton, Markdown, ThinkingMarkdown } from './markdown';
-import { FileScope, toolFile } from './file-links';
+import { InlineToolPreview, ToolText, readableToolArguments, readableToolResult, toolFileLanguage } from './tool-preview';
 
 type Row = Snapshot['messages'][number];
 
@@ -39,7 +39,7 @@ function toolPhase(row: Row, active: boolean) {
   return row.phase ?? (row.isError ? Phase.Failed : Phase.Unknown);
 }
 
-function Disclosure({ className, summary, children, toolIdentity, groupId, accordion, lastTool, keepMounted }: {
+function Disclosure({ className, summary, children, toolIdentity, groupId, accordion, lastTool }: {
   className: string;
   summary: ReactNode | ((open: boolean) => ReactNode);
   children: ReactNode;
@@ -47,7 +47,6 @@ function Disclosure({ className, summary, children, toolIdentity, groupId, accor
   groupId?: string;
   accordion?: string;
   lastTool?: string;
-  keepMounted?: boolean;
 }) {
   const { expanded, searching } = useContext(ProcessMode);
   const [state, setState] = useState<'closed' | 'closing' | 'open'>(expanded ? 'open' : 'closed');
@@ -71,7 +70,7 @@ function Disclosure({ className, summary, children, toolIdentity, groupId, accor
         {typeof summary === 'function' ? summary(open) : summary}
         {!toolIdentity && <ChevronRightIcon className="chat-chevron" width={13} />}
       </summary>
-      {(keepMounted || searching || state !== 'closed') &&
+      {(searching || state !== 'closed') &&
         <div className={toolIdentity ? 'process-disclosure-content process-summary__tool-detail' : 'process-disclosure-content'}>
           {children}
         </div>}
@@ -141,24 +140,6 @@ function Thinking({ row, live }: { row: Row; live: boolean }) {
   );
 }
 
-function ToolContent({ text, title, className }: { text: string; title: string; className: string }) {
-  let content = text;
-  try {
-    content = JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    // Results may be plain text.
-  }
-  return (
-    <div className={className}>
-      <div className="process-summary__detail-label">{title}</div>
-      <div className="tool-output-bubble">
-        <pre>{content}</pre>
-        <CopyButton text={text} />
-      </div>
-    </div>
-  );
-}
-
 // Pair only unambiguous IDs from this completed call. An incomplete or
 // malformed result remains a normal tool card with the original payloads.
 function questionReceipt(args: string, text: string) {
@@ -187,18 +168,39 @@ function compact(text: string) {
   return line.length <= 160 ? line : line.slice(0, 159) + '…';
 }
 
-function toolInput(name: string, args: string | undefined) {
-  if (!args || name === 'run_command' || name === 'ask_user_question') return;
+function toolInput(args: string | undefined) {
+  if (!args) return;
   try {
     const { path, query } = JSON.parse(args);
     const target = [path, query].filter(value => typeof value === 'string' && value.trim()).join(' · ');
-    if (target) return compact(target);
+    return { target: target ? compact(target) : undefined, path: typeof path === 'string' ? path : undefined };
   } catch { /* Keep malformed input in the disclosure only. */ }
 }
 
-function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: string }) {
-  const path = toolFile(useContext(FileScope), row);
+function ToolDetails({ row, phase, status, path }: { row: Row; phase: MessagePhase; status: string; path?: string }) {
   const { zh, labels } = usePhaseLabels();
+  const { searching } = useContext(ProcessMode);
+  const args = readableToolArguments(row.args, row.toolPreview);
+  const fileLanguage = row.toolName === 'read_file' && phase === Phase.Completed && path ? toolFileLanguage(path) : undefined;
+  const result = readableToolResult(row.text, row.toolName === 'read_file' || row.toolName === 'run_command' || row.toolName === 'load_skill');
+  const waitingResult = zh ? '正在等待结果' : 'Waiting for result';
+  return <>
+    <div className="process-summary__tool-args">
+      <div className="process-summary__detail-label">{zh ? '工具参数' : 'Tool Input'}</div>
+      <ToolText text={args ?? ''} copiedText={row.toolPreview ? args : row.args} language="json" compact searching={searching}
+        empty={phase === Phase.Preparing ? labels[phase] : (zh ? '暂无可显示的参数' : 'No displayable parameters')} />
+    </div>
+    <div className="process-summary__tool-result" data-tool-error={row.isError || undefined}>
+      <div className="process-summary__detail-label">{zh ? '执行结果' : 'Result'}</div>
+      <ToolText text={result.text} copiedText={row.text} language={fileLanguage ?? result.language} compact searching={searching}
+        empty={pending(phase) ? waitingResult : phase === Phase.Completed ? undefined : status} />
+    </div>
+  </>;
+}
+
+function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: string }) {
+  const { zh, labels } = usePhaseLabels();
+  const { searching } = useContext(ProcessMode);
   const phase = toolPhase(row, active);
   const live = pending(phase);
   const style = live ? Phase.Running : phase;
@@ -206,7 +208,8 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     ? questionReceipt(row.args, row.text) : undefined;
   const name = row.toolName || 'Tool';
   const status = phase === Phase.Waiting && name !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
-  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(name, row.args);
+  const tool = toolInput(row.args);
+  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : name === 'run_command' ? undefined : tool?.target;
   const input = phase === Phase.Preparing && row.argumentChars != null
     ? status + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
     : phase === Phase.Waiting && preview ? status + ' · ' + preview : preview ?? (phase === Phase.Completed ? '' : status);
@@ -216,30 +219,22 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     <strong title={name}>{name}</strong>
     <span className="process-summary__tool-input" title={input}>{input}</span>
   </>;
-  const raw = <>
-    {path && <button type="button" data-file-path={path}>{zh ? '打开文件' : 'Open file'} · {path}</button>}
-    {row.args && <ToolContent className="process-summary__tool-args"
-      text={row.args} title={zh ? '工具参数' : 'Arguments'} />}
-    {row.text && <ToolContent className="process-summary__tool-result"
-      text={row.text} title={zh ? '执行结果' : 'Result'} />}
-  </>;
+  const inline = live || phase === Phase.Completed ? row.toolPreview : undefined;
   return (
-    <div className={live ? 'process-live--tool' : 'process-tool'} data-message-id={row.id}>
-      {!row.args && !row.text ? <div className="chat-tool-line process-summary__tool-title">{summary}</div> : (
-        <Disclosure className="chat-tool process-summary__tool" toolIdentity={JSON.stringify([turnId, row.id])} summary={summary}>
-          {receipt ? <>
-            <dl className="chat-question-receipt">
-              {receipt.map(({ id, question, answer }) => <div key={id}>
-                <dt>{question}</dt>
-                <dd>{answer || <em>{zh ? '已跳过' : 'Skipped'}</em>}</dd>
-              </div>)}
-            </dl>
-            <Disclosure className="chat-question-source" keepMounted summary={zh ? '查看工具记录' : 'Tool record'}>
-              {raw}
-            </Disclosure>
-          </> : raw}
-        </Disclosure>
-      )}
+    <div className={(live ? 'process-live--tool' : 'process-tool') + (inline || receipt ? ' process-tool-preview-layout' : '')}
+      data-message-id={row.id} data-question-receipt={receipt ? '' : undefined}>
+      <Disclosure className="chat-tool process-summary__tool" toolIdentity={JSON.stringify([turnId, row.id])} summary={summary}>
+        <ToolDetails row={row} phase={phase} status={status} path={tool?.path} />
+      </Disclosure>
+      {inline && <div className="process-tool-preview" data-preview-kind={inline.kind}>
+        <InlineToolPreview preview={inline} result={phase === Phase.Completed ? row.text : undefined} searching={searching} />
+      </div>}
+      {receipt && <dl className="chat-question-receipt">
+        {receipt.map(({ id, question, answer }) => <div key={id}>
+          <dt>{question}</dt>
+          <dd>{answer || <em>{zh ? '已跳过' : 'Skipped'}</em>}</dd>
+        </div>)}
+      </dl>}
     </div>
   );
 }

@@ -63,7 +63,7 @@ function replaceInOrder(order: string[], previous: string, next: string) {
 }
 
 interface Props {
-  fileRequest?: { path: string };
+  fileRequest?: { path: string; review?: true };
   onFileOpened(): void;
   state: Snapshot;
   sessionId: string;
@@ -147,6 +147,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   useLayoutEffect(() => { activePage.current = active; }, [active]);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [file, selectFile] = useState<{ path: string }>();
+  const [reviewFile, selectReviewFile] = useState<{ path: string }>();
   const [fileTabs, setFileTabs] = useState<readonly WorkspaceFileTab[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
   const [browseRevision, setBrowseRevision] = useState(0);
@@ -164,7 +165,11 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   const recentFiles = useRecentFiles(model.workspace);
   useLayoutEffect(() => {
     if (!fileRequest) return;
-    selectFile(fileRequest);
+    if (fileRequest.review) {
+      selectReviewFile(fileRequest);
+      setTabs(list => list.includes('review') ? list : [...list, 'review']);
+      setActive('review');
+    } else selectFile(fileRequest);
     onFileOpened();
   }, [fileRequest, onFileOpened]);
   useLayoutEffect(() => {
@@ -300,6 +305,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   };
   const close = (tab: Tab) => {
     if (isApp(tab)) setAppView(current => current?.tab === tab ? undefined : current);
+    if (tab === 'review') selectReviewFile(undefined);
     setTabs(list => list.filter(item => item !== tab));
   };
   const requiresFolder = (tab: Page) => tab === 'files' || tab === 'review' || tab === 'terminal';
@@ -469,7 +475,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
             <button type="button" className="panel-workspace-picker" aria-haspopup="dialog" disabled={locked}
               onClick={event => onWorkspace(event.currentTarget)}>{t.chooseFolder}</button>
           </div> :
-            tab === 'review' ? <Review workspace={model.workspace} /> :
+            tab === 'review' ? <Review workspace={model.workspace} focus={reviewFile} /> :
             tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
             tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} /> :
             app && view ? <>
