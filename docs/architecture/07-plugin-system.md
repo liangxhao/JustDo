@@ -308,6 +308,8 @@ TypeSafe 扩展声明决策模型提供方；原生 `decision_evaluate` 工具�
 内网发行版通过 `plugins/extensions/prune-policy.json` 声明当前 OpenClaw 版本内置扩展的保留和移除清单，排除 Anthropic、ElevenLabs、
 GitHub、Kie、Z.AI 和 Novita 插件；运行时资源准备与安装包构建共用该剪裁策略。
 
+Logbook 工作日志扩展从运行时目录移除。其移除组标记 `excludeFromGatewayArchive`，构建时也跳过 `gateway.asar` 中的对应扩展目录。
+
 同一策略裁剪 `admin-http-rpc` 和 `file-transfer`：应用管理通过 Gateway WebSocket RPC，
 没有接入额外的 HTTP 管理端点、已配对节点的文件传输或远程工作空间映射。
 本地附件与文件操作使用既有能力；全局工具策略继续禁用 `file_fetch`、`dir_list`、

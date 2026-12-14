@@ -19,6 +19,7 @@ const path = require('path');
 const { syncBundledSkills } = require('../plugins/sync-bundled-skills.cjs');
 const { prepareNodeRuntime, copyNodeRuntime } = require('../runtime/setup-node-runtime.cjs');
 const { patchOpenClawRuntime } = require('./patch-openclaw-runtime.cjs');
+const { loadExtensionPrunePolicy } = require('./prune-openclaw-runtime.cjs');
 const { patchFacadeRuntime } = require('./openclaw-facade-runtime-patch.cjs');
 const { decideRuntimeInstall } = require('./openclaw-runtime-freeze.cjs');
 const {
@@ -502,9 +503,14 @@ async function packGatewayAsar(electronRoot, runtimeRoot) {
 
     // Keep the complete public CLI bootstrap inside the archive. The Gateway
     // bundle is a dedicated entry point and cannot serve arbitrary CLI commands.
+    const { archiveExclusions } = loadExtensionPrunePolicy(electronRoot);
+    const excluded = new Set(archiveExclusions.map(id => path.join(runtimeRoot, 'dist', 'extensions', id)));
     for (const name of [...OPENCLAW_CLI_ROOT_FILES, 'package.json', 'dist']) {
       const src = path.join(runtimeRoot, name);
-      fs.cpSync(src, path.join(stageRoot, name), { recursive: true, force: true });
+      fs.cpSync(src, path.join(stageRoot, name), {
+        recursive: true,
+        filter: source => !excluded.has(source),
+      });
     }
 
     // Pack asar (async API).

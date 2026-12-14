@@ -336,6 +336,8 @@ function loadExtensionPrunePolicy(repoRoot) {
     policyPath,
     keep: policy.keep,
     remove,
+    archiveExclusions: policy.remove.filter(group => group.excludeFromGatewayArchive === true)
+      .flatMap(group => group.extensions),
     protected: listLocalExtensionIds(repoRoot),
   };
 }
@@ -556,6 +558,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  loadExtensionPrunePolicy,
   isLegalMetadataFile,
   isLegalMetadataPath,
   pruneExtensionDependencies,
