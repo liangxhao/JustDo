@@ -17,6 +17,7 @@ import { fileAppExtensions } from '../file-apps.js';
 import { oauthFetch } from './mcp-access.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
 import type { PanelApp, SessionView } from '../protocol.js';
+import { readMcpAppIcons } from '../mcp-app-icons.js';
 
 export type Approve = (path: string, content: string, signal: AbortSignal,
   kind?: NonNullable<SessionView['approval']>['kind'], before?: string) => Promise<boolean>;
@@ -98,6 +99,9 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
   try {
     const transport = createTransport(entry, credentials, startup.signal, rules);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
+    app.icons = readMcpAppIcons(client.getServerVersion()?.icons);
+    let uiIcons: PanelApp['icons'];
+    let toolIcons: PanelApp['icons'];
     const seen = new Set<string>();
     for (const tool of await listMcpTools(client, startup.signal)) {
       const name = ('mcp_' + entry.name + '_' + tool.name).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -115,6 +119,10 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
           app.fileTools ??= [];
           app.fileTools.push({ name, label: tool.title || entry.name, extensions: fileTypes });
         }
+      }
+      if (!app.icons && !uiIcons) {
+        if (views.has(name)) uiIcons = readMcpAppIcons(tool.icons);
+        else if (visible('model')) toolIcons ??= readMcpAppIcons(tool.icons);
       }
       if (!visible('model')) continue;
       const viewKey = views.has(name) ? createHash('sha256')
@@ -147,6 +155,7 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
         },
       })));
     }
+    app.icons ??= uiIcons ?? toolIcons;
     startup.signal.throwIfAborted();
     ctx.effect(() => close, 'desktop.mcp');
     return {

@@ -4,6 +4,7 @@
 
 - [upstream.json](../../../../plugins/extensions/drawio/upstream.json) 固定来源和摘要。[构建脚本](../../../../plugins/extensions/drawio/scripts/prepare.mjs)校验归档，提取网页资源、集成本地编辑器桥接脚本、生成 `dist/drawio/public.pack` 和逐文件校验索引，并复制许可证。
 - 点击新建或打开图表时，Main 在回环地址的临时端口提供只读资源，按当前随机路径和索引读取并核对内容。编辑器在沙箱 iframe 中运行。超时或加载失败可重试。
+- 应用入口、标签和 `.drawio` 文件共用随应用打包的流程图标。导出的 PNG、SVG 按图片类型显示。
 - 模型生成图表需要成功的 `create_diagram` 调用。工具只接受通过 XML 校验的 `mxGraphModel` 或 `mxfile`，上限为 1 MiB。模型正文不能直接触发文件写入。
 - 通过系统对话框选择本地 `.drawio` 文件或保存目标。支持保存源文件以及导出 PNG、SVG。导出文件上限为 25 MiB。未保存的编辑在关闭或替换之前需要用户确认。
 - 关闭绘图时不向模型提供工具，同时隐藏画布入口。重新启用后可从相同会话里的成功工具记录重新打开图表。

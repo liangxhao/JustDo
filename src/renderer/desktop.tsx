@@ -2,7 +2,7 @@ import './desktop.css';
 import './dialogs.css';
 
 import {
-  ArrowUpIcon, ArrowUpRightIcon, FolderIcon, ShareIcon,
+  ArrowUpIcon, ArrowUpRightIcon, FolderIcon,
 } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -22,6 +22,7 @@ import { Conversation } from './conversation';
 import { FileScope } from './chat/file-links';
 import { Dictation } from './speech';
 import { DrawioCanvas } from './drawio';
+import { DrawioIcon } from './drawio-icon';
 import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker } from './home';
 import { i18nService } from './i18n';
 import { Questions } from './questions';
@@ -571,7 +572,7 @@ export function Desktop() {
             {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
               {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
                 title={text} onClick={() => openDrawing(diagramXml, text)}>
-                <ShareIcon />{t.drawing}{diagrams.length > 1 && ' ' + (index + 1)}<ArrowUpRightIcon />
+                <DrawioIcon />{t.drawing}{diagrams.length > 1 && ' ' + (index + 1)}<ArrowUpRightIcon />
               </button>)}
             </div>}
             {approval && runId && <FileApproval key={approval.id} approval={approval} workspace={model.workspace}

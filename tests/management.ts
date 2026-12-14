@@ -96,6 +96,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   let calls = 0;
   const token = process.platform === 'win32' ? randomUUID() : '';
   const assets: string[] = [];
+  const icon = 'data:image/svg+xml;base64,' + Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="7" fill="#258970"/></svg>'
+  ).toString('base64');
   const server = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url !== '/mcp' && req.url !== '/updated') {
       assets.push(req.headers.cookie || req.headers.authorization || req.headers.referer ? 'credential' : req.url ?? '');
@@ -118,14 +121,18 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     const body = JSON.parse(Buffer.concat(chunks).toString());
     if (body.id == null) { res.writeHead(202).end(); return; }
     const result = body.method === 'initialize' ? {
-      protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'local', version: '1' },
+      protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'local', version: '1', icons: [{ src: icon }] },
     } : body.method === 'tools/list' ? {
       tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } },
         _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
-        { name: 'form', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
+        { name: 'form', inputSchema: { type: 'object' }, _meta: {
+          ui: { resourceUri: 'ui://local/form.html' },
+          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.csv'] }] },
+        } },
         { name: 'spreadsheet_file', title: '文件查看器', inputSchema: { type: 'object' }, _meta: {
           ui: { resourceUri: 'ui://local/file.html', visibility: ['app'] },
-          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.xlsx'] }] },
+          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.xlsx', '.csv'] }] },
         } }],
     } : body.method === 'resources/read' && body.params?.uri === 'ui://local/file.html' ? {
       contents: [{ uri: 'ui://local/file.html', mimeType: 'text/html;profile=mcp-app', text: fileAppHtml }],
@@ -250,8 +257,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await send('验证已装插件');
     await reply(4);
     assert.equal((await state()).messages.at(-2)?.text, 'version-1');
-    await check('MCP launcher', "q('[data-panel-app=local]')");
+    const verifyAppIcon = (parent: string) => check('MCP icon in ' + parent, `
+      [...document.querySelectorAll('${parent} [data-app-icon="${originalService.id}"] img')].some(image =>
+        image.checkVisibility() && image.naturalWidth === 16 && image.getAttribute('src') === '${icon}')
+    `);
+    await verifyAppIcon('[data-panel-app=local]');
     await click('[data-panel-app=local]');
+    await verifyAppIcon('[data-panel-tab=app][aria-selected=true]');
     await check('MCP action', "q('[data-app-tool=mcp_local_echo]:enabled')");
     await verifyMcpUi({ run, click, check, capture, assets });
     assert.equal(calls, 1);
@@ -271,7 +283,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await verifyMcpMessage({ click, check });
     assert.ok(!(await state()).registeredTools?.includes('mcp_local_spreadsheet_file'));
     writeFileSync(resolve(directory, 'workspace', '文件应用.xlsx'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
-    await verifyMcpFile({ run, click, check });
+    writeFileSync(resolve(directory, 'workspace', '多个处理器.csv'), 'a,b\n1,2');
+    await verifyMcpFile({ run, click, check }, verifyAppIcon);
     assert.equal(calls, 1);
     await click('#nav-plugins');
     const folder = resolve(directory, 'plugin-package');

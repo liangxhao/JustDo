@@ -1,10 +1,11 @@
 import './rail.css';
 
 import {
-  ClockIcon, Cog6ToothIcon, EllipsisHorizontalIcon, FolderIcon, HomeIcon, PuzzlePieceIcon, ShareIcon,
+  ClockIcon, Cog6ToothIcon, EllipsisHorizontalIcon, FolderIcon, HomeIcon, PuzzlePieceIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 
+import { DrawioIcon } from './drawio-icon';
 import { i18nService } from './i18n';
 
 const labels = {
@@ -83,7 +84,7 @@ export function Rail({ visible, page, onHome, onPlugins, onSchedules, onSettings
 
   const features = {
     workspace: { Icon: FolderIcon, open: onWorkspace },
-    draw: { Icon: ShareIcon, open: onDraw },
+    draw: { Icon: DrawioIcon, open: onDraw },
   };
   function toggle(id: Feature) {
     const next = pins.includes(id) ? pins.filter(pin => pin !== id) : [...pins, id];

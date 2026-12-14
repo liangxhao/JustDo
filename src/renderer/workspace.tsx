@@ -3,6 +3,7 @@ import './workspace.css';
 import { CommandLineIcon, ComputerDesktopIcon, DocumentPlusIcon, PencilSquareIcon, ServerIcon } from '@heroicons/react/24/outline';
 
 import { computerAction } from './computer-action';
+import { DrawioIcon } from './drawio-icon';
 import { i18nService } from './i18n';
 
 const labels = {
@@ -44,7 +45,8 @@ export function FileApproval({ approval, workspace, disabled, onDecide }: {
   const drawing = approval.kind === 'drawio';
   const browser = approval.kind === 'browser';
   const requiresWorkspace = command || edit || approval.kind === 'create';
-  const Icon = computer ? ComputerDesktopIcon : mcp ? ServerIcon : command ? CommandLineIcon : edit ? PencilSquareIcon : DocumentPlusIcon;
+  const Icon = drawing ? DrawioIcon : computer ? ComputerDesktopIcon : mcp ? ServerIcon :
+    command ? CommandLineIcon : edit ? PencilSquareIcon : DocumentPlusIcon;
   return <section id="pending-approval" aria-labelledby="approval-label">
     <h3 id="approval-label"><Icon />{t[approval.kind]}{computer && <span>{computerAction(approval.content, i18nService.getLanguage() === 'zh')}</span>}</h3>
     <div className="approval-preview" key={approval.id} tabIndex={0}>

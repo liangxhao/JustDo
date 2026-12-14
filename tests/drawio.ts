@@ -41,7 +41,8 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
   for (const [index, mode] of ['deny-read', 'stale', 'apply'].entries()) {
     await send('修改当前采购图');
     await check('consent to share diagram', "q('#approval-path')?.textContent.includes('读取画布') && " +
-      "q('#drawio-canvas iframe')?.checkVisibility() && q('#allow-once:enabled')?.checkVisibility()");
+      "q('#drawio-canvas iframe')?.checkVisibility() && q('#allow-once:enabled')?.checkVisibility() && " +
+      "q('#approval-label svg[data-app-icon=drawio]')");
     await click(mode === 'deny-read' ? '#deny-once' : '#allow-once');
     if (mode !== 'deny-read') {
       await check('separate replace consent', "q('#approval-path')?.textContent.includes('替换画布') && " +

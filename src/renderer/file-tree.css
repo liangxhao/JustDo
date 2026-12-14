@@ -108,7 +108,8 @@
   height: 16px;
 }
 
-.workspace-file-icon > svg, .panel-tabs .workspace-file-icon > svg { width: 100%; height: 100%; color: inherit; }
+.workspace-file-icon > :is(svg, .workspace-app-icon),
+.workspace-file-icon .workspace-app-icon > span > svg { width: 100%; height: 100%; color: inherit; }
 .workspace-file-glyph { font: 700 12px/1 ui-monospace, Consolas, monospace; }
 
 .file-entry-loading {

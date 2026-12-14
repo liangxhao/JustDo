@@ -4,6 +4,7 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { Status } from '../protocol.js';
 import { AttachmentList } from './attachments';
+import { AppIcon } from './app-icon';
 import { useLanguage } from './i18n';
 import { CopyButton } from './chat/markdown';
 import { ChatActions } from './chat/find';
@@ -126,6 +127,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
               const tool = app?.tools.find(item => item.name === row.toolName);
               return app && tool && <button className="open-message-app" key={row.id} type="button" data-mcp-result={row.id}
                 onClick={() => window.dispatchEvent(new CustomEvent('open-message-app', { detail: row.id }))}>
+                <AppIcon app={app} />
                 {zh ? '在应用中查看' : 'Open in app'} · {app.name} / {tool.label}
               </button>;
             }) : null}

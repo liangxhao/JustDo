@@ -224,7 +224,8 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
 
   useLayoutEffect(() => {
     onFileTabsChange?.(files.tabs.map(tab => ({
-      key: tab.key, path: tab.path, label: filename(tab.path), icon: <WorkspaceFileIcon name={tab.path} />,
+      key: tab.key, path: tab.path, label: filename(tab.path),
+      icon: <WorkspaceFileIcon name={tab.path} appId={tab.app?.appId ?? null} />,
       onSelect: () => chooseExisting(tab), onClose: () => closeFile(tab.key),
     })), files.active);
   }, [chooseExisting, closeFile, files, onFileTabsChange]);
@@ -342,7 +343,8 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
         beforeMutation={beforeMutation} onMutationPathsChange={setLockedPaths}
         onRefresh={() => reload(path && navigation.current?.() !== false ? path : undefined)}
         fileApps={path => matchingFileApps(apps, path).map(app => ({
-          id: fileKey(path, app), label: app.label, open: () => select(path, app),
+          id: fileKey(path, app), label: app.label, icon: <WorkspaceFileIcon name={path} appId={app.appId} />,
+          open: () => select(path, app),
         }))} />
     </div>
   </aside>;

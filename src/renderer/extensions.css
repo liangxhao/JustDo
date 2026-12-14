@@ -120,3 +120,4 @@
   overflow-wrap: anywhere;
 }
 .open-message-app:hover { border-color: currentColor; }
+.open-message-app > .workspace-app-icon { margin-inline-end: 6px; }

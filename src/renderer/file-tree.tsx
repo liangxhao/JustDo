@@ -45,6 +45,7 @@ const copy = {
 export interface FileTreeOpenAction {
   id: string;
   label: string;
+  icon: ReactNode;
   open(): void;
 }
 
@@ -425,7 +426,7 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
       icon: <FolderOpenIcon />, select: () => open(menuRow) });
     if (!menuRow.directory) {
       for (const app of fileApps?.(menuRow.path) ?? []) {
-        items.push({ id: 'app-' + app.id, label: t.app(app.label), icon: <ArrowTopRightOnSquareIcon />, select: app.open });
+        items.push({ id: 'app-' + app.id, label: t.app(app.label), icon: app.icon, select: app.open });
       }
       items.push({ id: 'open-default', label: t.openDefault, icon: <ArrowTopRightOnSquareIcon />,
         select: () => openSystem(menuRow.path, 'default') });

@@ -8,6 +8,7 @@ import type { ExtensionChange, ExtensionInfo, McpProbe } from '../protocol.js';
 import { i18nService } from './i18n';
 import { TransferDialog, type McpEndpoint } from './mcp-transfer';
 import { PluginDetail, PluginGroup, PluginState } from './plugin-hub';
+import { AppIcon } from './app-icon';
 import './extensions.css';
 
 const copy = {
@@ -284,9 +285,10 @@ export function ExtensionManager({ state, locked, category, searchQuery, toolbar
   const feedback = <>{failed && <p role="alert">{t.failed}</p>}{authFailure && <p role="alert">{t[authFailure]}</p>}</>;
   const localKind = selected?.kind ?? 'mcp';
   const SelectedIcon = artwork[localKind].Icon;
+  const selectedApp = state.apps?.find(app => app.id === selected?.id);
   const selectedProbe = selected ? probeResults[selected.id] : undefined;
   const availableTools = selectedProbe && selectedProbe !== 'pending' && selectedProbe.status === 'ok' ? selectedProbe.tools
-    : state.apps?.find(app => app.id === selected?.id)?.tools.map(tool => tool.label) ?? [];
+    : selectedApp?.tools.map(tool => tool.label) ?? [];
 
   return <section className="extension-manager" aria-label={t.title}>
     {category ? toolbar && createPortal(controls, toolbar) : controls}
@@ -315,7 +317,8 @@ export function ExtensionManager({ state, locked, category, searchQuery, toolbar
                 }
               }}
               aria-label={openLabel + ' · ' + item.name} />
-            <span className="plugin-hub-art" data-tone={tone}><Icon aria-hidden="true" /></span>
+            <span className="plugin-hub-art" data-tone={tone}>{item.kind === 'mcp' ?
+              <AppIcon app={state.apps?.find(app => app.id === item.id) ?? item} /> : <Icon aria-hidden="true" />}</span>
             <div className="plugin-hub-meta">
               <div className="plugin-hub-card-header">
                 <strong className="plugin-hub-card-title" title={item.name}>{item.name}</strong>
@@ -339,7 +342,8 @@ export function ExtensionManager({ state, locked, category, searchQuery, toolbar
       {!loading && !visible.length && <p className="extension-empty" role="status">{term ? t.none : t.empty}</p>}
     </PluginGroup>
     {overlay?.kind === 'connection' &&
-      <PluginDetail title={selected?.name ?? t.mcp} icon={<LinkIcon />} tone="sky" onClose={close}
+      <PluginDetail title={selected?.name ?? t.mcp}
+        icon={selected ? <AppIcon app={selectedApp ?? selected} /> : <LinkIcon />} tone="sky" onClose={close}
         actions={<>
           {selected && testButton(selected, false)}
           <button id="cancel-mcp-form" type="button" className="plugin-hub-action" disabled={working}

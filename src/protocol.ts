@@ -147,6 +147,7 @@ export interface AppPermission { id: string; server: string; name: string; conte
 export interface PanelApp {
   id: string;
   name: string;
+  icons?: import('./mcp-app-icons.js').McpAppIcon[];
   tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
   fileTools?: { name: string; label: string; extensions: string[] }[];
 }

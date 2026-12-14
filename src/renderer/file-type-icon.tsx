@@ -2,8 +2,15 @@ import {
   ArchiveBoxArrowDownIcon, CodeBracketIcon, DocumentIcon, DocumentTextIcon, FilmIcon, MusicalNoteIcon,
   PhotoIcon, ShareIcon,
 } from '@heroicons/react/24/outline';
+import { createContext, useContext } from 'react';
 
 import { previewAssetMime } from '../file-preview.js';
+import { matchingFileApps } from '../file-apps.js';
+import type { PanelApp } from '../protocol.js';
+import { AppIcon } from './app-icon';
+import { DrawioIcon } from './drawio-icon';
+
+export const WorkspaceFileApps = createContext<readonly PanelApp[] | undefined>(undefined);
 
 type Appearance = { color: string; kind: string } & (
   { glyph: string } | { icon: typeof DocumentIcon } | { mark: string }
@@ -19,6 +26,7 @@ const yaml: Appearance = { color: '#e11d48', icon: CodeBracketIcon, kind: 'yaml'
 const text: Appearance = { color: '#6b7280', icon: DocumentTextIcon, kind: 'text' };
 const code: Appearance = { color: '#8b5cf6', icon: CodeBracketIcon, kind: 'code' };
 const unknown: Appearance = { color: '#9ca3af', icon: DocumentTextIcon, kind: 'file' };
+const drawio: Appearance = { color: '#f08705', icon: DrawioIcon, kind: 'diagram' };
 
 const names = new Map<string, Appearance>([
   ['.gitattributes', git], ['.gitignore', git], ['.gitmodules', git],
@@ -42,7 +50,7 @@ const types: Array<[string, Appearance]> = [
   ['ppt pptx odp', { color: '#d24726', mark: 'P', kind: 'ppt' }],
   ['pdf', { color: '#ff0000', mark: 'PDF', kind: 'pdf' }],
   ['zip rar 7z tar tgz gz bz2', { color: '#f59e0b', icon: ArchiveBoxArrowDownIcon, kind: 'archive' }],
-  ['drawio vsdx', { color: '#e87924', icon: ShareIcon, kind: 'diagram' }],
+  ['vsdx', { color: '#e87924', icon: ShareIcon, kind: 'diagram' }],
   ['txt log rst toml ini cfg env', text],
   ['py java go rs c cpp h xhtml xml sh bat rb php swift kt less ps1 cs sql vue svelte', code],
 ];
@@ -52,6 +60,7 @@ const extensions = new Map(types.flatMap(([group, appearance]) =>
 
 function getAppearance(name: string): Appearance {
   const filename = name.split(/[\\/]/).at(-1)?.toLowerCase() ?? '';
+  if (filename.endsWith('.drawio')) return drawio;
   const known = names.get(filename);
   if (known) return known;
   if (filename.includes('eslint')) return { ...code, kind: 'eslint' };
@@ -72,13 +81,18 @@ function getAppearance(name: string): Appearance {
   return unknown;
 }
 
-export function WorkspaceFileIcon({ name }: { name: string }) {
+export function WorkspaceFileIcon({ name, appId }: { name: string; appId?: string | null }) {
+  const catalog = useContext(WorkspaceFileApps);
   const appearance = getAppearance(name);
-  let content;
+  const candidates = appId === undefined && appearance !== drawio
+    ? matchingFileApps(catalog, name) : undefined;
+  const owner = appId ?? (candidates?.length === 1 ? candidates[0].appId : undefined);
+  const app = owner ? catalog?.find(item => item.id === owner) : undefined;
+  let fallback;
   if ('glyph' in appearance) {
-    content = <span className="workspace-file-glyph">{appearance.glyph}</span>;
+    fallback = <span className="workspace-file-glyph">{appearance.glyph}</span>;
   } else if ('mark' in appearance) {
-    content = <svg viewBox="0 0 24 24" fill="none">
+    fallback = <svg viewBox="0 0 24 24" fill="none">
       <path stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
         d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
       <text x="12" y="17.5" textAnchor="middle" fill="currentColor"
@@ -87,8 +101,10 @@ export function WorkspaceFileIcon({ name }: { name: string }) {
       </text>
     </svg>;
   } else {
-    content = <appearance.icon />;
+    fallback = <appearance.icon />;
   }
   return <span className="workspace-file-icon" aria-hidden="true"
-    data-file-icon-kind={appearance.kind} style={{ color: appearance.color }}>{content}</span>;
+    data-file-icon-kind={appearance.kind} style={{ color: appearance.color }}>
+    {app?.icons?.length ? <AppIcon app={app} fallback={fallback} /> : fallback}
+  </span>;
 }

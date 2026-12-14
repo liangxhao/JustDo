@@ -1,0 +1,30 @@
+.workspace-app-icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  font: 600 8px / 1 system-ui, sans-serif;
+  vertical-align: middle;
+}
+
+.workspace-app-icon > span,
+.workspace-app-icon img,
+.workspace-app-icon-fallback {
+  width: 100%;
+  height: 100%;
+}
+
+.workspace-app-icon img { display: block; object-fit: contain; border-radius: 20%; }
+.workspace-app-icon > [data-app-icon-theme=dark],
+:root.dark .workspace-app-icon > [data-app-icon-theme=light] { display: none; }
+:root.dark .workspace-app-icon > [data-app-icon-theme=dark] { display: block; }
+
+.workspace-app-icon-fallback {
+  display: grid;
+  place-items: center;
+  border-radius: 20%;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+
+.workspace-app-icon-fallback svg { width: 75%; height: 75%; }

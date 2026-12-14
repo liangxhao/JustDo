@@ -307,9 +307,16 @@ export async function verifyFilePreviews({ click, check, capture, directory }: H
 
   await openFile('流程.drawio');
   await check('existing diagram opens its original content', "q('#drawio-canvas[data-ready=true] header strong')?.textContent === '流程.drawio'");
+  await check('diagram tree row, file tab and active drawing tab share the Draw.io icon', `
+    q('[data-file="流程.drawio"] svg[data-app-icon=drawio]') &&
+    q('[data-file-tab="流程.drawio"] svg[data-app-icon=drawio]') &&
+    q('[data-panel-tab=drawio][aria-selected=true] svg[data-app-icon=drawio]')
+  `);
   await click('#drawio-close');
   await check('return to the existing file tabs', "q('[data-file-tab=\"项目说明.md\"]') && q('#tool-files') === null");
   await click('#panel-close');
   await click('#panel-home');
   await check('launcher after file previews', "q('#tool-files:enabled')");
+  await check('the recent diagram keeps the Draw.io icon',
+    `q('[data-recent-file="流程.drawio"] svg[data-app-icon=drawio]')?.checkVisibility()`);
 }

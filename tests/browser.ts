@@ -205,6 +205,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.deepEqual(await run('(await window.harness.proxy()).application'), application);
     await click('#close-settings');
     await click('#panel-close');
+    await check('the proxy tab has closed and the workspace is collapsed', "!q('[data-testid=right-workspace]')");
     await showLauncher({ run, click, check });
     await run("input('#launch-url','" + base + "1')");
     await check('valid launcher address', "q('#launch-go:enabled')");
@@ -390,8 +391,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#browser-reload');
     await waitFor('browser refresh', () => visits > before);
     await loaded(2);
-    assert.deepEqual((await state()).recent.filter(item => item.url.startsWith(base) && item.url !== base + 'site-login')
-      .map(item => item.url), [base + '2', base + '1']);
+    await check('committed browser history follows navigation order', `
+      JSON.stringify((await window.harness.browser.state()).recent.filter(item =>
+        item.url.startsWith(${JSON.stringify(base)}) && item.url !== ${JSON.stringify(base + 'site-login')}).map(item => item.url)) ===
+        ${JSON.stringify(JSON.stringify([base + '2', base + '1']))}`);
     await click('#nav-settings');
     await check('browser settings overlay', "q('#model-settings[open]')");
     await waitFor('hide browser behind settings', () => !view.getVisible());

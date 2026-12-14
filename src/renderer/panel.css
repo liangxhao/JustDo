@@ -113,12 +113,20 @@
   border-radius: 20px;
 }
 .panel-apps, .panel-app-loading > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.panel-apps > button { flex-direction: column; gap: 12px; padding: 12px 8px; font-size: 12px; border-radius: 12px; }
+.panel-apps > button {
+  flex-direction: column;
+  gap: 12px;
+  max-width: 100%;
+  padding: 12px 8px;
+  font-size: 12px;
+  text-align: center;
+  border-radius: 12px;
+}
 .panel-apps > button:hover:enabled { background: var(--surface-raised); }
 .panel-tools span, .panel-apps span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-apps small { color: var(--text-secondary); font-size: 12px; margin-top: -8px; overflow-wrap: anywhere; }
-.panel-apps > button svg { height: 40px; width: 40px; padding: 9px; color: var(--primary); background: var(--primary-muted); border-radius: 12px; }
-#open-drawio svg { color: #d98018; background: #f59e0b1a; }
+.panel-app-mark { display: grid; place-items: center; width: 40px; height: 40px; }
+.panel-app-mark > :is(svg, .workspace-app-icon) { width: 32px; height: 32px; font-size: 12px; }
 .panel-app-failed, .panel-app-loading { grid-column: 1/-1; font-size: 12px; color: var(--text-secondary); }
 .panel-app-failed { padding: 12px; border-radius: 10px; background: var(--surface-raised); overflow-wrap: anywhere; }
 .panel-app-failed p { display: flex; gap: 8px; }

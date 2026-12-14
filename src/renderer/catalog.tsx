@@ -1,11 +1,12 @@
 import {
   ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon, ComputerDesktopIcon, Cog6ToothIcon, FolderOpenIcon,
-  GlobeAltIcon, MagnifyingGlassIcon, PlusIcon, PuzzlePieceIcon, ShareIcon, SparklesIcon,
+  GlobeAltIcon, MagnifyingGlassIcon, PlusIcon, PuzzlePieceIcon, SparklesIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 
 import { Status, type ModelInfo } from '../protocol.js';
 import { PRODUCT_NAME } from '../shared/productMetadata';
+import { DrawioIcon } from './drawio-icon';
 import { i18nService } from './i18n';
 import { ExtensionManager } from './extensions';
 import { PluginCard, PluginDetail, PluginGroup, PluginState, type PluginTone } from './plugin-hub';
@@ -96,7 +97,7 @@ export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onC
     },
     {
       id: 'drawio', source: 'desktop', names: ['create_diagram', 'read_diagram', 'update_diagram'],
-      title: 'Draw.io', description: t.drawing, Icon: ShareIcon, tone: 'amber', toggle: 'drawEnabled',
+      title: 'Draw.io', description: t.drawing, Icon: DrawioIcon, tone: 'amber', toggle: 'drawEnabled',
       action: model.drawEnabled ? { id: 'draw-plugin', label: t.open, Icon: PlusIcon, disabled: waiting, invoke: onDraw } : undefined,
     },
     {

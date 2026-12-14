@@ -1,10 +1,11 @@
-import { PaperClipIcon, PlusIcon, ShareIcon } from '@heroicons/react/24/outline';
+import { PaperClipIcon, PlusIcon } from '@heroicons/react/24/outline';
 import { useId } from 'react';
 import { createPortal } from 'react-dom';
 
 import { MAX_ATTACHMENTS } from '../protocol.js';
 import { attachmentLimits } from './attachments';
 import { useComposerMenu } from './composer-menu';
+import { DrawioIcon } from './drawio-icon';
 import { useLanguage } from './i18n';
 
 const copy = {
@@ -35,7 +36,7 @@ export function ComposerAddMenu({ canAttach, attachmentCount, attach, draw }: {
       <button type="button" role="menuitem" tabIndex={-1} id="attach-files" disabled={!attachmentAvailable} title={limits}
         onClick={() => { close(); attach(); }}><PaperClipIcon aria-hidden="true" />{t.attach}</button>
       {draw && <button type="button" role="menuitem" tabIndex={-1} id="draw-new"
-        onClick={() => { close(); draw(); }}><ShareIcon aria-hidden="true" />{t.draw}</button>}
+        onClick={() => { close(); draw(); }}><DrawioIcon />{t.draw}</button>}
     </div>, document.body)}
   </>;
 }

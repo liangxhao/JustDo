@@ -76,7 +76,8 @@ addEventListener('message', ({ source, data }) => {
 post({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'file-test', version: '1' } } });
 </script>`;
 
-export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>) {
+export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>,
+  verifyAppIcon: (selector: string) => Promise<void>) {
   const views = () => BrowserWindow.getAllWindows().flatMap(win => win.contentView.children);
   const known = new Set(views());
   const before = await run<string>('(await window.harness.state()).sessionId');
@@ -87,9 +88,14 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   if (!await run<boolean>("q('#tool-files')?.checkVisibility() === true")) await click('[data-testid=toggle-workspace]');
   await check('file tree launcher with file app', "q('#tool-files:enabled')");
   await click('#tool-files');
-  await check('office fixture visible', "q('[data-file=\"文件应用.xlsx\"]')");
+  await verifyAppIcon('[data-file="文件应用.xlsx"]');
+  await check('ambiguous file handlers keep the ordinary spreadsheet icon', `
+    q('[data-file="多个处理器.csv"] [data-file-icon-kind=excel]')?.checkVisibility() &&
+    !q('[data-file="多个处理器.csv"] [data-app-icon]')
+  `);
   await click('[data-file="文件应用.xlsx"]');
   await check('file extension matched the MCP app', "q('[data-file-tab=\"文件应用.xlsx\"][data-selected=true]') && q('#mcp-ui-viewport[data-status=ready]')?.checkVisibility()");
+  await verifyAppIcon('[data-file-tab="文件应用.xlsx"]');
   const view = views().find((item): item is WebContentsView => item instanceof WebContentsView && !known.has(item));
   assert.ok(view);
   const page = view.webContents;

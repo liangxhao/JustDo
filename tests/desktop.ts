@@ -63,7 +63,7 @@ function pause() {
   return { wait, resume };
 }
 
-async function provider() {
+async function provider(win: BrowserWindow) {
   const xml = readFileSync(resolve(__dirname, '../plugins/extensions/drawio/tests/fixture.xml'), 'utf8');
   const first = pause();
   const second = pause();
@@ -122,6 +122,8 @@ async function provider() {
       fileCall = 'call_' + id;
       tool('computer', { action: 'click', x: 8, y: 7 });
     } else if (last.role === 'user' && content.includes('修改当前采购图')) {
+      // Let the renderer bind the canvas to this run before the fixture emits a complete tool call.
+      await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
       canvasCall = 'call_' + id;
       tool('read_diagram', {});
     } else if (last.role === 'tool' && last.tool_call_id === canvasCall) {
@@ -269,7 +271,7 @@ async function provider() {
 
 export async function verifyDesktop(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string,
   live: boolean, restart: () => Promise<void>) {
-  const model = live ? undefined : await provider();
+  const model = live ? undefined : await provider(win);
   const openDirectory = dialog.showOpenDialog;
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(directory, 'workspace')] });
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: resolve(directory, 'conversation.md') });

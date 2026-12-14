@@ -1,6 +1,6 @@
 import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
-  GlobeAltIcon, ShareIcon, Square2StackIcon, Squares2X2Icon,
+  GlobeAltIcon, Square2StackIcon,
 } from '@heroicons/react/24/outline';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -15,6 +15,9 @@ import { WorkspaceTabs, type WorkspaceTab } from './panel-tabs';
 import { SideChat } from './side-chat';
 import { Terminal } from './terminal';
 import { McpUi } from './mcp-ui';
+import { AppIcon } from './app-icon';
+import { DrawioIcon } from './drawio-icon';
+import { WorkspaceFileApps } from './file-type-icon';
 import { useRecentFiles } from './recent-files';
 import './panel.css';
 
@@ -112,13 +115,13 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
         <button onClick={onPlugins}>{t.check}</button>
       </div>}
       {model.drawEnabled && <button id="open-drawio" onClick={onDraw} title="Draw.io">
-        <ShareIcon aria-hidden="true" /><span>Draw.io</span>
+        <span className="panel-app-mark"><DrawioIcon /></span><span>Draw.io</span>
       </button>}
       {state.apps?.filter(app => app.tools.length).map(app => {
         const summary = t.count(app.tools.length);
         return <button key={app.id} data-panel-app={app.name} aria-label={app.name} disabled={locked}
           title={app.name + '\n' + summary} onClick={() => open(app)}>
-          <Squares2X2Icon /><span>{app.name}</span><small>{summary}</small>
+          <span className="panel-app-mark"><AppIcon app={app} /></span><span>{app.name}</span><small>{summary}</small>
         </button>;
       })}
     </div>
@@ -311,7 +314,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     select: () => setActive(id), close: () => setHomes(list => list.filter(item => item !== id)),
   }));
   if (drawing) descriptors.push({
-    id: 'drawio', title: 'Draw.io', tool: 'drawio', icon: <ShareIcon />,
+    id: 'drawio', title: 'Draw.io', tool: 'drawio', icon: <DrawioIcon />,
     select: () => setActive('drawio'), close: drawing.close,
   });
   for (const site of browser?.tabs ?? []) {
@@ -324,11 +327,14 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     });
   }
   for (const tab of tabs) {
-    const app = isApp(tab);
-    const Icon = app ? Squares2X2Icon : tab === 'files' ? DocumentPlusIcon : tools[tab as ToolTab];
+    const appTab = isApp(tab);
+    const appId = appTab ? tab.slice(4) : '';
+    const app = appTab ? state.apps?.find(item => item.id === appId) : undefined;
+    const Icon = tab === 'files' ? DocumentPlusIcon : tools[tab as ToolTab];
     descriptors.push({
-      id: tab, tool: app ? 'app' : tab, icon: <Icon />,
-      title: app ? state.apps?.find(item => item.id === tab.slice(4))?.name ?? t.app : tab === 'files' ? t.browse : t[tab as ToolTab],
+      id: tab, tool: appTab ? 'app' : tab,
+      icon: appTab ? <AppIcon app={app ?? { id: appId, name: t.app }} /> : <Icon />,
+      title: appTab ? app?.name ?? t.app : tab === 'files' ? t.browse : t[tab as ToolTab],
       select: () => open(tab), close: () => close(tab),
     });
   }
@@ -386,7 +392,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
       closing.current = false;
     }
   };
-  return <aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
+  return <WorkspaceFileApps.Provider value={state.apps}><aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
     aria-label={t.tools} style={{ flexBasis: panelWidth }}>
     {!full && <div role="separator" aria-label={t.resize} aria-orientation="vertical" tabIndex={0}
       aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={panelWidth} className="panel-grip"
@@ -500,5 +506,5 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
       </div>
       <div className="panel-file-tree" ref={setTreeTarget} />
     </div>
-  </aside>;
+  </aside></WorkspaceFileApps.Provider>;
 }

@@ -24,8 +24,20 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
   assert.deepEqual(keys, ['tool-review', 'tool-terminal', 'tool-files', 'tool-chat']);
   const apps = await run<string[]>("Array.from(document.querySelectorAll('.panel-apps > button'), button => button.id)");
   assert.deepEqual(apps, ['open-drawio']);
-  await check('Draw.io shows only its icon and name', "q('#open-drawio svg') && " +
+  await check('Draw.io shows only its icon and name', "q('#open-drawio svg[data-app-icon=drawio]')?.checkVisibility() && " +
     "q('#open-drawio').textContent.trim() === 'Draw.io' && q('#open-drawio').title === 'Draw.io'");
+  const appAlignment = `(() => {
+    const button = q('#open-drawio');
+    if (!button?.checkVisibility()) return false;
+    const card = button.getBoundingClientRect();
+    const slot = button.querySelector('.panel-app-mark').getBoundingClientRect();
+    const icon = button.querySelector('svg').getBoundingClientRect();
+    const name = button.querySelector('.panel-app-mark + span').getBoundingClientRect();
+    return Math.abs(slot.width - 40) < 1 && Math.abs(icon.width - 32) < 1 &&
+      Math.abs((icon.left + icon.right) - (card.left + card.right)) < 1 &&
+      Math.abs((icon.left + icon.right) - (name.left + name.right)) < 1;
+  })()`;
+  await check('app icon and name are centered on the same card', appAlignment);
   await check('launcher sections and shortcuts', `
     q('.panel-tools') && q('.panel-apps') && q('.web-sites') && !q('.panel-launcher .workspace-folder') &&
     q('.panel-tools').compareDocumentPosition(q('.panel-apps')) & Node.DOCUMENT_POSITION_FOLLOWING &&
@@ -39,7 +51,7 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
     q('.panel[data-full=true]') && !q('.room').checkVisibility() &&
     q('.panel-launcher-content').offsetWidth <= 768 &&
     q('#tool-review').offsetTop === q('#tool-terminal').offsetTop &&
-    getComputedStyle(q('.panel-apps')).gridTemplateColumns.split(' ').length === 4`);
+    getComputedStyle(q('.panel-apps')).gridTemplateColumns.split(' ').length === 4 && ${appAlignment}`);
   await click('#panel-expand');
   await check('restore panel', "q('.panel-grip') && q('.room').checkVisibility()");
   const resize = (key: string) => run(`q('.panel-grip').dispatchEvent(new KeyboardEvent('keydown', {
@@ -54,7 +66,7 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
   await check('narrow launcher', `
     q('#tool-review').offsetTop < q('#tool-terminal').offsetTop &&
     getComputedStyle(q('.panel-apps')).gridTemplateColumns.split(' ').length === 2 &&
-    q('.panel-launcher').scrollWidth === q('.panel-launcher').clientWidth`);
+    q('.panel-launcher').scrollWidth === q('.panel-launcher').clientWidth && ${appAlignment}`);
   while (changes > 0) {
     await resize('ArrowLeft');
     changes--;
