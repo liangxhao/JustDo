@@ -10,7 +10,7 @@ import { app, BaseWindow, BrowserWindow, dialog, session, shell, WebContentsView
 
 import type { BrowserState } from '../src/browser.js';
 import type { ProxyConfig } from '../src/proxy.js';
-import { showLauncher } from './panel.js';
+import { dragPanel, showLauncher } from './panel.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -97,6 +97,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let siteChallenges = 0;
   let leaked = false;
   let proxied = 0;
+  let legacyIconAvailable = false;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const favicon = 'data:image/png;base64,' + png;
   const server = createServer((req, res) => {
     if (req.url?.startsWith('/search?')) searches.push(new URL(req.url, 'http://127.0.0.1').searchParams.get('q'));
     if (req.url === '/fixture-download') {
@@ -106,6 +109,14 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       return;
     }
     if (req.url === '/2') visits++;
+    if (req.url === '/favicon-redirect') {
+      res.writeHead(302, { location: '/site-icon.png' }).end();
+      return;
+    }
+    if (req.url === '/site-icon.png' || (req.url === '/favicon.ico' && legacyIconAvailable)) {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(Buffer.from(png, 'base64'));
+      return;
+    }
     if (req.url === '/site-login') {
       siteChallenges++;
       leaked ||= !!(req.headers.authorization || req.headers['proxy-authorization']);
@@ -122,7 +133,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     }
     if (req.url === target + '/reset') leaked ||= !!req.headers['proxy-authorization'];
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end('<!doctype html><title>项目资料 ' + req.url + '</title><a id="next" href="/2" target="_blank">下一页</a>');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#3879cd"/></svg>';
+    const icon = req.url === '/1' ? '<link rel="icon" href="/favicon-redirect">' :
+      req.url === '/inline-icon' ? '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent(svg) + '">' : '';
+    res.end('<!doctype html><title>项目资料 ' + req.url + '</title>' + icon + '<a id="next" href="/2" target="_blank">下一页</a>');
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -219,6 +233,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     const firstId = (await state()).activeId;
     assert.ok(firstId);
     const firstTab = '[data-browser-tab="' + firstId + '"] [data-panel-tab]';
+    await check('the web tab displays the site image', `q('${firstTab} .site-favicon')?.naturalWidth === 1 &&
+      q('${firstTab} .site-favicon').src === ${JSON.stringify(favicon)}`);
     const changeLimit = async (limit: number) => {
       await click('#nav-settings');
       await check('browser settings navigation', "q('#settings-browser')");
@@ -244,6 +260,11 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
     const owner = windows.find(item => item.contentView.children.includes(view));
     assert.ok(owner);
+    const originalBounds = view.getBounds();
+    await dragPanel(owner, { run, check }, 56, () => waitFor('browser stays visible at the reduced width during drag', () =>
+      view.getVisible() && view.getBounds().width === originalBounds.width - 56 && page.getURL() === base + '1'));
+    await dragPanel(owner, { run, check }, -56, () => waitFor('browser stays visible while expanding the viewport', () =>
+      view.getVisible() && view.getBounds().width === originalBounds.width && page.getURL() === base + '1'));
     const downloadDirectory = mkdtempSync(resolve(app.getPath('userData'), '下载 位置-'));
     await openProxy();
     await check('system download location by default',
@@ -454,6 +475,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await waitFor('restore existing browser tab', () => view.getVisible() && page.getURL() === base + '2');
     await click('#panel-home');
     await check('recent site', "q('" + first + " .recent-pin')");
+    await check('recent visit reuses its site image', `q('${first} .site-favicon')?.naturalWidth === 1 &&
+      q('${first} .site-favicon').src === ${JSON.stringify(favicon)}`);
     await waitFor('background browser muted', () => !view.getVisible() && page.isAudioMuted());
     await run("q('" + first + " .recent-open').dispatchEvent(new MouseEvent('contextmenu'," +
       "{bubbles:true,cancelable:true,clientX:300,clientY:300,button:2}))");
@@ -495,6 +518,31 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await waitFor('restore background browser', () => view.getVisible());
     await click('#panel-close');
     await waitFor('destroy closed browser', () => page.isDestroyed());
+    const launcherReady = "!q('[data-panel-tab=browser]') && (!q('[data-testid=right-workspace]') || q('#launch-url')?.checkVisibility())";
+    await check('close the last browser before visiting icon fixtures', launcherReady);
+    await showLauncher({ run, click, check });
+    const oldVisit = base + 'older-visit';
+    const inlineVisit = base + 'inline-icon';
+    await run(`input('#launch-url', ${JSON.stringify(oldVisit)})`);
+    await click('#launch-go');
+    await check('record a visit without a site image', `(await window.harness.browser.state()).recent.some(item =>
+      item.url === ${JSON.stringify(oldVisit)} && !item.faviconUrl)`);
+    legacyIconAvailable = true;
+    await click('#panel-close');
+    await check('close the visit used for icon backfill', launcherReady);
+    await showLauncher({ run, click, check });
+    await check('launcher fills a missing image for an existing visit',
+      `q('[data-recent-url="${oldVisit}"] .site-favicon')?.naturalWidth === 1`);
+    assert.equal(persisted().find((item: BrowserState['recent'][number]) => item.url === oldVisit)?.faviconUrl, favicon);
+    await run(`input('#launch-url', ${JSON.stringify(inlineVisit)})`);
+    await click('#launch-go');
+    await check('tab accepts a percent-encoded SVG website icon',
+      "q('[data-panel-tab=browser] .site-favicon')?.naturalWidth === 24 && " +
+      "q('[data-panel-tab=browser] .site-favicon').src.startsWith('data:image/svg+xml;base64,')");
+    for (const fixture of [oldVisit, inlineVisit]) await run(`window.harness.browser.history(${JSON.stringify(fixture)}, 'delete')`);
+    legacyIconAvailable = false;
+    await click('#panel-close');
+    await check('close the inline icon fixture', launcherReady);
     await showLauncher({ run, click, check });
     const chooseSearch = (provider: string) => run("(() => { const select = q('#browser-search-engine'); select.value = " +
       JSON.stringify(provider) + "; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
@@ -502,6 +550,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     // Exercise the actual embedded navigation and result loading without going online.
     network.protocol.handle('https', request => {
       const url = new URL(request.url);
+      if (url.pathname === '/favicon.ico')
+        return new Response(new Uint8Array(Buffer.from(png, 'base64')), { headers: { 'content-type': 'image/png' } });
       if (url.pathname === '/s' || url.pathname === '/search') presetRequests.push(url);
       return new Response('<title>搜索结果</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
     });
@@ -519,6 +569,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
         "(await window.harness.browser.state()).title === '搜索结果'");
       assert.equal(presetRequests.length, 1);
       assert.equal(presetRequests[0].origin, 'https://www.baidu.com');
+      await check('Baidu fixture icon is stored locally', "(await window.harness.browser.state()).recent.some(item => item.url.startsWith('https://www.baidu.com/s?') && item.faviconUrl)");
       assert.equal(presetRequests[0].searchParams.get('wd'), '浏览器 查找');
       const presetTab = (await state()).activeId;
 
@@ -536,6 +587,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       assert.equal(presetRequests.length, 2);
       assert.equal(presetRequests[1].href, 'https://www.google.com/search?q=26');
       assert.equal((await state()).activeId, presetTab);
+      await check('Google fixture icon is stored locally', "(await window.harness.browser.state()).recent.some(item => item.url === 'https://www.google.com/search?q=26' && item.faviconUrl)");
       await click('#panel-close');
       await check('preset search tab closed', "!q('[data-panel-tab=browser]')");
       await showLauncher({ run, click, check });

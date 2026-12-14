@@ -551,7 +551,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('resize sidebar', separator + '.parentElement.offsetWidth > ' + width);
       await run("window.dispatchEvent(new KeyboardEvent('keydown', {ctrlKey:true,shiftKey:true,key:'B'}))");
       await check('open workspace', "q('[data-testid=right-workspace] #open-drawio') && document.activeElement.id === 'launch-url'");
-      await verifyPanel({ run, click, check, capture });
+      await verifyPanel(win, { run, click, check, capture });
       await verifyBrowser({ run, click, check, capture });
       await verifyToolSettings({ run, click, check, capture });
       await click('[data-testid=toggle-workspace]');

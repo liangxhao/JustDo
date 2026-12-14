@@ -5,7 +5,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
-  browserSearchPresets, type BrowserState, type DemonstrationAction, type HistoryAction, resolveBrowserInput,
+  browserSearchPresets, type BrowserState, type DemonstrationAction, type HistoryAction, isBrowserFaviconDataUrl, resolveBrowserInput,
 } from '../browser.js';
 import { i18nService } from './i18n';
 import { savePreferences, usePreferences } from './preferences-store';
@@ -43,6 +43,18 @@ export function useBrowser() {
     return unsubscribe;
   }, []);
   return state;
+}
+
+export function BrowserSiteIcon({ faviconUrl, historyUrl }: { faviconUrl?: string; historyUrl?: string }) {
+  const [failed, setFailed] = useState<string>();
+  useEffect(() => {
+    if (historyUrl && !isBrowserFaviconDataUrl(faviconUrl)) {
+      void window.harness.browser.historyFavicon(historyUrl).catch(() => {});
+    }
+  }, [faviconUrl, historyUrl]);
+  return isBrowserFaviconDataUrl(faviconUrl) && faviconUrl !== failed
+    ? <img className="site-favicon" src={faviconUrl} alt="" referrerPolicy="no-referrer" onError={() => setFailed(faviconUrl)} />
+    : <GlobeAltIcon aria-hidden="true" />;
 }
 
 interface OpenSite { onOpen(url: string): void }
@@ -132,8 +144,8 @@ export function AddressBar({ onOpen }: OpenSite) {
   return <Location onOpen={onOpen} />;
 }
 
-export function RecentSites({ onOpen, recent, files }: OpenSite & {
-  recent?: BrowserState['recent'];
+export function RecentSites({ onOpen, recent, visible, files }: OpenSite & {
+  recent?: BrowserState['recent']; visible: boolean;
   files: { paths: string[]; open(path: string): void; remove(path: string): void };
 }) {
   const t = labels[i18nService.getLanguage()];
@@ -160,7 +172,8 @@ export function RecentSites({ onOpen, recent, files }: OpenSite & {
         menu.querySelector('button')?.focus();
       }}>
         <button className="recent-open" title={item.title + '\n' + item.url} onClick={() => onOpen(item.url)}>
-          <b aria-hidden="true"><GlobeAltIcon /></b><span>{item.title}</span>
+          <b aria-hidden="true"><BrowserSiteIcon faviconUrl={item.faviconUrl} historyUrl={visible ? item.url : undefined} /></b>
+          <span>{item.title}</span>
         </button>
         <button className="recent-pin" title={pin} aria-label={pin} aria-pressed={item.pinned}
           onClick={() => change(item.url, item.pinned ? 'unpin' : 'pin')}><BookmarkIcon /></button>

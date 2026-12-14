@@ -13,6 +13,7 @@ import { browserPopup } from './browser-popup.js';
 import { browserDownloads } from './browser-downloads.js';
 import { browserDownloadLocation } from './browser-download-location.js';
 import { browserDemonstration } from './browser-demonstration.js';
+import { loadBrowserFavicon, normalizeBrowserFavicon } from './browser-favicon.js';
 import { withJsonFile } from './replace-file.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
@@ -64,7 +65,10 @@ function readVisits(file: string) {
       const records = JSON.parse(readFileSync(file, 'utf8'));
       if (Array.isArray(records)) for (const item of records) {
         const valid = visit(item?.url, item?.title, item?.pinned);
-        if (valid && !items.has(valid.url)) items.set(valid.url, valid);
+        if (valid && !items.has(valid.url)) {
+          const faviconUrl = normalizeBrowserFavicon(item?.faviconUrl);
+          items.set(valid.url, faviconUrl ? { ...valid, faviconUrl } : valid);
+        }
       }
     }
   } catch {
@@ -83,6 +87,7 @@ interface Tab {
   id: string;
   url: string;
   title: string;
+  faviconUrl?: string;
   view?: WebContentsView;
   popup?: ReturnType<typeof browserPopup>;
   error?: BrowserState['error'];
@@ -100,6 +105,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   isolated.setDevicePermissionHandler(() => false);
 
   let recent = readVisits(file);
+  const historyFaviconRequests = new Map<string, Promise<string | undefined>>();
+  const historyFaviconLifetime = new AbortController();
   const tabs = new Map<string, Tab>();
   let active: Tab | undefined;
   let approvedTab: BrowserState['approvedTab'];
@@ -186,7 +193,9 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     const page = active?.view?.webContents;
     const history = page?.navigationHistory;
     return {
-      tabs: [...tabs.values()].map(({ id, url, title }) => ({ id, url, title })),
+      tabs: [...tabs.values()].map(({ id, url, title, faviconUrl }) => ({
+        id, url, title, ...(faviconUrl ? { faviconUrl } : {}),
+      })),
       activeId: active?.id, approvedTab, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
       url: active?.url ?? '', title: active?.title ?? '', error: active?.error,
       loading: !!page?.isLoadingMainFrame(),
@@ -206,15 +215,33 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       publish();
     });
   }
-  function remember({ url, title }: Tab) {
+  function remember({ url, title, faviconUrl }: Tab) {
     const current = visit(url, title, false);
     if (!current) return;
     void save(items => {
-      const existing = items.find(item => item.url === url);
-      const entry = { ...current, pinned: existing?.pinned ?? false };
-      if (existing && existing === items[0] && existing.title === entry.title) return;
-      return [entry, ...items.filter(item => item.url !== url)];
+      const existing = items.find(item => item.url === current.url);
+      const icon = faviconUrl ?? existing?.faviconUrl;
+      const entry = { ...current, pinned: existing?.pinned ?? false, ...(icon ? { faviconUrl: icon } : {}) };
+      if (existing && existing === items[0] && existing.title === entry.title && existing.faviconUrl === entry.faviconUrl) return;
+      return [entry, ...items.filter(item => item.url !== current.url)];
     }).catch(() => console.warn('[Browser] Could not save recent visit'));
+  }
+  function proxyCredentials(info: Electron.AuthInfo) {
+    const config = proxyLogin;
+    if (!config || !info.isProxy || info.scheme.toLowerCase() !== 'basic' ||
+        info.host.toLowerCase().replace(/^\[|\]$/g, '') !== config.host || info.port !== config.port) return;
+    return config;
+  }
+  function rememberFavicon(url: string, faviconUrl: string, onlyMissing = false) {
+    return save(items => {
+      const entry = items.find(item => item.url === url);
+      if (!entry || entry.faviconUrl === faviconUrl || (onlyMissing && entry.faviconUrl)) return;
+      return items.map(item => item === entry ? { ...item, faviconUrl } : item);
+    }).catch(() => console.warn('[Browser] Could not save site icon'));
+  }
+  function applyNavigationAddress(tab: Tab, address: string) {
+    if (tab.faviconUrl && new URL(tab.url).origin !== new URL(address).origin) tab.faviconUrl = undefined;
+    tab.url = address;
   }
   function position() {
     const view = active?.view;
@@ -281,6 +308,35 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     current.setVisible(false);
     win.contentView.addChildView(current);
     const page = current.webContents;
+    let iconRequest: AbortController | undefined;
+    let iconCandidates: string[] | undefined;
+    function cancelIcon() {
+      iconRequest?.abort();
+      iconRequest = undefined;
+    }
+    function requestIcon(candidates: readonly string[]) {
+      if (tab.view !== current || tab.error || page.isDestroyed()) return;
+      const address = webAddress(page.getURL());
+      if (!address) return;
+      const next = candidates.slice(0, 3);
+      if (iconCandidates && iconCandidates.length === next.length && iconCandidates.every((url, index) => url === next[index]))
+        return;
+      iconCandidates = next;
+      cancelIcon();
+      const request = new AbortController();
+      iconRequest = request;
+      void loadBrowserFavicon(isolated, address, next, request.signal, proxyCredentials, true).then(icon => {
+        if (!icon || request.signal.aborted || tab.view !== current || page.isDestroyed() || tab.error ||
+            webAddress(page.getURL()) !== tab.url || new URL(address).origin !== new URL(tab.url).origin) return;
+        if (tab.faviconUrl !== icon) {
+          tab.faviconUrl = icon;
+          publish();
+        }
+        void rememberFavicon(tab.url, icon);
+      }).catch(() => {}).finally(() => {
+        if (iconRequest === request) iconRequest = undefined;
+      });
+    }
     function userInput() {
       if (visiblePage() === page && (testing || (win.isFocused() && page.isFocused())) && !tools.automating())
         grantDownload(page);
@@ -297,10 +353,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       let answered: symbol | undefined;
       contents.on('login', (event, _details, info, respond) => {
         event.preventDefault();
-        const auth = proxyLogin;
-        if (tab.view !== current || contents.isDestroyed() || contents.session !== isolated ||
-            !info.isProxy || info.scheme.toLowerCase() !== 'basic' || !auth || answered === auth.id ||
-            info.host.toLowerCase().replace(/^\[|\]$/g, '') !== auth.host || info.port !== auth.port) {
+        const auth = proxyCredentials(info);
+        if (tab.view !== current || contents.isDestroyed() || contents.session !== isolated || !auth || answered === auth.id) {
           respond();
           return;
         }
@@ -314,6 +368,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       !win.isDestroyed() && !win.isMinimized() && (testing || win.isVisible());
     const popup = tab.popup = browserPopup(win, page, allowed, tools.automating, authenticate);
     page.on('destroyed', () => {
+      cancelIcon();
       if (tab.view !== current) return;
       if (tab === active) tools.invalidate();
       tab.view = undefined;
@@ -341,8 +396,12 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       }
       const address = webAddress(event.url);
       if (!address) return;
-      tab.url = address;
-      if (!event.isSameDocument) tab.title = '';
+      applyNavigationAddress(tab, address);
+      if (!event.isSameDocument) {
+        cancelIcon();
+        iconCandidates = undefined;
+        tab.title = '';
+      }
       tab.error = undefined;
       if (tab === active) position();
       publish();
@@ -351,13 +410,22 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       if (tab.view !== current || tab.error) return;
       const address = webAddress(page.getURL());
       if (!address) return;
-      tab.url = address;
+      applyNavigationAddress(tab, address);
       tab.title = page.getTitle();
       remember(tab);
       demonstration.page(page);
       publish();
     }
+    page.on('did-navigate', (_event, url) => {
+      const address = webAddress(url);
+      if (tab.view !== current || !address) return;
+      cancelIcon();
+      iconCandidates = undefined;
+      applyNavigationAddress(tab, address);
+      publish();
+    });
     page.on('did-finish-load', committed);
+    page.on('page-favicon-updated', (_event, candidates) => requestIcon(candidates));
     page.on('did-navigate-in-page', (_event, _url, main) => {
       if (!main || tab.view !== current) return;
       if (tab === active) tools.invalidate();
@@ -365,7 +433,11 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     });
     page.on('did-stop-loading', () => {
       if (tab.view !== current) return;
-      if (!tab.error) tab.url = webAddress(page.getURL()) ?? tab.url;
+      const address = webAddress(page.getURL());
+      if (!tab.error && address) {
+        applyNavigationAddress(tab, address);
+        if (!iconCandidates) requestIcon([]);
+      }
       publish();
     });
     page.on('did-fail-load', (_event, code, _description, _url, main) => {
@@ -387,7 +459,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (!address) return false;
     if (tab === active) tools.invalidate();
     const view = tab.view ?? createPage(tab);
-    tab.url = address;
+    applyNavigationAddress(tab, address);
     tab.error = undefined;
     if (tab === active) position();
     if (fromAddressBar) grantDownload(view.webContents, address);
@@ -469,7 +541,24 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       return action === 'delete' ? others : [{ ...entry, pinned: action === 'pin' }, ...others];
     });
   });
-  win.on('closed', dispose);
+  listen(BrowserChannel.HistoryFavicon, async url => {
+    const entry = recent.find(item => item.url === url);
+    if (!entry || entry.faviconUrl || historyFaviconLifetime.signal.aborted) return;
+    const { origin } = new URL(entry.url);
+    let operation = historyFaviconRequests.get(origin);
+    if (!operation) {
+      if (historyFaviconRequests.size >= limit) return;
+      operation = loadBrowserFavicon(isolated, origin, [], historyFaviconLifetime.signal, proxyCredentials)
+        .finally(() => historyFaviconRequests.delete(origin));
+      historyFaviconRequests.set(origin, operation);
+    }
+    const icon = await operation;
+    if (icon && !historyFaviconLifetime.signal.aborted) await rememberFavicon(entry.url, icon, true);
+  });
+  win.on('closed', () => {
+    historyFaviconLifetime.abort();
+    dispose();
+  });
   win.on('blur', demonstration.invalidate);
   win.on('hide', demonstration.invalidate);
   win.on('minimize', demonstration.invalidate);

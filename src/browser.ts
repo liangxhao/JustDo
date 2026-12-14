@@ -8,6 +8,7 @@ export const BrowserChannel = {
   Action: 'browser:action',
   Layout: 'browser:layout',
   History: 'browser:history',
+  HistoryFavicon: 'browser:history-favicon',
   Download: 'browser:download',
   DownloadLocation: 'browser:download-location',
   Demonstration: 'browser:demonstration',
@@ -16,7 +17,12 @@ export const BrowserChannel = {
 } as const;
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
-export type BrowserVisit = { url: string; title: string; pinned: boolean };
+export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string };
+export const browserFaviconBytes = 256 * 1024;
+export function isBrowserFaviconDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4 * Math.ceil(browserFaviconBytes / 3) + 64 &&
+    /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(value);
+}
 export const browserTabLimit = { min: 1, max: 50, initial: 20 } as const;
 export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose';
 export type HistoryAction = 'pin' | 'unpin' | 'delete';
@@ -62,7 +68,7 @@ export type DemonstrationAction = 'stop' | 'clear' | 'capture' |
   { type: 'start'; pictures: boolean; network: boolean } | { type: 'remove'; id: number };
 
 export interface BrowserState {
-  tabs: { id: string; title: string; url: string }[];
+  tabs: { id: string; title: string; url: string; faviconUrl?: string }[];
   activeId?: string;
   approvedTab?: { sessionId: string; tabId: string };
   capacity: boolean;
@@ -85,6 +91,7 @@ export interface BrowserBridge {
   action(action: BrowserAction, id?: string): Promise<void>;
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;
   history(url: string, action: HistoryAction): Promise<void>;
+  historyFavicon(url: string): Promise<void>;
   download(id: string, action: DownloadAction): Promise<boolean>;
   downloadLocation(action?: DownloadLocationAction): Promise<DownloadLocation>;
   demonstration(id: string, action: DemonstrationAction): Promise<boolean>;

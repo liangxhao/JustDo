@@ -9,6 +9,7 @@ export const browser: BrowserBridge = {
   action: (action, id) => ipcRenderer.invoke(BrowserChannel.Action, action, id),
   layout: (id, bounds) => ipcRenderer.invoke(BrowserChannel.Layout, id, bounds),
   history: (url, action) => ipcRenderer.invoke(BrowserChannel.History, url, action),
+  historyFavicon: url => ipcRenderer.invoke(BrowserChannel.HistoryFavicon, url),
   download: (id, action) => ipcRenderer.invoke(BrowserChannel.Download, id, action),
   downloadLocation: action => ipcRenderer.invoke(BrowserChannel.DownloadLocation, action),
   demonstration: (id, action) => ipcRenderer.invoke(BrowserChannel.Demonstration, id, action),

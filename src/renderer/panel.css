@@ -1,6 +1,19 @@
 .panel { position: relative; overflow: hidden; min-width: 0; }
-.panel-grip { position: absolute; left: 0; top: 0; bottom: 0; z-index: 5; width: 5px; touch-action: none; cursor: col-resize; }
-.panel-grip:hover, .panel-grip:active { background: var(--primary-muted); }
+.panel-grip {
+  position: relative;
+  z-index: 7;
+  flex: 0 0 10px;
+  margin-inline-start: -10px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.panel-grip:is(:hover, :focus-visible, [data-dragging=true])::after {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 2px;
+  background: var(--primary);
+  content: '';
+}
 .workbench:has(.panel[data-full=true]) .room { display: none; }
 .panel[data-full=true] { flex: 1; }
 .panel .panel-tabs {
@@ -139,7 +152,7 @@
 .panel-launcher .web-site { flex: 0 0 calc((100% - 24px) / 4); }
 .panel-launcher .recent-open { padding: 12px 8px; gap: 12px; font-weight: 500; }
 .panel-launcher .recent-open b { width: 40px; height: 40px; border-radius: 12px; background: var(--surface-raised); color: var(--text-secondary); }
-.panel-launcher .recent-open :is(b > svg, .workspace-file-icon) { width: 28px; height: 28px; }
+.panel-launcher .recent-open :is(b > svg, b > .site-favicon, .workspace-file-icon) { width: 28px; height: 28px; }
 .panel-launcher .recent-open .workspace-file-icon svg { width: 100%; height: 100%; }
 .panel-launcher section:has(.web-sites) h2 { margin-bottom: 16px; }
 .panel-page { flex: 1; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }

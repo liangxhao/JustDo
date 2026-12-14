@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { BrowserWindow } from 'electron';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -13,7 +14,39 @@ export async function showLauncher({ run, click, check }: Pick<Harness, 'run' | 
   await check('workspace launcher available', "q('#launch-url')?.checkVisibility()");
 }
 
-export async function verifyPanel({ run, click, check, capture }: Harness) {
+export async function dragPanel(win: BrowserWindow, { run, check }: Pick<Harness, 'run' | 'check'>, delta: number,
+  duringDrag?: () => Promise<void>) {
+  const { x, y, min, max, width } = await run<{ x: number; y: number; min: number; max: number; width: number }>(`(() => {
+    const grip = q('.panel-grip');
+    const rect = grip.getBoundingClientRect();
+    const { left } = q('[data-testid=right-workspace]').getBoundingClientRect();
+    if (rect.right > left + 1) throw new Error('Resize grip overlaps the native side of the divider');
+    return {
+      x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2,
+      min: Number(grip.getAttribute('aria-valuemin')), max: Number(grip.getAttribute('aria-valuemax')),
+      width: Number(grip.getAttribute('aria-valuenow'))
+    };
+  })()`);
+  const expected = Math.min(max, Math.max(min, width - delta));
+  assert.notEqual(expected, width);
+  const input = win.webContents.debugger;
+  input.attach('1.3');
+  try {
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y });
+    await check('mouse captures the workspace divider', "q('.panel-grip[data-dragging=true]')");
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: x + delta, y });
+    await check('mouse changes the workspace width', `q('.panel-grip').getAttribute('aria-valuenow') === '${expected}'`);
+    await duringDrag?.();
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, x: x + delta, y });
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'none', buttons: 0, x: x + delta + 30, y });
+    await check('workspace drag ends on release', `!q('.panel-grip[data-dragging=true]') &&
+      q('.panel-grip').getAttribute('aria-valuenow') === '${expected}'`);
+  } finally {
+    input.detach();
+  }
+}
+
+export async function verifyPanel(win: BrowserWindow, { run, click, check, capture }: Harness) {
   const tabs = (step: string, tools: string[], selected: number) => check(step, `(() => {
     const buttons = [...document.querySelectorAll('.panel-tabs [role=tab]')];
     return buttons.map(button => button.dataset.panelTab).join(' ') === ${JSON.stringify(tools.join(' '))} &&
@@ -54,6 +87,8 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
     getComputedStyle(q('.panel-apps')).gridTemplateColumns.split(' ').length === 4 && ${appAlignment}`);
   await click('#panel-expand');
   await check('restore panel', "q('.panel-grip') && q('.room').checkVisibility()");
+  await dragPanel(win, { run, check }, 64);
+  await dragPanel(win, { run, check }, -64);
   const resize = (key: string) => run(`q('.panel-grip').dispatchEvent(new KeyboardEvent('keydown', {
     key: ${JSON.stringify(key)}, bubbles: true, cancelable: true
   }))`);

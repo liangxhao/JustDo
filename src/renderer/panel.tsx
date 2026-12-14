@@ -2,13 +2,13 @@ import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
   GlobeAltIcon, Square2StackIcon,
 } from '@heroicons/react/24/outline';
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '../protocol.js';
 import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import type { Diagram } from '../drawio/contracts.js';
 import { usePreferences } from './preferences-store';
-import { AddressBar, BrowserPanel, RecentSites, useBrowser } from './browser';
+import { AddressBar, BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from './browser';
 import { Files, Review, type WorkspaceFileTab } from './files';
 import { i18nService } from './i18n';
 import { WorkspaceTabs, type WorkspaceTab } from './panel-tabs';
@@ -187,6 +187,8 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   }, [state.sessionId]);
   const [maximized, maximize] = useState(false);
   const [width, setWidth] = useState(520);
+  const [resizing, setResizing] = useState(false);
+  const resizeCleanup = useRef<() => void>();
   const [workbenchWidth, setWorkbenchWidth] = useState(0);
   const root = useRef<HTMLElement>(null);
   const mounted = useRef(false);
@@ -314,6 +316,45 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   const clamp = (pixels: number) => Math.max(minWidth, Math.min(maxWidth, Math.round(pixels)));
   const panelWidth = clamp(width);
   const full = maximized && !hidden && !state.approval && !state.question && !locked;
+  useLayoutEffect(() => () => resizeCleanup.current?.(), [full, hidden, visible]);
+  function beginResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizeCleanup.current?.();
+    const handle = event.currentTarget;
+    const body = handle.ownerDocument.body;
+    const previousCursor = body.style.cursor;
+    const previousUserSelect = body.style.userSelect;
+    const { pointerId, clientX: startX } = event;
+    const move = (pointer: PointerEvent) => {
+      if (pointer.pointerId === pointerId) setWidth(clamp(panelWidth + startX - pointer.clientX));
+    };
+    const finish = (pointer: PointerEvent) => {
+      if (pointer.pointerId === pointerId) cleanup();
+    };
+    function cleanup() {
+      resizeCleanup.current = undefined;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', cleanup);
+      handle.removeEventListener('lostpointercapture', finish);
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      body.style.cursor = previousCursor;
+      body.style.userSelect = previousUserSelect;
+      setResizing(false);
+    }
+    handle.setPointerCapture(pointerId);
+    resizeCleanup.current = cleanup;
+    body.style.cursor = 'col-resize';
+    body.style.userSelect = 'none';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', cleanup);
+    handle.addEventListener('lostpointercapture', finish);
+    setResizing(true);
+  }
   const selected = page === 'file' ? 'file:' + selectedFile : page === 'browser' ? 'browser:' + browser?.activeId : page;
   const descriptors: WorkspaceTab[] = homes.map(id => ({
     id, tool: 'home', title: t.home, icon: <GlobeAltIcon />,
@@ -326,7 +367,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   for (const site of browser?.tabs ?? []) {
     const title = site.title || new URL(site.url).host || t.browser;
     descriptors.push({
-      id: 'browser:' + site.id, browserId: site.id, tool: 'browser', icon: <GlobeAltIcon />,
+      id: 'browser:' + site.id, browserId: site.id, tool: 'browser', icon: <BrowserSiteIcon faviconUrl={site.faviconUrl} />,
       title, detail: title + '\n' + site.url,
       select: () => { void window.harness.browser.action('select', site.id); setActive('browser'); },
       close: () => window.harness.browser.action('close', site.id),
@@ -398,23 +439,17 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
       closing.current = false;
     }
   };
-  return <WorkspaceFileApps.Provider value={state.apps}><aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
-    aria-label={t.tools} style={{ flexBasis: panelWidth }}>
-    {!full && <div role="separator" aria-label={t.resize} aria-orientation="vertical" tabIndex={0}
-      aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={panelWidth} className="panel-grip"
-      onPointerDown={event => {
-        if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={event => {
-        const rect = root.current?.parentElement?.getBoundingClientRect();
-        if (rect && event.currentTarget.hasPointerCapture(event.pointerId))
-          setWidth(clamp(rect.right - event.clientX));
-      }} onKeyDown={event => {
+  return <WorkspaceFileApps.Provider value={state.apps}>
+    {!hidden && !full && <div role="separator" aria-label={t.resize} aria-orientation="vertical" tabIndex={0}
+      aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={panelWidth} className="panel-grip" data-dragging={resizing}
+      onPointerDown={beginResize} onKeyDown={event => {
         const steps = { ArrowLeft: panelWidth + 24, ArrowRight: panelWidth - 24, Home: minWidth, End: maxWidth };
         if (!Object.hasOwn(steps, event.key)) return;
         event.preventDefault();
         setWidth(clamp(steps[event.key as keyof typeof steps]));
       }} />}
+    <aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
+      aria-label={t.tools} style={{ flexBasis: panelWidth }}>
     <WorkspaceTabs tabs={displayTabs} selected={selected} expanded={full} toggle={() => maximize(!full)}
       visible={visible && !hidden} closeTabs={closeTabs}
       disabled={locked || !!state.approval || !!state.question} hide={() => { maximize(false); onHide(); }}
@@ -446,7 +481,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
               if (drawing) setActive('drawio');
               else if (onDraw() && isHome(page)) replaceHome(page, 'drawio');
             }} onPlugins={onPlugins} open={app => openFromLauncher(`app:${app.id}`)} />
-            <RecentSites onOpen={navigate} recent={browser?.recent} files={{
+            <RecentSites onOpen={navigate} recent={browser?.recent} visible={visible} files={{
               paths: recentFiles.paths,
               remove: recentFiles.forget,
               open: path => {

@@ -21,6 +21,7 @@
 .recent-open { width: 100%; display: flex; flex-direction: column; align-items: center; border-radius: inherit; padding: 18px 6px 10px; gap: 10px; }
 .recent-open span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
 .web-site .recent-open b { display: grid; place-items: center; width: 36px; height: 36px; font-size: 17px; background: var(--primary-muted); color: var(--primary); border-radius: 10px; }
+.site-favicon { display: block; object-fit: contain; border-radius: 3px; }
 .recent-menu { position: fixed; inset: auto; margin: 0; min-width: 120px; padding: 4px; background: var(--surface-raised); color: var(--foreground); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 5px 20px #0002; }
 .recent-menu button { display: block; width: 100%; text-align: left; padding: 6px 12px; font-size: 13px; border-radius: 6px; }
 .web-site .recent-menu button:is(:hover,:focus-visible) { background: var(--primary-muted); }
