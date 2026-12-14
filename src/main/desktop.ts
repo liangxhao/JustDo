@@ -8,7 +8,9 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import { createDrawioHost } from '../drawio/main.js';
 import { drawingControl } from '../drawio/control.js';
 import { ExtensionStore } from './extensions.js';
-import { type AnswerItem, Channel, type Command, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
+import { CommandMode, CommandSandboxChannel, isCommandMode } from '../command-sandbox.js';
+import { loadCommandSandbox } from './command-sandbox.js';
+import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { Attachments } from './attachments.js';
@@ -72,6 +74,7 @@ let models: ModelProfile;
 let extensions: ExtensionStore;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
+let commandSandbox: Awaited<ReturnType<typeof loadCommandSandbox>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
 let outboundHeaderPolicy: ReturnType<typeof createOutboundHeaderPolicy>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
@@ -154,11 +157,16 @@ const serviceFetch: typeof fetch = (input, init) => {
   return fetch(input, { ...init, headers, redirect: 'error' });
 };
 
+function hostNode() {
+  return app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE;
+}
+
 function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean) {
   mkdirSync(profile, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
     HARNESS_PROXY: proxies.application(),
     HARNESS_BOOTSTRAP: '1',
+    HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
@@ -174,7 +182,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     }),
   };
   const child = fork(resolve(__dirname, 'host.mjs'), [], {
-    execPath: app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE,
+    execPath: hostNode(),
     execArgv: [], cwd: profile, env, windowsHide: true,
     stdio: ['pipe', 'ignore', testing ? 'inherit' : 'ignore', 'ipc'],
   });
@@ -270,6 +278,12 @@ function connectRenderer() {
   proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
   listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
+  listen(CommandSandboxChannel, async request => {
+    if (request === undefined || request === 'refresh') return commandSandbox.inspect(request === 'refresh');
+    if (!isCommandMode(request)) throw new Error('Invalid command execution mode');
+    await reconfigure(() => commandSandbox.select(request));
+    return commandSandbox.inspect();
+  });
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(OutboundHeaderChannel, async update => {
     if (update !== undefined) await reconfigure(() => outboundHeaders.save(update));
@@ -361,6 +375,7 @@ function connectRenderer() {
     const state = await request(host, { type: 'read' });
     if (state.sessionId !== id) throw new Error('Inactive session');
     const ids = new Set([...(state.sessions ?? []), ...(state.deletedSessions ?? [])].map(row => row.id));
+    for (const draftId of state.draftSessionIds ?? []) ids.add(draftId);
     return sessionGroups(directory, value, ids);
   });
   listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
@@ -432,6 +447,11 @@ function connectRenderer() {
     if (switching || !host?.connected || typeof targetId !== 'string' || typeof sessionId !== 'string')
       throw new Error('Cannot switch sessions');
     await request(host, { type: 'select', sessionId, targetId });
+  });
+  listen(Channel.PermissionMode, async (mode, sessionId) => {
+    if (switching || closing || !host?.connected || !isPermissionMode(mode) || typeof sessionId !== 'string' || !sessionId)
+      throw new Error('Cannot change session permission');
+    await request(host, { type: 'permissionMode', sessionId, mode });
   });
   listen(Channel.Search, async payload => {
     const { sessionId, query } = (payload ?? {}) as Extract<Command, { type: 'search' }>;
@@ -545,8 +565,7 @@ function connectRenderer() {
     if (typeof enabled !== 'boolean' || !models.info().model) throw new Error('Invalid workspace selection');
     let folder: string | undefined;
     if (enabled) {
-      const selected = testing ? resolve(workspace, 'workspace') :
-        (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0];
+      const selected = (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0];
       if (!selected || closing) return false;
       folder = realpathSync.native(selected);
       if (!statSync(folder).isDirectory()) throw new Error('Invalid directory');
@@ -636,6 +655,7 @@ async function start(test?: DesktopTest) {
   await app.whenReady();
   trustSystemCertificates();
   proxies = await loadProxySettings(workspace);
+  commandSandbox = await loadCommandSandbox(workspace, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
   outboundHeaders = await loadOutboundHeaders(workspace);
   executor = test ? test.executor : createComputerExecutor();
   try {

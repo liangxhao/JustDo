@@ -194,6 +194,10 @@ async function verify() {
     cwd: app, env, windowsHide: true, timeout: 30000,
   });
   console.info('[PackagingVerify] Bundled Node, native image codec and MCP loaded');
+  execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {
+    cwd: app, env, windowsHide: true, timeout: 40_000,
+  });
+  console.info('[PackagingVerify] Bundled sandbox allowed workspace writes and denied writes outside');
   await verifyTerminal(join(target, 'resources/node/node.exe'), app, temp, env);
 
   let requests = 0;

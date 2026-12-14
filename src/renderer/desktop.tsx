@@ -8,10 +8,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
-import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
+import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
 import { AttachButton, attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
 import { ComposerModelPicker } from './composer-model-picker';
+import { ComposerPermissionPicker } from './composer-permission-picker';
 import { Conversation } from './conversation';
 import { FileScope } from './chat/file-links';
 import { Dictation } from './speech';
@@ -328,6 +329,8 @@ export function Desktop() {
 
   const canLeaveDrawing = () => !dirty.current || window.confirm(t.discard);
   const canLeave = () => canLeaveDrawing() && leaveFile.current?.() !== false;
+  const canOpenScheduledSession = (id: string) => id === sessionId ||
+    (!locked && (sessions.some(item => item.id === id) || state.draftSessionIds?.includes(id) === true));
   function closeDrawing() {
     dirty.current = false;
     draw(undefined);
@@ -473,11 +476,11 @@ export function Desktop() {
       canCreate={!!sessionId && configured && status !== Status.Starting}
       canRun={canRunSchedule} awaitingUser={!!(question || approval)}
       onClose={returnToChat}
-      canOpenSession={id => id === sessionId || (!locked && sessions.some(item => item.id === id))}
+      canOpenSession={canOpenScheduledSession}
       onOpenSession={id => {
         if (id === sessionId) {
           returnToChat();
-        } else if (!locked && sessions.some(item => item.id === id)) {
+        } else if (canOpenScheduledSession(id)) {
           changeSession(async () => {
             await api.select(sessionId, id);
             setPage('chat');
@@ -598,6 +601,9 @@ export function Desktop() {
                   aria-label={t.newDrawing} onClick={() => openDrawing()}><ShareIcon /></button>}
                 {ready && showingChat && !settings && !canvas && <Dictation key={sessionId} append={appendDraft} />}
                 <div className="composer-actions">
+                  <ComposerPermissionPicker key={sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
+                    disabled={!ready || !showingChat || !!settings}
+                    choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
                   <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !showingChat || !!settings}
                     choose={chooseModel} />
                   {status === Status.Starting && <span>{t.starting}</span>}

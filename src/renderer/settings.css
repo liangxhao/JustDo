@@ -118,8 +118,7 @@
 .profile-form footer { gap: 10px; }
 .settings-body [role=alert] { color: var(--destructive); }
 .profile-form .settings-card { padding: 5px 23px 22px; }
-.profile-form .setting-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-.profile-form fieldset > label:not(.setting-row) { display: block; margin-top: 16px; }
+.profile-form fieldset > label { display: block; margin-top: 16px; }
 .profile-form fieldset > label > :is(input:not([type=checkbox]),textarea,select) { display: block; width: 100%; margin-top: 6px; }
 .profile-form textarea { resize: vertical; }
 .profile-form footer { display: flex; justify-content: flex-end; margin-top: 20px; }

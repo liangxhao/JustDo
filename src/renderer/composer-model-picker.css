@@ -28,21 +28,6 @@
 #composer-model-picker:disabled, .composer-model-label { color: var(--text-secondary); }
 .composer-model-empty { font-size: 12px; }
 .composer-model-empty svg { flex: none; width: 14px; height: 14px; color: light-dark(#a56416, #e1a449); }
-.composer-model-menu {
-  position: fixed;
-  z-index: 50;
-  width: max-content;
-  min-width: min(16rem, calc(100vw - 16px));
-  max-width: min(32rem, calc(100vw - 16px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--surface);
-  color: var(--foreground);
-  box-shadow: 0 10px 30px #0003;
-}
 .composer-model-provider {
   margin-bottom: 2px;
   padding: 4px 10px;
@@ -65,8 +50,6 @@
   text-align: left;
 }
 .composer-model-menu [role=menuitemradio] { padding-left: 20px; }
-.composer-model-menu button:is(:hover, :focus-visible) { background: var(--surface-raised); }
-.composer-model-menu [aria-checked=true] { background: var(--primary-muted); font-weight: 500; }
 .composer-model-menu button > span { flex: 1; }
 .composer-model-menu button > i, .composer-model-menu svg { width: 16px; height: 16px; flex: none; }
 .composer-model-menu button > i { color: var(--primary); }

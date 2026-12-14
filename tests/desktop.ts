@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { type BrowserWindow, dialog } from 'electron';
 
-import { Phase, Status } from '../src/protocol.js';
+import { PermissionMode, Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
 import { verifyMessageHistory } from './message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
@@ -27,6 +27,8 @@ import { verifyFilePreviews, verifyFiles } from './files.js';
 import { verifyChatNavigation } from './chat-navigation.js';
 import { verifyTerminal } from './terminal.js';
 import { verifyModels } from './models.js';
+import { verifyPermissions } from './permissions.js';
+import { verifySandboxSettings } from './sandbox-settings.js';
 
 const report = ['| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~'].join('\n');
 const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, i) => '核对条目 ' + (i + 1))].join('\n');
@@ -237,6 +239,8 @@ async function provider() {
 export async function verifyDesktop(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string,
   live: boolean, restart: () => Promise<void>) {
   const model = live ? undefined : await provider();
+  const openDirectory = dialog.showOpenDialog;
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(directory, 'workspace')] });
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: resolve(directory, 'conversation.md') });
   const run = <T = void>(code: string): Promise<T> => win.webContents.executeJavaScript(`
     (async () => {
@@ -323,6 +327,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
     const initial = await state();
     assert.equal(initial.messages.length, 0);
+    assert.deepEqual(initial.sessions, []);
+    assert.equal(await run("document.querySelectorAll('[data-session-id]').length"), 0);
     await capture(live ? 'desktop-home.png' : 'desktop-setup.png');
     if (live) {
       await send('你好！请记住茶杯的颜色是蓝色。请用中文简单打个招呼。');
@@ -369,9 +375,17 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('[data-plugin-id=browser] [role=switch]');
       await check('manual browser only', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
       await click('#nav-home');
-      await send('询问报告类型');
+      const requestsBeforeDraft = model.requests;
+      await run("input('#prompt', '询问报告类型')");
+      await check('typed first draft stays out of the conversation list',
+        "q('#send button:enabled') && !q('[data-session-id]') && !(await window.harness.state()).sessions.length");
+      assert.equal(model.requests, requestsBeforeDraft);
+      await click('#send button');
       const thinking = "chat('.chat-group--streaming-thinking [data-thinking-body]')?.textContent";
       await check('first live thought', thinking + ".includes('先核对')");
+      await check('first native input lists the same session while the model is replying',
+        `q('[data-session-id="${initial.sessionId}"]')?.textContent.includes('询问报告类型') &&
+          document.querySelectorAll('[data-session-id]').length === 1`);
       assert.equal(await run("!!chat('.chat-group--streaming-thinking .chat-thinking-toggle')"), false);
       assert.ok(model.tools.includes('ask_user_question'));
       assert.ok(model.tools.includes('create_diagram'));
@@ -453,8 +467,13 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     }
     const beforeSwitch = (await state()).messages;
     await click('#new-session');
-    await check('new session', "q('#prompt:enabled') && document.querySelectorAll('[data-session-id]').length === 2 && !root");
-    assert.notEqual((await state()).sessionId, initial.sessionId);
+    await check('blank new session keeps only submitted history listed',
+      `q('#prompt:enabled') && q('[data-session-id="${initial.sessionId}"]') &&
+        document.querySelectorAll('[data-session-id]').length === 1 && !root`);
+    const abandoned = (await state()).sessionId;
+    assert.notEqual(abandoned, initial.sessionId);
+    await run("input('#prompt', '还未发送的草稿')");
+    assert.deepEqual((await state()).sessions?.map(row => row.id), [initial.sessionId]);
     await click(`[data-session-id="${initial.sessionId}"]`);
     await check('session switch', "q('#prompt:enabled') && root?.querySelector('.chat-group--user')");
     await restart();
@@ -462,6 +481,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     assert.equal(restored.sessionId, initial.sessionId);
     assert.equal(restored.status, Status.Ready);
     assert.deepEqual(restored.messages, beforeSwitch);
+    assert.deepEqual(restored.sessions?.map(row => row.id), [initial.sessionId]);
     if (model) {
       assert.equal(model.requests, 2, 'History must not reissue the request');
       await openProcess();
@@ -499,13 +519,14 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('resave diagram', "q('[data-drawio-saved=drawio]')");
       assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
       await click('#drawio-close');
-      await click('#nav-settings');
-      await check('settings open for drawing configuration', "q('#settings-security')?.checkVisibility()");
-      await click('#settings-security');
-      await check('change drawing setting', "q('#draw-enabled:checked')?.checkVisibility()");
-      await click('#draw-enabled');
-      await click('#save-model');
-      await check('disable drawing', "q('#prompt:enabled') && !q('#draw-new') && !q('#model-settings')");
+      await click('#nav-plugins');
+      const drawSwitch = '[data-plugin-id=drawio] [role=switch]:enabled';
+      await check('drawing plugin is enabled', `q('${drawSwitch}[aria-checked=true]')?.checkVisibility()`);
+      await click(drawSwitch);
+      await check('drawing plugin is disabled', `q('${drawSwitch}[aria-checked=false]') && !q('#draw-plugin') &&
+        !(await window.harness.state()).registeredTools?.includes('create_diagram')`);
+      await click('#nav-home');
+      await check('return to chat after disabling drawing', "q('#prompt:enabled')");
       await click('#nav-schedules');
       await check('schedule page is ready', "q('#schedule-new:enabled')");
       await click('#schedule-new');
@@ -617,7 +638,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await send(test.prompt);
         if (test.approval) {
           await check('write approval ' + test.approval, `q('#pending-approval')?.checkVisibility() &&
-            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#chat-workspace:disabled')`);
+            q('#deny-once:enabled') && q('#allow-once:enabled') && q('#chat-workspace:disabled') &&
+            q('#composer-permission-picker:disabled')`);
           await check('approval tool has the approval status label',
             "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === '写入文件'");
           const pending = await state();
@@ -635,6 +657,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             continue;
           }
           if (test.approval === 'deny') {
+            await assert.rejects(run(`window.harness.permissionMode(${JSON.stringify(pending.sessionId)},
+              ${JSON.stringify(PermissionMode.Full)})`));
             for (const [runId, id] of [['stale', pending.approval.id], [pending.runId, 'stale']]) {
               assert.equal(await run(`window.harness.approve(${JSON.stringify(runId)}, ${JSON.stringify(id)}, true)
                 .then(() => false, () => true)`), true);
@@ -713,12 +737,15 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('temporary chat closed', "q('#tool-chat') && !q('#side-prompt')");
       for (let i = 0; i < 100 && readdirSync(directory).some(name => name.startsWith('side-')); i++) await delay(100);
       assert.ok(!readdirSync(directory).some(name => name.startsWith('side-')));
+      await verifyPermissions({ run, click, check, send, reply, capture, folder });
+      await verifySandboxSettings({ run, click, check, send, reply, capture, folder, directory });
       const saved = await state();
       const requests = model.requests;
       await restart();
       const reopened = await state();
       assert.equal(reopened.sessionId, connected.sessionId);
       assert.deepEqual(reopened.messages, saved.messages);
+      assert.equal(reopened.permissionMode, PermissionMode.Full);
       assert.ok(!reopened.approval);
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
       await verifyWorktrees({ run, click, check, capture, directory });
@@ -731,6 +758,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const disconnected = await state();
       assert.equal(disconnected.sessionId, original.sessionId);
       assert.deepEqual(disconnected.messages, original.messages);
+      assert.equal(disconnected.permissionMode, PermissionMode.Workspace);
       assert.deepEqual(disconnected.registeredTools?.toSorted(), diagramTools);
       assert.equal(model.requests, requests, 'Restoring a working folder must not replay actions');
       await send('断开工作目录后继续');
@@ -821,6 +849,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     console.error('[DesktopVerify] ' + JSON.stringify({ status: result.status, outcome: result.outcome, failure: result.failure }));
     throw error;
   } finally {
+    dialog.showOpenDialog = openDirectory;
     model?.close();
   }
 }

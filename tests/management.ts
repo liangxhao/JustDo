@@ -25,6 +25,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click('#new-session');
   await check('blank for management', "q('#prompt:enabled') && !root");
   const selected = (await state()).sessionId;
+  await send('会话管理测试');
+  await reply(1);
   const output = resolve(directory, 'conversation.md');
   const priorExport = 'Previous Markdown export';
   writeFileSync(output, priorExport);
@@ -88,7 +90,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click('.chat-trash button');
   await check('restore chat', "q('.sessions button b') && !q('.chat-trash')");
   await click('[data-session-id="' + selected + '"]');
-  await check('restored pinned', "q('#prompt:enabled') && !root");
+  await check('restored pinned', "q('#prompt:enabled') && root?.textContent.includes('会话管理测试')");
   assert.equal((await state()).sessionId, selected);
 
   let calls = 0;
@@ -161,10 +163,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await registered('load_skill');
     await click('#nav-home');
     await send('验证已装插件');
-    await reply(1);
+    await reply(2);
     assert.equal((await state()).messages.at(-2)?.text, 'version-1');
     await send('验证技能');
-    await reply(2);
+    await reply(3);
     assert.ok((await state()).messages.at(-2)?.text.includes('ABC963'));
     await click('#nav-plugins');
     await check('installed', "q('[data-extension=plugin] .plugin-hub-card-opener')");
@@ -234,7 +236,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await capture('desktop-extensions.png');
     await click('#nav-home');
     await send('验证已装插件');
-    await reply(3);
+    await reply(4);
     assert.equal((await state()).messages.at(-2)?.text, 'version-1');
     await check('MCP launcher', "q('[data-panel-app=local]')");
     await click('[data-panel-app=local]');
@@ -251,7 +253,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('remote approval', "q('#allow-once:enabled') && q('#approval-content').textContent.includes('sample')");
     assert.equal(calls, 0);
     await click('#allow-once');
-    await reply(4);
+    await reply(5);
     assert.equal(calls, 1);
     assert.ok((await state()).messages.at(-2)?.text.includes('echo-sample'));
     await verifyMcpMessage({ click, check });
@@ -303,7 +305,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('#duplicate-chat');
     await check('duplicate opens', "q('#prompt:enabled') && (await window.harness.state()).sessionId !== " + JSON.stringify(selected));
     const copy = await state();
-    assert.equal(copy.messages.filter(m => m.role === 'user').length, 4);
+    assert.equal(copy.messages.filter(m => m.role === 'user').length, 5);
     const profiles = resolve(directory, 'profiles');
     const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
       .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === copy.sessionId);

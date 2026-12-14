@@ -119,7 +119,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await run("input('#context-window', '65536')");
     await run("input('#request-timeout', '120')");
     await run("input('#instructions', 'settings-verification')");
-    await click('#settings-security');
+    await check('workspace access is available in runtime settings', "q('#workspace-access:enabled')?.checkVisibility()");
     await run("(q('#workspace-access').value = 'read', q('#workspace-access').dispatchEvent(new Event('change', { bubbles: true })))");
     await click('#settings-model');
     await check('model draft preserved', "q('#model-key').value.length > 0 && q('#save-model:enabled')");

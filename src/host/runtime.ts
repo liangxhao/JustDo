@@ -20,8 +20,9 @@ import UserQuestions from '@deepseek-ai/dsh-user-questions';
 import * as Drawio from '../../plugins/drawio/tool.js';
 import { installComputer } from '../../plugins/computer/tool.js';
 import { installBrowser } from '../../plugins/browser/tool.js';
-import { workspacePlugin } from '../../plugins/workspace/tool.js';
+import { WorkspaceTool, workspacePlugin } from '../../plugins/workspace/tool.js';
 import { installModel } from './model.js';
+import { commandSandbox } from './command-sandbox.js';
 import { type Approve, type Credentials, registerExtensions } from './extensions.js';
 import { readExtensions } from '../extensions/store.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
@@ -31,7 +32,8 @@ interface Bootstrap {
   outboundHeaders: readonly OutboundHeaderRule[];
 }
 
-export async function createRuntime(approve: Approve, operate: (kind: import('../protocol.js').DeviceJob['kind'], input: unknown, signal: AbortSignal) => Promise<{ text: string; image?: string }>) {
+export async function createRuntime(approve: Approve, approveWorkspace: Parameters<typeof workspacePlugin>[1],
+  operate: (kind: import('../protocol.js').DeviceJob['kind'], input: unknown, signal: AbortSignal) => Promise<{ text: string; image?: string }>) {
   const extensions = readExtensions(process.env.HARNESS_EXTENSIONS).filter(row => row.enabled);
   const bootstrap = process.env.HARNESS_BOOTSTRAP === '1';
   delete process.env.HARNESS_BOOTSTRAP;
@@ -39,6 +41,9 @@ export async function createRuntime(approve: Approve, operate: (kind: import('..
     ? await json(process.stdin) as Bootstrap : { credentials: {}, outboundHeaders: [] };
   const folder = process.env.HARNESS_WORKSPACE;
   const options: import('../model-probe.js').ExecutionOptions = JSON.parse(process.env.HARNESS_EXECUTION ?? '{}');
+  const workspaceAccess = options.workspaceAccess ?? 'command';
+  const workspaceMutationTools = folder && workspaceAccess !== 'read'
+    ? [WorkspaceTool.Write, WorkspaceTool.Edit, ...(workspaceAccess === 'command' ? [WorkspaceTool.Command] : [])] : [];
   const enableAsk = process.env.HARNESS_ASK !== '0';
   const enableDrawio = process.env.HARNESS_DRAWIO !== '0';
   const computer = process.env.HARNESS_COMPUTER === '1';
@@ -80,8 +85,11 @@ export async function createRuntime(approve: Approve, operate: (kind: import('..
   });
   if (enableBrowser) installBrowser(ctx, async (input, signal) => (await operate('browser', input, signal)).text);
   if (computer) installComputer(ctx, (input, signal) => operate('computer', input, signal));
-  if (folder) await ctx.plugin(workspacePlugin(folder, approve, options.workspaceAccess));
+  if (folder) {
+    const sandbox = process.env.HARNESS_COMMAND_SANDBOX === '1' ? commandSandbox(ctx) : undefined;
+    await ctx.plugin(workspacePlugin(folder, approveWorkspace, workspaceAccess, sandbox));
+  }
   const agentOptions = await installModel(ctx, options, outboundHeaders);
   const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders);
-  return { ctx, agentOptions, ...extensionsView };
+  return { ctx, agentOptions, workspaceMutationTools, ...extensionsView };
 }

@@ -1,0 +1,33 @@
+#sandbox-settings h2 { margin: 0; font-size: 16px; }
+.sandbox-options { display: grid; gap: 12px; margin-top: 16px; }
+.sandbox-option { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.sandbox-option:has(input:checked) { border-color: var(--primary); background: var(--primary-muted); }
+.sandbox-option:has(input:enabled):not(:has(input:checked)):hover { background: var(--surface-raised); }
+.sandbox-option label { display: flex; align-items: flex-start; gap: 12px; padding: 16px; }
+.sandbox-option label:has(input:enabled) { cursor: pointer; }
+.sandbox-option input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--primary); }
+.sandbox-option strong { font-weight: 500; font-size: 14px; }
+.settings-body .sandbox-option small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; }
+.sandbox-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-inline: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.sandbox-status > span, .settings-body #refresh-sandbox-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.settings-body #refresh-sandbox-status { padding: 5px 8px; border: 0; background: transparent; }
+.settings-body #refresh-sandbox-status:enabled:hover { background: var(--surface-raised); }
+.sandbox-status > span svg { width: 16px; height: 16px; flex: none; }
+.sandbox-status [data-sandbox-status=ready] svg { color: light-dark(#087853, #6ee7b7); }
+.sandbox-status [data-sandbox-status=unavailable] svg { color: light-dark(#8a5005, #f2b350); }
+#refresh-sandbox-status svg { width: 14px; height: 14px; }

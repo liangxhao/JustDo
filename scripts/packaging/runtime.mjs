@@ -21,7 +21,8 @@ function installation(name, parent) {
 // Renderer dependencies are already bundled, so start from the actual Host imports.
 export async function hostPackages(app) {
   const { metafile } = await build({
-    entryPoints: [resolve(app, 'dist/host.mjs')], bundle: true, packages: 'external', metafile: true,
+    entryPoints: [resolve(app, 'dist/host.mjs'), resolve(app, 'dist/sandbox-check.mjs')],
+    outdir: resolve(app, 'dist'), bundle: true, packages: 'external', metafile: true,
     format: 'esm', platform: 'node', write: false,
   });
   const selected = new Set();
@@ -47,6 +48,15 @@ export async function hostPackages(app) {
   }
   for (const name of Object.keys(metadata.dependencies)) {
     if (name.startsWith('@deepseek-ai/')) visit(name, '');
+  }
+  for (const [name, file] of [
+    ['@deepseek-ai/dsh-sandbox-windows-acl', 'lib/runner.js'],
+    ['@koromix/koffi-win32-x64', 'win32_x64/koffi.node'],
+  ]) {
+    const suffix = 'node_modules/' + name;
+    if (![...selected].some(key => (key === suffix || key.endsWith('/' + suffix)) && existsSync(resolve(root, key, file)))) {
+      throw new Error('Missing Windows command sandbox file: ' + name + '/' + file);
+    }
   }
   console.info('[Packaging] Host packages: ' + selected.size);
   return selected;

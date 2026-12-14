@@ -1,0 +1,18 @@
+.composer-menu {
+  position: fixed;
+  z-index: 50;
+  width: max-content;
+  min-width: min(16rem, calc(100vw - 16px));
+  max-width: min(32rem, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 10px 30px #0003;
+}
+
+.composer-menu button:is(:hover, :focus-visible) { background: var(--surface-raised); }
+.composer-menu [aria-checked=true] { background: var(--primary-muted); font-weight: 500; }

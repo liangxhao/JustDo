@@ -178,7 +178,7 @@
   background: linear-gradient(135deg, var(--primary-muted), rgb(34 211 238 / 12%));
 }
 .schedule-card-icon svg { width: 16px; height: 16px; }
-.schedule-card header h3, .schedule-card-info span {
+.schedule-card header h3, .schedule-card-info :is(span, .schedule-card-chat) {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -188,6 +188,8 @@
 .schedule-card header h3 { font-size: 14px; line-height: 20px; font-weight: 600; }
 .schedule-card-info { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; gap: 4px 8px; padding: 0 12px 8px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
 .schedule-card-info svg { width: 14px; height: 14px; }
+.schedule-card-chat { color: var(--text-secondary); text-align: start; }
+.schedule-card-chat:hover { color: var(--foreground); text-decoration: underline; }
 .schedule-card-prompt { color: var(--foreground); opacity: .82; }
 .schedule-switch { display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; padding: 4px 2px 4px 6px; color: var(--text-secondary); font-size: 10px; font-weight: 500; white-space: nowrap; }
 .schedule-switch:hover:enabled { background: var(--surface-raised); }

@@ -7,7 +7,7 @@ import { createUserMessage, type ContentBlock, type MessageId } from '@deepseek-
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions';
 
-import { type AnswerItem, type Command, type MessageHistoryAction, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
+import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
 import { modelFailure } from './model.js';
 import { replaceFileSync } from '../storage/replacement.js';
 import { MessageProjection, project } from './projection.js';
@@ -35,11 +35,23 @@ const cursorPath = 'active.json';
 interface Entry {
   id: string; title: string; updatedAt: number; pinned?: boolean; deleted?: boolean; pending?: string; offset?: number;
   guidance?: string[];
+  permissionMode?: PermissionMode;
+  hasMessages?: boolean;
 }
 let entries: Entry[] = [];
 let directoryReady = false;
+// Track native first inputs until their directory markers have been committed.
+const admittedSessions = new Set<string>();
 
-function readDirectory(): Entry | undefined {
+function permissionModeOf(entry?: Entry): PermissionMode {
+  return isPermissionMode(entry?.permissionMode) ? entry.permissionMode : PermissionMode.Workspace;
+}
+
+function hasNativeMessages(events: readonly SessionEvent[]) {
+  return events.some(event => event.type === 'user/message');
+}
+
+async function readDirectory(): Promise<Entry | undefined> {
   let source: string;
   try {
     source = readFileSync(cursorPath, 'utf8');
@@ -51,6 +63,7 @@ function readDirectory(): Entry | undefined {
   const rows: Entry[] = cursor.sessions;
   if (!Array.isArray(rows) || rows.some(row => typeof row.id !== 'string' || !row.id ||
       typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
+      (row.hasMessages !== undefined && typeof row.hasMessages !== 'boolean') ||
       (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending)) ||
       (row.guidance !== undefined && (!row.pending || !Array.isArray(row.guidance) ||
         row.guidance.some(id => typeof id !== 'string' || !id || row.pending === id) ||
@@ -58,12 +71,32 @@ function readDirectory(): Entry | undefined {
       new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('Invalid session directory');
   const active = rows.find(row => row.id === cursor.sessionId);
   if (!active || active.deleted) throw new Error('Invalid active session');
+  // A pending first input can reach native storage before its directory marker.
+  // Classify those entries and cursors without markers before publishing the list.
+  for (const row of rows) {
+    if (row.hasMessages || (!row.pending && row.hasMessages !== undefined)) continue;
+    try {
+      const reader = await ctx.sessionPersistence.open(SessionId(row.id), 'read');
+      try {
+        row.hasMessages = hasNativeMessages((await reader.read()).events);
+      } finally {
+        await reader.close();
+      }
+    } catch {
+      console.warn('[SessionStore] Could not read conversation history');
+    }
+  }
   entries = rows;
   return active;
 }
 
+function hasListedMessages(entry: Entry) {
+  return entry.hasMessages || admittedSessions.has(entry.id);
+}
+
 function sessionList() {
-  return entries.filter(row => !row.deleted).map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned }));
+  return entries.filter(row => !row.deleted && hasListedMessages(row))
+    .map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned }));
 }
 
 // A pending identity stays with its own session, including while another is active.
@@ -76,6 +109,7 @@ function persist(entry: Entry, sessionId = entry.id, trashId?: string) {
   writeFileSync(cursorPath + '.tmp', JSON.stringify({ sessionId, sessions }), { flush: true });
   replaceFileSync(cursorPath + '.tmp', cursorPath);
   entries = sessions;
+  if (entry.hasMessages) admittedSessions.delete(entry.id);
   return sessionList();
 }
 
@@ -111,11 +145,12 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
   }
 }
 
-const { ctx, agentOptions, extensionErrors, apps, appServices } = await createRuntime(requestApproval, (kind, input, signal) => {
-  if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
-  return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
-    requestApproval(path, content, signal, kind, undefined, id));
-}).catch(() => process.exit(1));
+const { ctx, agentOptions, workspaceMutationTools, extensionErrors, apps, appServices } = await createRuntime(requestApproval,
+  requestWorkspaceApproval, (kind, input, signal) => {
+    if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
+    return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
+      requestApproval(path, content, signal, kind, undefined, id));
+  }).catch(() => process.exit(1));
 let projection: MessageProjection | undefined;
 let handle: AgentHandle | undefined;
 let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps };
@@ -124,25 +159,43 @@ let closing = false;
 let searchId = 0;
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
+  permissionMode: PermissionMode;
 } | undefined;
+
+const workspaceRestrictions = new WeakMap<Agent, () => void>();
+
+function restrictWorkspace(agent: Agent) {
+  if (workspaceMutationTools.length) {
+    workspaceRestrictions.set(agent, agent.ctx.tools.restrict({ deny: workspaceMutationTools }));
+  }
+}
+
+function releaseWorkspaceRestriction(agent: Agent) {
+  workspaceRestrictions.get(agent)?.();
+  workspaceRestrictions.delete(agent);
+}
 
 function publish(update: Partial<SessionView>) {
   state = { ...state, ...update };
   if (state.status !== Status.Ready) state.settledRunId = undefined;
   state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined &&
     activeTurn.signal?.aborted === false && !state.question && !state.approval || undefined;
-  if (update.sessions) state.deletedSessions = entries.filter(row => row.deleted).map(({ id, title }) => ({ id, title }));
+  if (update.sessions) {
+    state.deletedSessions = entries.filter(row => row.deleted && hasListedMessages(row)).map(({ id, title }) => ({ id, title }));
+    state.draftSessionIds = entries.filter(row => !row.deleted && !hasListedMessages(row)).map(row => row.id);
+  }
   if (process.connected) process.send?.(state);
 }
 
 async function open(entry?: Entry, trashId?: string) {
   const id = SessionId(entry?.id ?? randomUUID());
+  const permissionMode = permissionModeOf(entry);
   const status = state.status;
   const previous = handle;
   if (trashId) publish({ status: Status.Starting });
   else {
     publish({
-      sessionId: id, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
+      sessionId: id, permissionMode, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
       runId: undefined, outcome: undefined, failure: undefined, question: undefined, approval: undefined, messages: [], usage: undefined,
     });
     await previous?.dispose();
@@ -154,11 +207,13 @@ async function open(entry?: Entry, trashId?: string) {
   try {
     const recovered = await recoverPending(id, entry);
     if (entry && recovered.status === Status.Unknown) {
-      view = { ...recovered, sessions: persist(entry, id, trashId) };
+      const { hasMessages, ...session } = recovered;
+      view = { ...session, permissionMode, sessions: persist({ ...entry, hasMessages }, id, trashId) };
     } else {
       next = entry
         ? await ctx.agents.resume({ resumeSessionId: id, agentOptions })
         : await ctx.agents.create({ sessionId: id, agentOptions });
+      if (permissionMode === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       view = { ...await ready(next, entry, trashId), ...recovered };
     }
   } catch (error) {
@@ -194,7 +249,8 @@ async function recoverPending(id: SessionId, entry?: Entry) {
         }
       }
       if (!recovered.outcome) {
-        return { sessionId: id, status: Status.Unknown, messages: project(id, events), usage: reportedUsage(events) } as const;
+        return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
+          messages: project(id, events), usage: reportedUsage(events) } as const;
       }
     } finally {
       await reader.close();
@@ -211,9 +267,11 @@ async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Prom
   const events = await session.readEvents();
   const messages = project(id, events);
   const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
+  const permissionMode = permissionModeOf(entry);
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
-  const sessions = persist({ id, title, pinned: entry?.pinned, updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, trashId);
-  return { sessionId: id, status: Status.Ready, sessions, messages, registeredTools, usage: reportedUsage(events) };
+  const sessions = persist({ id, title, pinned: entry?.pinned, permissionMode, hasMessages: hasNativeMessages(events),
+    updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, trashId);
+  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools, usage: reportedUsage(events) };
 }
 
 async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHistoryAction) {
@@ -262,7 +320,15 @@ ctx.on('agent/pre-step', ({ agent, turn, signal }, next) => {
 ctx.on('session/event', (session, event) => {
   const current = activeTurn;
   let availabilityChanged = false;
+  let listChanged = false;
   if (current?.agent.session === session) {
+    if (event.type === 'user/message' && event.data.id === current.runId) {
+      const entry = entries.find(row => row.id === session.id && row.pending === current.runId);
+      if (entry && !hasListedMessages(entry)) {
+        admittedSessions.add(entry.id);
+        listChanged = true;
+      }
+    }
     if (event.type === 'turn/start') current.turn ??= event.data.turn;
     if (event.type === 'step/start' && event.data.turn === current.turn) {
       current.step = event.data.step;
@@ -275,23 +341,34 @@ ctx.on('session/event', (session, event) => {
   if (state.status !== Status.Running || handle?.agent.session !== session || !projection) return;
   // The root user message is optimistic; steering appears only on native admission.
   const visible = event.type !== 'user/message' || current?.guidance.includes(event.data.id);
-  if (visible && projection.append(event)) publish({ messages: projection.snapshot() });
-  else if (availabilityChanged) publish({});
+  const update = listChanged ? { sessions: sessionList() } : {};
+  if (visible && projection.append(event)) publish({ ...update, messages: projection.snapshot() });
+  else if (availabilityChanged || listChanged) publish(update);
 }, { global: true });
 
 // The blocking user-questions request has no call ID of its own. Scope the
 // exact invocation instead of guessing from the latest pending tool row.
-const interactiveCall = new AsyncLocalStorage<string>();
+const interactiveCall = new AsyncLocalStorage<{ callId: string; turn: typeof activeTurn }>();
 ctx.on('tools/execute', (exec, next) =>
   exec.agent === handle?.agent
-    ? interactiveCall.run(exec.callId, next) : next(), { global: true });
+    ? interactiveCall.run({ callId: exec.callId, turn: activeTurn }, next) : next(), { global: true });
 
 // Parallel proposals are presented individually. A decision only settles the visible request.
 const approvals = new Map<string, { request: NonNullable<SessionView['approval']>; finish(allow: boolean): void }>();
 
+function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
+  kind: 'create' | 'edit' | 'command' = 'create', before?: string): Promise<boolean> {
+  const turn = interactiveCall.getStore()?.turn;
+  if (!turn || turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
+      turn.runId !== state.runId || state.status !== Status.Running || turn.signal?.aborted !== false || signal.aborted ||
+      turn.permissionMode === PermissionMode.ReadOnly) return Promise.resolve(false);
+  if (turn.permissionMode === PermissionMode.Full) return Promise.resolve(true);
+  return requestApproval(path, content, signal, kind, before);
+}
+
 function requestApproval(path: string, content: string, signal: AbortSignal,
   kind: NonNullable<SessionView['approval']>['kind'] = 'create', before?: string, id: string = randomUUID()): Promise<boolean> {
-  const callId = interactiveCall.getStore();
+  const callId = interactiveCall.getStore()?.callId;
   const current = projection;
   if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
@@ -318,7 +395,7 @@ function cancelApprovals() {
 
 let respond: ((answers: AnswerItem[]) => void) | undefined;
 ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
-  const callId = interactiveCall.getStore();
+  const callId = interactiveCall.getStore()?.callId;
   const current = projection;
   if (!callId || !current || !agent || agent !== handle?.agent || state.status !== Status.Running || respond || !signal ||
       questions.some(question => question.intent) || new Set(questions.map(q => q.id)).size !== questions.length) {
@@ -369,17 +446,20 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   const text = input.text || input.attachments?.[0]?.name || '';
   const runId = message.id;
   const previous = entries.find(row => row.id === session.id);
-  const entry = { id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, updatedAt: Date.now() };
-  const sessions = persist({ ...entry, pending: runId, offset });
+  const permissionMode = permissionModeOf(previous);
+  const entry = { id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, permissionMode,
+    hasMessages: previous?.hasMessages ?? false, updatedAt: Date.now() };
+  const receipt = { pending: runId, offset };
+  persist({ ...entry, ...receipt });
   const messages: SessionView['messages'] = [
     ...state.messages, { id: runId, role: 'user', ...input, timestamp: entry.updatedAt },
   ];
   projection = new MessageProjection(session.id, agentOptions.provider, messages);
-  const turn = { agent, runId, guidance: [] as MessageId[] };
+  const turn = { agent, runId, permissionMode, guidance: [] as MessageId[] };
   activeTurn = turn;
   agent.followup(message);
   publish({
-    sessions, status: Status.Running, runId, outcome: undefined, failure: undefined,
+    sessions: sessionList(), status: Status.Running, runId, outcome: undefined, failure: undefined,
     messages,
   });
   await agent.whenIdle();
@@ -389,13 +469,16 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   if (!await ctx.sessions.flush(session)) throw new Error('Could not flush the session');
   const events = await session.readEvents();
   const { outcome, failure } = accountedFor(events.slice(offset), runId, turn.guidance);
+  const hasMessages = entry.hasMessages || hasNativeMessages(events);
   projection = undefined;
   activeTurn = undefined;
+  if (outcome) persist({ ...entry, hasMessages });
+  else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance });
   publish({
     messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
     settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,
-    sessions: outcome ? persist(entry) : sessions, status: outcome ? Status.Ready : Status.Unknown,
+    sessions: sessionList(), status: outcome ? Status.Ready : Status.Unknown,
   });
 }
 
@@ -422,14 +505,14 @@ function failed() {
   projection = undefined;
   activeTurn = undefined;
   publish({
-    messages,
+    messages, sessions: sessionList(),
     registeredTools: undefined, status: state.runId ? Status.Unknown : Status.Error, runId: undefined, failure: 'unknown',
     question: undefined,
   });
 }
 
 try {
-  const active = readDirectory();
+  const active = await readDirectory();
   directoryReady = true;
   await open(active);
 } catch {
@@ -488,7 +571,7 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'export': {
-      const target = entries.find(row => row.id === command.targetId && !row.deleted);
+      const target = entries.find(row => row.id === command.targetId && !row.deleted && hasListedMessages(row));
       const current = () => !closing && command.sessionId === state.sessionId && !state.runId &&
         state.status !== Status.Starting;
       if (!target || !current()) return reply(false);
@@ -508,6 +591,26 @@ function dispatch(command: HostCommand) {
         reply(handle?.agent.session === session, { preview: file });
       }).catch(() => reply(false));
       return;
+    }
+    case 'permissionMode': {
+      const agent = handle?.agent;
+      const entry = entries.find(row => row.id === command.sessionId && !row.deleted && !row.pending);
+      if (!entry || !agent || command.sessionId !== state.sessionId || agent.session.id !== state.sessionId ||
+          state.status !== Status.Ready || agent.status !== 'idle' || activeTurn || !isPermissionMode(command.mode)) {
+        return reply(false);
+      }
+      const previous = permissionModeOf(entry);
+      if (previous === command.mode) return reply(true);
+      try {
+        if (command.mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
+        persist({ ...entry, permissionMode: command.mode });
+      } catch {
+        if (command.mode === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
+        return reply(false);
+      }
+      if (previous === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
+      publish({ permissionMode: command.mode, registeredTools: ctx.tools.getAll(agent).map(tool => tool.name) });
+      return reply(true);
     }
     case 'send': {
       if (command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle ||
@@ -582,7 +685,7 @@ function dispatch(command: HostCommand) {
     case 'stop': stop(command.runId); break;
     case 'manage': {
       const { action, targetId, sessionId } = command;
-      const target = entries.find(row => row.id === targetId);
+      const target = entries.find(row => row.id === targetId && hasListedMessages(row));
       if (!directoryReady || !target || sessionId !== state.sessionId || state.runId ||
           state.status === Status.Starting || !!target.deleted !== (action.type === 'restore')) {
         accepted = false;
@@ -596,7 +699,7 @@ function dispatch(command: HostCommand) {
         }
         if (action.type === 'delete' && targetId === sessionId) {
           // Publish the replacement and move the previous session to trash in one directory commit.
-          return open(entries.find(row => row.id !== targetId && !row.deleted), targetId);
+          return open(entries.find(row => row.id !== targetId && !row.deleted && hasListedMessages(row)), targetId);
         }
         const patch = action.type === 'rename' ? { title: action.title.trim() } :
           action.type === 'pin' ? { pinned: action.pinned } : { deleted: action.type === 'delete' };

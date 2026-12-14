@@ -7,6 +7,7 @@ interface Window {
     application: import('../application-settings.js').ApplicationBridge;
     worktrees: import('../worktrees.js').WorktreeBridge;
     computer(change?: { enabled: boolean; share: boolean }): Promise<{ enabled: boolean; share: boolean }>;
+    commandSandbox(request?: import('../command-sandbox.js').CommandMode | 'refresh'): Promise<import('../command-sandbox.js').CommandSandboxSettings>;
     preferences(patch?: Partial<import('../preferences.js').Preferences>): Promise<import('../preferences.js').PreferenceState>;
     proxy(scope?: import('../proxy.js').ProxyScope, config?: import('../proxy.js').ProxyConfig): Promise<import('../proxy.js').ProxySettings>;
     outboundHeaders(update?: import('../outbound-headers.js').OutboundHeaderUpdate): Promise<import('../outbound-headers.js').OutboundHeaderSettings>;
@@ -30,6 +31,7 @@ interface Window {
     exportSession(sessionId: string, targetId: string): Promise<boolean>;
     modelInfo(): Promise<import('../protocol.js').ModelInfo>;
     workspace(enabled: boolean): Promise<import('../protocol.js').ModelInfo>;
+    permissionMode(sessionId: string, mode: import('../protocol.js').PermissionMode): Promise<void>;
     approve(runId: string, id: string, allow: boolean): Promise<void>;
     configure(input: import('../protocol.js').ModelChange): Promise<import('../protocol.js').ModelInfo>;
     select(sessionId: string, targetId: string): Promise<void>;

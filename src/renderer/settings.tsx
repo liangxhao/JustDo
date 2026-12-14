@@ -16,6 +16,7 @@ import { AssistantSettings } from './assistants';
 import { WorktreeSettings } from './worktrees';
 import { SpeechSettings } from './speech';
 import { ComputerSettings } from './computer-settings';
+import { SandboxSettings } from './sandbox-settings';
 import './settings.css';
 
 const pages = [
@@ -25,12 +26,12 @@ const pages = [
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CpuChipIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
   ['agents', 1, UserCircleIcon, '助手管理', 'Assistants', '角色 归档 指令 role archive agent'],
-  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 prompt instructions context timeout'],
-  ['security', 2, ShieldCheckIcon, '权限与安全', 'Permissions', '工作目录 文件 命令 交互问答 浏览器操作 绘图 ask draw browser command workspace tools security'],
+  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 工作目录 文件 命令 prompt instructions context timeout workspace tools command'],
+  ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, FolderOpenIcon, 'Git 工作树', 'Git worktrees', '仓库 工作目录 分支 检出 Git branch checkout folder'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 history recent pin tab limit proxy network search engine provider downloads'],
-  ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP plugins skills'],
+  ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 token statistics'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 回收站 导出 data sessions trash export'],
   ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
@@ -156,6 +157,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           </div>
           <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={onSave} onSaving={lock}
             dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={modelFooter} />
+          {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
             busy={busy || saving || editingHeaders} lock={lock} />
           {page === 'browser' && <BrowserSettings />}

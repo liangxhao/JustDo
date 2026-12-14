@@ -4,6 +4,16 @@ export const Status = {
 
 export type RunStatus = typeof Status[keyof typeof Status];
 
+export const PermissionMode = {
+  ReadOnly: 'read-only', Workspace: 'workspace-write', Full: 'danger-full-access',
+} as const;
+
+export type PermissionMode = typeof PermissionMode[keyof typeof PermissionMode];
+
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === PermissionMode.ReadOnly || value === PermissionMode.Workspace || value === PermissionMode.Full;
+}
+
 // A timeline item can finish while the enclosing turn is still running.
 export const Phase = {
   Preparing: 'preparing', Running: 'running', Waiting: 'waiting', Completed: 'completed',
@@ -82,8 +92,10 @@ export interface SessionView {
   apps?: PanelApp[];
   sessionId: string;
   status: RunStatus;
+  permissionMode?: PermissionMode;
   registeredTools?: string[];
   deletedSessions?: Array<{ id: string; title: string }>;
+  draftSessionIds?: string[];
   runId?: string;
   steerAvailable?: boolean;
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
@@ -178,6 +190,7 @@ export type Command =
   | { type: 'preview'; sessionId: string; messageId: string; index: number }
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
+  | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
   | { type: 'select'; sessionId: string; targetId: string }
   | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] }
   | { type: 'new'; sessionId: string }
@@ -239,6 +252,7 @@ export const Channel = {
   Preview: 'harness:preview',
   Configure: 'harness:configure',
   Workspace: 'harness:workspace',
+  PermissionMode: 'harness:permission-mode',
   Approve: 'harness:approve',
   DrawURL: 'diagram:url',
   DrawOpen: 'diagram:open',

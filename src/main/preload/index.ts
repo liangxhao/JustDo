@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { Channel, SendReceipt, SteerReceipt } from '../../protocol.js';
+import { CommandSandboxChannel } from '../../command-sandbox.js';
 import { ProxyChannel } from '../../proxy.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../outbound-headers.js';
 import { browser } from './browser.js';
@@ -24,6 +25,7 @@ const api: Window['harness'] = {
   application,
   worktrees,
   computer: enabled => ipcRenderer.invoke(Channel.Computer, enabled),
+  commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
   proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   outboundHeaders: update => ipcRenderer.invoke(OutboundHeaderChannel, update),
@@ -51,6 +53,7 @@ const api: Window['harness'] = {
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
   exportSession: (sessionId, targetId) => ipcRenderer.invoke(Channel.Export, { sessionId, targetId }),
   workspace: enabled => ipcRenderer.invoke(Channel.Workspace, enabled),
+  permissionMode: (sessionId, mode) => ipcRenderer.invoke(Channel.PermissionMode, mode, sessionId),
   approve: async (runId, id, allow) => {
     if (!await ipcRenderer.invoke(Channel.Approve, { runId, id, allow })) throw new Error('Approval expired');
   },

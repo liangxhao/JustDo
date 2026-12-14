@@ -9,7 +9,7 @@
 | [浏览器操作](browser.md) | [本地工具](../../plugins/browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
 | [电脑操控](computer.md) | [本地工具](../../plugins/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
 | [Draw.io](drawio/editor.md) | [本地工具](../../plugins/drawio/tool.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
-| [工作目录](workspace.md) | [本地工具](../../plugins/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。新建文件、修改已有文件和执行命令都需要逐次审批 |
+| [工作目录](workspace.md) | [本地工具](../../plugins/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
 
 `@deepseek-ai/dsh-tools` 提供工具服务，`@deepseek-ai/dsh-tool-registry-native` 负责原生工具注册。模型服务需支持流式工具调用。发送答案时校验当前执行、问题批次、选项和单选或多选约束。插件页收到问答时提供返回对话入口。每道题可以回答或显式跳过，未处理的题目会阻止提交。主动跳过按 Harness 空选项约定返回。停止执行会取消待回答的问题。
 

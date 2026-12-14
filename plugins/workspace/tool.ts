@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 
-import { executeCommand, interpreter } from './command.js';
+import { type CommandSandbox, executeCommand, interpreter } from './command.js';
 
 const MAX_BYTES = 64 * 1024;
 const MAX_RESULTS = 40;
@@ -25,6 +25,10 @@ const output = {
 
 type Approve = (path: string, content: string, signal: AbortSignal,
   kind?: 'create' | 'edit' | 'command', before?: string) => Promise<boolean>;
+
+export const WorkspaceTool = {
+  Write: 'write_file', Edit: 'edit_file', Command: 'run_command',
+} as const;
 
 class WorkspaceError extends HarnessError {
   constructor(message: string, code = 'WORKSPACE_ERROR') {
@@ -216,7 +220,7 @@ async function edit(root: string, path: string, oldText: string, newText: string
   return 'Edited ' + name;
 }
 
-export function workspacePlugin(root: string, approve: Approve, access: 'read' | 'edit' | 'command' = 'command') {
+export function workspacePlugin(root: string, approve: Approve, access: 'read' | 'edit' | 'command' = 'command', sandbox?: CommandSandbox) {
   if (!isAbsolute(root)) throw new WorkspaceError('A workspace directory is required.');
   return {
     name: 'workspace',
@@ -253,8 +257,8 @@ export function workspacePlugin(root: string, approve: Approve, access: 'read' |
       }));
       if (access === 'read') return;
       ctx.tools.register(defineTool({
-        name: 'write_file',
-        description: 'Request user approval to create one new UTF-8 text file, at most 64 KiB, in an existing workspace directory. Never overwrite.',
+        name: WorkspaceTool.Write,
+        description: 'Create one new UTF-8 text file, at most 64 KiB, in an existing workspace directory. Never overwrite. The active workspace mode may require approval.',
         parameters: { path: file, content: { type: 'string', required: true, description: 'Complete new file text.' } },
         output,
         execute: ({ path, content }, { signal }) => run(signal, async () => {
@@ -275,8 +279,8 @@ export function workspacePlugin(root: string, approve: Approve, access: 'read' |
         }),
       }));
       ctx.tools.register(defineTool({
-        name: 'edit_file',
-        description: 'Ask to replace one exact, unique text occurrence in an existing UTF-8 file up to 64 KiB. Do not retry declined edits.',
+        name: WorkspaceTool.Edit,
+        description: 'Replace one exact, unique text occurrence in an existing UTF-8 file up to 64 KiB. The active workspace mode may require approval. Do not retry declined edits.',
         parameters: {
           path: file,
           old_text: { type: 'string', required: true, description: 'Unique original text including exact whitespace.' },
@@ -288,15 +292,17 @@ export function workspacePlugin(root: string, approve: Approve, access: 'read' |
       }));
       if (access !== 'command') return;
       ctx.tools.register(defineTool({
-        name: 'run_command',
-        description: 'Ask to run one non-interactive ' + interpreter +
-          ' command from a workspace directory. No sandbox. Limit 30 seconds and 16 KiB of output. Never retry automatically.',
+        name: WorkspaceTool.Command,
+        description: 'Run one non-interactive ' + interpreter +
+          ' command from a workspace directory. ' + (sandbox ? 'Sandbox restricts most writes and deletions to the workspace and private temp directory.' :
+            'Runs with your ordinary system permissions.') +
+          ' The active workspace mode may require approval. Process runtime is limited to 30 seconds and 16 KiB of output. Never retry automatically.',
         parameters: {
           path: directory,
-          command: { type: 'string', required: true, description: 'Exact command for the user to review. No secrets.' },
+          command: { type: 'string', required: true, description: 'Exact command to execute. No secrets.' },
         },
         output,
-        execute: ({ path, command }, { signal }) => run(signal, async () => {
+        execute: ({ path, command }, { signal, agent }) => run(signal, async () => {
           if (!command.trim() || command.length > 4096 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(command.replace(/\r?\n|\t/g, '')) ||
               Buffer.from(command).toString() !== command) {
             throw new WorkspaceError('Provide a visible command of 1 to 4096 characters.');
@@ -308,7 +314,13 @@ export function workspacePlugin(root: string, approve: Approve, access: 'read' |
           }
           signal.throwIfAborted();
           if (!same(folder(root, names).info, cwd.info)) changed();
-          return executeCommand(cwd.path, command, signal);
+          if (!sandbox) return executeCommand(cwd.path, command, signal);
+          const scope = folder(root, []);
+          return executeCommand(cwd.path, command, signal, async argv => {
+            const confined = await sandbox(argv, scope.path, signal, agent?.session.id);
+            if (!same(folder(root, []).info, scope.info) || !same(folder(root, names).info, cwd.info)) changed();
+            return confined;
+          });
         }),
       }));
     },

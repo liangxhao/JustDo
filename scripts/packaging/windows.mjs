@@ -85,7 +85,7 @@ async function packageWindows(stage) {
   cpSync(srcIcon, join(app, 'resources/icons/logo.png'));
   cpSync(resolve(root, 'LICENSE'), join(app, 'LICENSE'));
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name, version, productName: product, description, main, type, author, license }));
-  for (const file of ['main.cjs', 'preload.cjs', 'host.mjs', 'terminal.cjs', 'renderer', 'drawio']) {
+  for (const file of ['main.cjs', 'preload.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs', 'renderer', 'drawio']) {
     cpSync(resolve(root, 'dist', file), join(app, 'dist', file), { recursive: true });
   }
   const packages = await hostPackages(app);

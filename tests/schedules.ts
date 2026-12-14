@@ -13,6 +13,8 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await click('#new-session');
   await check('empty chat for schedule', "q('#prompt:enabled') && !root");
   const sessionId = await run<string>('(await window.harness.state()).sessionId');
+  const listed = `q('[data-session-id="${sessionId}"]')`;
+  assert.equal(await run(`!!${listed}`), false);
   const draftTask = '有草稿时跳过';
   const timedTask = '空闲时定时发送';
   const manualTask = '手动安排';
@@ -50,10 +52,19 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await check('draft survived the scheduled attempt', "q('#prompt').value === '尚未发送的草稿'");
   assert.equal(await run('(await window.harness.state()).messages.length'), 0);
   await run("input('#prompt','')");
+  await click('#new-session');
+  await check('ready in another draft',
+    "q('#prompt:enabled') && !root && (await window.harness.state()).sessionId !== " + JSON.stringify(sessionId));
+  await open();
+  await check('linked unsent chat is still accessible through its task', card(draftTask) + ".querySelector('[data-schedule-action=open-chat]:enabled')");
+  await run(card(draftTask) + ".querySelector('[data-schedule-action=open-chat]').click()");
+  await check('linked chat opens without adding a sidebar row', "q('#prompt:enabled') && !root && !" + listed +
+    " && (await window.harness.state()).sessionId === " + JSON.stringify(sessionId));
   await open();
   await add(timedTask, '定时发送测试', 5000);
   await click('#nav-home');
   await reply(1);
+  await check('scheduled first input lists the same session', listed + "?.textContent.includes('定时发送测试')");
   const messages = await run<Snapshot['messages']>('(await window.harness.state()).messages');
   assert.deepEqual(messages.filter(row => row.role === 'user').map(row => row.text), ['定时发送测试']);
 

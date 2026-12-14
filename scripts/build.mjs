@@ -11,8 +11,8 @@ await Promise.all([
     external: ['node-pty'], format: 'cjs', outfile: 'dist/terminal.cjs',
   }),
   bundle({
-    entryPoints: ['src/host/index.ts'], platform: 'node', bundle: true,
-    packages: 'external', format: 'esm', outfile: 'dist/host.mjs',
+    entryPoints: { host: 'src/host/index.ts', 'sandbox-check': 'src/host/sandbox-check.ts' },
+    platform: 'node', bundle: true, packages: 'external', format: 'esm', outdir: 'dist', outExtension: { '.js': '.mjs' },
   }),
   build({
     root: 'src/renderer', base: './', publicDir: false, envDir: false,

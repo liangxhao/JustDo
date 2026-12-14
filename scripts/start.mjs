@@ -12,7 +12,7 @@ const env = { ...process.env, HARNESS_NODE: process.execPath };
 delete env.ELECTRON_RUN_AS_NODE;
 const live = process.argv.includes('--live-test');
 const testing = live || process.argv.includes('--verify');
-const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'host.mjs', 'terminal.cjs',
+const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs',
   'drawio/public.pack', 'drawio/integrity.json'];
 const buildEnv = { ...env };
 for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL']) delete buildEnv[key];

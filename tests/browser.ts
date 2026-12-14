@@ -429,10 +429,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#nav-settings');
     await check('open model settings', "q('#settings-model')");
     await click('#settings-model');
-    await click('#settings-security');
-    await check('browser setting persisted', "q('#browser-enabled:enabled:checked')");
     await click('#save-model');
-    await check('saved browser setting', "!q('#model-settings') && q('#prompt:enabled')");
+    await check('model settings retain the browser plugin selection',
+      "!q('#model-settings') && q('#prompt:enabled') && q('#browser-tools[data-enabled=true]')");
     await waitFor('page survives same connection', () => !page.isDestroyed() && view.getVisible());
     await click('[data-testid=toggle-workspace]');
     await waitFor('hide collapsed browser', () => !view.getVisible() && page.isAudioMuted());

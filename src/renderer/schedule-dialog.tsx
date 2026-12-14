@@ -241,7 +241,7 @@ function Editor({ task, controller, binding, t, onClose }: {
   </ScheduleModal>;
 }
 
-function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle }: {
+function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle, onOpenSession }: {
   task: Schedule;
   last?: ScheduleResult;
   language: Language;
@@ -249,6 +249,7 @@ function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle
   ready: boolean;
   disabled: boolean;
   onToggle(): void;
+  onOpenSession?(): void;
   onAction(kind: 'run' | 'history' | 'edit' | 'deleteTask'): void;
 }) {
   const next = [describeRule(task.rule, t), task.enabled ? t.next + ' · ' + timeLabel(task.at, language) : undefined]
@@ -262,7 +263,10 @@ function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle
         disabled={disabled} onClick={onToggle}>{task.enabled ? t.active : t.paused}<i aria-hidden="true" /></button>
     </header>
     <div className="schedule-card-info">
-      <UserIcon /><span title={task.sessionTitle}>{task.sessionTitle || t.currentChat}</span>
+      <UserIcon />{onOpenSession ? <button type="button" className="schedule-card-chat" data-schedule-action="open-chat"
+        title={t.openChat} aria-label={t.openChat + ' · ' + (task.sessionTitle || t.currentChat)}
+        onClick={onOpenSession}>{task.sessionTitle || t.currentChat}</button>
+        : <span title={task.sessionTitle}>{task.sessionTitle || t.currentChat}</span>}
       <CalendarDaysIcon /><span title={next}>{next}</span>
       <ChatBubbleLeftRightIcon /><span className="schedule-card-prompt" title={task.text}>{task.text}</span>
       {last && <><ClockIcon /><span title={timeLabel(last.at, language)}>{t.last} · {timeLabel(last.at, language)} · {t[last.status]}</span></>}
@@ -426,6 +430,7 @@ export function SchedulePage({
           <div className="schedule-grid" data-compact={visible.length <= 2 || undefined}>
             {visible.map(row => <TaskCard key={row.id} task={row} last={latest.get(row.id)} language={language} t={t} disabled={failed}
               ready={canRun && !failed && !running && row.sessionId === sessionId}
+              onOpenSession={row.sessionId !== sessionId && sessionAvailable(row.sessionId) ? () => openLinkedChat(row.sessionId) : undefined}
               onToggle={() => setActionError(controller.setEnabled(row.id, !row.enabled) ? undefined : 'enableFailed')}
               onAction={kind => { setActionError(undefined); setOverlay({ kind, id: row.id }); }} />)}
           </div>

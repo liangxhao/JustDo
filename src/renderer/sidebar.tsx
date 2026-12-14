@@ -119,7 +119,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   useEffect(() => {
     try { localStorage.setItem('sidebar.groupBy', byFolder ? 'workspace' : 'time'); } catch { setError(true); }
   }, [byFolder]);
-  const active = sessions.some(row => row.id === sessionId);
+  const active = !!sessionId;
   useEffect(() => {
     version.current++;
     saving.current = false;

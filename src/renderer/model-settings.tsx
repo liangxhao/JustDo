@@ -22,14 +22,13 @@ const labels = {
     ok: '已收到模型流式回复', found: '已识别模型', invalid: '请检查地址、密钥和模型 ID。',
     network: '连接失败或超时，请检查服务地址和网络。', auth: '鉴权失败，请检查密钥。',
     unsupported: '服务未返回兼容的结果。请核对接口和模型 ID。', limit: '服务请求受限，请稍后再试。',
-    ask: '允许助手通过交互问答请求补充信息', current: '正在编辑', setup: '请先配置模型', edit: '编辑模型',
+    current: '正在编辑', setup: '请先配置模型', edit: '编辑模型',
     context: '上下文窗口（Token）', automatic: '使用服务适配器默认值', timeout: '请求超时（秒）',
     instructions: '自定义指令', instructionsNote: '应用于此模型的新请求，随模型配置保存在本机。请勿填写密钥等敏感信息。',
-    access: '工作目录工具', read: '仅查看与搜索', files: '允许审批文件修改', command: '允许审批文件修改和命令执行',
-    accessNote: '选择目录后，内置工具可以读取文件。写入与命令始终逐次审批。此限制不作用于手动终端或独立插件。',
+    access: '工作目录工具', read: '仅查看与搜索', files: '允许文件修改', command: '允许文件修改和命令执行',
+    accessNote: '此处设置模型可用的内置文件和命令工具。审批方式由输入框底部的会话权限模式决定。',
     reset: '恢复运行默认值', cancel: '取消', save: '保存', saving: '正在保存…',
-    failed: '无法保存，请检查地址、模型 ID 和密钥。', draw: '启用 Draw.io 离线绘图',
-    browser: '允许助手请求操作可见网页，每次都需确认', busy: '回复结束后才能更改连接。',
+    failed: '无法保存，请检查地址、模型 ID 和密钥。', busy: '回复结束后才能更改连接。',
     duplicate: '该提供商已包含这个模型 ID。', required: '请输入模型 ID。',
     importInvalid: '无法导入语言模型配置，请检查文件格式和大小。',
     imported: '已导入模型配置，保存后生效。', exportInvalid: '请先填写提供商名称和有效的 API 地址。',
@@ -41,14 +40,13 @@ const labels = {
     ok: 'Received a streamed model response', found: 'Models detected', invalid: 'Check the URL, key and model ID.',
     network: 'Connection failed or timed out. Check the endpoint and network.', auth: 'Authentication failed. Check the key.',
     unsupported: 'Incompatible result. Check the endpoint and model ID.', limit: 'Request limited. Try later.',
-    ask: 'Allow the assistant to ask interactive questions', current: 'Editing', setup: 'Set up a model first', edit: 'Edit model',
+    current: 'Editing', setup: 'Set up a model first', edit: 'Edit model',
     context: 'Context window (tokens)', automatic: 'Adapter default', timeout: 'Request timeout (seconds)',
     instructions: 'Custom instructions', instructionsNote: 'Applied to new requests and saved locally with the profile. Do not include secrets.',
-    access: 'Workspace tools', read: 'Read and search only', files: 'Allow reviewed file edits', command: 'Allow reviewed edits and commands',
-    accessNote: 'Built-in tools can read the selected directory. Edits and commands always require approval. This does not restrict your terminal or independent plugins.',
+    access: 'Workspace tools', read: 'Read and search only', files: 'Allow file edits', command: 'Allow edits and commands',
+    accessNote: 'This controls which built-in file and command tools the model can use. Set approval behavior in the chat composer.',
     reset: 'Restore runtime defaults', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
-    failed: 'Cannot save. Check the URL, model ID and credentials.', draw: 'Enable Draw.io offline diagrams',
-    browser: 'Allow requests to control the visible page with approval for each action', busy: 'Wait for the current reply before changing the connection.',
+    failed: 'Cannot save. Check the URL, model ID and credentials.', busy: 'Wait for the current reply before changing the connection.',
     duplicate: 'This provider already has that model ID.', required: 'Enter the model ID.',
     importInvalid: 'Cannot import the language model configuration. Check the file format and size.',
     imported: 'Model configuration imported. Save to apply it.', exportInvalid: 'Enter the provider name and a valid API URL first.',
@@ -145,7 +143,7 @@ function initialOptions(model: ModelInfo, id: string): ModelSettingsDraft {
 
 export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit, onModel, onCancel, footer }: {
   page: string; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
-  busy: boolean; dirty: boolean; edit(value: boolean): void; onModel(page: 'model' | 'runtime' | 'security'): void;
+  busy: boolean; dirty: boolean; edit(value: boolean): void; onModel(page: 'model' | 'runtime'): void;
   onCancel(): void; footer: HTMLElement | null;
 }) {
   const language = i18nService.getLanguage();
@@ -180,7 +178,7 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
     ?? provider?.models.find(item => item.enabled) ?? provider?.models[0];
   const optionsId = editingModel?.id ?? (model.fromEnv ? 'environment' : '');
   const options = settings[optionsId] ?? initialOptions(model, optionsId);
-  const visible = ['model', 'runtime', 'security'].includes(page);
+  const visible = page === 'model' || page === 'runtime';
   const locked = busy || model.fromEnv || saving || detecting || testing || transferBusy;
 
   const canRepair = preferredId === model.activeId && !!model.activeId && !model.model;
@@ -445,33 +443,29 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
             edit(true);
           }} />
       </>}
-      {(page === 'runtime' || page === 'security') && <div className="settings-row editing-profile">
-        <strong>{optionsId ? t.current + ' · ' + (editingModel?.name ?? model.model) : t.setup}</strong>
-        <button type="button" onClick={() => onModel('model')}>{t.edit}</button>
-      </div>}
-      {page === 'runtime' && <fieldset className="settings-card" disabled={locked || !optionsId}>
-        <label>{t.context}<input id="context-window" type="number" min="1024" max="10000000"
-          value={options.context} onChange={event => updateOptions({ context: event.target.value })} placeholder={t.automatic} /></label>
-        <label>{t.timeout}<input id="request-timeout" type="number" min="5" max="3600"
-          value={options.timeout} onChange={event => updateOptions({ timeout: event.target.value })} placeholder={t.automatic} /></label>
-        <label>{t.instructions}<textarea id="instructions" rows={5} maxLength={4000}
-          value={options.instructions} onChange={event => updateOptions({ instructions: event.target.value })} /></label>
-        <p>{t.instructionsNote}</p>
-        <button type="button" onClick={() => updateOptions({ context: '', timeout: '', instructions: '' })}>{t.reset}</button>
-      </fieldset>}
-      {page === 'security' && <fieldset className="settings-card" disabled={locked || !optionsId}>
-        <label>{t.access}<select id="workspace-access" value={options.access ?? 'command'}
-          onChange={event => updateOptions({ access: event.target.value as ExecutionOptions['workspaceAccess'] })}>
-          <option value="read">{t.read}</option><option value="edit">{t.files}</option><option value="command">{t.command}</option>
-        </select></label>
-        <p>{t.accessNote}</p>
-        <label className="setting-row"><input id="ask-enabled" type="checkbox" checked={options.askEnabled}
-          onChange={event => updateOptions({ askEnabled: event.target.checked })} />{t.ask}</label>
-        <label className="setting-row"><input id="draw-enabled" type="checkbox" checked={options.drawEnabled}
-          onChange={event => updateOptions({ drawEnabled: event.target.checked })} />{t.draw}</label>
-        <label className="setting-row"><input id="browser-enabled" type="checkbox" checked={options.browserEnabled}
-          onChange={event => updateOptions({ browserEnabled: event.target.checked })} />{t.browser}</label>
-      </fieldset>}
+      {page === 'runtime' && <>
+        <div className="settings-row editing-profile">
+          <strong>{optionsId ? t.current + ' · ' + (editingModel?.name ?? model.model) : t.setup}</strong>
+          <button type="button" onClick={() => onModel('model')}>{t.edit}</button>
+        </div>
+        <fieldset className="settings-card" disabled={locked || !optionsId}>
+          <label>{t.context}<input id="context-window" type="number" min="1024" max="10000000"
+            value={options.context} onChange={event => updateOptions({ context: event.target.value })} placeholder={t.automatic} /></label>
+          <label>{t.timeout}<input id="request-timeout" type="number" min="5" max="3600"
+            value={options.timeout} onChange={event => updateOptions({ timeout: event.target.value })} placeholder={t.automatic} /></label>
+          <label>{t.instructions}<textarea id="instructions" rows={5} maxLength={4000}
+            value={options.instructions} onChange={event => updateOptions({ instructions: event.target.value })} /></label>
+          <p>{t.instructionsNote}</p>
+          <button type="button" onClick={() => updateOptions({ context: '', timeout: '', instructions: '' })}>{t.reset}</button>
+        </fieldset>
+        <fieldset className="settings-card" disabled={locked || !optionsId}>
+          <label>{t.access}<select id="workspace-access" value={options.access ?? 'command'}
+            onChange={event => updateOptions({ access: event.target.value as ExecutionOptions['workspaceAccess'] })}>
+            <option value="read">{t.read}</option><option value="edit">{t.files}</option><option value="command">{t.command}</option>
+          </select></label>
+          <p>{t.accessNote}</p>
+        </fieldset>
+      </>}
       {visible && busy && <p role="status">{t.busy}</p>}
       {visible && page !== 'model' && notice?.kind === 'error' && <p role="alert">{notice.message}</p>}
     </form>
