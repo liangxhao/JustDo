@@ -107,6 +107,25 @@
 .room, .thread, .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .room, .thread, .messages { flex: 1; }
 .messages { min-height: 0; overflow: hidden; }
+.room[data-home=false] { container: conversation / inline-size; }
+.thread[data-empty=false] {
+  --conversation-gutter: clamp(30px, (100cqi - 440px) / 4, 48px);
+  --conversation-available: calc(100cqi - 2 * var(--conversation-gutter));
+  --conversation-column: clamp(
+    min(320px, var(--conversation-available)),
+    100cqi - (100cqi - var(--chat-width, 60cqi)) * var(--chat-width-progress, 0),
+    var(--conversation-available)
+  );
+  --conversation-avatar-size: 32px;
+  --conversation-avatar-gap: 12px;
+  --conversation-avatar-lane: calc(var(--conversation-avatar-size) + var(--conversation-avatar-gap));
+}
+@container conversation (max-width: 550px) {
+  .thread[data-empty=false] {
+    --conversation-avatar-size: 0px;
+    --conversation-avatar-gap: 0px;
+  }
+}
 .room > header, .workspace > header {
   display: flex;
   align-items: center;
@@ -148,6 +167,7 @@
 }
 .welcome p { margin-top: 16px; color: var(--text-secondary); }
 .composer { width: min(100% - 36px, 768px); margin: 10px auto 20px; }
+.thread[data-empty=false] > .composer { width: calc(var(--conversation-column) - 2 * var(--conversation-avatar-lane)); }
 .input-box {
   padding: 14px 14px 10px;
   border-radius: 18px;

@@ -1,4 +1,3 @@
-import { computerAction } from '../computer-action';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
@@ -40,11 +39,11 @@ function toolPhase(row: Row, active: boolean) {
   return row.phase ?? (row.isError ? Phase.Failed : Phase.Unknown);
 }
 
-function Disclosure({ className, summary, children, identity, groupId, accordion, lastTool, keepMounted }: {
+function Disclosure({ className, summary, children, toolIdentity, groupId, accordion, lastTool, keepMounted }: {
   className: string;
   summary: ReactNode | ((open: boolean) => ReactNode);
   children: ReactNode;
-  identity?: string;
+  toolIdentity?: string;
   groupId?: string;
   accordion?: string;
   lastTool?: string;
@@ -61,18 +60,21 @@ function Disclosure({ className, summary, children, identity, groupId, accordion
     return () => window.clearTimeout(timer);
   }, [state]);
   return (
-    <details className={className} data-tool-identity={identity} name={expanded || searching ? undefined : accordion} open={open}
+    <details className={className} data-tool-identity={toolIdentity} name={expanded || searching ? undefined : accordion} open={open}
       onToggle={event => {
         if (!searching && open && !event.currentTarget.open) setState('closing');
       }}>
-      <summary aria-expanded={open} data-process-summary-key={groupId}
+      <summary className={toolIdentity ? 'process-summary__tool-title' : undefined} aria-expanded={open} data-process-summary-key={groupId}
         data-process-summary-last-tool={lastTool}
         aria-disabled={searching}
         onClick={event => { event.preventDefault(); if (!searching) setState(open ? 'closing' : 'open'); }}>
         {typeof summary === 'function' ? summary(open) : summary}
-        <ChevronRightIcon className="chat-chevron" width={13} />
+        {!toolIdentity && <ChevronRightIcon className="chat-chevron" width={13} />}
       </summary>
-      {(keepMounted || searching || state !== 'closed') && <div className="process-disclosure-content">{children}</div>}
+      {(keepMounted || searching || state !== 'closed') &&
+        <div className={toolIdentity ? 'process-disclosure-content process-summary__tool-detail' : 'process-disclosure-content'}>
+          {children}
+        </div>}
     </details>
   );
 }
@@ -148,8 +150,11 @@ function ToolContent({ text, title, className }: { text: string; title: string; 
   }
   return (
     <div className={className}>
-      <div className="chat-code__header"><span>{title}</span><CopyButton text={text} /></div>
-      <pre className="chat-pre--wrap">{content}</pre>
+      <div className="process-summary__detail-label">{title}</div>
+      <div className="tool-output-bubble">
+        <pre>{content}</pre>
+        <CopyButton text={text} />
+      </div>
     </div>
   );
 }
@@ -177,44 +182,18 @@ function questionReceipt(args: string, text: string) {
   }
 }
 
-const toolTitles: Record<string, [zh: string, en: string]> = {
-  ask_user_question: ['交互问答', 'Question'],
-  todo_write: ['任务清单', 'Task Checklist'],
-  read_file: ['读取文件', 'Read File'],
-  write_file: ['写入文件', 'Write File'],
-  edit_file: ['编辑文件', 'Edit File'],
-  list_files: ['列出文件', 'List Files'],
-  search_files: ['搜索文件', 'Search Files'],
-  run_command: ['运行命令', 'Run Command'],
-  read_diagram: ['读取图表', 'Read Diagram'],
-  create_diagram: ['创建图表', 'Create Diagram'],
-  update_diagram: ['更新图表', 'Update Diagram'],
-  load_skill: ['加载技能', 'Load Skill'],
-  computer: ['电脑操控', 'Computer'],
-  browser_snapshot: ['读取网页', 'Read Webpage'],
-  browser_navigate: ['打开网页', 'Navigate'],
-  browser_click: ['点击网页', 'Click'],
-  browser_fill: ['填写网页', 'Fill'],
-  browser_scroll: ['滚动网页', 'Scroll'],
-  browser_press: ['网页按键', 'Press Key'],
-  browser_select: ['网页下拉选项', 'Select Option'],
-};
-
 function compact(text: string) {
   const line = text.trim().replace(/\s+/g, ' ');
   return line.length <= 160 ? line : line.slice(0, 159) + '…';
 }
 
 function toolInput(name: string, args: string | undefined) {
-  if (!args || name === 'run_command' && args === '{"path":"."}') return;
+  if (!args || name === 'run_command' || name === 'ask_user_question') return;
   try {
-    const { title, command, path, query } = JSON.parse(args);
-    if (typeof title === 'string' && title.trim()) return compact(title);
-    if (typeof command === 'string' && command.trim()) return compact(command);
+    const { path, query } = JSON.parse(args);
     const target = [path, query].filter(value => typeof value === 'string' && value.trim()).join(' · ');
     if (target) return compact(target);
-  } catch { /* Keep a bounded preview of the admitted arguments. */ }
-  return compact(args);
+  } catch { /* Keep malformed input in the disclosure only. */ }
 }
 
 function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: string }) {
@@ -222,19 +201,15 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
   const { zh, labels } = usePhaseLabels();
   const phase = toolPhase(row, active);
   const live = pending(phase);
-  const style = live ? 'running' : phase === Phase.Interrupted ? 'cancelled' : phase;
+  const style = live ? Phase.Running : phase;
   const receipt = phase === Phase.Completed && row.toolName === 'ask_user_question' && row.args
     ? questionReceipt(row.args, row.text) : undefined;
-  const tool = row.toolName ?? '';
-  const operation = tool === 'computer' && computerAction(row.args, zh);
-  const title = Object.hasOwn(toolTitles, tool) ? toolTitles[tool][zh ? 0 : 1] : undefined;
-  const name = operation || title || tool.replace(/[_-]+/g, ' ').trim().replace(/\b[a-z]/g, c => c.toUpperCase()) ||
-    (zh ? '工具' : 'Tool');
-  const status = phase === Phase.Waiting && tool !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
-  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(tool, row.args);
+  const name = row.toolName || 'Tool';
+  const status = phase === Phase.Waiting && name !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
+  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(name, row.args);
   const input = phase === Phase.Preparing && row.argumentChars != null
     ? status + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
-    : phase === Phase.Waiting ? status : preview ?? (phase === Phase.Completed ? '' : status);
+    : phase === Phase.Waiting && preview ? status + ' · ' + preview : preview ?? (phase === Phase.Completed ? '' : status);
   const summary = <>
     <span role="img" title={status} aria-label={status}
       className={'process-summary__tool-status process-summary__tool-status--' + style} />
@@ -250,8 +225,8 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
   </>;
   return (
     <div className={live ? 'process-live--tool' : 'process-tool'} data-message-id={row.id}>
-      {!row.args && !row.text ? <div className="chat-tool-line">{summary}</div> : (
-        <Disclosure className="chat-tool" identity={JSON.stringify([turnId, row.id])} summary={summary}>
+      {!row.args && !row.text ? <div className="chat-tool-line process-summary__tool-title">{summary}</div> : (
+        <Disclosure className="chat-tool process-summary__tool" toolIdentity={JSON.stringify([turnId, row.id])} summary={summary}>
           {receipt ? <>
             <dl className="chat-question-receipt">
               {receipt.map(({ id, question, answer }) => <div key={id}>

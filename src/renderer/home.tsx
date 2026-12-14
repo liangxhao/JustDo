@@ -10,12 +10,13 @@ const copy = {
   en: { project: 'Select project', picker: 'Set working directory', defaultFolder: 'Default working directory', none: 'Do not use a working directory' },
 };
 
-// Keep the original chat gutters at normal widths. On a wide display the
-// column gradually narrows to 60% as the window approaches the screen width.
-function homeWidth() {
+export function chatWidthProgress(reservedWidth = 0) {
   const range = window.screen.availWidth - 1280;
-  const progress = range > 0 ? Math.max(0, Math.min(1, (window.innerWidth - 1280) / range)) : 0;
-  return (100 - 40 * progress) + '%';
+  return range > 0 ? Math.max(0, Math.min(1, (window.innerWidth - reservedWidth - 1280) / range)) : 0;
+}
+
+function homeWidth() {
+  return (100 - 40 * chatWidthProgress()) + '%';
 }
 
 export function ComposerColumn({ home, children }: { home: boolean; children: ReactNode }) {

@@ -7,6 +7,7 @@ import { AttachmentList } from './attachments';
 import { useLanguage } from './i18n';
 import { CopyButton } from './chat/markdown';
 import { ChatActions } from './chat/find';
+import { ChatMinimap } from './chat/minimap';
 import { answerStart, ProcessMode, Timeline } from './chat/process';
 import { SpeakButton } from './speech';
 import './chat/chat.css';
@@ -87,10 +88,11 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote, onHistory, apps }: {
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQuote, onHistory, apps, model }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; onQuote?: Quote;
   onHistory?: HistoryAction;
   apps?: Snapshot['apps'];
+  model?: string;
 }) {
   const { user, rows } = turn;
   const zh = useLanguage() === 'zh';
@@ -98,7 +100,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
   const start = active ? 0 : answerStart(rows);
   const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
   const replyModel = active ? undefined :
-    rows.findLast(row => row.role === 'assistant' && row.model)?.model ?? rows.findLast(row => row.model)?.model;
+    rows.findLast(row => row.role === 'assistant' && row.model)?.model ?? rows.findLast(row => row.model)?.model ?? model;
   return (
     <article className="chat-turn">
       {user && (
@@ -137,8 +139,9 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, onQ
   );
 });
 
-export function Conversation({ state, onQuote, onHistory, jump }: {
+export function Conversation({ state, onQuote, onHistory, jump, variant = 'main', model }: {
   state: Snapshot; onQuote?: Quote; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
+  variant?: 'main' | 'side'; model?: string;
 }) {
   const zh = useLanguage() === 'zh';
   const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
@@ -147,6 +150,7 @@ export function Conversation({ state, onQuote, onHistory, jump }: {
   const activeTurn = running && turns.some(turn => turn.user?.id === state.runId) ? latest : undefined;
   const view = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const navigating = useRef(false);
   const [away, setAway] = useState(false);
   const [expanded, expand] = useState(false);
   const [query, search] = useState('');
@@ -156,22 +160,33 @@ export function Conversation({ state, onQuote, onHistory, jump }: {
   const hasProcess = state.messages.some(row => row.role === 'thinking' || row.role === 'tool');
   useLayoutEffect(() => {
     const el = view.current!;
+    navigating.current = false;
     if (searching) { follow.current = false; return; }
     follow.current = true;
     el.scrollTop = el.scrollHeight;
     const observer = new ResizeObserver(() => {
+      if (!el.clientHeight) return;
       if (follow.current) el.scrollTop = el.scrollHeight;
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (gap <= 1) follow.current = true;
+      if (gap <= 1 && !navigating.current) follow.current = true;
       setAway(gap >= 40);
     });
+    const finishNavigation = () => {
+      if (!navigating.current) return;
+      navigating.current = false;
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    };
+    el.addEventListener('scrollend', finishNavigation);
     observer.observe(el);
     observer.observe(el.firstElementChild!);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('scrollend', finishNavigation);
+    };
   }, [state.sessionId, latest, searching]);
 
   return (
-    <div data-chat="" data-searching={searching}>
+    <div data-chat="" data-chat-variant={variant} data-searching={searching}>
       <div className="chat-scroll" ref={view}
         onClickCapture={event => {
           // Keep the selected disclosure in place while it grows.
@@ -179,17 +194,23 @@ export function Conversation({ state, onQuote, onHistory, jump }: {
         }}
         onScroll={event => {
           const el = event.currentTarget;
-          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          setAway(!follow.current);
+          const atLatest = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          if (!navigating.current) follow.current = atLatest;
+          setAway(!atLatest);
         }}>
         <div className="chat-list"><ProcessMode.Provider value={mode}>
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn}
               apps={onQuote && state.status === Status.Ready ? state.apps : undefined}
-              stopping={state.status === Status.Stopping} onQuote={onQuote} onHistory={onHistory} />
+              stopping={state.status === Status.Stopping} onQuote={onQuote} onHistory={onHistory} model={model} />
           ))}
         </ProcessMode.Provider></div>
       </div>
+      {!searching && <ChatMinimap key={state.sessionId} turns={turns} scrollRef={view}
+        onNavigate={() => {
+          navigating.current = true;
+          follow.current = false;
+        }} />}
       {onQuote && <ChatActions view={view} jump={jump} expanded={expanded} toggle={() => expand(!expanded)}
         query={query} hasProcess={hasProcess} change={text => {
           const el = view.current!;
@@ -207,6 +228,7 @@ export function Conversation({ state, onQuote, onHistory, jump }: {
         <button type="button" className="chat-scroll-down" aria-label={zh ? '回到底部' : 'Jump to latest'}
           onClick={() => {
             const el = view.current!;
+            navigating.current = false;
             follow.current = true;
             el.scrollTop = el.scrollHeight;
           }}>

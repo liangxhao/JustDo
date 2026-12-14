@@ -22,7 +22,7 @@ import { Conversation } from './conversation';
 import { FileScope } from './chat/file-links';
 import { Dictation } from './speech';
 import { DrawioCanvas } from './drawio';
-import { ComposerColumn, NewPanelIcon, ProjectPicker } from './home';
+import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker } from './home';
 import { i18nService } from './i18n';
 import { Questions } from './questions';
 import { Settings } from './settings';
@@ -124,6 +124,7 @@ export function Desktop() {
   const [fileDrafts, setFileDrafts] = useState<Record<string, SelectedAttachment[]>>({});
   const [greeting] = useState(greetingIndex);
   const [jump, locate] = useState<{ sessionId: string; messageId: string; query: string }>();
+  const room = useRef<HTMLElement>(null);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const workspaceToggle = useRef<HTMLButtonElement>(null);
   const [workspaceAnchor, anchorWorkspace] = useState<HTMLButtonElement>();
@@ -263,6 +264,29 @@ export function Desktop() {
       return true;
     },
   });
+
+  const loaded = !!state && !!model;
+  useLayoutEffect(() => {
+    const pane = room.current;
+    const workbench = pane?.parentElement;
+    if (!pane || !workbench) return;
+    const measure = () => {
+      if (!pane.clientWidth) return;
+      const progress = String(chatWidthProgress(workbench.clientWidth - pane.clientWidth));
+      if (pane.style.getPropertyValue('--chat-width-progress') !== progress) {
+        pane.style.setProperty('--chat-width-progress', progress);
+      }
+    };
+    const resize = new ResizeObserver(measure);
+    resize.observe(pane);
+    resize.observe(workbench);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      resize.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [loaded]);
 
   if (!state || !model) return <div className="splash">
     {failed ? <button onClick={() => window.location.reload()}>{t.reconnect}</button> : t.loading}
@@ -504,7 +528,7 @@ export function Desktop() {
     {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={model}
       onDismiss={dismissWorkspace} onSelect={changeWorkspace} />}
     <main className="workbench" hidden={!showingChat}>
-      <section className="room" data-home={!messages.length}>
+      <section ref={room} className="room" data-home={!messages.length}>
         <header>
           {(messages.length > 0 || title !== t.newChat) && <strong title={title}>{title}</strong>}
           {messages.length > 0 && model.workspace && <span id="workspace-badge" title={model.workspace}>

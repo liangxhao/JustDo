@@ -96,7 +96,7 @@
 .panel-apps, .panel-app-loading > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .panel-apps > button { flex-direction: column; gap: 12px; padding: 12px 8px; font-size: 12px; border-radius: 12px; }
 .panel-apps > button:hover:enabled { background: var(--surface-raised); }
-.panel-tools span, .panel-apps span, .side-input span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-tools span, .panel-apps span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-apps small { color: var(--text-secondary); font-size: 12px; margin-top: -8px; overflow-wrap: anywhere; }
 .panel-apps > button svg { height: 40px; width: 40px; padding: 9px; color: var(--primary); background: var(--primary-muted); border-radius: 12px; }
 #open-drawio svg { color: #d98018; background: #f59e0b1a; }
@@ -117,7 +117,7 @@
 .panel-launcher section:has(.web-sites) h2 { margin-bottom: 16px; }
 .panel-page { flex: 1; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
 .panel-prompt { padding: 20px; overflow-y: auto; }
-.panel-prompt > p, .side-chat > p:first-child { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; }
+.panel-prompt > p { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; }
 .panel-prompt article { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .panel-prompt article p { font-size: 13px; color: var(--text-secondary); }
 .panel-prompt article > div { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -125,13 +125,6 @@
 .panel-prompt article button:hover:enabled { background: var(--surface-raised); }
 #back-to-app { text-align: left; font-size: 13px; padding: 9px 14px; color: var(--primary); border-bottom: 1px solid var(--border); }
 .model-settings .approval-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-.side-chat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.side-chat > p { padding: 12px 16px 0; }
-.side-chat > [role=alert] { color: var(--destructive); }
-.side-input { margin: 12px; padding: 10px 12px; background: var(--surface); border-radius: 14px; border: 1px solid var(--border); }
-.side-input textarea { resize: none; width: 100%; outline: none; }
-.side-input footer { display: flex; align-items: center; justify-content: space-between; color: var(--text-secondary); font-size: 12px; }
-.side-input button { flex: none; color: white; background: var(--primary); border-radius: 12px; padding: 4px 12px; }
 .panel button:disabled { opacity: .5; }
 @container launcher (min-width: 440px) {
   .panel-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }

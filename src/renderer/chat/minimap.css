@@ -1,0 +1,101 @@
+.chat-minimap-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  padding-inline-start: 12px;
+  pointer-events: none;
+}
+
+@container (max-width: 550px) {
+  .chat-minimap-overlay { padding-inline-start: 2px; }
+}
+
+.chat-minimap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 20px;
+  max-height: min(68vh, 560px, 100%);
+  color: var(--text-muted);
+  pointer-events: auto;
+  transition: width 120ms ease;
+}
+
+.chat-minimap:is(:hover, :has(:focus-visible)) { width: 28px; }
+
+.chat-minimap__track {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 7px 0 7px 4px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.chat-minimap__item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 14px;
+}
+
+.chat-minimap__line {
+  display: block;
+  width: var(--minimap-line-width);
+  height: 1px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: .62;
+  transition: width 120ms ease, height 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.chat-minimap:is(:hover, :has(:focus-visible)) .chat-minimap__line {
+  width: min(14px, calc(var(--minimap-line-width) * 2));
+}
+
+.chat-minimap__item:is(:hover, :focus-visible) .chat-minimap__line {
+  width: 16px;
+  height: 2px;
+  opacity: .92;
+}
+
+.chat-minimap__item[aria-current=true] { color: var(--foreground); }
+.chat-minimap__item[aria-current=true] .chat-minimap__line { height: 2px; opacity: 1; }
+
+.chat-minimap__preview {
+  position: absolute;
+  inset-inline-start: calc(100% + 8px);
+  width: min(320px, calc(100cqw - 56px));
+  padding: 10px 12px;
+  transform: translateY(-50%);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 14%);
+  pointer-events: none;
+}
+
+.chat-minimap__preview-user,
+.chat-minimap__preview-assistant {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.chat-minimap__preview-user {
+  -webkit-line-clamp: 1;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.chat-minimap__preview-assistant {
+  margin-top: 4px;
+  -webkit-line-clamp: 2;
+  color: var(--text-secondary);
+  font-size: 12px;
+}

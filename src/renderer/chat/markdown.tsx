@@ -8,7 +8,7 @@ import * as katex from 'katex';
 import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js/lib/common';
 import { useLanguage } from '../i18n';
-import { usePreferences } from '../preferences-store';
+import { getSavedPreferences, usePreferences } from '../preferences-store';
 
 const labels = {
   zh: { copy: '复制', copied: '已复制', failed: '复制失败' },
@@ -135,10 +135,11 @@ const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
   complete: boolean;
 }) {
   const { wrapCode, resolvedLanguage } = usePreferences();
+  const savedWrap = getSavedPreferences().wrapCode;
   const zh = resolvedLanguage === 'zh';
   const [override, setWrap] = useState<boolean>();
-  useEffect(() => setWrap(undefined), [wrapCode]);
-  const wrap = override ?? wrapCode;
+  useEffect(() => setWrap(undefined), [savedWrap]);
+  const wrap = wrapCode !== savedWrap ? wrapCode : override ?? savedWrap;
   const [preview, setPreview] = useState(false);
   const chart = language === 'mermaid' && complete;
   const highlighted = highlight(source, language);

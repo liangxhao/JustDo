@@ -16,7 +16,7 @@ import { verifyProxy } from './proxy.js';
 import { verifyMcpOAuth } from './mcp-oauth.js';
 import { verifyPanel } from './panel.js';
 import { verifyToolSettings } from './tool-settings.js';
-import { verifyPreferences } from './preferences.js';
+import { verifyCodeWrap, verifyPreferences } from './preferences.js';
 import { verifyApplicationSettings } from './application-settings.js';
 import { verifyChat } from './chat.js';
 import { verifySpeech } from './speech.js';
@@ -356,6 +356,20 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     })()`);
   }
 
+  async function checkComposerEdges(step: string, avatars?: boolean) {
+    await check(step, `(() => {
+      const box = q('.thread[data-empty=false] .input-box')?.getBoundingClientRect();
+      const assistant = chat('.chat-group--assistant > .chat-content')?.getBoundingClientRect();
+      const user = chat('.chat-group--user > .chat-content')?.getBoundingClientRect();
+      const left = chat('.chat-group--assistant > .chat-avatar');
+      const right = chat('.chat-group--user > .chat-avatar');
+      const visible = left?.checkVisibility() && right?.checkVisibility();
+      return box && assistant && user && (${avatars === undefined} || visible === ${!!avatars}) &&
+        Math.abs(box.left - assistant.left) < 1 && Math.abs(box.right - user.right) < 1 &&
+        (!visible || (box.left >= left.getBoundingClientRect().right && box.right <= right.getBoundingClientRect().left));
+    })()`);
+  }
+
   try {
     if (model) {
       await check('settings', "q('#model-settings[open]')");
@@ -565,6 +579,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       model.answering.resume();
       assert.equal(await reply(1), '已选择摘要');
       await checkComposerLayout('active conversation composer groups');
+      await checkComposerEdges('composer aligns between visible avatars', true);
+      await check('single turn has no minimap', "!chat('.chat-minimap')");
       await check('context ring shows one request instead of lifetime or output tokens',
         "q('#composer-context-usage[data-context-estimated=true]')?.dataset.contextUsed === '17' && (await window.harness.state()).usage?.input === 28");
       assert.equal((await state()).usage?.cacheRead, 8);
@@ -576,6 +592,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         win.setSize(900, tall);
         await check('desktop resized for composer check', "window.innerWidth <= 910");
         await checkComposerLayout('narrow conversation composer groups');
+        await checkComposerEdges('narrow composer aligns with message content');
       } finally { win.setSize(wide, tall); }
       await verifyApplicationSettings({ run, click, check, capture });
       await verifyChat({ run, click, check, capture });
@@ -626,6 +643,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     const second = await reply(2);
     assert.ok(live ? second.includes('蓝') : second === report, 'Unexpected follow-up answer');
     if (!live) await check('render table and code', "chat('table tbody td:last-child')?.textContent.trim() === '2' && chat('pre code.hljs')?.textContent.includes('const total')");
+    if (!live) await verifyCodeWrap({ run, click, check });
     await check('visible follow-up', `[...root.querySelectorAll('.chat-group--assistant')].at(-1)
       .querySelector('.chat-answer')?.getAnimations().length === 0`);
     await capture(live ? 'desktop-chat.png' : 'desktop-test.png');
@@ -787,7 +805,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             q('#deny-once:enabled') && q('#allow-once:enabled') && q('#chat-workspace:disabled') &&
             q('#composer-permission-picker:disabled')`);
           await check('approval tool has the approval status label',
-            "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === '写入文件'");
+            "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === 'write_file'");
           const pending = await state();
           assert.ok(pending.runId && pending.approval?.id);
           assert.equal(pending.messages.at(-1)?.phase, Phase.Waiting);
@@ -828,7 +846,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           await run(latest + ".querySelector('summary').click()");
           await check('read operation group revealed', latest + ".querySelector('.process-summary-group > summary')");
           await run(latest + ".querySelector('.process-summary-group > summary').click()");
-          await check('file tool shows its human-readable name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === '读取文件' &&
+          await check('file tool shows its native name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === 'read_file' &&
             ${latest}.querySelector('.process-summary__tool-input')?.textContent === ${JSON.stringify(source.path)} &&
             ${latest}.querySelector('.process-summary__tool-status[aria-label=已完成]')`);
         }
@@ -864,11 +882,24 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyTerminal({ run, click, check, capture, directory });
       const beforeSide = await state();
       await click('#tool-chat');
-      await check('temporary chat ready', "q('#side-prompt:enabled')");
+      await check('temporary chat opens with its own composer and autofocus', `
+        q('.side-chat-empty h2')?.textContent === '侧边聊天' &&
+        q('#side-prompt:enabled') === document.activeElement &&
+        q('.side-chat-composer #side-send')?.getBoundingClientRect().width === 28 &&
+        q('.side-chat-model')?.textContent === 'controlled' && q('.side-chat-disclaimer')?.checkVisibility()
+      `);
+      await checkComposerEdges('main composer aligns while the right panel is open');
       await run("input('#side-prompt', '独立侧聊')");
       await check('side message ready', "q('#side-send:enabled')");
       await click('#side-send');
-      await check('temporary chat reply', "q('#side-prompt:enabled') && q('.side-chat .chat-group--user') && q('.side-chat table')");
+      await check('temporary chat reply', `q('#side-prompt:enabled') && !q('.side-chat-empty') &&
+        q('[data-chat-variant=side] .chat-group--user .chat-author')?.textContent === 'You' &&
+        q('[data-chat-variant=side] .chat-group--assistant .chat-author')?.textContent === 'controlled' &&
+        q('[data-chat-variant=side] table') && !q('[data-chat-variant=side] .chat-minimap')`);
+      await run("input('#side-prompt', '独立侧聊')");
+      await click('#side-send');
+      await check('temporary chat has independent minimap', `q('#side-prompt:enabled') &&
+        q('[data-chat-variant=side] .chat-minimap__item:nth-child(2)[aria-current=true]')`);
       await capture('desktop-side-chat.png');
       assert.deepEqual((await state()).messages, beforeSide.messages);
       await click('[data-testid=toggle-workspace]');
@@ -878,7 +909,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#panel-home');
       await check('chat kept in tab', "q('#tool-chat') && !q('#side-prompt').checkVisibility()");
       await click('#tool-chat');
-      await check('side history', "q('.side-chat .chat-group--user')?.checkVisibility()");
+      await check('side history and input focus restored', "q('.side-chat .chat-group--user')?.checkVisibility() && document.activeElement === q('#side-prompt')");
       await click('#panel-close');
       await check('temporary chat closed', "q('#tool-chat') && !q('#side-prompt')");
       for (let i = 0; i < 100 && readdirSync(directory).some(name => name.startsWith('side-')); i++) await delay(100);

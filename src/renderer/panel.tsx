@@ -359,7 +359,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
               }} /> :
             tab === 'review' ? <Review workspace={model.workspace} /> :
             tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
-            tab === 'chat' ? <SideChat model={model.model} /> :
+            tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} /> :
             current && uiTool ? <>
               <button id="back-to-app" onClick={() => setUiTool('')}>‹ {t.back} · {current.name}</button>
               <McpUi target={{ sessionId: state.sessionId, appId, tool: uiTool, seq: viewSeq }}

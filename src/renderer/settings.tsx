@@ -6,7 +6,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '../protocol.js';
 import { i18nService } from './i18n';
-import { GeneralSettings, AppearanceSettings } from './preferences';
+import { GeneralSettings } from './preferences';
+import { AppearanceSettings } from './appearance-settings';
 import { ProxySettings } from './proxy-settings';
 import { OutboundHeaderSettings } from './outbound-header-settings';
 import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
@@ -21,7 +22,7 @@ import './settings.css';
 
 const pages = [
   ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 代理设置 网络 language startup sleep application proxy network'],
-  ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题 深色 字体 字号 宽度 密度 代码 气泡 theme font dark bubble width density wrap'],
+  ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题色 外观模式 阅读体验 消息样式 深色 字体 字号 宽度 间距 代码 气泡 theme palette reading font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CpuChipIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
@@ -45,10 +46,12 @@ const browserSearchTerms = /浏览器|\bbrowser\b/i;
 const copy = {
   zh: { back: '返回', settings: '设置', search: '搜索设置', empty: '没有匹配的设置', plugins: '返回插件管理',
     developer: '开发者模式', developerDescription: '开发与调试相关的高级设置',
-    discard: '放弃尚未保存的配置更改？', groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
+    discard: '放弃尚未保存的配置更改？', discardAppearance: '继续后将放弃尚未保存的外观预览。确定继续？',
+    groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
   en: { back: 'Back', settings: 'Settings', search: 'Search settings', empty: 'No matching settings', plugins: 'Back to plugins',
     developer: 'Developer mode', developerDescription: 'Advanced settings for development and debugging',
-    discard: 'Discard unsaved settings?', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
+    discard: 'Discard unsaved settings?', discardAppearance: 'Continuing will discard unsaved appearance changes. Continue?',
+    groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
 export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree }: {
@@ -68,13 +71,14 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [appProxy, editAppProxy] = useState(false);
   const [browserProxy, editBrowserProxy] = useState(false);
   const [editingHeaders, editHeaders] = useState(false);
+  const [editingAppearance, editAppearance] = useState(false);
   const editingProxy = appProxy || browserProxy;
   const unsaved = dirty || editingRole || editingSpeech || editingProxy || editingHeaders;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const developerSection = useRef<HTMLElement>(null);
-  const [modelFooter, setModelFooter] = useState<HTMLDivElement | null>(null);
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const terms = query.toLowerCase().trim().split(/\s+/);
   const developerSearch = developerSearchTerms.test(query) ||
     (proxySearchTerms.test(query) && !browserSearchTerms.test(query));
@@ -85,9 +89,17 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     if (next !== 'general') setGeneralTitleClicks(0);
     select(next);
   };
-  const leave = (action: () => void) => {
-    if (!saving && (!unsaved || window.confirm(t.discard))) action();
+  const leave = (action: () => void, discardAppearance = false) => {
+    const pending = unsaved || (editingAppearance && !discardAppearance);
+    if (!saving && (!pending || window.confirm(t.discard))) action();
   };
+  const confirmAppearance = () => !editingAppearance || window.confirm(t.discardAppearance);
+  async function saveModel(change: ModelChange) {
+    if (confirmAppearance()) await onSave(change);
+  }
+  async function applyWorktree(request: import('../worktrees.js').WorktreeAction) {
+    if (confirmAppearance()) await onWorktree(request);
+  }
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -146,24 +158,25 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
                 edit={editHeaders} lock={lock} />}
             </div>
           </section>
-          {page === 'appearance' && <AppearanceSettings />}
+          <AppearanceSettings active={page === 'appearance'} footer={footer}
+            onCancel={() => leave(onClose, true)} onDirty={editAppearance} onSaving={lock} />
           {page === 'shortcuts' && <ShortcutSettings />}
           <div hidden={page !== 'speech'}>
             <SpeechSettings editing={setEditingSpeech} lock={lock} />
           </div>
           <div hidden={page !== 'agents'}>
             <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders} editing={setEditingRole}
-              lock={lock} apply={onSave} />
+              lock={lock} apply={saveModel} />
           </div>
-          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={onSave} onSaving={lock}
-            dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={modelFooter} />
+          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={saveModel} onSaving={lock}
+            dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={footer} />
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
             busy={busy || saving || editingHeaders} lock={lock} />
           {page === 'browser' && <BrowserSettings />}
           {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
           {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
-            lock={lock} apply={onWorktree} />}
+            lock={lock} apply={applyWorktree} />}
           {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
             <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
           {page === 'usage' && <UsageSettings state={state} />}
@@ -171,7 +184,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {page === 'help' && <HelpSettings state={state} />}
         </div>
       </div>
-      <div ref={setModelFooter} />
+      <div ref={setFooter} />
     </div>
   </dialog>;
 }

@@ -1,10 +1,12 @@
 import { browserTabLimit } from './browser.js';
+import type { AppearanceMode, AppearanceThemeId } from './shared/appearance-themes.js';
 import type { Shortcuts } from './shortcuts.js';
 
 export type Language = 'zh' | 'en';
 
 export interface Appearance {
-  theme: 'system' | 'dark' | 'light';
+  theme: AppearanceMode;
+  themeId?: AppearanceThemeId | null;
   accent: 'blue' | 'violet' | 'teal' | 'orange';
   layout: 'document' | 'bubble';
   density: 'compact' | 'comfortable' | 'spacious';
@@ -29,7 +31,7 @@ export interface PreferenceState extends Preferences {
 }
 
 export const appearanceDefaults: Appearance = {
-  theme: 'system', accent: 'blue', layout: 'document', density: 'comfortable',
+  theme: 'system', themeId: null, accent: 'blue', layout: 'document', density: 'comfortable',
   fontFamily: 'system', fontSize: 16, contentWidth: 60, wrapCode: false,
 };
 

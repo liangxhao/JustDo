@@ -7,6 +7,7 @@ import { app, powerSaveBlocker } from 'electron';
 import { type Language, type Preferences, type PreferenceState, preferenceDefaults } from '../preferences.js';
 import { browserTabLimit, validBrowserSearchTemplate } from '../browser.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
+import { isAppearanceThemeId } from '../shared/appearance-themes.js';
 import { validShortcuts } from '../shortcuts.js';
 
 // Keep the value name and installation receipt in sync with installer.nsi.
@@ -36,6 +37,7 @@ const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   browserSearchTemplate: value => value === null || validBrowserSearchTemplate(value),
   language: oneOf('system', 'zh', 'en'),
   theme: oneOf('system', 'light', 'dark'),
+  themeId: value => value === null || isAppearanceThemeId(value),
   accent: oneOf('blue', 'violet', 'teal', 'orange'),
   layout: oneOf('document', 'bubble'),
   density: oneOf('compact', 'comfortable', 'spacious'),

@@ -45,6 +45,25 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     message.attachments?.some(attachment => attachment.name === 'queue.txt')));
   assert.equal(await run("q('#prompt').value"), '保留新草稿');
   assert.notEqual((await state()).settledRunId, runId);
+  const firstMarker = '.chat-minimap__item:first-child';
+  await check('minimap highlights the last prompt at the bottom',
+    "chat('.chat-minimap__item:last-child')?.getAttribute('aria-current') === 'true'");
+  await run(`chat(${JSON.stringify(firstMarker)}).focus()`);
+  await check('minimap previews the prompt and reply',
+    "chat('.chat-minimap__preview-user')?.textContent && chat('.chat-minimap__preview-assistant')?.textContent");
+  await click(firstMarker);
+  await check('minimap jumps to the original user message', `(() => {
+    const marker = chat('.chat-minimap__item:first-child[aria-current=true]');
+    const scroll = chat('.chat-scroll');
+    const anchor = marker && chat('.chat-group--user[data-message-id="' + CSS.escape(marker.dataset.minimapTarget) + '"]');
+    if (!scroll || !anchor || !chat('.chat-scroll-down')) return false;
+    const offset = anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    return offset >= 0 && offset < 64;
+  })()`);
+  await capture('desktop-minimap.png');
+  await click('.chat-scroll-down');
+  await check('return to latest restores the last minimap marker',
+    "chat('.chat-minimap__item:last-child')?.getAttribute('aria-current') === 'true'");
   await run("input('#prompt', '')");
   await click('#new-session');
   await check('new chat before finding', "q('#prompt:enabled') && !root");
@@ -53,6 +72,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('full text hit', "q('.search-hit:enabled small')?.textContent.includes('定位的专属文本')");
   await click('.search-hit');
   await check('jump to message', "q('.chat-find-bar input')?.value === '定位的专属文本' && CSS.highlights.get('chat-current')?.size === 1");
+  await check('conversation search controls the viewport', "!chat('.chat-minimap')");
   assert.equal((await state()).sessionId, sessionId);
   await click('#chat-find');
   await check('workspace link', "chat('.chat-markdown [data-file-path=\"项目记录.txt\"]') && !chat('[data-file-path*=outside]')");
@@ -120,9 +140,12 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     "(await window.harness.state()).runId === " + JSON.stringify(guideRun));
   const accepted = (await state()).messages.find(message => message.role === 'user' &&
     message.steering && message.text === '改成只列三项');
-  assert.ok(accepted?.attachments?.some(attachment => attachment.name === 'guide.txt'));
+  assert.ok(accepted);
+  assert.ok(accepted.attachments?.some(attachment => attachment.name === 'guide.txt'));
   resumeGuided();
   assert.equal(await reply(beforeGuidance + 2), '已采纳同轮引导及附件');
+  await check('steering does not add a minimap marker',
+    `chat('.chat-minimap') && !chat('.chat-minimap__item[data-minimap-target=' + CSS.escape(${JSON.stringify(accepted.id)}) + ']')`);
   assert.equal((await state()).settledRunId, guideRun);
   assert.equal(requestCount(), beforeRequests + 2);
 
