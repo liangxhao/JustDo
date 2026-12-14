@@ -11,16 +11,31 @@ import {
   type MemoryLibraryEntry,
   type MemoryLibraryResult,
 } from '@shared/openclaw/memoryLibrary';
+import type { ExtensionChangedEvent } from '@shared/plugins/extensions';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import MemoryView from './MemoryView';
 
+vi.mock('@/app/shell/startup/routing/useEngineReadiness', () => ({
+  getEngineReadinessSnapshot: () => ({ ready: true }),
+  subscribeEngineReadiness: () => () => undefined,
+}));
 vi.mock('@/app/shell/window/WindowHeader', () => ({ default: () => null }));
 vi.mock('@/services/i18n', () => ({
   i18nService: { t: (key: string) => key, getLanguage: () => 'en' },
 }));
 afterEach(cleanup);
+
+interface ExtensionCatalog {
+  success: boolean;
+  extensions: Array<{ id: string; enabled: boolean }>;
+}
+
+const enabledMemoryPlugins = [
+  { id: 'knowledge', enabled: true },
+  { id: 'memory-wiki', enabled: true },
+];
 
 function mount(
   searchResult: MemorySearchResult = { success: true, hits: [] },
@@ -30,6 +45,10 @@ function mount(
     chunks: 7,
     health: MemoryIndexHealth.KeywordOnly,
   },
+  extensionCatalog: Promise<ExtensionCatalog> = Promise.resolve({
+    success: true,
+    extensions: enabledMemoryPlugins,
+  }),
 ) {
   const memory = {
     getOverview: vi.fn().mockResolvedValue({
@@ -53,6 +72,14 @@ function mount(
       .fn<typeof window.electron.openclaw.memory.readLibraryEntry>()
       .mockResolvedValue({ status: 'missing' }),
   };
+  const listeners = new Set<(event: ExtensionChangedEvent) => void>();
+  const extensions = {
+    list: vi.fn().mockReturnValue(extensionCatalog),
+    onChanged(listener: (event: ExtensionChangedEvent) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
   Object.defineProperty(window, 'electron', {
     configurable: true,
     value: {
@@ -62,11 +89,18 @@ function mount(
           { id: 'research', name: 'Research' },
         ]),
       },
+      extensions,
       openclaw: { memory },
     },
   });
   render(<MemoryView isSidebarCollapsed={false} onToggleSidebar={vi.fn()} onNewChat={vi.fn()} />);
-  return memory;
+  return {
+    ...memory,
+    listExtensions: extensions.list,
+    changeExtension(extensionId: string, enabled: boolean) {
+      for (const listener of listeners) listener({ extensionId, enabled });
+    },
+  };
 }
 
 async function search() {
@@ -195,13 +229,76 @@ function record(entry: MemoryLibraryEntry, body: string): MemoryLibraryResult<Me
   return { status: 'ready', data: { entry, body } };
 }
 
-function openLibrary(tabLabel: string) {
-  fireEvent.click(screen.getByRole('button', { name: tabLabel }));
+async function openLibrary(tabLabel: string) {
+  fireEvent.click(await screen.findByRole('button', { name: tabLabel }));
 }
 
 async function selectEntry(entry: MemoryLibraryEntry) {
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(entry.title) }));
 }
+
+test('shows only positively enabled library tabs and applies changes without another catalog read', async () => {
+  let finish!: (catalog: ExtensionCatalog) => void;
+  const catalog = new Promise<ExtensionCatalog>(resolve => {
+    finish = resolve;
+  });
+  const memory = mount(undefined, undefined, catalog);
+  expect(screen.queryByRole('button', { name: 'memoryKnowledgeTab' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'memoryWikiTab' })).toBeNull();
+
+  act(() => memory.changeExtension('knowledge', false));
+  await act(async () => finish({ success: true, extensions: enabledMemoryPlugins }));
+  expect(screen.queryByRole('button', { name: 'memoryKnowledgeTab' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'memoryWikiTab' })).toBeTruthy();
+
+  act(() => {
+    memory.changeExtension('memory-wiki', false);
+    memory.changeExtension('knowledge', true);
+  });
+  expect(screen.getByRole('button', { name: 'memoryKnowledgeTab' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'memoryWikiTab' })).toBeNull();
+  expect(memory.listExtensions).toHaveBeenCalledOnce();
+  expect(memory.browseLibrary).not.toHaveBeenCalled();
+});
+
+test('retires an open library after disable even when re-enabled in the same update', async () => {
+  const memory = mount();
+  memory.browseLibrary.mockResolvedValue(list([decision], 'vault-1'));
+  let finish!: (detail: MemoryLibraryResult<MemoryLibraryDetail>) => void;
+  memory.readLibraryEntry
+    .mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(record(decision, 'Fresh record body'));
+  await openLibrary('memoryKnowledgeTab');
+  await selectEntry(decision);
+
+  act(() => {
+    memory.changeExtension('knowledge', false);
+    memory.changeExtension('knowledge', true);
+  });
+  expect(screen.getByRole('button', { name: 'memoryOverviewTab' }).getAttribute('aria-current')).toBe(
+    'page',
+  );
+  expect(screen.getByRole('button', { name: 'memoryKnowledgeTab' })).toBeTruthy();
+  await act(async () => finish(record(decision, 'Content from the retired view')));
+  expect(screen.queryByText('Content from the retired view')).toBeNull();
+  expect(memory.browseLibrary).toHaveBeenCalledOnce();
+
+  await openLibrary('memoryKnowledgeTab');
+  await selectEntry(decision);
+  await screen.findByText('Fresh record body');
+  act(() => memory.changeExtension('knowledge', false));
+  expect(screen.queryByRole('button', { name: 'memoryKnowledgeTab' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'memoryWikiTab' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'memoryOverviewTab' }).getAttribute('aria-current')).toBe(
+    'page',
+  );
+  expect(screen.queryByText('Fresh record body')).toBeNull();
+});
 
 test('refreshes Files without waiting for or requesting hidden index status', async () => {
   const memory = mount();
@@ -214,7 +311,7 @@ test('refreshes Files without waiting for or requesting hidden index status', as
   );
   await waitFor(() => expect(memory.getIndexStatus).toHaveBeenCalledTimes(1));
 
-  openLibrary('memoryFilesTab');
+  await openLibrary('memoryFilesTab');
   const refresh = screen.getByRole('button', { name: 'memoryRefresh' });
   expect(refresh.hasAttribute('disabled')).toBe(false);
   const initialOverview = await memory.getOverview.mock.results[0].value;
@@ -226,7 +323,7 @@ test('refreshes Files without waiting for or requesting hidden index status', as
   await waitFor(() => expect(memory.getOverview).toHaveBeenCalledTimes(2));
   expect(memory.getIndexStatus).toHaveBeenCalledTimes(1);
 
-  openLibrary('memoryOverviewTab');
+  await openLibrary('memoryOverviewTab');
   await screen.findByText('memoryIndexKeywordOnly');
   await act(async () =>
     finish({
@@ -259,7 +356,7 @@ test('groups a memory filename with an invalid date by its modification date', a
       index: { available: false, dirty: false, loading: true },
     },
   });
-  openLibrary('memoryTimelineTab');
+  await openLibrary('memoryTimelineTab');
   fireEvent.click(screen.getByRole('button', { name: 'memoryRefresh' }));
   expect(await screen.findByText('November 2026')).toBeTruthy();
   expect(screen.getByText('Planning notes')).toBeTruthy();
@@ -289,7 +386,7 @@ test('loads Knowledge on demand, pins native details and clears prior evidence o
   await screen.findByText('memoryIndexKeywordOnly');
   expect(memory.browseLibrary).not.toHaveBeenCalled();
 
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await screen.findByText('memoryLibraryChooseEntry');
   expect(memory.readLibraryEntry).not.toHaveBeenCalled();
   await selectEntry(decision);
@@ -357,7 +454,7 @@ test('reads native Wiki results and navigates to a scoped related page without l
     })
     .mockResolvedValueOnce(record(source, 'Reference material'));
 
-  openLibrary('memoryWikiTab');
+  await openLibrary('memoryWikiTab');
   await screen.findByText('memoryWikiOverviewEmpty');
   fireEvent.change(screen.getByRole('searchbox', { name: 'memoryWikiSearch' }), {
     target: { value: 'migration' },
@@ -389,12 +486,12 @@ test('distinguishes disconnected and unavailable libraries from empty results an
   memory.browseLibrary
     .mockResolvedValueOnce({ status: 'offline' })
     .mockResolvedValueOnce({ status: 'unavailable' });
-  openLibrary('memoryWikiTab');
+  await openLibrary('memoryWikiTab');
   await screen.findByText('memoryLibraryOffline');
   fireEvent.click(screen.getByRole('button', { name: 'memoryLibraryRetry' }));
   await screen.findByText('memoryWikiUnavailable');
   expect(screen.queryByText('memoryWikiEmpty')).toBeNull();
-  openLibrary('memoryFilesTab');
+  await openLibrary('memoryFilesTab');
   await screen.findByText('memoryFilesEmpty');
 });
 
@@ -410,7 +507,7 @@ test('never replaces a newer Knowledge selection with a late response', async ()
         }),
     )
     .mockResolvedValueOnce(record(review, 'Current selection'));
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await selectEntry(decision);
   await selectEntry(review);
   await screen.findByText('Current selection');
@@ -433,13 +530,13 @@ test('discards old library content and its scope on assistant changes', async ()
         }),
     )
     .mockResolvedValueOnce(record(review, 'Research record body'));
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await selectEntry(decision);
   await screen.findByRole('option', { name: 'Research' });
   fireEvent.change(screen.getByRole('combobox', { name: 'memoryAssistant' }), {
     target: { value: 'research' },
   });
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await selectEntry(review);
   await screen.findByText('Research record body');
   await act(async () => finish(record(decision, 'Old assistant library body')));
@@ -478,7 +575,7 @@ test('passes the native body offset and replaces the prior page on continuation'
       data: { entry: decision, body: 'Next page', recordHash },
     })
     .mockResolvedValueOnce(record(decision, 'First page'));
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await selectEntry(decision);
   await screen.findByText('First page');
   fireEvent.click(screen.getByRole('button', { name: 'memoryLibraryNextPage' }));
@@ -519,7 +616,7 @@ test('retains only the selected result page and uses the native snapshot to navi
       status: 'ready',
       data: { entries: [decision], scope, snapshot, nextOffset: 1 },
     });
-  openLibrary('memoryKnowledgeTab');
+  await openLibrary('memoryKnowledgeTab');
   await screen.findByText('memoryKnowledgeEmpty');
   fireEvent.change(screen.getByRole('searchbox', { name: 'memoryKnowledgeSearch' }), {
     target: { value: ' database ' },

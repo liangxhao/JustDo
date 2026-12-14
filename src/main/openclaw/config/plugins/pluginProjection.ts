@@ -18,6 +18,13 @@ import {
 import { buildManagedAcpxPluginEntry } from './mcpProjection';
 
 export const RESERVED_PLUGIN_SLOT_VALUES = new Set(['legacy', 'none']);
+const MEMORY_PLUGIN_POLICY_IDS = new Set<string>([
+  OpenClawExtensionId.MEMORY_CORE,
+  OpenClawExtensionId.KNOWLEDGE,
+  OpenClawExtensionId.MEMORY_WIKI,
+]);
+const hasPolicyListInclude = (value: unknown): boolean =>
+  ownsConfigInclude(value) || (Array.isArray(value) && value.some(ownsConfigInclude));
 
 export class LegacyPluginPromptPermissionError extends Error {}
 
@@ -66,15 +73,16 @@ export const removeUnavailableOpenClawPluginRegistrations = (
     availableIds.has(id) || mixedCasePolicyIds.has(normalizeOpenClawPluginPolicyId(id));
   const filterRegistrationRecord = (
     value: unknown,
-    isAvailable: (id: string) => boolean,
+    isAvailable: (id: string, entry: unknown) => boolean,
   ): Record<string, unknown> | undefined => {
     if (!isRecord(value)) return undefined;
     const filtered = Object.fromEntries(
-      Object.entries(value).filter(([extensionId]) => isAvailable(extensionId)),
+      Object.entries(value).filter(([extensionId, entry]) => extensionId === '$include' || isAvailable(extensionId, entry)),
     );
     return Object.keys(filtered).length > 0 ? filtered : undefined;
   };
-  const filterRegistrationList = (value: unknown): string[] | undefined => {
+  const filterRegistrationList = (value: unknown): unknown => {
+    if (hasPolicyListInclude(value)) return value;
     if (!Array.isArray(value)) return undefined;
     const filtered = [
       ...new Set(
@@ -87,16 +95,19 @@ export const removeUnavailableOpenClawPluginRegistrations = (
     return filtered.length > 0 ? filtered : undefined;
   };
 
-  const entries = filterRegistrationRecord(plugins.entries, isAvailablePolicyId);
+  const entries = filterRegistrationRecord(plugins.entries, (id, entry) => {
+    if (isAvailablePolicyId(id)) return true;
+    const policyId = normalizeOpenClawPluginPolicyId(id);
+    return MEMORY_PLUGIN_POLICY_IDS.has(policyId) && availableIds.has(policyId) && ownsConfigInclude(entry);
+  });
   const installs = filterRegistrationRecord(plugins.installs, id => availableIds.has(id));
   const allow = filterRegistrationList(plugins.allow);
   const deny = filterRegistrationList(plugins.deny);
   const slots = isRecord(plugins.slots)
     ? Object.fromEntries(
-        Object.entries(plugins.slots).filter(([, extensionId]) =>
-          typeof extensionId !== 'string'
-            ? true
-            : RESERVED_PLUGIN_SLOT_VALUES.has(extensionId) || availableIds.has(extensionId),
+        Object.entries(plugins.slots).filter(([slot, extensionId]) =>
+          slot === '$include' || typeof extensionId !== 'string' ||
+          RESERVED_PLUGIN_SLOT_VALUES.has(extensionId) || availableIds.has(extensionId),
         ),
       )
     : undefined;
@@ -265,7 +276,7 @@ export const mergeOpenClawPluginConfig = (
   return {
     ...sourcePlugins,
     ...(managedIds.length > 0 ? { enabled: true } : {}),
-    ...(allow ? { allow } : {}),
+    ...(allow && !hasPolicyListInclude(sourcePlugins.allow) ? { allow } : {}),
     ...(Array.isArray(sourcePlugins.deny)
       ? { deny: sourcePlugins.deny.filter(id => !requiredCapabilityIds.has(id)) }
       : {}),
@@ -279,12 +290,48 @@ export const applyDefaultOpenClawPluginEntries = (
 ): Record<string, unknown> => {
   if (Object.keys(defaultEntries).length === 0) return existingPlugins;
   const existingEntries = isRecord(existingPlugins.entries) ? existingPlugins.entries : {};
+  const entries = { ...defaultEntries, ...existingEntries };
+  const memoryEntry = (id: string) => {
+    let entry: Record<string, unknown> | undefined;
+    for (const [key, value] of Object.entries(existingEntries)) {
+      if (normalizeOpenClawPluginPolicyId(key) === id) {
+        entry = isRecord(value) ? { ...entry, ...value } : undefined;
+      }
+    }
+    return entry;
+  };
+  const knowledge = OpenClawExtensionId.KNOWLEDGE;
+  const wiki = OpenClawExtensionId.MEMORY_WIKI;
+  const core = OpenClawExtensionId.MEMORY_CORE;
+  const previousKnowledge = memoryEntry(knowledge);
+  const previousCore = memoryEntry(core);
+  for (const [id, existing] of [
+    [knowledge, previousKnowledge], [wiki, memoryEntry(wiki)], [core, previousCore],
+  ] as const) {
+    const defaults = defaultEntries[id];
+    if (!isRecord(defaults) || !existing) continue;
+    for (const key of Object.keys(existingEntries)) {
+      if (key !== id && normalizeOpenClawPluginPolicyId(key) === id) delete entries[key];
+    }
+    entries[id] = { ...defaults, ...existing };
+  }
+
+  const slots = isRecord(existingPlugins.slots) ? existingPlugins.slots : {};
+  const knowledgeDefault = defaultEntries[knowledge];
+  const deny = Array.isArray(existingPlugins.deny) ? existingPlugins.deny : [];
+  // Once the entry exists, an unset slot can be the user's native selection of Memory Core.
+  const selectKnowledge = isRecord(knowledgeDefault) && knowledgeDefault.enabled === true &&
+    typeof previousKnowledge?.enabled !== 'boolean' &&
+    !Object.hasOwn(slots, 'memory') && existingPlugins.enabled !== false &&
+    previousCore?.enabled !== false &&
+    !deny.some(id => typeof id === 'string' && (
+      normalizeOpenClawPluginPolicyId(id) === knowledge ||
+      normalizeOpenClawPluginPolicyId(id) === core
+    ));
   return {
     ...existingPlugins,
-    entries: {
-      ...defaultEntries,
-      ...existingEntries,
-    },
+    entries,
+    ...(selectKnowledge ? { slots: { ...slots, memory: knowledge } } : {}),
   };
 };
 
@@ -363,8 +410,17 @@ export const projectManagedSkillWorkshopConfig = (
 export const buildDefaultOpenClawPluginEntries = (
   isAvailable: (id: string) => boolean = inspectBundledPluginSources().isBundledAvailable,
   appPolicies: Record<string, { defaultEnabled: boolean; userToggleable: boolean }> = {},
-): Record<string, unknown> =>
-  Object.fromEntries(
+  existingConfig?: Record<string, unknown> | null,
+): Record<string, unknown> => {
+  const plugins = isRecord(existingConfig?.plugins) ? existingConfig.plugins : {};
+  const entries = isRecord(plugins.entries) ? plugins.entries : {};
+  const load = isRecord(plugins.load) ? plugins.load : {};
+  const policyIncluded = [existingConfig, plugins, entries, load].some(ownsConfigInclude) ||
+    [load.paths, plugins.allow, plugins.deny].some(hasPolicyListInclude);
+  const entryIncluded = (id: string) => Object.entries(entries).some(([key, value]) =>
+    normalizeOpenClawPluginPolicyId(key) === id && ownsConfigInclude(value),
+  );
+  return Object.fromEntries(
     [
       ...Object.entries(appPolicies).map(([id, policy]) => [id, policy.defaultEnabled] as const),
       ...([
@@ -378,9 +434,21 @@ export const buildDefaultOpenClawPluginEntries = (
         [OpenClawExtensionId.MEMORY_CORE, true],
       ] as const),
     ]
-      .filter(([id]) => isAvailable(id))
+      .filter(([id]) => {
+        if (!isAvailable(id)) return false;
+        if (id === OpenClawExtensionId.MEMORY_CORE && entryIncluded(id)) return false;
+        if (id === OpenClawExtensionId.MEMORY_WIKI || id === OpenClawExtensionId.KNOWLEDGE) {
+          // An included config can already own the memory slot or its enablement.
+          if (policyIncluded || plugins.enabled === false || entryIncluded(id)) return false;
+          if (id === OpenClawExtensionId.KNOWLEDGE) {
+            return !ownsConfigInclude(plugins.slots) && !entryIncluded(OpenClawExtensionId.MEMORY_CORE);
+          }
+        }
+        return true;
+      })
       .map(([id, enabled]) => [id, { enabled }]),
   );
+};
 
 /** Keep required adapters available; feature settings control their actual use. */
 export const buildManagedCapabilityPluginEntries = (

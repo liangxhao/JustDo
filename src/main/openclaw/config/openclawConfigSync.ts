@@ -1228,7 +1228,7 @@ export class OpenClawConfigSync {
       ...(!this.getSpeechModelSettings ? buildManagedOpenClawTtsPluginEntries(managedTtsConfig) : {}),
       ...appEntries,
     };
-    const defaultPluginEntries = buildDefaultOpenClawPluginEntries(isBundledAvailable, appPolicies);
+    const defaultPluginEntries = buildDefaultOpenClawPluginEntries(isBundledAvailable, appPolicies, existingConfig);
     const mcpServers = mergeNativeMcpOverrides(
       existingConfig,
       buildOpenClawMcpServers(mcpServerRecords, agentRuntimeSettings.mcp.requestTimeoutSeconds),
@@ -1723,7 +1723,7 @@ export class OpenClawConfigSync {
       ...(!this.getSpeechModelSettings ? buildManagedOpenClawTtsPluginEntries(managedTtsConfig) : {}),
       ...appEntries,
     };
-    const defaultPluginEntries = buildDefaultOpenClawPluginEntries(isBundledAvailable, appPolicies);
+    const defaultPluginEntries = buildDefaultOpenClawPluginEntries(isBundledAvailable, appPolicies, previousConfig);
     let minimalConfig: Record<string, unknown> = withMemorySearch(
       {
         skills: mergeOpenClawSkillConfig({}, {}),
@@ -1920,7 +1920,7 @@ export class OpenClawConfigSync {
 
     // If the file already has a meaningful config (from a previous sync or
     // user configuration), don't downgrade it to the minimal version.
-    // Check for models (API configured), plugin entries, or gateway.mode already set.
+    // Check for configured models, authored plugin policy, or gateway.mode already set.
     // Authentication sync was sanitized above so unrelated user-owned config survives.
     if (isRecord(existingForProjection)) {
       try {
@@ -1928,13 +1928,7 @@ export class OpenClawConfigSync {
         const hasHookConfig = Object.keys(hookConfig).length > 0;
         const hasSubstantiveConfig =
           Boolean(isRecord(canonicalExisting.models) && canonicalExisting.models.providers) ||
-          Boolean(
-            isRecord(canonicalExisting.plugins) &&
-            (canonicalExisting.plugins.entries ||
-              Array.isArray(canonicalExisting.plugins.allow) ||
-              Array.isArray(canonicalExisting.plugins.deny) ||
-              typeof canonicalExisting.plugins.enabled === 'boolean'),
-          ) ||
+          Boolean(isRecord(canonicalExisting.plugins) && Object.keys(canonicalExisting.plugins).length) ||
           Boolean(isRecord(canonicalExisting.gateway) && canonicalExisting.gateway.mode);
         if (hasHookConfig || hasSubstantiveConfig) {
           const existingDiagnostics = isRecord(canonicalExisting.diagnostics)
@@ -1984,6 +1978,7 @@ export class OpenClawConfigSync {
             this.getAppPluginDefaults(
               configuredInventory.complete ? [...trustedInstalledExtensionIds, ...configuredInventory.ids] : null,
             ),
+            canonicalExisting,
           );
           const existingHooks = isRecord(canonicalExisting.hooks)
             ? { ...canonicalExisting.hooks }

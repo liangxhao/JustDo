@@ -29,8 +29,14 @@ import type {
 } from '@shared/openclaw/memory';
 import { MemoryIndexHealth } from '@shared/openclaw/memory';
 import { MemoryLibrary } from '@shared/openclaw/memoryLibrary';
+import { OpenClawExtensionId } from '@shared/plugins/nativeIds';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import {
+  type ExtensionEnablement,
+  getExtensionEnabled,
+  useExtensionEnablement,
+} from '@/features/plugins/extensions/useExtensionEnablement';
 import { toSanitizedMarkdownHtml } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { i18nService } from '@/services/i18n';
 import ComposeIcon from '@/shared/components/icons/ComposeIcon';
@@ -43,6 +49,22 @@ type MemoryTab = 'overview' | 'search' | 'timeline' | 'files' | MemoryLibrary;
 const MEMORY_TABS: MemoryTab[] = [
   'overview', 'search', MemoryLibrary.Knowledge, MemoryLibrary.Wiki, 'timeline', 'files',
 ];
+
+const memoryExtensionIds: Record<MemoryLibrary, string> = {
+  [MemoryLibrary.Knowledge]: OpenClawExtensionId.KNOWLEDGE,
+  [MemoryLibrary.Wiki]: OpenClawExtensionId.MEMORY_WIKI,
+};
+
+interface SelectedMemoryTab {
+  tab: MemoryTab;
+  disabledRevision: number;
+}
+
+const overviewTab: SelectedMemoryTab = { tab: 'overview', disabledRevision: 0 };
+
+function isLibraryTab(tab: MemoryTab): tab is MemoryLibrary {
+  return tab === MemoryLibrary.Knowledge || tab === MemoryLibrary.Wiki;
+}
 
 const kindOrder: MemoryDocumentKind[] = ['profile', 'longTerm', 'daily', 'dream', 'dreaming'];
 
@@ -59,6 +81,7 @@ interface MemoryViewProps {
 }
 
 const MemoryView: React.FC<MemoryViewProps> = props => {
+  const extensionEnablement = useExtensionEnablement();
   const [agentId, setAgentId] = useState('main');
   const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([
     { id: 'main', name: 'main' },
@@ -110,17 +133,47 @@ const MemoryView: React.FC<MemoryViewProps> = props => {
       )}
     </div>
   );
-  return <AgentMemoryView key={agentId} {...props} agentId={agentId} selector={selector} />;
+  return (
+    <AgentMemoryView
+      key={agentId}
+      {...props}
+      agentId={agentId}
+      selector={selector}
+      extensionEnablement={extensionEnablement}
+    />
+  );
 };
 
 const AgentMemoryView: React.FC<
-  MemoryViewProps & { agentId: string; selector: React.ReactNode }
-> = ({ agentId, selector, isSidebarCollapsed, onToggleSidebar, onNewChat }) => {
-  const [activeTab, setActiveTab] = useState<MemoryTab>('overview');
+  MemoryViewProps & {
+    agentId: string;
+    selector: React.ReactNode;
+    extensionEnablement: ExtensionEnablement;
+  }
+> = ({ agentId, selector, extensionEnablement, isSidebarCollapsed, onToggleSidebar, onNewChat }) => {
+  const [selectedTab, setSelectedTab] = useState<SelectedMemoryTab>(overviewTab);
   const [libraryRefresh, setLibraryRefresh] = useState(0);
-  const library = activeTab === MemoryLibrary.Knowledge || activeTab === MemoryLibrary.Wiki
-    ? activeTab
-    : null;
+
+  const isTabVisible = (tab: MemoryTab) =>
+    !isLibraryTab(tab) || getExtensionEnabled(extensionEnablement, memoryExtensionIds[tab]) === true;
+  const getDisabledRevision = (tab: MemoryTab) =>
+    isLibraryTab(tab) ? (extensionEnablement.disabledRevisions.get(memoryExtensionIds[tab]) ?? 0) : 0;
+  const selectionRetired =
+    isLibraryTab(selectedTab.tab) &&
+    (!isTabVisible(selectedTab.tab) ||
+      selectedTab.disabledRevision !== getDisabledRevision(selectedTab.tab));
+  const activeTab = selectionRetired ? 'overview' : selectedTab.tab;
+  const library = isLibraryTab(activeTab) ? activeTab : null;
+  useEffect(() => {
+    if (selectionRetired) {
+      setSelectedTab(current => (current === selectedTab ? overviewTab : current));
+    }
+  }, [selectedTab, selectionRetired]);
+
+  const setActiveTab = (tab: MemoryTab) => {
+    if (activeTab === tab) return;
+    setSelectedTab({ tab, disabledRevision: getDisabledRevision(tab) });
+  };
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -894,7 +947,7 @@ const AgentMemoryView: React.FC<
           )}
 
           <nav className="memory-tabs mt-5 flex gap-1" aria-label={i18nService.t('memoryTitle')}>
-            {MEMORY_TABS.map(tab => (
+            {MEMORY_TABS.filter(isTabVisible).map(tab => (
               <button
                 key={tab}
                 type="button"

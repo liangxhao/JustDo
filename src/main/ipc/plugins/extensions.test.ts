@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AppConfigIpc } from '../../../shared/app/appConfig';
 import { ExtensionIpc } from '../../../shared/plugins/extensions';
 import { PluginKind } from '../../../shared/plugins/marketplace';
+import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import {
   PluginOperationAction,
   PluginOperationIpc,
@@ -286,6 +287,29 @@ test('carries the saved setting receipt without synchronizing MCP or announcing 
   })).resolves.toEqual(receipt);
   expect(sync).not.toHaveBeenCalled();
   expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, { extensionId: 'feature-plugin' });
+});
+
+test('invalidates sibling extensions after changing the active memory provider', async () => {
+  const f = fixture();
+  const extensionId = OpenClawExtensionId.MEMORY_CORE;
+  f.service.setEnabled.mockResolvedValue({ success: true, refreshCatalog: true });
+
+  await expect(handlers.get(ExtensionIpc.SetEnabled)!(f.event, { extensionId, enabled: true }))
+    .resolves.toEqual({ success: true });
+  expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, { extensionId });
+  expect(f.service.prepareCatalog).not.toHaveBeenCalled();
+});
+
+test('notifies memory readers of a verified saved disable when runtime convergence fails', async () => {
+  const f = fixture();
+  const extensionId = OpenClawExtensionId.KNOWLEDGE;
+  const saved = { success: false, settingSaved: true, failedStage: PluginOperationStage.APPLYING_CONFIGURATION };
+  f.service.setEnabled.mockResolvedValue(saved);
+
+  await expect(handlers.get(ExtensionIpc.SetEnabled)!(f.event, { extensionId, enabled: false }))
+    .resolves.toEqual(saved);
+  expect(f.peer.send).toHaveBeenCalledExactlyOnceWith(ExtensionIpc.Changed, { extensionId, enabled: false });
+  expect(f.service.prepareCatalog).not.toHaveBeenCalled();
 });
 
 test('reports native stages to the requester and publishes the receipt without reading the catalog', async () => {

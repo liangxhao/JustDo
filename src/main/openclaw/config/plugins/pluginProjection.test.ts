@@ -115,6 +115,95 @@ test('removes an absent optional app plugin without changing other plugin choice
   }
 });
 
+describe('bundled memory defaults', () => {
+  const bundledPolicies = {
+    knowledge: { defaultEnabled: true, userToggleable: true },
+    'memory-wiki': { defaultEnabled: true, userToggleable: true },
+  };
+  const available = ['memory-core', 'knowledge', 'memory-wiki', 'custom-memory'];
+  const sync = (plugins: Record<string, unknown>, inventory: readonly string[] | null = available) => {
+    const defaults = buildDefaultOpenClawPluginEntries(id => available.includes(id), bundledPolicies, { plugins });
+    return mergeOpenClawPluginConfig(
+      applyDefaultOpenClawPluginEntries(plugins, defaults), {}, Object.keys(defaults), inventory,
+    );
+  };
+
+  test('defaults a legacy profile to Knowledge and enables Wiki, then honors a switch back to Memory Core', () => {
+    const plugins = sync({
+      allow: ['memory-core'],
+      slots: { contextEngine: 'legacy' },
+      entries: {
+        'memory-core': { enabled: true },
+        'memory-wiki': { config: { vault: { scope: 'agent' } } },
+      },
+    });
+    expect(plugins).toEqual({
+      allow: ['memory-core', 'knowledge', 'memory-wiki'],
+      slots: { contextEngine: 'legacy', memory: 'knowledge' },
+      entries: {
+        'memory-core': { enabled: true },
+        knowledge: { enabled: true },
+        'memory-wiki': { enabled: true, config: { vault: { scope: 'agent' } } },
+      },
+    });
+
+    // OpenClaw removes the explicit slot when the user selects its default provider.
+    const afterCoreSelection = { ...plugins, slots: { contextEngine: 'legacy' } };
+    expect(sync(afterCoreSelection)).toEqual(afterCoreSelection);
+  });
+
+  test('preserves a selected provider, explicit disablement and deny policies', () => {
+    const plugins = sync({
+      slots: { memory: 'custom-memory' },
+      entries: { knowledge: { enabled: false }, 'memory-wiki': { enabled: false } },
+      deny: ['memory-wiki'],
+    });
+    expect(plugins).toMatchObject({
+      slots: { memory: 'custom-memory' },
+      entries: { knowledge: { enabled: false }, 'memory-wiki': { enabled: false } },
+      deny: ['memory-wiki'],
+    });
+  });
+
+  test('leaves the memory slot to its included config and defaults independently configured Wiki', () => {
+    const slots = { $include: './memory-slots.json5' };
+    const plugins = sync({ slots });
+    expect(plugins.slots).toEqual(slots);
+    expect(plugins.entries).toEqual({
+      'memory-core': { enabled: true }, 'memory-wiki': { enabled: true },
+    });
+  });
+
+  test('leaves default admission to an included plugin allowlist', () => {
+    const allow = { $include: './plugin-allow.json5' };
+    const plugins = sync({ allow });
+    expect(plugins.allow).toEqual(allow);
+    expect(plugins.entries).toEqual({ 'memory-core': { enabled: true } });
+  });
+
+  test('preserves an authored disablement when a later entry alias supplies configuration only', () => {
+    const config = { operatorRead: false };
+    const plugins = sync({ entries: { KNOWLEDGE: { enabled: false }, knowledge: { config } } });
+    expect(plugins.entries).toMatchObject({ knowledge: { enabled: false, config } });
+    expect(plugins).not.toHaveProperty('slots');
+  });
+
+  test('keeps the final explicit toggle when native inventory is incomplete', () => {
+    const plugins = sync({ entries: { KNOWLEDGE: { enabled: true }, knowledge: { enabled: false } } }, null);
+    expect(plugins.entries).toMatchObject({ knowledge: { enabled: false } });
+    expect(plugins.entries).not.toHaveProperty('KNOWLEDGE');
+  });
+
+  test('keeps an existing Memory Core opt-out and an included Knowledge policy', () => {
+    const knowledge = { $include: './knowledge-policy.json5' };
+    const plugins = sync({ entries: { 'MEMORY-CORE': { enabled: false }, KNOWLEDGE: knowledge } });
+    expect(plugins.entries).toEqual({
+      'memory-core': { enabled: false }, 'memory-wiki': { enabled: true }, KNOWLEDGE: knowledge,
+    });
+    expect(plugins).not.toHaveProperty('slots');
+  });
+});
+
 describe('current Workshop config projection', () => {
   test.each(['auto', 'off'])('preserves explicit %s mode and current skill preferences', mode => {
     const workshop = Object.freeze({

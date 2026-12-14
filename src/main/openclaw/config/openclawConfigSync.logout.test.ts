@@ -51,7 +51,7 @@ vi.mock('../runtime/launch/electronNodeRuntime', () => ({
 
 // Config projection tests must not depend on the developer runtime being installed or
 // replaced concurrently. Inventory discovery has its own filesystem tests.
-const optionalInventory = vi.hoisted(() => ({ computerAvailable: false }));
+const optionalInventory = vi.hoisted(() => ({ computerAvailable: false, memoryAvailable: false }));
 vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal => {
   const actual =
     await importOriginal<typeof import('../../plugins/extensions/openclawLocalExtensions')>();
@@ -75,6 +75,7 @@ vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal
   const inventory = () => [
     ...bundledIds,
     ...(optionalInventory.computerAvailable ? ['cua-computer'] : []),
+    ...(optionalInventory.memoryAvailable ? ['knowledge', 'memory-wiki'] : []),
   ];
   return {
     ...actual,
@@ -129,8 +130,15 @@ const createConfigurationFixture = (
   setStoreGetter(() => ({ get: () => configured ? appConfig : {} }) as never);
   const sync = new OpenClawConfigSync({
     getAppPluginDefaults: externalIds => Object.fromEntries(
-      Object.entries(appNativePolicies).filter(([id]) =>
-        id !== 'optional-editor' || (externalIds !== null && !externalIds.includes(id)),
+      Object.entries({
+        ...appNativePolicies,
+        ...(optionalInventory.memoryAvailable ? {
+          knowledge: { defaultEnabled: true, userToggleable: true },
+          'memory-wiki': { defaultEnabled: true, userToggleable: true },
+        } : {}),
+      }).filter(([id]) =>
+        !['optional-editor', 'knowledge', 'memory-wiki'].includes(id) ||
+        (externalIds !== null && !externalIds.includes(id)),
       ),
     ),
     getAppPluginPolicy: () => ({
@@ -217,6 +225,34 @@ test.each([
     expect(f.read().plugins.entries['optional-editor']).toEqual({ enabled: false });
   },
 );
+
+test.each([true, false])('applies the memory defaults on configured=%s startup and retains later choices', configured => {
+  optionalInventory.memoryAvailable = true;
+  const f = createConfigurationFixture(configured);
+  expect(f.sync.sync('startup').ok).toBe(true);
+  const config = f.read();
+  expect(config.plugins).toMatchObject({
+    slots: { memory: 'knowledge' },
+    entries: { knowledge: { enabled: true }, 'memory-wiki': { enabled: true } },
+    allow: expect.arrayContaining(['knowledge', 'memory-wiki']),
+  });
+
+  // Persist the native results of selecting Memory Core and turning off Wiki.
+  delete config.plugins.slots.memory;
+  config.plugins.entries['memory-wiki'].enabled = false;
+  fs.writeFileSync(f.configPath, JSON.stringify(config));
+  expect(f.sync.sync('startup').ok).toBe(true);
+  const updated = f.read();
+  expect(updated.plugins.slots?.memory).toBeUndefined();
+  expect(updated.plugins.entries['memory-wiki'].enabled).toBe(false);
+});
+
+test.each(['none', 'memory-core'])('preserves an explicit %s slot in a minimal existing config', memory => {
+  optionalInventory.memoryAvailable = true;
+  const f = createConfigurationFixture(false, 'local', { plugins: { slots: { memory } } });
+  expect(f.sync.sync('startup').ok).toBe(true);
+  expect(f.read().plugins.slots.memory).toBe(memory);
+});
 
 test.each([true, false])('projects SDK data consistently through configured=%s startup, auth and withdrawal', async configured => {
   const bindings: NativeMcpDataBinding[] = [{ pluginId: 'data-fixture',
@@ -1009,6 +1045,7 @@ test('keeps both browser providers under application ownership', () => {
 
 afterEach(() => {
   optionalInventory.computerAvailable = false;
+  optionalInventory.memoryAvailable = false;
   vi.restoreAllMocks();
   clearActiveBuiltinModelCredential();
   setStoreGetter(() => null);

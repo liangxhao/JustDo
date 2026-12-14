@@ -112,6 +112,24 @@ describe('openclawLocalExtensions', () => {
     expect(readBundledNativePluginPolicies(installedIds)).toEqual({});
   });
 
+  it('defaults staged Knowledge and Memory Wiki on without admitting an external shadow', () => {
+    const extensions = path.join(resourcesDir, 'cfmind/dist/extensions');
+    for (const id of ['knowledge', 'memory-wiki']) {
+      const directory = path.join(extensions, id);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: `@openclaw/${id}` }));
+      fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), JSON.stringify({ id }));
+    }
+
+    expect(readBundledNativePluginPolicies([])).toEqual({
+      knowledge: { defaultEnabled: true, userToggleable: true },
+      'memory-wiki': { defaultEnabled: true, userToggleable: true },
+    });
+    expect(readBundledNativePluginPolicies(['knowledge'])).toEqual({
+      'memory-wiki': { defaultEnabled: true, userToggleable: true },
+    });
+  });
+
   it('keeps runtime source replacements and build metadata out of source inventory and runtime copying', async () => {
     electronApp.isPackaged = false;
     electronApp.getAppPath.mockReturnValue(resourcesDir);

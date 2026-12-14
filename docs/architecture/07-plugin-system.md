@@ -40,6 +40,8 @@ MCP 的公共配置、传输方式与写入输入由 `shared/plugins/mcp.ts` 定
 
 内置原生扩展可通过包元数据 `openclaw.bundledPolicy.userToggleable` 声明用户可切换，默认启用取自原生清单。配置同步只读取已组装运行时的内置声明。已安装目录或显式配置加载路径中识别出的同 ID 扩展按各自来源处理，已有启停选择继续保留。
 
+应用给已组装的 Knowledge 和 Memory Wiki 提供默认启用配置，两者仍可由用户切换。首次应用默认值时，尚未选择后端且未明确关闭记忆的配置会选用 Knowledge。OpenClaw 用空槽表示切回 Memory Core，配置同步据已保存的 Knowledge 启停字段保留此次选择。Memory Wiki 独立于记忆槽。记忆面板共享扩展目录的状态和变更通知，按启用状态显示相应页签。
+
 `activation.onStartup` 控制显式启动加载。OpenClaw 也会根据启用状态、工具和可信工具策略契约、
 已选 provider 等原生规则在启动时加载扩展。依赖这些规则的扩展将 `onStartup` 设为 `false`，
 在注册期发布首个请求需要的 RPC、Hook 和服务，将可延后的实现留到实际调用。

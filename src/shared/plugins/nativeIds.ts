@@ -9,6 +9,8 @@ export const OpenClawExtensionId = {
   RUNTIME_SERVICES: 'runtime-services',
   WORKBOARD: 'workboard',
   MEMORY_CORE: 'memory-core',
+  KNOWLEDGE: 'knowledge',
+  MEMORY_WIKI: 'memory-wiki',
   SKILL_WORKSHOP: 'skill-workshop',
   CODE_MODE_QUICKJS: 'code-mode-quickjs',
   OPENAI: 'openai',

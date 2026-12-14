@@ -20,7 +20,7 @@ import {
   type InstalledOpenClawExtension,
   type OpenClawExtensionConfigurationField,
 } from '../../../shared/plugins/extensions';
-import { normalizeOpenClawPluginPolicyId } from '../../../shared/plugins/nativeIds';
+import { normalizeOpenClawPluginPolicyId, OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import {
   PluginOperationStage,
   toPluginOperationStage,
@@ -37,6 +37,7 @@ import { t } from '../../core/i18n';
 import type { EffectiveOutboundHeaderPolicySnapshot } from '../../core/network/outboundHeaderPolicyService';
 import type { GatewayClientLike } from '../../engine/gateway/types';
 import type { GatewayRequestOptions } from '../../engine/types';
+import { ownsConfigInclude } from '../../openclaw/config/configShape';
 import { restrictCredentialFile } from '../../openclaw/config/models/providerSecretFile';
 import type { OpenClawConfigMutationContext } from '../../openclaw/config/openclawConfigSyncService';
 import { requireOpenClawCliExecutable } from '../../openclaw/runtime/launch/cliNodeRuntime';
@@ -597,7 +598,36 @@ type NativeToggleReceipt = {
   runtime?: { pluginIds?: unknown };
 };
 
-type ExtensionToggleResult = ExtensionSetEnabledResult & { skipNativeMcpDataSync?: true };
+type ExtensionToggleResult = ExtensionSetEnabledResult & {
+  skipNativeMcpDataSync?: true;
+  refreshCatalog?: true;
+};
+
+const MEMORY_PLUGIN_KIND = 'memory';
+const isMemorySlotProvider = (kinds?: string[]): boolean =>
+  kinds?.length === 1 && kinds[0] === MEMORY_PLUGIN_KIND;
+
+const isBundledMemorySlotProvider = (extensionId: string): boolean =>
+  extensionId === OpenClawExtensionId.KNOWLEDGE || extensionId === OpenClawExtensionId.MEMORY_CORE;
+
+const memorySlotForAuthoredConfig = (config: Record<string, unknown>): string | undefined => {
+  const plugins = config.plugins;
+  if (!isRecord(plugins)) return undefined;
+  const slots = plugins.slots;
+  if ([config, plugins, slots].some(ownsConfigInclude)) return undefined;
+  if (slots !== undefined && !isRecord(slots)) return undefined;
+  const selected = isRecord(slots) ? slots.memory : undefined;
+  if (selected === undefined) return OpenClawExtensionId.MEMORY_CORE;
+  if (typeof selected === 'string') return selected.trim() || OpenClawExtensionId.MEMORY_CORE;
+  return undefined;
+};
+
+const receiptSelectsMemorySlot = (receipt: NativeToggleReceipt | undefined, extensionId: string): boolean => {
+  if (!receipt?.plugin) return isBundledMemorySlotProvider(extensionId);
+  const { kind, id } = receipt.plugin;
+  return id === extensionId &&
+    (kind === MEMORY_PLUGIN_KIND || (Array.isArray(kind) && kind.includes(MEMORY_PLUGIN_KIND)));
+};
 
 /** Use the existing native receipt to exclude a bundled toggle from data reconciliation. */
 const isBundledToggleWithoutMcpData = (
@@ -1489,6 +1519,10 @@ export class OpenClawExtensionImportService {
           localById.set(pluginId, local);
       }
       const managedIds = new Set(this.deps.getManagedPluginIds?.() ?? []);
+      const activeMemoryProviders = result.plugins.filter(plugin =>
+        plugin.installed && isMemorySlotProvider(plugin.kind) && plugin.runtime?.state === 'active',
+      );
+      const activeMemoryProvider = activeMemoryProviders.length === 1 ? activeMemoryProviders[0].id : undefined;
 
       return result.plugins
         .filter(plugin => plugin.installed)
@@ -1509,11 +1543,18 @@ export class OpenClawExtensionImportService {
             normalizeMetadataText(plugin.description) ??
             normalizeMetadataText(local?.description) ??
             (bundledDirectory ? readExtensionDescriptionFromDirectory(bundledDirectory) : '');
-          // Desired enablement is independent of registration/service health in
-          // the observed Gateway generation. An unloaded entry alone is not a failure.
+          // Memory slot exclusion differs from a desired plugin that failed or has yet to load.
+          const runtimeState = plugin.runtime?.state;
+          const memoryProvider = plugin.enabled && isMemorySlotProvider(plugin.kind);
+          const selectedMemoryProvider = memoryProvider && runtimeState === 'unloaded' &&
+            !plugin.runtime?.error && !plugin.error
+              ? activeMemoryProvider ?? memorySlotForAuthoredConfig(snapshot().config)
+              : undefined;
+          const memoryDisabled = memoryProvider &&
+            (runtimeState === 'disabled' || (!!selectedMemoryProvider && selectedMemoryProvider !== plugin.id));
           const runtimeError =
-            plugin.runtime?.error ||
-            (plugin.runtime?.state === PLUGIN_RUNTIME_SERVICE_FAILED
+            (!memoryDisabled && plugin.runtime?.error) ||
+            (runtimeState === PLUGIN_RUNTIME_SERVICE_FAILED
               ? t('extensionRuntimeServiceFailed')
               : undefined);
           return {
@@ -1522,10 +1563,10 @@ export class OpenClawExtensionImportService {
             description,
             version: plugin.version ?? local?.version,
             installPath: local?.installPath ?? bundledDirectory,
-            enabled: plugin.enabled,
+            enabled: plugin.enabled && !memoryDisabled,
             state: runtimeError
               ? ExtensionState.ERROR
-              : plugin.state === 'not-installed'
+              : memoryDisabled || plugin.state === 'not-installed'
                 ? ExtensionState.DISABLED
                 : plugin.state,
             origin: plugin.origin,
@@ -2434,14 +2475,22 @@ export class OpenClawExtensionImportService {
     }), false);
   }
 
-  private async readToggleState(extensionId: string): Promise<boolean | undefined> {
+  private async readToggleState(extensionId: string): Promise<{
+    enabled: boolean;
+    selectedMemorySlot?: string;
+  } | undefined> {
     const installed = await this.resolveInstalledExtension(extensionId);
-    if (installed) return installed.enabled;
+    if (installed && !isBundledMemorySlotProvider(extensionId)) return { enabled: installed.enabled };
     const manager = this.deps.getOpenClawEngineManager();
-    const bundled = findBundledExtensionDirectory(manager, extensionId);
-    return bundled && readExtensionId(bundled) === extensionId
-      ? isExtensionEnabled(readJsonRecord(manager.getConfigPath()), extensionId)
-      : undefined;
+    if (!installed) {
+      const bundled = findBundledExtensionDirectory(manager, extensionId);
+      if (!bundled || readExtensionId(bundled) !== extensionId) return undefined;
+    }
+    const config = readJsonRecord(manager.getConfigPath());
+    return {
+      enabled: installed?.enabled ?? isExtensionEnabled(config, extensionId),
+      selectedMemorySlot: isBundledMemorySlotProvider(extensionId) ? memorySlotForAuthoredConfig(config) : undefined,
+    };
   }
 
   private async setEnabledExclusive(
@@ -2582,6 +2631,7 @@ export class OpenClawExtensionImportService {
           followupGateway = dispatchGateway.request;
         }
         settingSaved = true;
+        const refreshCatalog = enabled && receiptSelectsMemorySlot(receipt, extensionId);
         const restartRequired = receipt?.restartRequired ?? false;
         if (hotToggle && restartRequired) {
           options?.onNativeApplication?.(true);
@@ -2618,6 +2668,7 @@ export class OpenClawExtensionImportService {
               return {
                 success: true,
                 warnings: [...(receipt?.warnings ?? []), t('extensionNetworkPolicyRecoveryPending')],
+                ...(refreshCatalog ? { refreshCatalog: true as const } : {}),
               };
             }
           } catch (error) {
@@ -2630,6 +2681,7 @@ export class OpenClawExtensionImportService {
           : {
               success: true,
               warnings: receipt?.warnings,
+              ...(refreshCatalog ? { refreshCatalog: true as const } : {}),
               ...(!networkPolicyChanged && receipt && isBundledToggleWithoutMcpData(manager, extensionId, receipt)
                 ? { skipNativeMcpDataSync: true as const }
                 : {}),
@@ -2667,7 +2719,8 @@ export class OpenClawExtensionImportService {
     }
     const previous = await this.readToggleState(extensionId);
     if (previous === undefined) return { success: false, error: 'Extension is not installed.' };
-    if (previous === enabled) {
+    const selectingMemorySlot = enabled && isBundledMemorySlotProvider(extensionId);
+    if (previous.enabled === enabled && (!selectingMemorySlot || previous.selectedMemorySlot === extensionId)) {
       if ((this.deps.getNativeSkillIds?.(extensionId)?.length ?? 0) > 0) {
         try {
           await this.syncExtensionSkills(extensionId, enabled, false);
@@ -2719,7 +2772,8 @@ export class OpenClawExtensionImportService {
 
       onProgress?.(PluginOperationStage.CONFIRMING);
       const updated = await this.readToggleState(extensionId);
-      if (updated !== enabled) {
+      if (updated?.enabled !== enabled ||
+          (selectingMemorySlot && updated.selectedMemorySlot !== undefined && updated.selectedMemorySlot !== extensionId)) {
         const convergenceError = await convergeColdState(gatewayMayNeedRestore);
         return {
           success: false,
@@ -2733,7 +2787,9 @@ export class OpenClawExtensionImportService {
 
       if (nativeSkills.length > 0) await this.syncExtensionSkills(extensionId, enabled, false);
       const convergenceError = await convergeColdState(wasRuntimeActive, true);
-      return convergenceError ? { success: false, error: convergenceError } : { success: true };
+      return convergenceError
+        ? { success: false, error: convergenceError }
+        : { success: true, ...(selectingMemorySlot ? { refreshCatalog: true as const } : {}) };
     } catch (error) {
       const failedStage = currentStage;
       const convergenceError = await convergeColdState(gatewayMayNeedRestore);

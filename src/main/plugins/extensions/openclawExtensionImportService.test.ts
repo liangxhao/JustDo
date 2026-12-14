@@ -4,6 +4,7 @@ import path from 'path';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OpenClawExtensionId } from '../../../shared/plugins/nativeIds';
 import { PluginOperationStage } from '../../../shared/plugins/pluginOperation';
 import { ManagedDirectoryOperationCoordinator } from '../../core/filesystem/managedDirectoryOperations';
 import { getLanguage, setLanguage, t } from '../../core/i18n';
@@ -794,6 +795,70 @@ describe('OpenClawExtensionImportService', () => {
     expect(requestGateway).toHaveBeenCalledWith('plugins.list', {});
   });
 
+  it('projects exclusive memory providers that the live runtime left out without another native read', async () => {
+    const configPath = path.join(fixtureRoot, 'openclaw.json');
+    fs.writeFileSync(configPath, JSON.stringify({ $include: 'runtime.json' }));
+    const row = (id: string, kind: string[], state: string, error?: string) => ({
+      id, name: id, installed: true, enabled: true, state: 'enabled', kind,
+      runtime: { state, ...(error ? { error } : {}) },
+    });
+    const requestGateway = vi.fn().mockResolvedValue({
+      mutationAllowed: true,
+      plugins: [
+        row(OpenClawExtensionId.MEMORY_CORE, ['memory'], 'active'),
+        row(OpenClawExtensionId.KNOWLEDGE, ['memory'], 'unloaded'),
+        row(OpenClawExtensionId.MEMORY_WIKI, [], 'unloaded'),
+        row('memory-sidecar', ['memory', 'context-engine'], 'unloaded'),
+        row('memory-load-failed', ['memory'], 'unloaded', 'Could not start'),
+      ],
+    });
+    const service = createConnectedCatalogService({
+      requestGateway,
+      getOpenClawEngineManager: () => ({
+        getStateDir: () => fixtureRoot,
+        getConfigPath: () => configPath,
+      }) as OpenClawEngineManager,
+    });
+
+    await expect(service.listCatalog()).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: OpenClawExtensionId.MEMORY_CORE, enabled: true }),
+      expect.objectContaining({ id: OpenClawExtensionId.KNOWLEDGE, enabled: false, state: 'disabled', canToggle: true }),
+      expect.objectContaining({ id: OpenClawExtensionId.MEMORY_WIKI, enabled: true }),
+      expect.objectContaining({ id: 'memory-sidecar', enabled: true }),
+      expect.objectContaining({ id: 'memory-load-failed', enabled: true, state: 'error' }),
+    ]));
+    expect(requestGateway).toHaveBeenCalledExactlyOnceWith('plugins.list', {});
+  });
+
+  it.each([
+    { runtimeState: 'disabled', memory: OpenClawExtensionId.KNOWLEDGE, enabled: false },
+    { runtimeState: 'unloaded', memory: 'none', enabled: false },
+    { runtimeState: 'unloaded', memory: OpenClawExtensionId.MEMORY_CORE, enabled: true },
+  ])('projects a memory provider whose runtime is $runtimeState with memory slot $memory', async ({
+    runtimeState, memory, enabled,
+  }) => {
+    const configPath = path.join(fixtureRoot, 'openclaw.json');
+    fs.writeFileSync(configPath, JSON.stringify({ plugins: { slots: { memory } } }));
+    const requestGateway = vi.fn().mockResolvedValue({
+      mutationAllowed: true,
+      plugins: [{
+        id: OpenClawExtensionId.MEMORY_CORE, installed: true, kind: ['memory'],
+        enabled: true, state: 'enabled', runtime: { state: runtimeState },
+      }],
+    });
+    const service = createConnectedCatalogService({
+      requestGateway,
+      getOpenClawEngineManager: () => ({
+        getStateDir: () => fixtureRoot, getConfigPath: () => configPath,
+      }) as OpenClawEngineManager,
+    });
+
+    await expect(service.listCatalog()).resolves.toMatchObject([{
+      id: OpenClawExtensionId.MEMORY_CORE, enabled, canToggle: true,
+    }]);
+    expect(requestGateway).toHaveBeenCalledExactlyOnceWith('plugins.list', {});
+  });
+
   describe('connected-only catalog reads', () => {
     const fixture = () => {
       const manager = {
@@ -1120,6 +1185,27 @@ describe('OpenClawExtensionImportService', () => {
       }
     },
   );
+
+  it('marks the catalog stale when a memory slot is selected even if only the target is in the receipt', async () => {
+    const extensionId = OpenClawExtensionId.MEMORY_CORE;
+    const requestGateway = vi.fn().mockResolvedValue({
+      ok: true,
+      restartRequired: false,
+      plugin: { id: extensionId, kind: ['memory'] },
+      runtime: { pluginIds: [extensionId] },
+    });
+    const service = createConnectedCatalogService({
+      requestGateway,
+      getOpenClawEngineManager: () => ({ getStateDir: () => fixtureRoot }) as OpenClawEngineManager,
+    });
+
+    await expect(service.setEnabled(extensionId, true)).resolves.toEqual({
+      success: true, refreshCatalog: true,
+    });
+    expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
+      'plugins.setEnabled', { pluginId: extensionId, enabled: true }, expect.objectContaining({ timeoutMs: 90_000 }),
+    );
+  });
 
   it.each([
     { enabled: true, restartRequired: false },
@@ -4452,6 +4538,47 @@ describe('OpenClawExtensionImportService', () => {
     expect(service.listInstalled()).toMatchObject([{ id, enabled: false }]);
     expect(policyService.reconcile().groups).not.toContainEqual(group);
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).plugins.entries.sampleextension.config).toEqual(settings);
+  });
+
+  it.each([
+    { extensionId: OpenClawExtensionId.MEMORY_CORE, selected: OpenClawExtensionId.KNOWLEDGE, next: undefined },
+    { extensionId: OpenClawExtensionId.KNOWLEDGE, selected: undefined, next: OpenClawExtensionId.KNOWLEDGE },
+  ])('calls native CLI to select $extensionId even when its entry was already enabled', async ({
+    extensionId, selected, next,
+  }) => {
+    const bundledDir = path.join(fixtureRoot, 'dist', 'extensions', extensionId);
+    fs.mkdirSync(bundledDir, { recursive: true });
+    fs.writeFileSync(path.join(bundledDir, 'openclaw.plugin.json'), JSON.stringify({ id: extensionId, kind: 'memory' }));
+    const configPath = path.join(fixtureRoot, 'openclaw.json');
+    const writeSlot = (slot?: string) => fs.writeFileSync(configPath, JSON.stringify({
+      plugins: { entries: { [extensionId]: { enabled: true } }, ...(slot ? { slots: { memory: slot } } : {}) },
+    }));
+    writeSlot(selected);
+    const openclawEntry = path.join(fixtureRoot, 'openclaw.mjs');
+    const manager = {
+      getStateDir: () => fixtureRoot,
+      getBaseDir: () => fixtureRoot,
+      getConfigPath: () => configPath,
+      getRuntimeRoot: () => fixtureRoot,
+      getStatus: () => ({ phase: 'stopped' }),
+      buildCliEnvironment: async () => ({
+        env: { JUSTDO_ELECTRON_PATH: process.execPath }, runtimeRoot: fixtureRoot, openclawEntry,
+      }),
+    } as unknown as OpenClawEngineManager;
+    const runCommand = vi.fn(async () => {
+      writeSlot(next);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    });
+    const service = new OpenClawExtensionImportService({ getOpenClawEngineManager: () => manager, runCommand });
+
+    await expect(service.setEnabled(extensionId, true)).resolves.toEqual({ success: true, refreshCatalog: true });
+    expect(runCommand).toHaveBeenCalledExactlyOnceWith(process.execPath, [
+      openclawEntry, 'plugins', 'enable', extensionId, '--accept-capabilities',
+    ], expect.any(Object));
+
+    // A second enable leaves the already selected provider alone.
+    await expect(service.setEnabled(extensionId, true)).resolves.toEqual({ success: true });
+    expect(runCommand).toHaveBeenCalledTimes(1);
   });
 
   it('disables an installed extension and restarts a Gateway that was still starting', async () => {

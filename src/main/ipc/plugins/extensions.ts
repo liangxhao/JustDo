@@ -447,18 +447,23 @@ export const registerExtensionHandlers = ({
         const extensionId = request.extensionId.trim();
         const mutate = async () => {
           let result;
+          let refreshCatalog: true | undefined;
           try {
-            const { skipNativeMcpDataSync, ...toggleResult } = await extensionImportService.setEnabled(
-              extensionId,
-              request.enabled,
-              progress?.report,
-            );
+            const { skipNativeMcpDataSync, refreshCatalog: invalidatesCatalog, ...toggleResult } =
+              await extensionImportService.setEnabled(extensionId, request.enabled, progress?.report);
+            refreshCatalog = invalidatesCatalog;
             result = skipNativeMcpDataSync ? toggleResult : await applyNativeMcpData(toggleResult, progress?.report);
           } catch (error) {
             progress?.captureFailure();
             throw error;
           } finally {
-            publishExtensionState(extensionId, result?.success ? request.enabled : undefined);
+            const savedMemoryDisable = !request.enabled && result?.settingSaved === true &&
+              (extensionId === OpenClawExtensionId.KNOWLEDGE ||
+                extensionId === OpenClawExtensionId.MEMORY_WIKI ||
+                extensionId === OpenClawExtensionId.MEMORY_CORE);
+            // A slot owner can change the availability of other memory providers.
+            const enabled = !refreshCatalog && (result?.success || savedMemoryDisable) ? request.enabled : undefined;
+            publishExtensionState(extensionId, enabled);
           }
           return withPluginOperationFailure(progress, result);
         };

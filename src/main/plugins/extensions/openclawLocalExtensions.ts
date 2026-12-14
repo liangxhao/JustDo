@@ -22,6 +22,10 @@ export {
 
 const LOCAL_EXTENSIONS_DIR = path.join('plugins', 'extensions');
 const LOCAL_EXTENSION_METADATA_FILES = ['prune-policy.json'];
+const DEFAULT_MEMORY_EXTENSIONS = new Set<string>([
+  OpenClawExtensionId.KNOWLEDGE,
+  OpenClawExtensionId.MEMORY_WIKI,
+]);
 
 const isPathInside = (parentDir: string, childPath: string): boolean => {
   const relative = path.relative(parentDir, childPath);
@@ -95,12 +99,18 @@ export const readBundledNativePluginPolicies = (
     try {
       if (!fs.lstatSync(packagePath).isFile()) return [];
       const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-      if (pkg?.openclaw?.bundledPolicy?.userToggleable !== true) return [];
+      const nativeToggleable = pkg?.openclaw?.bundledPolicy?.userToggleable === true;
+      const applicationDefault = DEFAULT_MEMORY_EXTENSIONS.has(entry.name) &&
+        pkg?.name === `@openclaw/${entry.name}`;
+      if (!nativeToggleable && !applicationDefault) return [];
       if (!fs.lstatSync(manifestPath).isFile()) return [];
       const manifest = JSON5.parse<Record<string, unknown>>(fs.readFileSync(manifestPath, 'utf8'));
       const id = typeof manifest?.id === 'string' ? manifest.id.trim() : '';
-      if (!id || external.has(normalizeOpenClawPluginPolicyId(id))) return [];
+      if (!id || (applicationDefault && id !== entry.name) || external.has(normalizeOpenClawPluginPolicyId(id))) {
+        return [];
+      }
       const defaultEnabled =
+        applicationDefault ||
         manifest.enabledByDefault === true ||
         (Array.isArray(manifest.enabledByDefaultOnPlatforms) &&
           manifest.enabledByDefaultOnPlatforms.includes(process.platform));
