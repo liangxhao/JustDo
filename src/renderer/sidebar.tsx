@@ -8,36 +8,43 @@ import { Rail, type DesktopPage } from './rail';
 import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
 import type { ChatGroup, SessionAction, SessionMatch } from '../protocol.js';
+import { CreateGroupDialog, DeleteGroupDialog } from './group-dialog';
+import { GroupHeader } from './group-header';
 import { SessionMenu, type SessionMenuAction } from './session-menu';
 import { SessionDeleteDialog, SessionDialog, type SessionDialogKind } from './session-dialog';
 import './sidebar.css';
 
 const labels = {
   zh: {
-    groups: '对话分组', add: '新建分组', edit: '编辑分组', move: '移动到分组', none: '未分组', save: '保存',
-    up: '上移', down: '下移', drop: '删除分组并保留其中的对话？', time: '按时间分组', folder: '按工作区分组',
+    groups: '对话分组', add: '新建分组', move: '移动到分组', none: '未分组', time: '按时间分组', folder: '按工作区分组',
     noFolder: '未设置工作区', days: ['今天', '昨天', '过去 7 天', '过去 30 天', '更早'],
     batch: '批量操作', all: '全选', duplicate: '复制当前会话', copyId: '复制主会话 ID', export: '导出',
     details: '会话详情', diagnostics: '诊断',
-    failure: '操作失败，请重试', color: '分组颜色', moreRows: '加载更多', searching: '搜索中…',
+    failure: '操作失败，请重试', moreRows: '加载更多', searching: '搜索中…',
     more: '管理对话', rename: '重命名', pin: '置顶', pinChat: '置顶对话', unpin: '取消置顶', remove: '删除', delete: '删除对话',
     cancel: '取消',
     resize: '调整会话列表宽度', recent: '最近对话', search: '搜索对话', empty: '没有匹配的对话', draft: '草稿',
     working: '运行中', busy: '请先等待当前回复结束或点击停止。', newChat: '新对话',
   },
   en: {
-    groups: 'Chat groups', add: 'New group', edit: 'Edit group', move: 'Move to group', none: 'Ungrouped', save: 'Save',
-    up: 'Move up', down: 'Move down', drop: 'Remove this group and keep its chats?', time: 'Group by time',
+    groups: 'Chat groups', add: 'New group', move: 'Move to group', none: 'Ungrouped', time: 'Group by time',
     folder: 'Group by workspace', noFolder: 'No workspace', days: ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Earlier'],
     batch: 'Batch actions', all: 'Select All', duplicate: 'Duplicate conversation', copyId: 'Copy main session ID', export: 'Export',
     details: 'Session details', diagnostics: 'Diagnostics',
-    failure: 'Action failed. Try again.', color: 'Group color', moreRows: 'Load more', searching: 'Searching…',
+    failure: 'Action failed. Try again.', moreRows: 'Load more', searching: 'Searching…',
     more: 'Manage chat', rename: 'Rename', pin: 'Pin', pinChat: 'Pin conversation', unpin: 'Unpin', remove: 'Delete', delete: 'Delete conversation',
     cancel: 'Cancel',
     resize: 'Resize chat list', recent: 'Recent chats', search: 'Search chats', empty: 'No matching chats', draft: 'Draft',
     working: 'Running', busy: 'Wait for a reply or stop it first.', newChat: 'New chat',
   },
 };
+
+const sessionDrag = 'application/x-session-id';
+const groupDrag = 'application/x-session-group-id';
+
+function isGroupHeader(target: EventTarget | null) {
+  return target instanceof Element && !!target.closest('.session-group-header');
+}
 
 type Rows = NonNullable<Snapshot['sessions']>;
 type MenuTarget = { id: string; owner: string; anchor: { x: number; y: number; trigger: HTMLElement } };
@@ -99,7 +106,6 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   const newKey = shortcuts.newChat ?? defaultShortcuts.newChat;
   const settingsKey = shortcuts.settings ?? defaultShortcuts.settings;
   const search = useRef<HTMLDialogElement>(null);
-  const editor = useRef<HTMLDialogElement>(null);
   const [menu, setMenu] = useState<MenuTarget>();
   const [actions, setActions] = useState<{ target: MenuTarget; dialog: SessionDialogKind }>();
   const [deleting, setDeleting] = useState<{ owner: string; ids: string[]; batch: boolean; trigger: HTMLElement }>();
@@ -109,7 +115,9 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   const [loaded, setLoaded] = useState('');
   const saving = useRef(false);
   const version = useRef(0);
-  const [editing, setEditing] = useState<ChatGroup>();
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [deletingGroup, setDeletingGroup] = useState<string>();
+  const [groupDrop, setGroupDrop] = useState<string>();
   const [folded, setFolded] = useState<string[]>([]);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [selection, setSelection] = useState<string[]>();
@@ -153,6 +161,9 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
     setActions(undefined);
     setDeleting(undefined);
     setRenaming(undefined);
+    setCreatingGroup(false);
+    setDeletingGroup(undefined);
+    setGroupDrop(undefined);
     setLoaded('');
     setGroups([]);
     if (active) void window.harness.groups(sessionId).then(list => {
@@ -181,6 +192,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   const width = clamp(preferredWidth);
   const visible = home && !collapsed && maxWidth >= 140;
   useEffect(() => {
+    if (!visible) { setCreatingGroup(false); setDeletingGroup(undefined); setGroupDrop(undefined); }
     if (!visible || locked) setDeleting(undefined);
     if (!visible || (locked && !busy)) {
       setMenu(undefined);
@@ -222,9 +234,16 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
     save(groups.map(group => ({ ...group, members: group.id === destination ?
       [...new Set([...group.members, id])] : group.members.filter(item => item !== id) })));
   }
-  function edit(group?: ChatGroup) {
-    setEditing(group ?? { id: crypto.randomUUID(), name: '', color: '#647bea', members: [] });
-    editor.current?.showModal();
+  function updateGroup(id: string, patch: Partial<Pick<ChatGroup, 'name' | 'color'>>) {
+    save(groups.map(group => group.id === id ? { ...group, ...patch } : group));
+  }
+  function reorderGroup(id: string, destination: number) {
+    const source = groups.findIndex(group => group.id === id);
+    if (source < 0 || source === destination || !groups[destination]) return;
+    const next = [...groups];
+    const [moved] = next.splice(source, 1);
+    next.splice(destination, 0, moved);
+    save(next);
   }
   function manage(id: string, trigger: HTMLElement, x?: number, y?: number) {
     if ((locked && !busy) || selection) return;
@@ -265,79 +284,114 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   const toggle = (id: string) => setSelection(current => current?.includes(id) ?
     current.filter(item => item !== id) : [...current ?? [], id]);
   const listed: string[] = [];
-  function section(key: string, name: string, group?: ChatGroup) {
+  function section(key: string, name: string, group?: ChatGroup, groupIndex = -1) {
     const rows = buckets.get(key) ?? [];
     if (!rows.length && !group) return null;
     const open = !folded.includes(key);
     const limit = limits[key] ?? 30;
     const shown = open ? rows.slice(0, limit) : [];
     listed.push(...shown.map(row => row.id));
-    return <section key={key} className="chat-section"
-      onDragOver={event => event.preventDefault()} onDrop={event => {
-        const id = event.dataTransfer.getData('application/x-session-id');
-        if (sessions.some(row => row.id === id)) move(id, group?.id ?? '');
+    const toggleGroup = () => setFolded(current => open ? [...current, key] : current.filter(id => id !== key));
+    const editable = !!loaded && loaded === sessionId && !selection;
+    return <section key={key} className="chat-section" data-session-group={group?.id}
+      data-group-drop={group && groupDrop === key ? '' : undefined}
+      onDragOver={event => {
+        const session = event.dataTransfer.types.includes(sessionDrag);
+        const reorder = group && event.dataTransfer.types.includes(groupDrag) && isGroupHeader(event.target);
+        if (!editable || (!session && !reorder)) {
+          if (groupDrop === key) setGroupDrop(undefined);
+          return;
+        }
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        if (group && groupDrop !== key) setGroupDrop(key);
+      }} onDragLeave={event => {
+        if (groupDrop === key && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)))
+          setGroupDrop(undefined);
+      }} onDragEnd={() => setGroupDrop(undefined)} onDrop={event => {
+        setGroupDrop(undefined);
+        if (!editable) return;
+        event.preventDefault();
+        const draggedGroup = event.dataTransfer.getData(groupDrag);
+        if (draggedGroup) {
+          if (group && isGroupHeader(event.target)) reorderGroup(draggedGroup, groupIndex);
+        } else {
+          const id = event.dataTransfer.getData(sessionDrag);
+          if (sessions.some(row => row.id === id)) move(id, group?.id ?? '');
+        }
       }}>
-      <div className="group-line">
-        <button aria-expanded={open} onClick={() => setFolded(open ? [...folded, key] : folded.filter(k => k !== key))}>
-          {group ? <i style={{ background: group.color }} /> : <ChevronRightIcon />}
+      {group ? <GroupHeader group={group} count={rows.length} expanded={open} editable={editable}
+        canMoveUp={groupIndex > 0} canMoveDown={groupIndex < groups.length - 1} onToggle={toggleGroup}
+        onRename={name => updateGroup(group.id, { name })} onColor={color => updateGroup(group.id, { color })}
+        onShift={offset => reorderGroup(group.id, groupIndex + offset)} onDelete={() => setDeletingGroup(group.id)}
+        onDragStart={editable ? event => {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData(groupDrag, group.id);
+        } : undefined} /> : <div className="group-line history-group-line">
+        <button aria-expanded={open} onClick={toggleGroup}>
+          <ChevronRightIcon />
           {key === 'folder' && <FolderOpenIcon />}
           <span title={key === 'folder' ? folder : name}>{name}</span>
-          <small>{rows.length}</small>{group && <ChevronRightIcon />}
+          <small>{rows.length}</small>
         </button>
-        {group && <button disabled={loaded !== sessionId} title={t.edit} aria-label={t.edit} onClick={() => edit(group)}>•••</button>}
-      </div>
-      {shown.map(row => {
-        const selected = row.id === sessionId;
-        const date = new Date(row.updatedAt);
-        const editingTitle = !locked && renaming?.owner === sessionId && renaming.id === row.id;
-        return <div className="session-item" key={row.id} draggable={!locked && !selection && !editingTitle}
-          onDragStart={event => event.dataTransfer.setData('application/x-session-id', row.id)}
-          onContextMenu={event => {
-            if (editingTitle) return;
-            event.preventDefault();
-            const trigger = event.currentTarget.querySelector<HTMLElement>('[data-session-id]');
-            if (!trigger) return;
-            if (event.clientX || event.clientY) manage(row.id, trigger, event.clientX, event.clientY);
-            else manage(row.id, trigger);
-          }}>
-          {selection && <input type="checkbox" aria-label={row.title || t.newChat} checked={selection.includes(row.id)}
-            onChange={() => toggle(row.id)} />}
-          {editingTitle ? <InlineTitle name={row.title} label={t.rename} onFinish={(title, focusRow) => {
-            setRenaming(undefined);
-            if (focusRow) requestAnimationFrame(() => {
-              document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(row.id)}"]`)?.focus({ preventScroll: true });
-            });
-            if (title && title !== row.title) onManage(row.id, { type: 'rename', title });
-          }} /> : <button data-session-id={row.id} disabled={locked && !busy} aria-current={selected ? 'page' : undefined}
-            aria-disabled={locked || undefined}
-            onKeyDown={event => {
-              if (selection || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
-              event.preventDefault();
-              manage(row.id, event.currentTarget);
+      </div>}
+      {open && <div className={group ? 'session-group-panel' : undefined}>
+        {shown.map(row => {
+          const selected = row.id === sessionId;
+          const date = new Date(row.updatedAt);
+          const editingTitle = !locked && renaming?.owner === sessionId && renaming.id === row.id;
+          return <div className="session-item" key={row.id} draggable={!locked && !selection && !editingTitle}
+            onDragStart={event => {
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData(sessionDrag, row.id);
             }}
-            title={busy ? t.busy : (row.title || t.newChat) + ' · ' + date.toLocaleString(language)} onClick={() => {
-              setMenu(undefined);
-              if (locked) return;
-              if (selection) toggle(row.id);
-              else if (!selected) onSelect(row.id);
+            onContextMenu={event => {
+              if (editingTitle) return;
+              event.preventDefault();
+              const trigger = event.currentTarget.querySelector<HTMLElement>('[data-session-id]');
+              if (!trigger) return;
+              if (event.clientX || event.clientY) manage(row.id, trigger, event.clientX, event.clientY);
+              else manage(row.id, trigger);
             }}>
-            <span>{row.pinned && <b aria-label={t.pin}>★ </b>}{row.title || t.newChat}</span>
-            {selected && busy ? <i aria-label={t.working} /> : hasDraft(row.id) && <small>{t.draft}</small>}
-          </button>}
-          {!selection && !editingTitle && <button className="manage-chat" aria-label={t.more} title={t.more} disabled={locked && !busy}
-            aria-haspopup="menu" aria-expanded={menu?.id === row.id && menu.owner === sessionId}
-            onClick={event => manage(row.id, event.currentTarget)}>•••</button>}
-        </div>;
-      })}
-      {open && rows.length > limit && <button onClick={() => setLimits({ ...limits, [key]: limit + 30 })}>{t.moreRows}</button>}
+            {selection && <input type="checkbox" aria-label={row.title || t.newChat} checked={selection.includes(row.id)}
+              onChange={() => toggle(row.id)} />}
+            {editingTitle ? <InlineTitle name={row.title} label={t.rename} onFinish={(title, focusRow) => {
+              setRenaming(undefined);
+              if (focusRow) requestAnimationFrame(() => {
+                document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(row.id)}"]`)?.focus({ preventScroll: true });
+              });
+              if (title && title !== row.title) onManage(row.id, { type: 'rename', title });
+            }} /> : <button data-session-id={row.id} disabled={locked && !busy} aria-current={selected ? 'page' : undefined}
+              aria-disabled={locked || undefined}
+              onKeyDown={event => {
+                if (selection || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+                event.preventDefault();
+                manage(row.id, event.currentTarget);
+              }}
+              title={busy ? t.busy : (row.title || t.newChat) + ' · ' + date.toLocaleString(language)} onClick={() => {
+                setMenu(undefined);
+                if (locked) return;
+                if (selection) toggle(row.id);
+                else if (!selected) onSelect(row.id);
+              }}>
+              <span>{row.pinned && <b aria-label={t.pin}>★ </b>}{row.title || t.newChat}</span>
+              {selected && busy ? <i aria-label={t.working} /> : hasDraft(row.id) && <small>{t.draft}</small>}
+            </button>}
+            {!selection && !editingTitle && <button className="manage-chat" aria-label={t.more} title={t.more} disabled={locked && !busy}
+              aria-haspopup="menu" aria-expanded={menu?.id === row.id && menu.owner === sessionId}
+              onClick={event => manage(row.id, event.currentTarget)}>•••</button>}
+          </div>;
+        })}
+        {rows.length > limit && <button onClick={() => setLimits({ ...limits, [key]: limit + 30 })}>{t.moreRows}</button>}
+      </div>}
     </section>;
   }
-  const custom = groups.map(group => section(group.id, group.name, group));
+  const custom = groups.map((group, index) => section(group.id, group.name, group, index));
   const pinned = section('pin', t.pin);
   const history = byFolder ? section('folder', folder?.split(/[\\/]/).pop() || t.noFolder) :
     t.days.map((name, index) => section(String(index), name));
   const selected = listed.filter(id => selection?.includes(id));
-  const index = groups.findIndex(group => group.id === editing?.id);
+  const removedGroup = groups.find(group => group.id === deletingGroup);
   const titles = new Map(finding ? sessions.map(row => [row.id, row.title]) : []);
   const results = !finding ? [] : term ? hits : sessions.map(row => ({ id: row.id, snippet: '' }));
   const menuRow = menu?.owner === sessionId ? sessions.find(row => row.id === menu.id) : undefined;
@@ -380,13 +434,13 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
       {error && <button role="alert" onClick={() => setError(false)}>{t.failure}</button>}
       <div className="sessions">
         <div className="list-heading"><span>{t.groups}</span>
-          <button id="new-group" aria-label={t.add} title={t.add} disabled={!loaded || loaded !== sessionId} onClick={() => edit()}>
-            <PlusIcon /></button>
+          <button id="new-group" type="button" aria-label={t.add} title={t.add} disabled={!loaded || loaded !== sessionId}
+            onClick={() => setCreatingGroup(true)}><PlusIcon strokeWidth={2} /></button>
         </div>
         {custom}
         {pinned}
         <div className="list-heading" onDragOver={event => event.preventDefault()} onDrop={event => {
-          const id = event.dataTransfer.getData('application/x-session-id');
+          const id = event.dataTransfer.getData(sessionDrag);
           if (assigned.has(id)) move(id, '');
         }}>
           <span>{t.recent}</span>
@@ -424,39 +478,20 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
             {titles.get(hit.id) || t.newChat}<small>{hit.snippet}</small>
           </button>)}
       </dialog>
-      <dialog className="model-settings group-editor" ref={editor} aria-label={index < 0 ? t.add : t.edit}>
-        {editing && <form onSubmit={event => {
-          event.preventDefault();
-          if (!editing.name.trim()) return;
-          const value = { ...editing, name: editing.name.trim() };
-          save(index < 0 ? [...groups, value] : groups.map(g => g.id === value.id ? value : g));
-          editor.current?.close();
-        }}>
-          <h2>{index < 0 ? t.add : t.edit}</h2>
-          <div className="group-fields">
-            <input id="group-name" autoFocus required maxLength={60} aria-label={t.groups} value={editing.name}
-              onChange={event => setEditing({ ...editing, name: event.target.value })} />
-            <input type="color" aria-label={t.color} value={editing.color}
-              onChange={event => setEditing({ ...editing, color: event.target.value })} />
-          </div>
-          <footer>
-            {index >= 0 && <>
-              <button type="button" onClick={() => {
-                if (window.confirm(t.drop)) { save(groups.filter(g => g.id !== editing.id)); editor.current?.close(); }
-              }}>{t.remove}</button>
-              {[-1, 1].map(delta => <button type="button" key={delta} disabled={!groups[index + delta]} onClick={() => {
-                const next = [...groups];
-                next.splice(index, 1);
-                next.splice(index + delta, 0, editing);
-                save(next);
-                editor.current?.close();
-              }}>{delta < 0 ? t.up : t.down}</button>)}
-            </>}
-            <button type="button" onClick={() => editor.current?.close()}>{t.cancel}</button>
-            <button className="primary-action" disabled={!editing.name.trim()}>{t.save}</button>
-          </footer>
-        </form>}
-      </dialog>
+      {creatingGroup && loaded === sessionId && <CreateGroupDialog colors={groups.map(group => group.color)}
+        onDismiss={() => {
+          setCreatingGroup(false);
+          requestAnimationFrame(() => document.getElementById('new-group')?.focus({ preventScroll: true }));
+        }}
+        onCreate={value => save([...groups, { ...value, id: crypto.randomUUID(), members: [] }])} />}
+      {removedGroup && loaded === sessionId && <DeleteGroupDialog name={removedGroup.name}
+        onDismiss={() => {
+          setDeletingGroup(undefined);
+          requestAnimationFrame(() => {
+            document.querySelector<HTMLElement>(`[data-session-group="${CSS.escape(removedGroup.id)}"] .session-group-header`)
+              ?.focus({ preventScroll: true });
+          });
+        }} onDelete={() => save(groups.filter(group => group.id !== removedGroup.id))} />}
       {!locked && deleting?.owner === sessionId && deleting.ids.every(id => sessions.some(row => row.id === id)) &&
         <SessionDeleteDialog count={deleting.batch ? deleting.ids.length : undefined} onDismiss={() => {
           setDeleting(undefined);

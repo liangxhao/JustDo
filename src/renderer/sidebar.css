@@ -1,11 +1,11 @@
-.session-tools, .list-heading, .group-line, .batch-tools, .group-fields, .find-chats form {
+.session-tools, .list-heading, .history-group-line, .batch-tools, .find-chats form {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 .session-tools { padding: 8px 6px 6px; }
 .session-tools #new-session { flex: 1; min-width: 0; height: 32px; }
-#open-search, .sessions .list-heading button, .sessions .group-line button + button {
+#open-search, .sessions .list-heading button {
   display: grid;
   width: 28px;
   height: 24px;
@@ -21,12 +21,15 @@
 .list-heading + .list-heading, .chat-section + .list-heading { margin-top: 6px; }
 .list-heading span { flex: 1; }
 .list-heading svg { width: 16px; }
+.sessions .list-heading #new-group { width: 20px; height: 20px; border-radius: 4px; }
+.sessions .list-heading #new-group svg { width: 14px; height: 14px; }
+.sessions .list-heading #new-group:hover:enabled { color: var(--foreground); background: var(--surface-raised); }
 .sessions .list-heading [aria-pressed=true] { color: var(--primary); }
-.sessions .group-line button { padding: 6px 10px; font-size: 13px; font-weight: 500; gap: 6px; }
-.group-line svg { width: 13px; color: var(--text-secondary); }
-.group-line [aria-expanded=true] svg:first-child, .group-line [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
-.group-line svg + svg { color: var(--primary); }
-.sessions .group-line button[aria-expanded] { font-size: 12px; font-weight: 600; padding: 4px 8px; }
+.sessions .history-group-line button { gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 8px; }
+.history-group-line svg { width: 13px; color: var(--text-secondary); }
+.history-group-line [aria-expanded=true] svg:first-child { transform: rotate(90deg); }
+.history-group-line svg + svg { color: var(--primary); }
+.session-group-panel .session-item + .session-item { margin-top: 1px; }
 .sessions .session-item [data-session-id] { min-height: 32px; padding: 6px 8px 6px 28px; font-size: 12px; line-height: 20px; }
 .sessions .session-item [aria-current=page] { font-weight: 600; background: rgb(0 0 0 / 8%); }
 .dark .sessions .session-item [aria-current=page] { background: var(--surface); }
@@ -36,7 +39,6 @@
   border: 2px solid var(--border); border-top-color: var(--text-secondary); animation: session-spin 1s linear infinite;
 }
 @keyframes session-spin { to { transform: rotate(360deg); } }
-.sessions .group-line small { color: var(--text-secondary); }
 .sessions .session-item .manage-chat {
   position: absolute;
   right: 3px;
@@ -86,9 +88,6 @@
 }
 .session-export-formats label:has(:checked) { background: var(--surface-raised); border-color: var(--primary); }
 .model-settings .session-export-formats input[type=radio] { width: auto; margin: 0; accent-color: var(--primary); }
-.group-fields { margin-top: 16px; gap: 10px; }
-.group-editor .group-fields input[type=color] { flex: none; padding: 1px; width: 40px; height: 34px; cursor: pointer; }
-.group-editor footer { flex-wrap: wrap; }
 .find-chats form { gap: 14px; margin-bottom: 12px; }
 .find-chats form button { flex: none; }
 .find-chats .search input[type=search] { border: none; padding: 0; margin: 0; background: transparent; }

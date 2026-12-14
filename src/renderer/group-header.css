@@ -1,0 +1,124 @@
+.group-line.session-group-line { gap: 0; }
+
+.group-line .session-group-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: .5rem;
+  margin-bottom: 2px;
+  padding: .375rem .625rem;
+  border: 1px solid transparent;
+  border-radius: .5rem;
+  background: transparent;
+  text-align: start;
+  transition: background-color 150ms;
+}
+
+.sessions .group-line .session-group-header:hover { background: var(--surface); }
+.chat-section[data-group-drop] .group-line .session-group-header {
+  background: rgb(59 130 246 / 10%);
+  box-shadow: inset 0 0 0 2px rgb(59 130 246);
+}
+.group-line .session-group-header:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.group-line .session-group-header[data-draggable=true] { cursor: grab; }
+.group-line .session-group-header .group-indicator {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: .375rem;
+  color: var(--group-color);
+  background: color-mix(in srgb, var(--group-color) 14%, transparent);
+}
+
+.group-line .session-group-header .group-indicator svg {
+  width: .875rem;
+  height: .875rem;
+  color: inherit;
+  stroke-width: 1.8;
+}
+
+.group-line .session-group-header .group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1rem;
+  opacity: .8;
+}
+
+.group-line .session-group-header .group-count {
+  flex: none;
+  min-width: 1rem;
+  color: var(--text-secondary);
+  text-align: end;
+  font-size: .6875rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: .7;
+}
+
+.group-line .session-group-header .group-chevron {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--text-secondary);
+  transition: transform 150ms;
+}
+
+.group-line .session-group-header[data-expanded=true] .group-chevron { transform: rotate(90deg); }
+.group-line .session-group-header .group-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: .125rem .375rem;
+  border: 1px solid var(--border);
+  border-radius: .25rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1rem;
+}
+
+.group-line .session-group-header .group-rename-input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+
+.group-context-menu {
+  position: fixed;
+  z-index: 110;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  min-width: min(140px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: var(--surface);
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 12%), 0 4px 6px -4px rgb(0 0 0 / 12%);
+}
+
+.group-context-menu > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: .375rem .75rem;
+  color: var(--foreground);
+  font-size: .75rem;
+  line-height: 1rem;
+  text-align: start;
+  transition: background-color 150ms;
+}
+
+.group-context-menu > button:hover { background: var(--surface-raised); }
+.group-context-menu > .group-menu-delete { color: var(--destructive); }
+.group-context-menu > .group-menu-delete:hover {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}

@@ -1,0 +1,80 @@
+.group-color-options {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 24px));
+  width: min(272px, 100%);
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.group-color-options input[type=radio] {
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 1;
+  margin: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: transform 150ms;
+}
+
+.group-color-options input:hover { transform: scale(1.1); }
+.group-color-options input:is(:checked, :focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--primary);
+}
+
+.group-editor {
+  width: min(384px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 20px 25px -5px rgb(0 0 0 / 10%), 0 8px 10px -6px rgb(0 0 0 / 10%);
+}
+
+.group-editor::backdrop { background: rgb(0 0 0 / 50%); }
+.group-editor header { padding: 16px 20px; }
+.group-editor h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+#group-create-dialog header { border-bottom: 1px solid var(--border); }
+.group-create-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 20px; }
+.group-create-fields > :is(label, span) { font-size: 12px; line-height: 16px; font-weight: 500; }
+.group-create-fields > input {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  font-size: 14px;
+  line-height: 20px;
+}
+.group-create-fields > input:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--primary); }
+.group-editor footer { display: flex; justify-content: flex-end; gap: 12px; padding: 16px 20px; border-top: 1px solid var(--border); }
+.group-editor footer button {
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  transition: background-color 150ms;
+}
+.group-editor footer button:enabled:hover { background: var(--surface-raised); }
+.group-editor footer .primary-action { background: var(--primary); color: var(--primary-foreground); }
+.group-editor footer .primary-action:enabled:hover { background: var(--primary-hover); }
+.group-editor footer [data-delete-group] { background: #ef4444; color: white; }
+.group-editor footer [data-delete-group]:enabled:hover { background: #dc2626; }
+
+#group-delete-dialog header { display: flex; align-items: center; gap: 12px; }
+.group-delete-warning {
+  display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%;
+  color: var(--destructive); background: color-mix(in srgb, var(--destructive) 12%, transparent);
+}
+.group-delete-warning svg { width: 20px; height: 20px; }
+.group-delete-fields { padding: 0 20px 16px; }
+.group-delete-fields p + p { color: var(--text-secondary); }
+.group-delete-name { margin-bottom: 8px; font-weight: 500; overflow-wrap: anywhere; }

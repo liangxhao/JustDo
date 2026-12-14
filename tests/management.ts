@@ -173,10 +173,82 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await check('pinned', "q('.sessions button b')");
   await check('group store ready', "q('#new-group:enabled')");
   await click('#new-group');
-  await check('create group', "q('#group-name')");
-  await run("input('#group-name', '项目分组')");
+  await check('create group with preset colors', `q('#group-create-dialog[open]') && document.activeElement === q('#group-name') &&
+    q('#group-name').placeholder === '输入分组名称' && q('#group-create-dialog input[type=radio]:checked')?.value === '#ef6a6a' &&
+    document.querySelectorAll('#group-create-dialog input[type=radio]').length === 16`);
+  await check('all group colors fit inside the dialog', `(() => {
+    const dialog = q('#group-create-dialog');
+    const bounds = dialog.getBoundingClientRect();
+    return dialog.scrollWidth === dialog.clientWidth && [...dialog.querySelectorAll('input[type=radio]')].every(option => {
+      const color = option.getBoundingClientRect();
+      return color.left >= bounds.left && color.right <= bounds.right && color.width === color.height;
+    });
+  })()`);
+  await run("input('#group-name', '取消草稿')");
+  await click('#group-create-dialog footer button[type=button]');
+  await check('cancel creation restores focus', "!q('#group-create-dialog') && document.activeElement === q('#new-group')");
+  await click('#new-group');
+  await check('new group name starts fresh', "q('#group-name')?.value === ''");
+  await run("input('#group-name', '  项目草稿  ')");
+  await capture('desktop-create-group.png');
   await click('.group-editor .primary-action');
-  await check('group created', "q('.group-line span')?.textContent === '项目分组'");
+  await check('group created with folder, count and disclosure', `q('#new-group:enabled') &&
+    q('.session-group-header .group-name')?.textContent === '项目草稿' && q('.session-group-header .group-indicator svg') &&
+    q('.session-group-header .group-count')?.textContent === '0' && q('.session-group-header .group-chevron')`);
+  const groupMenu = async (index: number) => {
+    await check('group management ready', "q('#new-group:enabled')");
+    await run(`document.querySelectorAll('.session-group-header')[${index}].focus()`);
+    await press('F10');
+    await check('keyboard group menu', "q('.group-context-menu[role=menu] #rename-group:enabled')");
+  };
+  await groupMenu(0);
+  await click('#rename-group');
+  await check('group renames inline', "document.activeElement?.id === 'group-rename' && q('#group-rename').value === '项目草稿'");
+  await run("input('#group-rename', '项目分组')");
+  await press('Enter');
+  await check('inline group name saved', "q('.session-group-header .group-name')?.textContent === '项目分组' && q('#new-group:enabled')");
+  await click('#new-group');
+  await check('new group defaults to an unused color', "q('#group-create-dialog input[type=radio]:checked')?.value === '#e9894a'");
+  await click('#group-create-dialog input[data-group-color="#6f7ed8"]');
+  await run("input('#group-name', '临时颜色分组')");
+  await click('.group-editor .primary-action');
+  await check('explicit group color appears on folder', `q('#new-group:enabled') &&
+    [...document.querySelectorAll('.session-group-header .group-indicator')][1]?.style.getPropertyValue('--group-color') === '#6f7ed8'`);
+  await run(`(() => {
+    const [first, second] = document.querySelectorAll('.session-group-header');
+    const dataTransfer = new DataTransfer();
+    second.dispatchEvent(new DragEvent('dragstart', {bubbles:true, dataTransfer}));
+    first.dispatchEvent(new DragEvent('dragover', {bubbles:true, cancelable:true, dataTransfer}));
+    first.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer}));
+  })()`);
+  await check('drag group to reorder', "q('.session-group-header .group-name')?.textContent === '临时颜色分组' && q('#new-group:enabled')");
+  await restart();
+  await check('both groups reload in dragged order', `q('#new-group:enabled') &&
+    [...document.querySelectorAll('.session-group-header .group-name')].map(item => item.textContent).join('/') === '临时颜色分组/项目分组'`);
+  await groupMenu(0);
+  await click('#move-group-down');
+  await check('group order changes from menu', "q('.session-group-header .group-name')?.textContent === '项目分组' && q('#new-group:enabled')");
+  await groupMenu(0);
+  await click('#change-group-color');
+  await click('.group-context-menu input[data-group-color="#4f8edc"]');
+  await check('updated group color appears on folder', `q('#new-group:enabled') &&
+    q('.session-group-header .group-indicator')?.style.getPropertyValue('--group-color') === '#4f8edc'`);
+  await click(manage);
+  await click('#move-group');
+  await check('temporary group is a valid destination', "document.querySelectorAll('.session-group-option').length === 2");
+  await click('.session-group-option:last-child');
+  await check('temporary group contains the conversation', `q('#new-group:enabled') &&
+    [...document.querySelectorAll('[data-session-group]')][1]?.querySelector('[data-session-id="${selected}"]')`);
+  await groupMenu(1);
+  await click('#delete-group');
+  await check('group deletion explains what happens to its chats', "q('#group-delete-dialog[open]')?.textContent.includes('临时颜色分组')");
+  await click('#group-delete-dialog footer button[type=button]');
+  await check('cancel group deletion restores its header focus', "!q('#group-delete-dialog') && document.activeElement?.title === '临时颜色分组'");
+  await groupMenu(1);
+  await click('#delete-group');
+  await click('#group-delete-dialog [data-delete-group]');
+  await check('group deletion keeps the conversation', `q('#new-group:enabled') && document.querySelectorAll('[data-session-group]').length === 1 &&
+    q('[data-session-id="${selected}"][aria-current=page]') && !q('[data-session-group] [data-session-id="${selected}"]')`);
   const move = async (grouped: boolean) => {
     await check('ready to move a chat', "q('#new-group:enabled')");
     await click(manage);
@@ -196,10 +268,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   assert.equal((await state()).sessions?.[0].id, selected);
   assert.equal((await state()).sessions?.[0].pinned, true);
   await check('resume pinned', "q('.sessions button b') && q('#new-session:enabled')");
-  await check('restore custom group', "q('.group-line span')?.textContent === '项目分组' && q('.chat-section:first-of-type .session-item b')");
-  await click('.group-line button');
+  await check('restore custom group', `q('.session-group-header .group-name')?.textContent === '项目分组' &&
+    q('.session-group-header .group-indicator')?.style.getPropertyValue('--group-color') === '#4f8edc' &&
+    q('.session-group-header .group-count')?.textContent === '1' && q('.chat-section:first-of-type .session-item b')`);
+  await capture('desktop-session-groups.png');
+  await click('.session-group-header');
   await check('fold group', "!q('.sessions button b')");
-  await click('.group-line button');
+  await click('.session-group-header');
   await check('expand group', "q('.sessions button b')");
   await click('#open-search');
   await run("input('#session-search', '断开工作目录后继续')");
