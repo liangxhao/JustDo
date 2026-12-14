@@ -11,7 +11,8 @@ import { AppearanceSettings } from './appearance-settings';
 import { ProxySettings } from './proxy-settings';
 import { OutboundHeaderSettings } from './outbound-header-settings';
 import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
-import { UsageSettings, StorageSettings, HelpSettings } from './application-settings';
+import { StorageSettings, HelpSettings } from './application-settings';
+import { UsageSettings } from './usage-settings';
 import { ModelSettings } from './model-settings';
 import { RuntimeSettings } from './runtime-settings';
 import { AssistantSettings } from './assistants';
@@ -36,8 +37,8 @@ const pages = [
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 history recent pin tab limit proxy network search engine provider downloads'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
-  ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 token statistics'],
-  ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 会话 导出 data sessions export'],
+  ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 趋势 缓存 工具 活跃 token usage statistics cache trend tools'],
+  ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 磁盘 占用 会话 导出 data storage disk sessions export'],
   ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
 ] as const;
 
@@ -189,7 +190,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
             lock={lock} apply={applyWorktree} />}
           {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
             <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
-          {page === 'usage' && <UsageSettings state={state} />}
+          {page === 'usage' && <UsageSettings key={state.sessionId} state={state} />}
           {page === 'storage' && <StorageSettings state={state} />}
           {page === 'help' && <HelpSettings state={state} />}
         </div>

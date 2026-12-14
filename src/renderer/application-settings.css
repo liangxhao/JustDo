@@ -1,42 +1,49 @@
-.app-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
-  margin: 12px 0 16px;
+#storage-page { display: grid; gap: 22px; min-width: 0; container-type: inline-size; }
+.storage-card { min-width: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.storage-path-row { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 15px; align-items: center; padding: 19px 20px; }
+.storage-path-row label, .storage-path, .storage-heading h2, #storage-page button, #copy-build { display: flex; align-items: center; gap: 7px; }
+.storage-path-row label { font-weight: 500; white-space: nowrap; }
+.storage-path-row label svg { color: var(--text-secondary); }
+.storage-path { min-width: 0; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
+#storage-page #application-directory { flex: 1; min-width: 0; border: 0; background: transparent; font-family: ui-monospace, Consolas, monospace; font-size: 12px; text-overflow: ellipsis; }
+#storage-page .storage-path button { display: grid; place-items: center; flex: none; width: 29px; height: 29px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); }
+#storage-page .storage-path button:enabled:hover { background: var(--surface-raised); color: var(--foreground); }
+#storage-page svg, #copy-build svg { width: 16px; height: 16px; flex: none; }
+.storage-path-row .storage-feedback { grid-column: 2; padding: 0; }
+.storage-disk { border-top: 1px solid var(--border); padding: 18px 20px; }
+.storage-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+#storage-page h2 { font-size: 15px; margin: 0; }
+.storage-disk-icon { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 8px; color: var(--primary); background: var(--primary-muted); }
+.storage-disk-total { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px; margin-top: 16px; }
+.storage-disk-total strong { display: block; font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--primary); }
+.storage-disk-total time { color: var(--text-secondary); font-size: 12px; }
+.storage-meter { display: flex; height: 11px; margin: 13px 0 10px; border-radius: 10px; overflow: hidden; background: var(--surface-raised); }
+.storage-meter > span + span { border-left: 2px solid var(--surface); }
+.storage-breakdown > div { display: flex; align-items: center; justify-content: space-between; gap: 13px; padding: 7px 0; font-size: 13px; }
+.storage-breakdown dt { display: flex; align-items: center; gap: 7px; }
+.storage-breakdown dt i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.storage-breakdown dd, .storage-history dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.storage-history { display: grid; gap: 13px; }
+.storage-history-summary { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 14px; padding: 19px 20px; margin: 0; }
+.storage-history dt { color: var(--text-secondary); font-size: 13px; }
+.storage-history-summary dd { margin-top: 6px; font-size: 22px; }
+.storage-history-details { border-top: 1px solid var(--border); padding: 12px 20px; }
+.storage-history-details summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 500; }
+.storage-history-details dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 10px 0 0; }
+.storage-management > header { border-bottom: 1px solid var(--border); padding: 14px 20px; }
+.storage-export-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 15px 20px; }
+#storage-page button { flex: none; white-space: nowrap; }
+#storage-conversations { width: 100%; text-overflow: ellipsis; }
+.storage-empty, .storage-feedback { padding: 0 20px 14px; }
+@container (max-width: 520px) {
+  .storage-path-row { grid-template-columns: minmax(0,1fr); }
+  .storage-path-row .storage-feedback { grid-column: 1; }
+  .storage-history-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .storage-history-summary > div:first-child { grid-column: 1 / -1; }
+  .storage-export-row { grid-template-columns: minmax(0,1fr) auto; }
+  .storage-export-row label { grid-column: 1 / -1; }
 }
-.app-metrics > div {
-  border-radius: 10px;
-  padding: 11px 12px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--background);
-}
-.app-metrics strong, #usage-total {
-  display: block;
-  font-size: 20px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--foreground);
-  margin-top: 4px;
-}
-#usage-total { color: var(--primary); font-size: 24px; }
-.app-token-bar { display: flex; margin-top: 12px; overflow: hidden; height: 9px; border-radius: 8px; }
-.app-token-legend { display: grid; margin: 12px 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; }
-.app-token-legend span { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: 12px; }
-.app-token-legend i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
-.app-token-legend b { font-weight: 500; margin-left: auto; color: var(--foreground); }
-#application-directory { overflow-wrap: anywhere; user-select: text; }
-#storage-refresh, #storage-open, #storage-export, #copy-build {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  flex: none;
-}
-:is(#storage-refresh, #storage-open, #copy-build) svg { width: 16px; height: 16px; }
-#storage-conversations { width: 100%; margin: 6px 0; text-overflow: ellipsis; }
 .app-help details { padding-block: 12px; border-top: 1px solid var(--border); }
-.settings-card:has(.app-token-legend, #usage-unreported, #application-directory) > p:last-child { margin-bottom: 14px; }
 .app-help summary { cursor: pointer; font-weight: 500; }
 .settings-card .app-build { display: grid; grid-template-columns: auto auto; column-gap: 13px; align-items: center; }
 .app-build img { grid-row: span 2; width: 48px; height: 48px; object-fit: contain; }

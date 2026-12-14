@@ -25,6 +25,10 @@ function describe(block: ContentBlock): Attachment | undefined {
   }
 }
 
+export function attachmentCount(content: readonly ContentBlock[]) {
+  return content.slice(1).filter(describe).length;
+}
+
 export function userContent(content: readonly ContentBlock[]) {
   const attachments: Attachment[] = [];
   let text = '';

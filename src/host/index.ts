@@ -11,7 +11,8 @@ import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMod
 import { modelFailure } from './model.js';
 import { replaceFileSync } from '../storage/replacement.js';
 import { MessageProjection, project } from './projection.js';
-import { reportedContextUsage, reportedUsage } from './usage.js';
+import { readUsage, reportedContextUsage, reportedUsage } from './usage.js';
+import { isUsageDays } from '../application-settings.js';
 import { createRuntime } from './runtime.js';
 import { configureProxy } from './proxy.js';
 import { answerDevice, operate } from './device.js';
@@ -185,6 +186,7 @@ let state: SessionView = { sessionId: '', status: Status.Starting, messages: [],
 let pending: Promise<void> | undefined;
 let closing = false;
 let searchId = 0;
+let usageReading: AbortController | undefined;
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
   permissionMode: PermissionMode;
@@ -204,6 +206,7 @@ function releaseWorkspaceRestriction(agent: Agent) {
 }
 
 function publish(update: Partial<SessionView>) {
+  if (update.sessionId !== undefined && update.sessionId !== state.sessionId) usageReading?.abort();
   state = { ...state, ...update };
   if (state.status !== Status.Ready) state.settledRunId = undefined;
   state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined &&
@@ -530,6 +533,7 @@ function stop(runId: string) {
 async function close() {
   if (closing) return;
   closing = true;
+  usageReading?.abort();
   if (state.runId) stop(state.runId);
   await pending;
   await handle?.dispose();
@@ -564,7 +568,7 @@ startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -598,6 +602,16 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'read': break;
+    case 'usage': {
+      if (command.sessionId !== state.sessionId || !directoryReady || !isUsageDays(command.days)) return reply(false);
+      usageReading?.abort();
+      const controller = new AbortController();
+      usageReading = controller;
+      void readUsage(ctx, sessionList(), command.days, controller.signal).then(usageSummary =>
+        reply(!closing && command.sessionId === state.sessionId && usageReading === controller, { usageSummary }),
+      () => reply(false)).finally(() => { if (usageReading === controller) usageReading = undefined; });
+      return;
+    }
     case 'diagnostics': {
       const target = entries.find(row => row.id === command.targetId && hasListedMessages(row));
       const current = () => !closing && directoryReady && command.sessionId === state.sessionId && state.status !== Status.Starting;

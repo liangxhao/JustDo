@@ -203,6 +203,7 @@ export type Command =
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
+  | { type: 'usage'; sessionId: string; days: import('./application-settings.js').UsageDays }
   | { type: 'diagnostics'; sessionId: string; targetId: string }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./session-export.js').SessionExportFormat }
   | { type: 'read' }
@@ -225,6 +226,7 @@ export interface Reply {
   preview?: Upload;
   matches?: SessionMatch[];
   diagnostics?: SessionDiagnostics;
+  usageSummary?: import('./application-settings.js').UsageSummary;
   document?: import('./session-export.js').SessionExportDocument;
   requestId: number;
   accepted: boolean;

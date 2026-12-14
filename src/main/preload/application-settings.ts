@@ -4,6 +4,7 @@ import { type ApplicationBridge, ApplicationChannel } from '../../application-se
 
 export const application: ApplicationBridge = {
   info: () => ipcRenderer.invoke(ApplicationChannel.Info),
+  usage: (sessionId, days) => ipcRenderer.invoke(ApplicationChannel.Usage, sessionId, days),
   storage: () => ipcRenderer.invoke(ApplicationChannel.Storage),
   openDirectory: () => ipcRenderer.invoke(ApplicationChannel.OpenDirectory),
 };

@@ -38,6 +38,7 @@ import { fileAppExtension } from '../file-apps.js';
 import { appPermission } from './app-permission.js';
 import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
+import { ApplicationChannel, isUsageDays } from '../application-settings.js';
 import { PreferenceStore } from './preferences.js';
 import { connectWindowControls } from './window-controls.js';
 import { loadProxySettings, ProxyLoadError } from './proxy.js';
@@ -136,7 +137,7 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics'>> {
+function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
     function finish(reply?: Reply) {
@@ -144,7 +145,7 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
       child.off('message', receive);
       if (reply?.accepted && (child === host || side.owns(child))) accept({
         ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
-        appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics,
+        appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
       });
       else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
       else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
@@ -293,6 +294,16 @@ async function connectRenderer() {
   let activeMcpAppCalls = 0;
   proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
+  listen(ApplicationChannel.Usage, async (sessionId, days) => {
+    const child = host;
+    const current = workspaceIdentity();
+    if (!child?.connected || closing || switching || typeof sessionId !== 'string' || !sessionId ||
+        sessionId !== workspaceSession || !isUsageDays(days)) throw new Error('No active usage scope');
+    const { usageSummary } = await request(child, { type: 'usage', sessionId, days });
+    if (!usageSummary || closing || switching || child !== host || current !== workspaceIdentity())
+      throw new Error('Usage scope changed');
+    return usageSummary;
+  });
   if (process.platform === 'win32') {
     connectWindowControls(win, listen, () => preferences.language());
     const updateBackground = () => {

@@ -1,0 +1,80 @@
+.usage-toolbar, .usage-section-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.usage-toolbar { margin-bottom: 20px; }
+.usage-toolbar > div:last-child { display: flex; align-items: center; gap: 8px; }
+.usage-toolbar p:first-child { margin-top: 0; }
+#usage-page .usage-toolbar select { min-width: 112px; font-size: 13px; }
+#usage-page #usage-refresh { display: grid; place-items: center; width: 37px; height: 37px; padding: 0; }
+#usage-refresh svg { width: 16px; height: 16px; }
+.usage-dashboard { display: grid; gap: 18px; min-width: 0; container-type: inline-size; }
+.usage-panel { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+#usage-page .usage-panel h2, #usage-page .usage-panel h3 { margin: 0; font-size: 14px; }
+.usage-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.usage-metric {
+  position: relative; min-width: 0; padding: 17px 18px; border: 1px solid var(--border); border-radius: 16px;
+  background: linear-gradient(125deg, color-mix(in srgb, var(--usage-accent) 10%, var(--surface)), var(--surface) 80%);
+}
+.usage-metric::before { position: absolute; inset: 18px auto 18px 0; width: 3px; border-radius: 3px; background: var(--usage-accent); content: ''; }
+.usage-metric > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.usage-metric svg { flex: none; width: 30px; height: 30px; padding: 6px; border-radius: 9px; color: var(--foreground); background: color-mix(in srgb, var(--usage-accent) 20%, transparent); }
+.usage-metric strong { display: block; margin-top: 7px; font-size: clamp(22px, 3vw, 30px); letter-spacing: -.04em; font-weight: 650; font-variant-numeric: tabular-nums; }
+#usage-page .usage-metric p { margin: 2px 0 0; font-size: 12px; }
+.usage-segment { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); }
+#usage-page .usage-segment button { padding: 5px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 12px; }
+#usage-page .usage-segment button[aria-pressed=true] { border-color: var(--border); background: var(--surface); color: var(--foreground); }
+.usage-chart { display: flex; height: 228px; gap: 11px; margin-top: 23px; }
+.usage-axis { display: flex; flex-direction: column; justify-content: space-between; min-width: 30px; padding-bottom: 23px; color: var(--text-secondary); font-size: 10px; text-align: right; }
+.usage-plot { position: relative; display: flex; flex: 1; gap: 4px; min-width: 0; }
+.usage-grid { position: absolute; inset: 0 0 23px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.usage-grid i { border-top: 1px dashed var(--border); }
+.usage-column { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.usage-bar-slot { display: flex; flex: 1; align-items: flex-end; justify-content: center; min-height: 0; }
+#usage-page .usage-bar {
+  position: relative; display: flex; flex-direction: column-reverse; width: 75%; height: 100%; min-width: 2px; max-width: 32px;
+  padding: 0; border: 0; border-radius: 4px 4px 0 0; background: transparent;
+}
+#usage-page .usage-bar:is(:hover,[aria-pressed=true]) { background: color-mix(in srgb, var(--primary) 10%, transparent); }
+#usage-page .usage-bar:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.usage-bar-fill {
+  display: flex; flex-direction: column-reverse; width: 100%; overflow: hidden; border-radius: inherit;
+  background: var(--primary); transition: height 200ms;
+}
+.usage-date { height: 23px; padding-top: 7px; color: var(--text-secondary); font-size: 10px; text-align: center; white-space: nowrap; }
+.usage-chart-empty { position: absolute; inset: 40% 0 auto; text-align: center; pointer-events: none; }
+.usage-selected:empty { display: none; }
+.usage-composition { margin-top: 19px; padding-top: 16px; border-top: 1px solid var(--border); }
+.usage-composition-track { display: flex; overflow: hidden; height: 8px; margin-top: 10px; border-radius: 8px; background: var(--surface-raised); }
+.usage-legend { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px 18px; margin-top: 12px; }
+.usage-legend > div, .usage-legend dt { display: flex; align-items: center; gap: 6px; }
+.usage-legend > div { flex-wrap: wrap; justify-content: space-between; font-size: 12px; }
+.usage-legend dt, .usage-secondary dt { color: var(--text-secondary); }
+.usage-legend i { width: 7px; height: 7px; border-radius: 50%; }
+.usage-legend dd, .usage-secondary dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-heatmap { display: grid; grid-template-columns: repeat(15,minmax(0,1fr)); gap: 5px; margin: 16px 0 10px; }
+.usage-heatmap > div {
+  display: grid; min-height: 27px; place-items: center; border: 1px solid var(--border); border-radius: 5px; font-size: 11px;
+  background: color-mix(in srgb, var(--primary) calc(var(--usage-level) * 100%), var(--surface-raised));
+}
+.usage-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.usage-secondary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); border: 1px solid var(--border); border-radius: 14px; padding: 15px 0; background: var(--surface); }
+.usage-secondary > div { border-right: 1px solid var(--border); padding-inline: 15px; }
+.usage-secondary > div:last-child { border: 0; }
+.usage-secondary dt { font-size: 12px; }
+.usage-secondary dd { margin-top: 3px; font-size: 17px; }
+.usage-rankings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.usage-ranking { max-height: 290px; margin: 13px 0 0; padding-left: 19px; overflow: auto; list-style: decimal; }
+.usage-ranking li { padding: 0 6px 12px 3px; }
+.usage-ranking li::marker { color: var(--text-secondary); font-size: 11px; }
+.usage-ranking li > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.usage-track { height: 5px; margin-top: 6px; border-radius: 4px; overflow: hidden; background: var(--surface-raised); }
+.usage-track i { display: block; height: 100%; border-radius: inherit; background: var(--usage-accent); }
+.usage-empty { padding-block: 15px; text-align: center; }
+.usage-state { display: grid; justify-items: center; gap: 10px; padding: 26px; }
+#usage-page .usage-notice { margin-bottom: 10px; }
+@container (min-width: 760px) { .usage-metrics { grid-template-columns: repeat(4,minmax(0,1fr)); } }
+@container (max-width: 520px) {
+  .usage-panel, .usage-metric { padding: 14px; }
+  .usage-rankings { grid-template-columns: 1fr; }
+  .usage-heatmap { grid-template-columns: repeat(7,minmax(0,1fr)); }
+  .usage-secondary { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 14px; }
+  .usage-secondary > div:nth-child(2) { border: 0; }
+}

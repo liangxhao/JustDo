@@ -15,11 +15,12 @@ async function directory(path: string) {
 // File metadata only. The native session service owns all transcript access.
 async function measure(root: string, current?: string): Promise<StorageSummary | null> {
   const profiles = join(root, 'profiles');
+  const desktop = join(root, 'desktop');
   const sessions = current && join(current, 'sessions');
   const attachments = current && join(current, 'attachments');
-  const summary: StorageSummary = { total: 0, profiles: 0, partial: false };
+  const summary: StorageSummary = { total: 0, profiles: 0, desktop: 0, partial: false, scannedAt: Date.now() };
   if (current) summary.sessions = summary.attachments = 0;
-  const queue = [{ path: root, inProfiles: false, inSessions: false, inAttachments: false }];
+  const queue = [{ path: root, inProfiles: false, inDesktop: false, inSessions: false, inAttachments: false }];
   const deadline = Date.now() + 2500;
   let visited = 0;
   for (const folder of queue) {
@@ -33,6 +34,7 @@ async function measure(root: string, current?: string): Promise<StorageSummary |
           queue.push({
             path,
             inProfiles: folder.inProfiles || path === profiles,
+            inDesktop: folder.inDesktop || path === desktop,
             inSessions: folder.inSessions || path === sessions,
             inAttachments: folder.inAttachments || path === attachments,
           });
@@ -42,6 +44,7 @@ async function measure(root: string, current?: string): Promise<StorageSummary |
             if (!file.isFile()) continue;
             summary.total += file.size;
             if (folder.inProfiles) summary.profiles += file.size;
+            if (folder.inDesktop) summary.desktop += file.size;
             if (folder.inSessions) summary.sessions = (summary.sessions ?? 0) + file.size;
             if (folder.inAttachments) summary.attachments = (summary.attachments ?? 0) + file.size;
           } catch { summary.partial = true; }
@@ -56,16 +59,20 @@ async function measure(root: string, current?: string): Promise<StorageSummary |
 }
 
 export function connectApplication(listen: Listen, root: string, profile: () => string | undefined, testing = false) {
-  let scan: Promise<StorageSummary | null> | undefined;
+  const scans = new Map<string | undefined, Promise<StorageSummary | null>>();
   listen(ApplicationChannel.Info, (): ApplicationInfo => ({
     directory: root, version, electron: process.versions.electron,
     platform: process.platform + ' · ' + process.arch,
   }));
-  listen(ApplicationChannel.Storage, () => {
+  listen(ApplicationChannel.Storage, async () => {
     const selected = profile();
-    scan ??= measure(root, selected).then(result => profile() === selected ? result : null)
-      .finally(() => { scan = undefined; });
-    return scan;
+    let scan = scans.get(selected);
+    if (!scan) {
+      scan = measure(root, selected).finally(() => { scans.delete(selected); });
+      scans.set(selected, scan);
+    }
+    const result = await scan;
+    return profile() === selected ? result : null;
   });
   listen(ApplicationChannel.OpenDirectory, async () => {
     try {
