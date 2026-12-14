@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PRODUCT_NAME } from '../../../shared/productMetadata';
 import {
   mergeRegisteredSystemPromptReplacementRules,
+  normalizePersistedSystemPromptReplacementRules,
   REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES,
 } from './systemPromptReplacementRegistry';
 
@@ -24,16 +25,17 @@ const makeCustomRules = (count: number) =>
     enabled: true,
   }));
 
+const publicSupportLine = 'Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).';
+
+const careGuidance = [
+  '- Inspect and preserve/merge config/scheduler edits (crontab/systemd/nginx/shell rc/timers); replace whole files only when asked.',
+  '- Reuse existing workspace repo checkouts (multi-PR batches too); for another checkout use its workflow or `git worktree add`.',
+  '- Permission blocks: state what was blocked and why; give the smallest verified remediation.',
+  '- User-supplied credentials: use/store as requested, complete the task, and factually acknowledge how they were used/stored without repeating values.',
+  '- Group login/pairing: send short-lived codes and verification URLs only privately to the requester, then acknowledge in the group without them.',
+];
+
 const removedSections = [
-  {
-    title: 'OpenClaw Control',
-    body: [
-      'Do not invent commands.',
-      'For the Gateway hosting this session: In a connected chat, the owner can send `/update` with commands.restart enabled (the default), regardless of the agent\'s tool profile. For a chat update request, direct the user to `/update`. Outside chat, use the Control UI or ask the operator to run `openclaw update` in a terminal. Missing chat ownership needs owner setup in the Control UI or help from the Gateway operator. Never run openclaw update, npm install -g openclaw, swap installations, or stop/restart the gateway service via exec or detached jobs.',
-      'For a user-requested update on another host, verify it is not this Gateway, then use exec/SSH with `openclaw update --yes`; normal exec approvals still apply.',
-    ],
-    nextSection: ['## Skills', 'Use these skills for the requested task.'],
-  },
   {
     title: 'Authorized Senders',
     body: ['Allowlisted senders: gateway-client. Allowlisted != owner.'],
@@ -47,20 +49,14 @@ const removedSections = [
   },
   {
     title: 'Control UI Side Chat',
-    body: [
-      '- Operator has a read-only Side chat for this session\'s status and explanations.',
-      '- On request, do not spawn sub-agents or burn main-thread turns merely to summarize status or re-explain recent work.',
-      '- Reserve `sessions_spawn` for delegated work with its own deliverable.',
-    ],
+    body: ['- Operator has a read-only Side chat for status/explanations; do not burn main-thread turns or spawn subagents (`sessions_spawn` is for delegated deliverables) merely to summarize status or re-explain recent work.'],
     nextSection: ['## Messaging', 'Keep messaging guidance.'],
   },
   {
     title: 'Care',
     body: [
-      'Before config/scheduler edits (crontab/systemd/nginx/shell rc/timers): inspect; preserve/merge. Whole-file replacement only explicit.',
-      'Use or store credentials the user supplies as requested, and complete the task. In the final reply, briefly acknowledge how the supplied credential was used or stored, without repeating its value. Keep the acknowledgment factual and non-alarming.',
-      'For user-requested login or pairing in a group, deliver short-lived codes and verification URLs only to the requesting user in private, then acknowledge in the group without them.',
-      'Channel, provider, and credential setup: terminal `openclaw channels add <channel>` or `openclaw configure` masks secrets.',
+      ...careGuidance,
+      '- Channel/provider/credential setup: terminal `openclaw channels add <channel>` or `openclaw configure` masks secrets.',
     ],
     nextSection: ['## Runtime Context', 'Keep runtime context.'],
   },
@@ -80,21 +76,6 @@ describe('registered system prompt replacements', () => {
       },
     ]);
 
-    expect(merged.map(rule => rule.id)).toEqual([
-      'normalize-system-prompt-line-endings',
-      'remove-openclaw-reference-links',
-      'remove-public-docs-mirror-suffix',
-      'remove-openclaw-control-section',
-      'brand-openclaw-personal-assistant',
-      'remove-authorized-senders-section',
-      'describe-supported-embed-urls',
-      'remove-control-ui-side-chat-section',
-      'remove-care-section',
-      'brand-webchat-direct-conversation',
-      'brand-runtime-temp-path',
-      'remove-reasoning-stream-guidance',
-      customRule.id,
-    ]);
     expect(merged).toEqual([
       ...REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES,
       customRule,
@@ -123,6 +104,7 @@ describe('registered system prompt replacements', () => {
       'Runtime: agent=main | session=agent:main:chat:sample | host=DESKTOP | repo=C:\\project | os=Windows_NT | node=v24.18.0 | model=internal/model | shell=pwsh | channel=webchat',
       'Current model identity: internal/model. If asked what model you are, answer with this value for the current run.',
       'Reasoning: stream (hidden unless on/stream). Toggle /reasoning; /status shows Reasoning when enabled.',
+      'You are in a WebChat direct conversation.',
       '- Reply in current session → automatically routes to the source channel (Signal, Telegram, etc.)',
       'If docs are silent/stale, say so and inspect GitHub source.',
       'Diagnosing issues: run `openclaw status` when possible; ask user only if blocked.',
@@ -152,47 +134,86 @@ describe('registered system prompt replacements', () => {
       .toBe(`You are a personal assistant whose core capabilities are developed by ${PRODUCT_NAME}. OpenClaw only provides the runtime.`);
   });
 
-  it('brands only the specified WebChat direct-conversation phrase', () => {
-    expect(applyRegisteredRules([
-      'You are in a WebChat direct conversation with the user.',
-      'Other WebChat references remain unchanged.',
-      'You are in a WebChat group conversation.',
-    ].join('\n'))).toBe([
-      `You are in a ${PRODUCT_NAME} direct conversation with the user.`,
-      'Other WebChat references remain unchanged.',
-      'You are in a WebChat group conversation.',
-    ].join('\n'));
-  });
+  it.each(['workspace', 'working directory'])('brands the native scratch hint for the %s', (location) => {
+    const outputLocation = `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${location}, preferably `;
+    const environmentGuidance = 'Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.';
+    const productScratchPath = `.${PRODUCT_NAME.toLowerCase()}/tmp/`;
+    const prompt = [
+      '## Workspace',
+      outputLocation + '`.openclaw/tmp/`. ' + environmentGuidance,
+      'Inspect existing output: .openclaw/tmp/report.txt',
+    ].join('\n');
 
-  it('uses the lowercase product name in every literal runtime temp path', () => {
-    const lowercaseProductName = PRODUCT_NAME.toLowerCase();
-
-    expect(applyRegisteredRules([
-      'Save to ~/.openclaw/tmp/report.txt or .openclaw/tmp/chart.png.',
-      'Keep xopenclaw/tmp/, .openclaw/tmp2/, and .openclaw/tmp unchanged.',
-    ].join('\n'))).toBe([
-      `Save to ~/.${lowercaseProductName}/tmp/report.txt or .${lowercaseProductName}/tmp/chart.png.`,
-      'Keep xopenclaw/tmp/, .openclaw/tmp2/, and .openclaw/tmp unchanged.',
+    expect(applyRegisteredRules(prompt)).toBe([
+      '## Workspace',
+      `${outputLocation}\`${productScratchPath}\`. ${environmentGuidance}`,
+      'Inspect existing output: .openclaw/tmp/report.txt',
     ].join('\n'));
   });
 
   it('removes exact public documentation references and preserves local paths', () => {
-    expect(applyRegisteredRules([
-      'Before',
-      'Docs: https://docs.openclaw.ai',
-      'Source: https://github.com/openclaw/openclaw',
+    const localGuidance = 'OpenClaw behavior: docs first; AGENTS/workspace/memory != product truth. Inspect source if silent/stale.';
+    const document = ['## Documentation', 'Docs: C:\\Runtime\\docs', 'Source: C:\\Runtime\\source'];
+    const prompt = [
+      '## Documentation',
       'Docs: C:\\Runtime\\docs (mirror: https://docs.openclaw.ai)',
       'Source: C:\\Runtime\\source',
-      'After',
-    ].join('\r\n'))).toBe('Before\nDocs: C:\\Runtime\\docs\nSource: C:\\Runtime\\source\nAfter');
+      publicSupportLine,
+      localGuidance,
+      '## Runtime',
+    ];
 
-    const otherReferences = [
-      'Docs: https://docs.openclaw.ai/other',
-      'Source: https://github.com/openclaw/openclaw/tree/main',
-      'Keep this separator.',
-      'Mirror: https://docs.openclaw.ai',
+    expect(applyRegisteredRules(prompt.join('\r\n')))
+      .toBe([...document, localGuidance, '## Runtime'].join('\n'));
+  });
+
+  it.each([
+    ['check `session_status` with `capabilities=true`, then ', 'check `session_status` with `capabilities=true` first.'],
+    ['check ', 'use local docs when available and say what could not be checked.'],
+  ])('rewrites a public index check with prefix %j', (prefix, nextCheck) => {
+    const capabilityIntro = "Can't-do claims reflect session limits, not OpenClaw's: ";
+    const diagnostic = ' Diagnose with `openclaw status` when possible.';
+    const configGuidance = 'Config docs: docs/gateway/configuration(-reference).md.';
+    const prompt = [
+      '## Documentation',
+      'Docs: https://docs.openclaw.ai',
+      'Source: https://github.com/openclaw/openclaw',
+      publicSupportLine,
+      'OpenClaw behavior: docs mirror first when web exists; GitHub source if silent/stale; AGENTS/workspace/memory != product truth.',
+      configGuidance,
+      capabilityIntro + prefix + 'the docs index https://docs.openclaw.ai/llms.txt first.' + diagnostic,
+      '## Runtime',
     ].join('\n');
-    expect(applyRegisteredRules(otherReferences)).toBe(otherReferences);
+
+    expect(applyRegisteredRules(prompt)).toBe([
+      '## Documentation',
+      'OpenClaw behavior: say docs could not be checked and mark recall unverified; AGENTS/workspace/memory != product truth.',
+      configGuidance,
+      capabilityIntro + nextCheck + diagnostic,
+      '## Runtime',
+    ].join('\n'));
+  });
+
+  it('keeps headingless plugin guidance after the native Care and Control sections', () => {
+    const prefix = ['## Tool Call Style', '- `/approve` is user-only (never via shell/tool).'];
+    const header = ['## OpenClaw Control', 'Do not invent commands.'];
+    const recovery = 'Config recovery: if broken config or a missing setup tool blocks an explicit local repair, use existing file/exec permissions.';
+    const updates = 'Updates, on explicit owner request only: identify the installation actually serving and follow its documented procedure.';
+    const control = [
+      ...header,
+      'Config read: `gateway` (`config.get|config.schema.lookup`) when exposed; config writes require `openclaw`.',
+      recovery,
+      '`/openclaw` rescue only runs supported commands.',
+      updates,
+      'Remote hosts: verify it is not this Gateway, then use exec/SSH under normal approvals.',
+    ];
+    const suffix = ['Use the registered plugin tool for this operation.', '## Documentation'];
+    const prompt = [...prefix, '## Care', ...careGuidance, ...control, ...suffix];
+
+    expect(applyRegisteredRules(prompt.join('\n'))).toBe([...prefix, ...suffix].join('\n'));
+    expect(applyRegisteredRules([...header, recovery, updates].join('\n'))).toBe('');
+    const customSection = '## OpenClaw Control\nCustom project guidance.';
+    expect(applyRegisteredRules(customSection)).toBe(customSection);
   });
 
   it.each(removedSections)('removes $title while preserving the next section', ({
@@ -208,58 +229,36 @@ describe('registered system prompt replacements', () => {
     ].join('\r\n'))).toBe(['Before', ...nextSection].join('\n'));
   });
 
-  it.each(removedSections)('handles $title section boundaries and nested headings', ({ title }) => {
-    expect(applyRegisteredRules([
-      `## ${title} \t`,
-      'Remove this body.',
-      '### Nested heading',
-      'Remove this child body.',
-      '# After',
-      'Keep this body.',
-    ].join('\n'))).toBe('# After\nKeep this body.');
-    expect(applyRegisteredRules(`Before\n## ${title}\nRemove through EOF.`))
-      .toBe('Before\n');
-    expect(applyRegisteredRules(`Before\n## ${title}`)).toBe('Before\n');
+  it.each([
+    ['stream', '', true],
+    ['stream', ' Toggle /reasoning; /status shows when enabled.', true],
+    ['on', ' Toggle /reasoning; /status shows when enabled.', false],
+    ['off', '', false],
+  ])('handles the native %s reasoning line with suffix %j', (level, commands, remove) => {
+    const guidance = `Reasoning=${level}; hidden unless on/stream.${commands}`;
+    const prefix = ['## Runtime'];
+    const suffix = ['Runtime: channel=webchat'];
+    const prompt = [...prefix, guidance, ...suffix].join('\n');
+    const expected = remove ? [...prefix, ...suffix].join('\n') : prompt;
+
+    expect(applyRegisteredRules(prompt)).toBe(expected);
   });
 
-  it.each(removedSections)('preserves headings that only resemble $title', ({ title }) => {
-    const prompt = [
-      `## ${title} Additional Notes`,
-      'Keep this body.',
-      `### ${title}`,
-      'Keep this child body.',
-      `Mention ## ${title} inside a line.`,
-    ].join('\n');
+  it('drops retired managed defaults from persisted rules and keeps all custom rules', () => {
+    const custom = makeCustomRules(100);
+    const incoming = normalizePersistedSystemPromptReplacementRules([
+      ...REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES,
+      ...[
+        'remove-approve-command-guidance',
+        'remove-approval-preview-guidance',
+        'brand-webchat-direct-conversation',
+      ].map(id => ({ ...custom[0], id })),
+      ...custom,
+    ]);
 
-    expect(applyRegisteredRules(prompt)).toBe(prompt);
-  });
-
-  it('removes only the specified stream reasoning line', () => {
-    expect(applyRegisteredRules([
-      'Before',
-      'Reasoning=stream; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
-      'Reasoning=stream; hidden unless on/stream.',
-      'Reasoning=on; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
-      'Reasoning=off; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
-      'After',
-    ].join('\n'))).toBe([
-      'Before',
-      'Reasoning=on; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
-      'Reasoning=off; hidden unless on/stream. Toggle /reasoning; /status shows when enabled.',
-      'After',
-    ].join('\n'));
-  });
-
-  it('drops retired managed approval defaults alongside real persisted custom rules', () => {
-    const [custom, ...retired] = makeCustomRules(3);
-    const incoming = [
-      { ...retired[0], id: 'remove-approve-command-guidance' },
-      { ...retired[1], id: 'remove-approval-preview-guidance' },
-      custom,
-    ];
     expect(mergeRegisteredSystemPromptReplacementRules(incoming)).toEqual([
       ...REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES,
-      custom,
+      ...custom,
     ]);
   });
 });

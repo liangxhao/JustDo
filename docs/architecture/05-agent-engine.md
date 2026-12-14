@@ -795,29 +795,30 @@ Main 在 `runtime/systemPromptReplacementRegistry.ts` 注册内置规则，先�
 再依序处理最终 system prompt。规则与自定义条目一起写入
 `openclaw/state/system-prompt-replacements.json`。补丁 002 在模型相关提示词组装完成后、
 provider dispatch 前调用应用维护的 `runtime/native-support/final-system-prompt.mjs`。
-它只接收最终 system prompt。规则变更在下一次模型调用前生效。
+它只接收最终 system prompt。下一次嵌入式执行尝试组装初始提示时读取当前规则。
 内置 ID 优先于同名持久化条目；自定义规则随后执行，最多 100 条。
 
 ### 内置规则的精确匹配范围
 
-当前内置规则删除上游默认的公开 Docs/Source 链接、从本地 Docs 路径上去掉公开镜像后缀，以及整个
-`OpenClaw Control`、`Authorized Senders`、`Control UI Side Chat`、`Care` 章节。
-章节匹配独占一行的精确二级标题，包含其三级及更深子段落，到下一个一级或二级标题
-或正文末尾为止；后续 `Skills`、`UI Presentation`、`Control UI Embed`、`Messaging` 和 `Runtime Context`
-章节保留。
+当前内置规则移除上游默认的公开 Docs、Source 和 Support 链接，并去掉本地 Docs 路径的公开镜像后缀。
+默认的公开文档回退改为说明无法核实的内容。移除公开文档索引后，提示可用的本地文档，保留原有的
+`session_status` 检查、`openclaw status` 诊断和本地 Docs/Source 路径。
 
-身份声明说明核心能力由 `PRODUCT_NAME` 开发，OpenClaw 仅提供运行时；
-仅将 `You are in a WebChat direct conversation` 中的 WebChat 替换为产品名。
-提示词中的 `.openclaw/tmp/` 替换为 `.${PRODUCT_NAME_LOWERCASE}/tmp/`，使用小写产品名并保留后续文件名。
+`Care`、`Authorized Senders`、`Control UI Side Chat` 和 `OpenClaw Control` 按原生标题及正文匹配，保留相邻的插件指导。
+身份声明说明核心能力由 `PRODUCT_NAME` 开发，OpenClaw 提供运行时。
 
 `Control UI Embed` 的现行单行说明允许查看器已准入的 HTTP(S) 网页，继续禁止本地文件和任意回环地址。
 `Reasoning=stream` 的提示行可带原生推理命令说明，其他推理级别仍使用上游描述。
 
+原生工作区提示推荐的 `.openclaw/tmp/` 替换为 `.${PRODUCT_NAME_LOWERCASE}/tmp/`，用于指导助手主动选择的临时文件路径。
+本机命令的 `TMPDIR`、`TMP`、`TEMP` 由 OpenClaw 执行层设置，工作区可写时指向原生的 `.openclaw/tmp/`。
+
 ### 旧内置规则的退休
 
-目标运行时已移除两条旧审批提示。合并持久化规则时，启动同步丢弃这两项已发布的受管 ID，
-避免旧内置条目占用自定义规则名额。当前原生审批策略继续独立执行。
-相邻的注册表测试验证这些文本边界和持久化合并，不替代真实模型轮次验收。
+旧版的两条审批提示已退出原生提示词，现行审批提示继续随原生 `Tool Call Style` 提供。
+WebChat 私聊说明由原生执行器放在当轮上下文，退出最终 system prompt 的品牌替换范围。
+启动合并持久化规则时会丢弃这三个已发布的受管 ID，自定义规则保留原有顺序和 100 条上限。
+002 的安装点在每次嵌入式尝试的初始提示组装。
 
 ## 12. 记忆浏览与索引诊断
 
