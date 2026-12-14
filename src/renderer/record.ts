@@ -1,9 +1,11 @@
 import { speechRecordingLimits } from '../speech.js';
 
+const sampleRate = 16000;
+
 interface RecordOptions {
   deviceId?: string;
   maxSeconds?: number;
-  onLevel?: (level: number) => void;
+  onLevel?: (percent: number) => void;
 }
 
 // Capture locally until the user explicitly submits. A timeout only stops recording.
@@ -21,27 +23,36 @@ export async function record(
   let confirmed = false;
   const chunks: Blob[] = [];
   let meter: AudioContext | undefined;
-  let levelTimer: number | undefined;
   try {
     signal.throwIfAborted();
     const recorder = new MediaRecorder(stream);
     const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
+    let measure: (() => void) | undefined;
     if (onLevel) {
       meter = new AudioContext();
       const analyser = meter.createAnalyser();
       meter.createMediaStreamSource(stream).connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
-      levelTimer = window.setInterval(() => {
+      let previous = -1;
+      measure = () => {
         analyser.getFloatTimeDomainData(samples);
         const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
-        onLevel(Math.min(1, rms * 5));
-      }, 80);
+        const level = Math.round(Math.min(1, rms * 5) * 100);
+        if (level === previous) return;
+        previous = level;
+        onLevel(level);
+      };
       void meter.resume().catch(() => {});
     }
-    const start = Date.now();
+    const start = performance.now();
+    let elapsed = 0;
     const timer = window.setInterval(() => {
-      tick(Math.min(maxSeconds, Math.floor((Date.now() - start) / 1000)));
-    }, 250);
+      measure?.();
+      const seconds = Math.min(maxSeconds, Math.floor((performance.now() - start) / 1000));
+      if (seconds === elapsed) return;
+      elapsed = seconds;
+      tick(seconds);
+    }, measure ? 80 : 1000);
     const deadline = window.setTimeout(stop, maxSeconds * 1000);
     signal.addEventListener('abort', stop, { once: true });
     try {
@@ -59,21 +70,24 @@ export async function record(
       stop();
     }
   } finally {
-    clearInterval(levelTimer);
     for (const track of stream.getTracks()) track.stop();
     if (meter && meter.state !== 'closed') void meter.close().catch(() => {});
   }
   signal.throwIfAborted();
-  const decoder = new OfflineAudioContext(1, 1, 16000);
-  const buffer = await decoder.decodeAudioData(await new Blob(chunks).arrayBuffer());
-  const audio = new OfflineAudioContext(1, buffer.length, 16000);
-  const source = audio.createBufferSource();
-  source.buffer = buffer;
-  source.connect(audio.destination);
-  source.start();
-  const samples = (await audio.startRendering()).getChannelData(0);
+  const decoder = new OfflineAudioContext(1, 1, sampleRate);
+  let buffer = await decoder.decodeAudioData(await new Blob(chunks).arrayBuffer());
   signal.throwIfAborted();
-  return { confirmed, bytes: toWave(samples) };
+  const length = Math.min(buffer.length, maxSeconds * sampleRate);
+  if (buffer.numberOfChannels > 1) {
+    const audio = new OfflineAudioContext(1, length, sampleRate);
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    source.start();
+    buffer = await audio.startRendering();
+    signal.throwIfAborted();
+  }
+  return { confirmed, bytes: toWave(buffer.getChannelData(0).subarray(0, length)) };
 }
 
 function toWave(samples: Float32Array) {
@@ -88,8 +102,8 @@ function toWave(samples: Float32Array) {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, 16000, true);
-  view.setUint32(28, 32000, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   tag(36, 'data');

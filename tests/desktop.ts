@@ -31,6 +31,9 @@ import { verifyPermissions } from './permissions.js';
 import { verifySandboxSettings } from './sandbox-settings.js';
 
 const report = ['| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~'].join('\n');
+const burstFragments = 160;
+const burstFragment = ' 流式片段';
+const burstReply = burstFragment.repeat(burstFragments).trimStart();
 const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, i) => '核对条目 ' + (i + 1))].join('\n');
 
 const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
@@ -74,6 +77,7 @@ async function provider(win: BrowserWindow) {
   const badFollowup = pause();
   const guidance = pause();
   const guided = pause();
+  const burst = pause();
   let requests = 0;
   let tools: string[] = [];
   let fileCall = '';
@@ -149,6 +153,11 @@ async function provider(win: BrowserWindow) {
         emit({ content: '未读取图表' });
         emit({}, 'stop');
       }
+    } else if (last.role === 'user' && content.includes('验证密集的流式回复')) {
+      emit({ content: burstFragment.trimStart() });
+      for (let index = 1; index < burstFragments; index++) emit({ content: burstFragment });
+      await burst.wait;
+      emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('check-role')) {
       const system = JSON.stringify(body.messages[0]);
       emit({ content: ['Editor', 'Reviewer'].filter(role => system.includes('test-role-' + role)).join('+') || 'none' });
@@ -294,13 +303,13 @@ async function provider(win: BrowserWindow) {
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
   return {
-    url: origin + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, messageLink,
+    url: origin + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, burst, messageLink,
     get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
-      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, burst]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -566,6 +575,25 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const width = await run<number>(separator + '.parentElement.offsetWidth');
       await run(separator + ".dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))");
       await check('resize sidebar', separator + '.parentElement.offsetWidth > ' + width);
+      const sidebar = await run<{ x: number; y: number; width: number }>(`(() => {
+        const grip = ${separator};
+        const rect = grip.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: Number(grip.getAttribute('aria-valuenow')) };
+      })()`);
+      assert.equal(await run("Number(localStorage.getItem('sidebar.width'))"), sidebar.width);
+      const input = win.webContents.debugger;
+      input.attach('1.3');
+      try {
+        const { x, y, width } = sidebar;
+        await input.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y });
+        await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: x + 24, y });
+        await check('sidebar resizes while dragging', separator + `.getAttribute('aria-valuenow') === '${width + 24}'`);
+        assert.equal(await run("Number(localStorage.getItem('sidebar.width'))"), width);
+        await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, x: x + 24, y });
+        await check('sidebar width persists after release', `Number(localStorage.getItem('sidebar.width')) === ${width + 24}`);
+      } finally {
+        input.detach();
+      }
       await run("window.dispatchEvent(new KeyboardEvent('keydown', {ctrlKey:true,shiftKey:true,key:'B'}))");
       await check('open workspace', "q('[data-testid=right-workspace] #open-drawio') && document.activeElement.id === 'launch-url'");
       await verifyPanel(win, { run, click, check, capture });
@@ -1281,6 +1309,28 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('official checklist removed', "q('" + checklist + "[aria-checked=false]:enabled') && " +
         "!(await window.harness.state()).registeredTools?.includes('todo_write')");
       assert.equal((await state()).sessionId, beforeChecklist);
+      await click('#nav-home');
+      await click('#new-session');
+      await check('empty chat for streaming burst', "q('#prompt:enabled') && !root");
+      await run(`(() => {
+        window.burstSnapshots = 0;
+        window.stopBurstCounting = window.harness.subscribe(state => {
+          if (state.status === 'running' && state.messages.some(row => row.role === 'assistant' && row.text.startsWith('流式片段')))
+            window.burstSnapshots++;
+        });
+      })()`);
+      try {
+        await send('验证密集的流式回复');
+        await check('live stream delivered every fragment',
+          "chat('.chat-group--streaming .chat-bubble__text')?.textContent?.trim() === " + JSON.stringify(burstReply));
+        const snapshots = await run<number>('window.burstSnapshots');
+        assert.ok(snapshots > 0 && snapshots <= 24, `Expected coalesced updates for ${burstFragments} fragments, got ${snapshots}`);
+        console.info(`[DesktopVerify] Streamed ${burstFragments} fragments in ${snapshots} live snapshots`);
+      } finally {
+        await run('window.stopBurstCounting()');
+        model.burst.resume();
+      }
+      assert.equal(await reply(1), burstReply);
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

@@ -224,7 +224,7 @@ export class MessageProjection {
     return this.rows.slice();
   }
 
-  frame(frame: AssistantStreamFrame): Row[] | undefined {
+  frame(frame: AssistantStreamFrame): 'changed' | 'reset' | undefined {
     if (frame.type === 'start') {
       this.stream = {
         id: frame.attemptId, revision: frame.revision, turn: frame.turn, step: frame.step,
@@ -237,13 +237,19 @@ export class MessageProjection {
     stream.revision = frame.revision;
     if (frame.type === 'end') {
       this.stream = undefined;
-      if (frame.outcome.kind === 'abandoned' || frame.outcome.eventType === 'assistant/attempt') return this.snapshot();
+      if (frame.outcome.kind === 'abandoned' || frame.outcome.eventType === 'assistant/attempt') return 'reset';
       return;
     }
     const { chunk, time } = frame;
     if (chunk.type === 'finish' || chunk.type === 'usage') return;
     stream.assembler.push(chunk);
     stream.order.push(chunk, time);
+    return 'changed';
+  }
+
+  streamingSnapshot() {
+    const stream = this.stream;
+    if (!stream) return;
     const tail = stream.order.rows(this.scope(stream), stream.assembler.blocks(), this.provider === COMPLETIONS_PROVIDER);
     return [...this.rows, ...tail];
   }

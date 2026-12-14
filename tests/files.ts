@@ -181,7 +181,7 @@ function wav() {
   return Buffer.concat([header, pcm]);
 }
 
-export async function verifyFilePreviews({ click, check, capture, directory }: Harness) {
+export async function verifyFilePreviews({ run, click, check, capture, directory }: Harness) {
   const folder = resolve(directory, 'workspace');
   const md = resolve(folder, '项目说明.md');
   writeFileSync(md, '\ufeff# 文件预览\n\n| 名称 | 状态 |\n| --- | --- |\n| Markdown | 完成 |\n\n' +
@@ -289,6 +289,18 @@ export async function verifyFilePreviews({ click, check, capture, directory }: H
   }
   assert.ok(pdfLoaded, 'Chromium loaded the PDF document in its native viewer');
   await check('PDF is read-only', "!q('#file-edit')");
+  await run(`(() => {
+    const preview = q('.file-content:not([hidden]) #file-native-preview');
+    const bounds = preview.getBoundingClientRect();
+    q('#workspace-file-tree').dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, button: 2, clientX: bounds.left + 12, clientY: bounds.top + 12,
+    }));
+  })()`);
+  await check('file menu overlaps the PDF', "q('.file-tree-menu:popover-open')?.checkVisibility()");
+  for (let i = 0; i < 100 && document.getVisible(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(document.getVisible(), false, 'Native PDF yields to the file menu');
+  await run("q('.file-tree-menu:popover-open').hidePopover()");
+  assert.equal(await nativeReady('/样例.pdf'), document, 'Closing the menu restores the same PDF viewer');
   await openFile('小图.svg');
   await check('the image tab decodes the local SVG', "q('.file-content:not([hidden]) #file-image')?.naturalWidth === 42");
   await openFile('声音.wav');

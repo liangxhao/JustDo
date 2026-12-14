@@ -38,7 +38,6 @@ function LocalShell({ sessionId, workspace }: Props) {
   const api = window.harness.terminal;
   const mounted = useRef(false);
   const active = useRef<TerminalTicket>();
-  const timer = useRef<number>();
   const display = useRef<HTMLDivElement>(null);
   const screen = useRef<XTerm>();
   const input = useRef<HTMLTextAreaElement>(null);
@@ -56,7 +55,6 @@ function LocalShell({ sessionId, workspace }: Props) {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      window.clearTimeout(timer.current);
       const ticket = active.current;
       active.current = undefined;
       if (ticket) void api.close(ticket).catch(() => {});
@@ -64,7 +62,6 @@ function LocalShell({ sessionId, workspace }: Props) {
   }, [api]);
 
   const finish = useCallback((message: string) => {
-    window.clearTimeout(timer.current);
     active.current = undefined;
     if (screen.current) screen.current.options.disableStdin = true;
     history.current = [];
@@ -119,13 +116,17 @@ function LocalShell({ sessionId, workspace }: Props) {
 
     const read = async () => {
       try {
-        const result = await api.read(ticket);
-        if (active.current !== ticket) return;
-        // Do not drain another batch until xterm has parsed the previous one.
-        if (result.text) await new Promise<void>(resolve => term.write(result.text, resolve));
-        if (active.current !== ticket) return;
-        if (result.exited) finish(result.code === null ? words().failed : words().exited + ' ' + result.code);
-        else timer.current = window.setTimeout(read, result.text ? 0 : 40);
+        while (active.current === ticket) {
+          const result = await api.read(ticket);
+          if (active.current !== ticket) return;
+          // Do not drain another batch until xterm has parsed the previous one.
+          if (result.text) await new Promise<void>(resolve => term.write(result.text, resolve));
+          if (active.current !== ticket) return;
+          if (result.exited) {
+            finish(result.code === null ? words().failed : words().exited + ' ' + result.code);
+            return;
+          }
+        }
       } catch {
         if (active.current !== ticket) return;
         finish(words().failed);

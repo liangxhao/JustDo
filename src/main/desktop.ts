@@ -61,6 +61,7 @@ interface DesktopTest {
 registerFilePreviewScheme();
 
 const page = resolve(__dirname, 'renderer/index.html');
+const pageURL = pathToFileURL(page).href;
 const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME, 'harness-desktop');
 let workspace: string;
 let testing = false;
@@ -287,7 +288,7 @@ async function shutdown() {
 function listen(channel: string, handler: (input: unknown, sessionId: unknown) => unknown) {
   ipcMain.handle(channel, (event, value: unknown, sessionId: unknown) => {
     if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
-      event.senderFrame.url !== pathToFileURL(page).href) throw new Error('Invalid caller');
+      event.senderFrame.url !== pageURL) throw new Error('Invalid caller');
     return handler(value, sessionId);
   });
 }
@@ -354,7 +355,7 @@ async function connectRenderer() {
     computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })),
     drawingControl(win, listen, () => preferences.language()));
   const confirm = appPermission(win, listen);
-  const files = connectFiles(win, listen, () => models.info().workspace, workspaceIdentity);
+  const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity);
   syncFilesPreview = files.syncPreviewSession;
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
@@ -388,7 +389,7 @@ async function connectRenderer() {
     },
   });
 
-  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.info().workspace : undefined);
+  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.workspace : undefined);
   function detachRenderer() {
     jobs.sync();
     void side.close();
@@ -652,7 +653,7 @@ async function connectRenderer() {
   });
   listen(Channel.Configure, input => reconfigure(() => models.save(input as ModelChange)));
   connectWorktrees(win, listen, workspace, testing, {
-    workspace: () => models.info().workspace, language: () => preferences.language(),
+    workspace: () => models.workspace, language: () => preferences.language(),
     reconfigure, select: selectFolder,
   });
   listen(Channel.Workspace, selection => reconfigure(async () => {
@@ -677,7 +678,7 @@ async function connectRenderer() {
     return selectFolder(folder);
   }));
   function selectFolder(folder?: string) {
-    if (closing || folder === models.info().workspace) return false;
+    if (closing || folder === models.workspace) return false;
     models.selectFolder(folder);
     workspaceHistory.remember(folder);
     return true;
@@ -838,7 +839,7 @@ async function start(test?: DesktopTest) {
     });
   }
   win.webContents.on('will-navigate', event => event.preventDefault());
-  connectSpeech(win.webContents, pathToFileURL(page).href, workspace, listen, serviceFetch);
+  connectSpeech(win.webContents, pageURL, workspace, listen, serviceFetch);
   editor = createDrawioHost(win, workspace, testing);
   await connectRenderer();
   launch();

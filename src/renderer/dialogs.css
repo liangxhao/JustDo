@@ -14,20 +14,6 @@
   box-shadow: 0 18px 90px rgb(0 0 0 / 18%);
 }
 .model-settings::backdrop { background: rgb(15 23 42 / 24%); }
-.model-profiles { margin-top: 12px; }
-.model-profiles select {
-  width: 100%;
-  margin: 6px 0 8px;
-  padding: 8px;
-  font: inherit;
-  background: var(--background);
-  color: inherit;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-}
-.model-profiles p { overflow-wrap: anywhere; }
-.model-profiles .setting-row { flex-wrap: wrap; }
-.model-profiles .setting-row button { padding: 5px 9px; font-size: 13px; }
 #remove-model, #confirm-remove-model { color: var(--destructive); margin-left: auto; }
 .model-settings h2 { font-size: 19px; font-weight: 600; }
 .model-settings h3 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
@@ -45,11 +31,6 @@
 .model-settings input:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
-}
-.model-settings .setting-row, .model-settings fieldset > .setting-row {
-  display: flex;
-  gap: 9px;
-  align-items: center;
 }
 .model-settings footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 20px; }
 .model-settings button { cursor: pointer; border-radius: 9px; padding: 7px 14px; }

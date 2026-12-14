@@ -12,7 +12,7 @@ import { savePreferences, usePreferences } from './preferences-store';
 import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
 import { useBrowserAnnotation } from './browser-annotation';
 import { type BrowserSettingsTarget, useBrowserMenu } from './browser-menu';
-import { covered, viewportOverlayAttributes } from './native-viewport';
+import { covered, watchNativeViewport } from './native-viewport';
 import { RecentFileCards } from './recent-files';
 import './browser.css';
 
@@ -213,19 +213,9 @@ function useViewport(active: boolean, id?: string) {
       previous = key;
       void api.layout(id, bounds);
     };
-    const resize = new ResizeObserver(sync);
-    resize.observe(box);
-    const modal = new MutationObserver(sync);
-    modal.observe(document.body, { subtree: true, childList: true, attributes: true,
-      attributeFilter: viewportOverlayAttributes });
-    window.addEventListener('resize', sync);
-    document.addEventListener('transitionend', sync);
-    sync();
+    const unwatch = watchNativeViewport(box, sync);
     return () => {
-      resize.disconnect();
-      modal.disconnect();
-      window.removeEventListener('resize', sync);
-      document.removeEventListener('transitionend', sync);
+      unwatch();
       void api.layout(id, null);
     };
   }, [active, id]);

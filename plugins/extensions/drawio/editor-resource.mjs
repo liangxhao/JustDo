@@ -121,7 +121,7 @@ export async function startAssets(readAsset) {
   return { http, origin, base: `${origin}/${token}/` };
 }
 
-export function validateDiagram(args) {
+export function validateDiagram(args, structure) {
   const xml = args?.xml;
   if (
     typeof xml !== 'string' ||
@@ -133,18 +133,18 @@ export function validateDiagram(args) {
   }
   const parser = new SaxesParser();
   let depth = 0;
-  parser.on('opentag', ({ name }) => {
-    if (!depth && name !== 'mxfile' && name !== 'mxGraphModel') throw new Error('Invalid diagram root');
-    if (++depth > 256) throw new Error('Diagram XML is too deeply nested');
+  const invalidXml = () => { throw new Error('Invalid diagram XML; check closing tags, attributes and escaped labels.'); };
+  parser.on('error', invalidXml);
+  parser.on('opentag', tag => {
+    if (!depth && tag.name !== 'mxfile' && tag.name !== 'mxGraphModel') invalidXml();
+    if (++depth > 256) invalidXml();
+    structure?.open(tag);
   });
   parser.on('closetag', () => {
     depth--;
+    structure?.close();
   });
-  try {
-    parser.write(xml).close();
-  } catch {
-    throw new Error('Invalid diagram XML; check closing tags, attributes and escaped labels.');
-  }
+  parser.write(xml).close();
   return {
     xml,
     title: typeof args.title === 'string' ? args.title.slice(0, 160) : 'Diagram',

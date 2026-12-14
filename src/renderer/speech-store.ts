@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react';
-import type { SpeechCatalog, SpeechCatalogAction } from '../speech.js';
+import type { SpeechCatalog, SpeechCatalogAction, SpeechKind } from '../speech.js';
+
+type RecordingRoute = { key: string; deviceId: string; maxSeconds: number };
 
 let catalog: SpeechCatalog | undefined;
+let recording: RecordingRoute | undefined;
+let playback: string | undefined;
 let loadStatus: 'loading' | 'failed' | 'ready' = 'loading';
 let revision = 0;
 let published = 0;
@@ -29,6 +33,31 @@ export function useSpeechCatalog() {
   return useSyncExternalStore(subscribe, getCatalog);
 }
 
+export function useSpeechRecording() {
+  return useSyncExternalStore(subscribe, () => recording);
+}
+
+export function useSpeechPlayback() {
+  return useSyncExternalStore(subscribe, () => playback);
+}
+
+function routeKey(next: SpeechCatalog, kind: SpeechKind, options?: readonly (string | number)[]) {
+  const service = next.settings[kind];
+  if (!service) return;
+  const { providerId, modelId } = next.routing[kind];
+  return JSON.stringify([providerId, modelId, service.baseURL, service.model, service.voice, service.hasKey, options]);
+}
+
+function publishCatalog(next: SpeechCatalog) {
+  const { inputDeviceId: deviceId, maxRecordingSeconds: maxSeconds, inputLanguage } = next.routing;
+  const key = routeKey(next, 'input', [deviceId, maxSeconds, inputLanguage]);
+  if (recording?.key !== key) recording = key ? { key, deviceId, maxSeconds } : undefined;
+  playback = routeKey(next, 'output');
+  catalog = next;
+  loadStatus = 'ready';
+  notify();
+}
+
 export function useSpeechCatalogLoadStatus() {
   return useSyncExternalStore(subscribe, getLoadStatus);
 }
@@ -43,9 +72,7 @@ async function requestCatalog(action?: SpeechCatalogAction) {
     const result = await window.harness.speech.catalog(action);
     if (request > published) {
       published = request;
-      catalog = result;
-      loadStatus = 'ready';
-      notify();
+      publishCatalog(result);
     }
     return result;
   } catch (error) {

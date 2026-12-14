@@ -181,6 +181,7 @@ const { ctx, agentOptions, contextModel, workspaceMutationTools, extensionErrors
       requestApproval(path, content, signal, kind, undefined, id));
   }).catch(() => process.exit(1));
 let projection: MessageProjection | undefined;
+let streamUpdate: ReturnType<typeof setTimeout> | undefined;
 let handle: AgentHandle | undefined;
 let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps };
 let pending: Promise<void> | undefined;
@@ -206,6 +207,10 @@ function releaseWorkspaceRestriction(agent: Agent) {
 }
 
 function publish(update: Partial<SessionView>) {
+  if (streamUpdate !== undefined && (update.messages || (update.status && update.status !== Status.Running))) {
+    clearTimeout(streamUpdate);
+    streamUpdate = undefined;
+  }
   if (update.sessionId !== undefined && update.sessionId !== state.sessionId) usageReading?.abort();
   state = { ...state, ...update };
   if (state.status !== Status.Ready) state.settledRunId = undefined;
@@ -343,8 +348,19 @@ function visibleMessages(id: string) {
 
 ctx.on('agent/assistant-stream', ({ agent, frame }) => {
   if (state.status !== Status.Running || agent !== handle?.agent) return;
-  const messages = projection?.frame(frame);
-  if (messages) publish({ messages });
+  const current = projection;
+  if (!current) return;
+  const change = current.frame(frame);
+  if (change === 'reset') publish({ messages: current.snapshot() });
+  else if (change === 'changed' && streamUpdate === undefined) {
+    // Keep consuming every native fragment, but only serialize one live view per frame.
+    streamUpdate = setTimeout(() => {
+      streamUpdate = undefined;
+      if (projection !== current || state.status !== Status.Running || !process.connected) return;
+      const messages = current.streamingSnapshot();
+      if (messages) publish({ messages });
+    }, 32);
+  }
 }, { global: true });
 
 ctx.on('agent/pre-step', ({ agent, turn, signal }, next) => {

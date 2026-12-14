@@ -107,8 +107,7 @@ export function MicrophoneDiagnostics({ deviceId, onDevicesChanged, onSample }: 
       }, setElapsed, {
         deviceId,
         maxSeconds: sampleSeconds,
-        onLevel: value => {
-          const percent = Math.round(value * 100);
+        onLevel: percent => {
           setLevel(percent);
           setPeak(previous => Math.max(previous, percent));
         },

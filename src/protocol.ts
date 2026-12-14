@@ -44,7 +44,7 @@ export interface AnswerItem {
   custom?: string;
 }
 
-export interface ModelSummary {
+export interface ModelInfo {
   execution?: import('./model-probe.js').ExecutionOptions;
   baseURL: string;
   model: string;
@@ -53,9 +53,6 @@ export interface ModelSummary {
   drawEnabled: boolean;
   browserEnabled: boolean;
   todoEnabled: boolean;
-}
-
-export interface ModelInfo extends ModelSummary {
   assistants: import('./assistants.js').Assistant[];
   assistantId?: string;
   workspace?: string;
@@ -63,7 +60,6 @@ export interface ModelInfo extends ModelSummary {
   recentWorkspaces?: string[];
   fromEnv: boolean;
   activeId?: string;
-  profiles: Array<ModelSummary & { id: string }>;
   providers: import('./language-models.js').LanguageProvider[];
 }
 

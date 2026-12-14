@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { checkUpdate } from '../plugins/extensions/drawio/updates.js';
+
 export const diagramTools = ['create_diagram', 'read_diagram', 'update_diagram'];
 
 interface Harness {
@@ -27,6 +29,11 @@ export function reviseDiagram(content: unknown) {
 export async function verifyDrawing({ run, click, check, send, reply, capture, directory }: Harness) {
   const diagram = () => readFileSync(resolve(directory, 'diagram.drawio'), 'utf8');
   const original = diagram();
+  const verifyXml = (xml: string) => checkUpdate({ version: 'existing-version', summary: 'Update label', xml });
+  assert.equal(verifyXml(original).xml, original);
+  assert.throws(() => verifyXml(original.replace('</root>', '</other>')), /Invalid diagram XML/);
+  assert.throws(() => verifyXml('<mxfile><diagram>compressed page</diagram></mxfile>'), /complete uncompressed diagram/);
+  assert.throws(() => verifyXml('<mxGraphModel><root><mxCell id="0"/></root></mxGraphModel>'), /complete uncompressed diagram/);
   const state = () => run<Snapshot>('window.harness.state()');
   await check('home composer available', "q('#composer-add:enabled') && !root");
   await click('#composer-add');

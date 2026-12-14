@@ -76,10 +76,11 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   const zh = useLanguage() === 'zh';
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
+    if (stopping) return;
     const start = started ?? Date.now();
     const timer = window.setInterval(() => setSeconds(Math.max(0, Math.floor((Date.now() - start) / 1000))), 1000);
     return () => window.clearInterval(timer);
-  }, [started]);
+  }, [started, stopping]);
   return (
     <div className="chat-meta">
       <span className="chat-pulse" />

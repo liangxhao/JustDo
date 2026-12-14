@@ -18,7 +18,10 @@ interface Shell extends TerminalTicket {
   output: string;
   failed: boolean;
   drained?: boolean;
+  pending?: (batch: TerminalOutput) => void;
 }
+
+const disconnected: TerminalOutput = { text: '', exited: true, code: null };
 
 function environment() {
   const env: NodeJS.ProcessEnv = {};
@@ -53,7 +56,22 @@ export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: (
   function close() {
     const shell = active;
     active = undefined;
-    if (shell) release(shell.child);
+    if (!shell) return;
+    const pending = shell.pending;
+    shell.pending = undefined;
+    pending?.(disconnected);
+    release(shell.child);
+  }
+
+  function flush(shell: Shell) {
+    const { child, output, pending } = shell;
+    const exited = shell.failed || !!shell.drained;
+    if (active !== shell || !pending || (!output && !exited)) return;
+    shell.pending = undefined;
+    shell.output = '';
+    if (exited) close();
+    else child.stdout.resume();
+    pending({ text: output, exited, code: shell.failed ? null : child.exitCode });
   }
 
   function owned(value: unknown) {
@@ -76,31 +94,35 @@ export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: (
     const id = randomUUID();
     const shell: Shell = { child, folder, sessionId: session, id, output: '', failed: false };
     active = shell;
-    const failed = () => { shell.failed = true; };
+    const failed = () => {
+      shell.failed = true;
+      flush(shell);
+    };
     child.on('error', failed);
     // The exit event may precede the last buffered bytes from a paused output pipe.
-    child.once('close', () => { shell.drained = true; });
+    child.once('close', () => {
+      shell.drained = true;
+      flush(shell);
+    });
     child.stdin.on('error', failed);
     child.stderr.on('error', failed).resume();
     child.stdout.on('error', failed).setEncoding('utf8').on('data', (text: string) => {
       shell.output += text;
       // A slow renderer backpressures the helper and, in turn, the native PTY.
       if (shell.output.length >= 65536) child.stdout.pause();
+      flush(shell);
     });
     return { sessionId: session, id, shell: windows ? 'Windows PowerShell' : '/bin/sh' };
   });
 
-  listen(TerminalChannel.Read, (ticket): TerminalOutput => {
+  listen(TerminalChannel.Read, (ticket) => {
     const shell = owned(ticket);
-    if (!shell) return { text: '', exited: true, code: null };
-    const { child, output } = shell;
-    const exited = shell.failed || !!shell.drained;
-    if (exited) close();
-    else {
-      shell.output = '';
-      child.stdout.resume();
-    }
-    return { text: output, exited, code: shell.failed ? null : child.exitCode };
+    if (!shell) return disconnected;
+    if (shell.pending) throw new Error('Terminal read already pending');
+    return new Promise<TerminalOutput>(resolve => {
+      shell.pending = resolve;
+      flush(shell);
+    });
   });
 
   function send(ticket: unknown, input: string | TerminalSize) {

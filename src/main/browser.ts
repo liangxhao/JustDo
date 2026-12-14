@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
@@ -139,6 +138,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   let active: Tab | undefined;
   let documentRevision = 0;
   let approvedTab: BrowserState['approvedTab'];
+  let notifyFirstPage: (() => void) | undefined;
   let bounds: BrowserBounds | undefined;
   let capacity = false;
   const downloadIntents = new WeakMap<Electron.WebContents, { until: number; target?: string }>();
@@ -177,15 +177,25 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       const owner = sessionId;
       approvedTab = { sessionId: owner, tabId: tab.id };
       publish();
-      // Give the native page and its renderer viewport time to become ready
-      // before a model can request a snapshot in the same turn.
+      // The native load and Renderer viewport can become ready in either order.
+      const fallback = 'The first browser tab was opened. Ask the user to confirm the page is visible and loaded before requesting a snapshot.';
       const deadline = performance.now() + 5000;
-      while (active === tab && sessionId === owner && windowVisible() && performance.now() < deadline) {
-        if (tab.error) return 'Opened the first browser tab, but the page failed to load.';
-        if (readyPage()) return 'The first browser tab is ready. Request a separate snapshot to read it.';
-        await delay(50);
-      }
-      return 'The first browser tab was opened. Ask the user to confirm the page is visible and loaded before requesting a snapshot.';
+      return new Promise<string>(resolve => {
+        let timer: NodeJS.Timeout | undefined;
+        function finish(result: string) {
+          clearTimeout(timer);
+          if (notifyFirstPage === check) notifyFirstPage = undefined;
+          resolve(result);
+        }
+        function check() {
+          if (active !== tab || sessionId !== owner || !windowVisible() || performance.now() >= deadline) finish(fallback);
+          else if (tab.error) finish('Opened the first browser tab, but the page failed to load.');
+          else if (readyPage()) finish('The first browser tab is ready. Request a separate snapshot to read it.');
+        }
+        notifyFirstPage = check;
+        check();
+        if (notifyFirstPage === check) timer = setTimeout(() => finish(fallback), 5000);
+      });
     },
     address: value => visit(value, '', false)?.url,
     current: readyPage,
@@ -271,6 +281,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     };
   }
   function publish() {
+    notifyFirstPage?.();
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(BrowserChannel.Update, snapshot());
   }
   function save(change: (items: BrowserVisit[]) => BrowserVisit[] | undefined) {
@@ -381,6 +392,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     select(undefined);
     for (const tab of tabs.values()) release(tab);
     tabs.clear();
+    notifyFirstPage?.();
   }
   function createPage(tab: Tab) {
     const current = new WebContentsView({ webPreferences: {
@@ -577,6 +589,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (!active || id !== active.id) return;
     bounds = viewport(value);
     position();
+    notifyFirstPage?.();
   });
   listen(BrowserChannel.Action, (action, id) => {
     if (action === 'dispose') {
@@ -652,8 +665,12 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   win.on('blur', demonstration.invalidate);
   win.on('hide', demonstration.invalidate);
   win.on('minimize', demonstration.invalidate);
-  win.on('hide', tools.invalidate);
-  win.on('minimize', tools.invalidate);
+  const onWindowHidden = () => {
+    tools.invalidate();
+    notifyFirstPage?.();
+  };
+  win.on('hide', onWindowHidden);
+  win.on('minimize', onWindowHidden);
   win.webContents.on('render-process-gone', dispose);
   win.webContents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) dispose();

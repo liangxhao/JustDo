@@ -1,26 +1,31 @@
 import { ArrowTurnDownLeftIcon } from '@heroicons/react/24/outline';
 import * as monaco from 'monaco-editor';
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker&inline';
-import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker.js?worker&inline';
-import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker.js?worker&inline';
-import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker&inline';
-import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker.js?worker&inline';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { i18nService, useLanguage } from './i18n';
 import './file-source-editor.css';
 
-const types = new Map<string, typeof EditorWorker>([
-  ['css', CssWorker], ['less', CssWorker], ['scss', CssWorker],
-  ['html', HtmlWorker], ['handlebars', HtmlWorker], ['razor', HtmlWorker],
-  ['json', JsonWorker], ['javascript', TypeScriptWorker], ['typescript', TypeScriptWorker],
+const editorWorker = () => import('monaco-editor/esm/vs/editor/editor.worker.js?worker&inline');
+const cssWorker = () => import('monaco-editor/esm/vs/language/css/css.worker.js?worker&inline');
+const htmlWorker = () => import('monaco-editor/esm/vs/language/html/html.worker.js?worker&inline');
+const jsonWorker = () => import('monaco-editor/esm/vs/language/json/json.worker.js?worker&inline');
+const typeScriptWorker = () => import('monaco-editor/esm/vs/language/typescript/ts.worker.js?worker&inline');
+
+const workerLoaders = new Map<string, typeof editorWorker>([
+  ['css', cssWorker], ['less', cssWorker], ['scss', cssWorker],
+  ['html', htmlWorker], ['handlebars', htmlWorker], ['razor', htmlWorker],
+  ['json', jsonWorker], ['javascript', typeScriptWorker], ['typescript', typeScriptWorker],
 ]);
 
-// Workers ship inside the renderer bundle and are created as local Blob URLs.
-// The app's file:// origin never needs a CDN or same-directory worker fetch.
+// Load only the worker Monaco requests. Its bundled source runs as a local Blob
+// URL under the file:// renderer's existing content security policy.
 const environment = globalThis as typeof globalThis & { MonacoEnvironment?: monaco.Environment };
 environment.MonacoEnvironment = {
-  getWorker(_moduleId, label) { return new (types.get(label) ?? EditorWorker)(); },
+  async getWorker(_moduleId, label) {
+    const loadWorker = workerLoaders.get(label) ?? editorWorker;
+    const { default: Worker } = await loadWorker();
+    return new Worker();
+  },
 };
 
 const darkTheme = 'file-source-dark';

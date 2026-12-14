@@ -20,6 +20,7 @@ interface Controls {
 }
 
 export async function verifyModels({ run, click, check, capture, restart, directory }: Controls) {
+  const countModels = (info: ModelInfo) => info.providers.reduce((count, provider) => count + provider.models.length, 0);
   const initial = await run<ModelInfo>('window.harness.modelInfo()');
   const previous = await run<Snapshot>('window.harness.state()');
   assert.ok(initial.activeId && !initial.workspace);
@@ -152,7 +153,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await click('#save-model');
     await check('connect second model', "!q('#model-settings') && q('#composer-add:enabled') && !root");
     const active = await run<ModelInfo>('window.harness.modelInfo()');
-    assert.ok(active.activeId && active.hasKey && active.profiles.length === initial.profiles.length + 1);
+    assert.ok(active.activeId && active.hasKey && countModels(active) === countModels(initial) + 1);
     assert.equal(active.workspace, undefined, 'A model switch must respect an explicit workspace disconnect');
     const modelOption = (id: string) => '[data-composer-model="' + id + '"]';
     const option = (id: string) => 'q(' + JSON.stringify(modelOption(id)) + ')';
@@ -204,7 +205,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
     const repair = new ModelProfile(isolated, {});
     assert.equal(repair.info().model, '');
-    assert.equal(repair.info().profiles.length, active.profiles.length);
+    assert.equal(countModels(repair.info()), countModels(active));
     await repair.save({ type: 'activate', id: initial.activeId });
     assert.equal(new ModelProfile(isolated, {}).info().activeId, initial.activeId);
     assert.ok(await run<boolean>("window.harness.send('', (await window.harness.state()).sessionId, ['unissued-token']).then(() => false, () => true)"));

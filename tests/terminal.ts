@@ -75,5 +75,44 @@ export async function verifyTerminal({ run, click, check, capture, directory }: 
   await check('drain final output on shell exit', "q('#terminal-start:enabled') && q('#terminal-output .xterm-rows')?.textContent.includes('final-line')", 30000);
   await click('#panel-close');
   await check('terminal tab and shell released', "!q('#terminal-start, [data-panel-tab=terminal]')");
+  const waitForInput = windows
+    ? "[Console]::Write(('idle-'+'ready'));[void][Console]::ReadKey($true)"
+    : "printf '%s%s' idle- ready; IFS= read -r unused";
+  const idleResult = await run(`(async () => {
+    const terminal = window.harness.terminal;
+    const ticket = await terminal.start((await window.harness.state()).sessionId);
+    if (!ticket) throw new Error('Unable to start terminal for idle read');
+    let timeout;
+    async function observe() {
+      if (!await terminal.write(ticket, ${JSON.stringify(waitForInput + '\r')})) throw new Error('Terminal input rejected');
+      let text = '';
+      while (!text.includes('idle-ready')) {
+        const result = await terminal.read(ticket);
+        if (result.exited || !result.text) throw new Error('Terminal read completed without output');
+        text = (text + result.text).slice(-4096);
+      }
+      for (;;) {
+        const pending = terminal.read(ticket);
+        let timer;
+        const batch = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, 150); })])
+          .finally(() => clearTimeout(timer));
+        if (!batch) {
+          await terminal.close(ticket);
+          return pending;
+        }
+        if (batch.exited || !batch.text) throw new Error('Terminal returned an empty batch while waiting for keyboard input');
+      }
+    }
+    try {
+      const deadline = new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('Timed out verifying idle terminal read')), 12000);
+      });
+      return await Promise.race([observe(), deadline]);
+    } finally {
+      clearTimeout(timeout);
+      await terminal.close(ticket);
+    }
+  })()`);
+  assert.deepEqual(idleResult, { text: '', exited: true, code: null });
   await showLauncher({ run, click, check });
 }

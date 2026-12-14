@@ -1,7 +1,7 @@
 import {
   ChevronRightIcon, ClockIcon, FolderOpenIcon, MagnifyingGlassIcon, PencilSquareIcon, PlusIcon, TrashIcon,
 } from '@heroicons/react/24/outline';
-import { type ComponentProps, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { i18nService } from './i18n';
 import { Rail, type DesktopPage } from './rail';
@@ -140,15 +140,21 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   }
   const [viewport, setViewport] = useState(window.innerWidth);
   const [preferredWidth, setPreferredWidth] = useState(() => Number(localStorage.getItem('sidebar.width')) || 240);
-  const drag = useRef(0);
+  const drag = useRef<{ pointerId: number; offset: number; start: number; latest: number; original: number }>();
+  const cancelResize = useCallback((pointerId?: number) => {
+    const resize = drag.current;
+    if (!resize || (pointerId !== undefined && resize.pointerId !== pointerId)) return;
+    drag.current = undefined;
+    setPreferredWidth(resize.original);
+  }, []);
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  useEffect(() => {
-    try { localStorage.setItem('sidebar.width', String(preferredWidth)); } catch { setError(true); }
-  }, [preferredWidth]);
+  function persistWidth(value: number) {
+    try { localStorage.setItem('sidebar.width', String(value)); } catch { setError(true); }
+  }
   useEffect(() => {
     try { localStorage.setItem('sidebar.groupBy', byFolder ? 'workspace' : 'time'); } catch { setError(true); }
   }, [byFolder]);
@@ -192,6 +198,12 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
   const clamp = (next: number) => Math.max(minWidth, Math.min(next, maxWidth));
   const width = clamp(preferredWidth);
   const visible = home && !collapsed && maxWidth >= 140;
+  useEffect(() => {
+    if (!visible) { cancelResize(); return; }
+    const cancel = () => cancelResize();
+    window.addEventListener('blur', cancel);
+    return () => window.removeEventListener('blur', cancel);
+  }, [visible, cancelResize]);
   useEffect(() => {
     if (!visible) { setCreatingGroup(false); setDeletingGroup(undefined); setGroupDrop(undefined); }
     if (!visible || locked) setDeleting(undefined);
@@ -412,21 +424,35 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
       <div role="separator" tabIndex={0} aria-label={t.resize} aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={minWidth} aria-valuemax={maxWidth}
         onPointerDown={event => {
-          if (event.button !== 0 || !event.isPrimary) return;
+          if (event.button !== 0 || !event.isPrimary || drag.current) return;
           event.preventDefault();
-          drag.current = event.clientX - width;
+          drag.current = {
+            pointerId: event.pointerId, offset: event.clientX - width, start: width, latest: width, original: preferredWidth,
+          };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={event => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-            setPreferredWidth(clamp(Math.round(event.clientX - drag.current)));
-          }
+          const resize = drag.current;
+          if (!resize || resize.pointerId !== event.pointerId) return;
+          resize.latest = clamp(Math.round(event.clientX - resize.offset));
+          setPreferredWidth(resize.latest === resize.start ? resize.original : resize.latest);
         }}
+        onPointerUp={event => {
+          const resize = drag.current;
+          if (!resize || resize.pointerId !== event.pointerId) return;
+          drag.current = undefined;
+          if (resize.latest !== resize.start) persistWidth(resize.latest);
+        }}
+        onPointerCancel={event => cancelResize(event.pointerId)}
+        onLostPointerCapture={event => cancelResize(event.pointerId)}
         onKeyDown={event => {
           const action = { ArrowLeft: width - 24, ArrowRight: width + 24, Home: minWidth, End: maxWidth };
           if (!Object.hasOwn(action, event.key)) return;
           event.preventDefault();
-          setPreferredWidth(clamp(action[event.key as keyof typeof action]));
+          const next = clamp(action[event.key as keyof typeof action]);
+          if (next === width || drag.current) return;
+          setPreferredWidth(next);
+          persistWidth(next);
         }} />
       <div className="session-tools">
         <button id="new-session" disabled={locked} title={busy ? t.busy : t.newChat + (newKey ? ' (' + newKey + ')' : '')} onClick={onNew}>

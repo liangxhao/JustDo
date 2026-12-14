@@ -264,16 +264,15 @@ export class ModelProfile {
     return this.assistants.find(item => item.id === id && !item.archived);
   }
 
+  get workspace() {
+    return this.value ? this.folder : undefined;
+  }
+
   info(): ModelInfo {
     return {
-      workspace: this.value ? this.folder : undefined, defaultWorkspace: this.defaultWorkspace,
+      workspace: this.workspace, defaultWorkspace: this.defaultWorkspace,
       assistants: this.assistants, assistantId: this.assistant?.id, activeId: this.activeId,
       providers: this.providers.map(publicProvider),
-      profiles: this.providers.flatMap(({ baseURL, encryptedKey, models }) =>
-        models.map(({ id, model, askEnabled, drawEnabled, browserEnabled, todoEnabled, execution }) => ({
-          execution, id, baseURL, model, hasKey: !!encryptedKey, askEnabled: askEnabled !== false,
-          drawEnabled: drawEnabled !== false, browserEnabled: !!browserEnabled, todoEnabled: !!todoEnabled,
-        }))),
       model: this.value?.model ?? '', baseURL: this.value?.baseURL ?? '',
       execution: this.value?.execution,
       hasKey: !!this.value?.apiKey, fromEnv: this.fromEnv,

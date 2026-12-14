@@ -1,9 +1,9 @@
 import { MicrophoneIcon, SpeakerWaveIcon, StopIcon, XMarkIcon } from '@heroicons/react/24/outline';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { speechTextLimit } from '../speech.js';
 import { i18nService } from './i18n';
 import { record } from './record';
-import { useSpeechCatalog } from './speech-store';
+import { useSpeechPlayback, useSpeechRecording } from './speech-store';
 import './speech.css';
 
 const labels = {
@@ -26,16 +26,14 @@ const api = window.harness.speech;
 let stopPlayback: (() => void) | undefined;
 
 export function SpeakButton({ text, preview }: { text: string; preview?: boolean }) {
-  const catalog = useSpeechCatalog();
-  const output = catalog?.settings.output;
-  const route = catalog?.routing.output;
+  const output = useSpeechPlayback();
   const [state, set] = useState<'playing' | 'failed'>();
   const owner = useRef<() => void>(undefined);
   const t = labels[i18nService.getLanguage()];
   useEffect(() => {
     set(undefined);
     return () => owner.current?.();
-  }, [text, output?.baseURL, output?.model, output?.voice, output?.hasKey, route?.providerId, route?.modelId]);
+  }, [text, output]);
   if (!output) return null;
   const playing = state === 'playing';
   const long = text.length > speechTextLimit;
@@ -46,11 +44,12 @@ export function SpeakButton({ text, preview }: { text: string; preview?: boolean
     let context: AudioContext;
     try { context = new AudioContext(); }
     catch { set('failed'); return; }
+    let requesting = false;
     const stop = () => {
       if (stopPlayback !== stop) return;
       stopPlayback = owner.current = undefined;
-      void api.stop('output');
-      void context.close();
+      if (requesting) void api.stop('output');
+      void context.close().catch(() => {});
       set(undefined);
     };
     owner.current = stopPlayback = stop;
@@ -58,7 +57,9 @@ export function SpeakButton({ text, preview }: { text: string; preview?: boolean
     try {
       await context.resume();
       if (owner.current !== stop) return;
+      requesting = true;
       const data = await api.synthesize(text);
+      requesting = false;
       if (!data || owner.current !== stop) return stop();
       const audio = await context.decodeAudioData(new Uint8Array(data).buffer);
       if (owner.current !== stop) return;
@@ -68,6 +69,7 @@ export function SpeakButton({ text, preview }: { text: string; preview?: boolean
       source.onended = stop;
       source.start();
     } catch {
+      requesting = false;
       if (owner.current === stop) { stop(); set('failed'); }
     }
   };
@@ -83,24 +85,22 @@ export function SpeakButton({ text, preview }: { text: string; preview?: boolean
 type Phase = 'pending' | 'recording' | 'confirm' | 'wait' | 'error';
 
 export function Dictation({ append, id = 'dictate' }: { append(text: string): void; id?: string }) {
-  const catalog = useSpeechCatalog();
-  const input = catalog?.settings.input;
-  const deviceId = catalog?.routing.inputDeviceId;
-  const maxSeconds = catalog?.routing.maxRecordingSeconds;
-  const route = catalog?.routing.input;
+  const input = useSpeechRecording();
   const [phase, setPhase] = useState<Phase>();
   const [seconds, count] = useState(0);
   const current = useRef<AbortController>(undefined);
   const finish = useRef<() => void>(undefined);
   const t = labels[i18nService.getLanguage()];
-  function cancel() {
-    current.current?.abort();
+  const clear = useCallback(() => {
     current.current = undefined;
     finish.current = undefined;
     setPhase(undefined);
-  }
-  useEffect(() => cancel, [input?.baseURL, input?.model, input?.hasKey, route?.providerId, route?.modelId,
-    deviceId, maxSeconds, catalog?.routing.inputLanguage]);
+  }, []);
+  const cancel = useCallback(() => {
+    current.current?.abort();
+    clear();
+  }, [clear]);
+  useEffect(() => cancel, [cancel, input]);
   if (!input) return null;
   async function start() {
     stopPlayback?.();
@@ -115,7 +115,7 @@ export function Dictation({ append, id = 'dictate' }: { append(text: string): vo
       const wav = await record(job.signal, done => {
         setPhase('recording');
         finish.current = done;
-      }, count, { deviceId, maxSeconds });
+      }, count, input);
       job.signal.throwIfAborted();
       if (!wav.confirmed) {
         setPhase('confirm');
@@ -130,7 +130,7 @@ export function Dictation({ append, id = 'dictate' }: { append(text: string): vo
       if (job.signal.aborted) return;
       if (!text) throw new Error('No transcript');
       append(text);
-      cancel();
+      clear();
     } catch {
       if (!job.signal.aborted) { cancel(); setPhase('error'); }
     }

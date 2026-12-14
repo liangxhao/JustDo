@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 
 import type { McpUiState, McpUiTarget } from '../mcp-ui.js';
 import { i18nService } from './i18n';
-import { covered, viewportOverlayAttributes } from './native-viewport';
+import { covered, watchNativeViewport } from './native-viewport';
 
 const labels = {
   zh: {
@@ -73,21 +73,9 @@ function Resource({ target: { sessionId, appId, tool, seq, file }, active }: Pro
       previous = key;
       void api.layout(id, bounds);
     }
-    const size = new ResizeObserver(sync);
-    size.observe(box);
-    const overlay = new MutationObserver(sync);
-    overlay.observe(document.body, {
-      subtree: true, childList: true, attributes: true, attributeFilter: viewportOverlayAttributes,
-    });
-    overlay.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    window.addEventListener('resize', sync);
-    document.addEventListener('transitionend', sync);
-    sync();
+    const unwatch = watchNativeViewport(box, sync, { theme: true });
     return () => {
-      size.disconnect();
-      overlay.disconnect();
-      window.removeEventListener('resize', sync);
-      document.removeEventListener('transitionend', sync);
+      unwatch();
       void api.layout(id, null);
     };
   }, [active, api, id, status]);

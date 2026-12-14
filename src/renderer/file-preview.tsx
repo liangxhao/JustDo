@@ -5,7 +5,7 @@ import type { FilePreview } from '../files.js';
 import { FileMarkdown } from './file-preview-markdown';
 import { WorkspaceFileIcon } from './file-type-icon';
 import { useLanguage } from './i18n';
-import { covered, viewportOverlayAttributes } from './native-viewport';
+import { covered, watchNativeViewport } from './native-viewport';
 import './file-preview.css';
 
 const labels = {
@@ -203,24 +203,10 @@ function NativeFile({ url, type, encoding, workspace, path, active, onReload }: 
         () => { if (current && bounds) fail(true); },
       );
     };
-    const resize = new ResizeObserver(sync);
-    resize.observe(node);
-    const modals = new MutationObserver(sync);
-    modals.observe(document.body, { subtree: true, childList: true, attributes: true,
-      attributeFilter: viewportOverlayAttributes });
-    window.addEventListener('resize', sync);
-    window.addEventListener('scroll', sync, true);
-    document.addEventListener('transitionend', sync);
-    document.addEventListener('toggle', sync, true);
-    sync();
+    const unwatch = watchNativeViewport(node, sync, { scroll: true });
     return () => {
       current = false;
-      resize.disconnect();
-      modals.disconnect();
-      window.removeEventListener('resize', sync);
-      window.removeEventListener('scroll', sync, true);
-      document.removeEventListener('transitionend', sync);
-      document.removeEventListener('toggle', sync, true);
+      unwatch();
       void window.harness.files.layout(workspace, url, null).catch(() => {});
     };
   }, [active, url, workspace]);

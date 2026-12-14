@@ -817,6 +817,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     const pending = (await run<Snapshot>('window.harness.state()')).messages;
     const opened = pending.findLast(row => row.role === 'tool' && row.toolName === 'browser_navigate');
     assert.ok(opened && !opened.isError);
+    assert.match(opened.text, /first browser tab is ready/);
     assert.doesNotMatch(opened.text, /核对库存|执行查询/);
     assert.equal(requestedPaths.has('/first'), true);
     await check('approved first navigation reveals the browser', sidebar + " && q('#browser-more')?.checkVisibility()");
