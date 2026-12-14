@@ -33,7 +33,8 @@ import { connectApplication } from './application-settings.js';
 import { PreferenceStore } from './preferences.js';
 import { loadProxySettings, ProxyLoadError } from './proxy.js';
 import { loadOutboundHeaders, OutboundHeaderLoadError } from './outbound-headers.js';
-import { matchOutboundHeaders, OutboundHeaderChannel } from '../outbound-headers.js';
+import { createOutboundHeaderPolicy, loadExtensionHeaderPolicies } from './outbound-header-policy.js';
+import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../outbound-headers.js';
 import { trustSystemCertificates } from '../network/trust.js';
 import type { McpUiDocument } from '../mcp-ui.js';
 import type { DeviceJob } from '../protocol.js';
@@ -72,7 +73,13 @@ let extensions: ExtensionStore;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
+let outboundHeaderPolicy: ReturnType<typeof createOutboundHeaderPolicy>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
+
+function refreshOutboundHeaderPolicy() {
+  outboundHeaderPolicy = createOutboundHeaderPolicy(outboundHeaders.policy(),
+    loadExtensionHeaderPolicies(workspace, extensions.filename));
+}
 
 function withBrand(state: SessionView): Snapshot {
   return { productName: PRODUCT_NAME, ...state };
@@ -138,7 +145,7 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
 
 const serviceFetch: typeof fetch = (input, init) => {
   const target = input instanceof Request ? input.url : input;
-  const matches = matchOutboundHeaders(outboundHeaders.rules(), target);
+  const matches = outboundHeaderPolicy.headers(target);
   if (!matches.length) return fetch(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   for (const { name, value } of matches) {
@@ -157,13 +164,12 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  const rules = outboundHeaders.rules();
   const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions'];
-  if (rules.length && !temporary) targets.push(...extensions.enabledHttpEndpoints());
+  if (!temporary) targets.push(...extensions.enabledHttpEndpoints());
   const bootstrap = {
     credentials: temporary ? {} : extensions.credentials(),
     outboundHeaders: [...new Set(targets)].flatMap(target => {
-      const headers = matchOutboundHeaders(rules, target);
+      const headers = outboundHeaderPolicy.headers(target);
       return headers.length ? [{ target, headers }] : [];
     }),
   };
@@ -269,6 +275,7 @@ function connectRenderer() {
     if (update !== undefined) await reconfigure(() => outboundHeaders.save(update));
     return outboundHeaders.current();
   });
+  listen(OutboundHeaderPolicyChannel, () => outboundHeaderPolicy.view());
   listen(Channel.ModelProbe, input => models.probe(input, serviceFetch));
   const browser = connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
@@ -562,6 +569,7 @@ function connectRenderer() {
       if (!await change()) return models.info();
       await shutdown();
       extensions.cleanup();
+      refreshOutboundHeaderPolicy();
       await files.sync();
       if (closing) throw new Error('Closing');
       forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
@@ -639,6 +647,7 @@ async function start(test?: DesktopTest) {
   }
   preferences = new PreferenceStore(workspace, testing);
   extensions = new ExtensionStore(workspace, testing, () => preferences.language());
+  refreshOutboundHeaderPolicy();
   try {
     models = new ModelProfile(test?.live ? appRoot : workspace, config);
   } catch {
@@ -690,6 +699,7 @@ async function start(test?: DesktopTest) {
   };
   await test.run(win, capture, workspace, test.live, async () => {
     await shutdown();
+    refreshOutboundHeaderPolicy();
     launch();
   });
   await quit(0);

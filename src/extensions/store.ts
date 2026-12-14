@@ -4,6 +4,7 @@ import type { ExtensionInfo } from '../protocol.js';
 export interface Installed extends ExtensionInfo {
   source: string;
   bundle?: string;
+  outboundHeaderPolicyHash?: string;
   materials?: Record<string, string>;
   encrypted?: string;
   grant?: string;

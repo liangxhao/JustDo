@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
@@ -30,16 +30,28 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   const token = Buffer.from(username + ':' + password).toString('base64');
   const authenticated: boolean[] = [];
   const outboundValues: Array<string | string[] | undefined> = [];
+  const policyOrigin = 'http://header-policy.example.invalid';
+  const policyTarget = policyOrigin + '/v1';
+  const policyRequests: Array<Array<string | string[] | undefined>> = [];
+  const userInfo = resolve(app.getPath('userData'), '../user_info.json');
+  const accountValue = randomUUID();
+  const mappedValue = randomUUID();
   let speechAuthorization: string | undefined;
   const outboundValue = randomUUID();
   const proxy = createServer((req, res) => {
     // No forwarding or other network destinations. Absolute URLs prove proxy use.
     const target = req.url ?? '';
     req.resume();
-    paths.push(target);
-    outboundValues.push(req.headers['x-test-outbound']);
+    const fromPolicyTest = target.startsWith(policyOrigin + '/');
+    if (fromPolicyTest) {
+      policyRequests.push(['x-policy-client', 'x-policy-account', 'x-policy-mapped', 'x-policy-missing']
+        .map(name => req.headers[name]));
+    } else {
+      paths.push(target);
+      outboundValues.push(req.headers['x-test-outbound']);
+    }
     const authorized = req.headers['proxy-authorization'] === 'Basic ' + token;
-    authenticated.push(authorized);
+    if (!fromPolicyTest) authenticated.push(authorized);
     if (target.startsWith('http:') && !authorized) {
       res.writeHead(407, { 'proxy-authenticate': 'Basic realm="local"' });
       res.end();
@@ -66,16 +78,38 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   const url = 'http://127.0.0.1:' + (proxy.address() as AddressInfo).port;
   const probe = (path = '/v1') => run("window.harness.modelProbe({ action:'list', baseURL:" + JSON.stringify(url + path) + ' })');
   const readRules = () => run<OutboundHeaderSettings>('window.harness.outboundHeaders()');
-  async function openRules(reveal = false) {
+  const openGeneral = async () => {
     await click('#nav-settings');
-    await check('general settings', "q('#reveal-developer-settings')");
+    await check('general settings', "q('#model-settings[open] #reveal-developer-settings')?.checkVisibility()");
+  };
+  async function openDeveloper(search?: string) {
+    await openGeneral();
+    if (search) {
+      await run("input('#settings-search', " + JSON.stringify(search) + ')');
+    } else {
+      for (let i = 0; i < 10; i++) await click('#reveal-developer-settings');
+    }
+    await check('developer options visible', "q('#view-outbound-header-policy:enabled')?.checkVisibility()");
+  }
+  async function openRules(reveal = false) {
+    await openGeneral();
     if (reveal) {
-      assert.equal(await run("!!q('#open-outbound-header-rules')"), false);
+      assert.equal(await run("!!q('#open-outbound-header-rules')?.checkVisibility()"), false);
+      assert.equal(await run("!!q('#app-proxy-mode-direct')?.checkVisibility()"), false);
       for (let i = 0; i < 10; i++) await click('#reveal-developer-settings');
     } else {
       await run("input('#settings-search', '出站请求头')");
     }
     await check('developer rules entry', "q('#open-outbound-header-rules:enabled')");
+    if (reveal) {
+      await check('proxy and read-only policy shown together', "q('#app-proxy-mode-direct:checked')?.checkVisibility() && " +
+        "q('#view-outbound-header-policy:enabled')?.checkVisibility()");
+      const [view, manage] = await run<DOMRect[]>(
+        "[q('#view-outbound-header-policy'), q('#open-outbound-header-rules')].map(button => button.getBoundingClientRect().toJSON())");
+      assert.equal(view.top, manage.top, 'Policy and rule buttons share a row');
+      assert.ok(manage.left >= view.right && manage.left - view.right <= 12, 'Rule button is next to the policy button');
+      await capture('desktop-developer-network.png');
+    }
     await click('#open-outbound-header-rules');
     await check('developer rules editor', "q('#outbound-header-rules[open] #add-outbound-header-rule:enabled')");
   }
@@ -96,9 +130,10 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     }
   }
   async function apply(mode: 'manual' | 'direct') {
-    await click('#nav-settings');
-    await check('application proxy', "q('#app-proxy-mode:enabled')");
-    await run("(input('#app-proxy-mode','" + mode + "'),q('#app-proxy-mode').dispatchEvent(new Event('change',{bubbles:true})))");
+    await openDeveloper(mode === 'direct' ? '代理' : undefined);
+    await check('application proxy choices in developer mode', "q('#app-proxy-mode-direct:enabled')?.checkVisibility() && " +
+      "q('#app-proxy-mode-system:enabled')?.checkVisibility() && q('#app-proxy-mode-manual:enabled')?.checkVisibility()");
+    await click('#app-proxy-mode-' + mode);
     if (mode === 'manual') {
       await check('manual proxy fields', "q('#app-proxy-url:enabled')");
       await run("input('#app-proxy-url','" + url + "')");
@@ -114,18 +149,146 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
       await run("input('#app-proxy-bypass','*.internal.invalid, localhost')");
       await check('retain stored password', "q('#app-proxy-save:enabled') && !q('#app-proxy-saved')");
       await click('#app-proxy-save');
-      await check('proxy password retained', "q('#app-proxy-saved') && q('#close-settings:enabled')");
+      await check('proxy password retained', "q('#app-proxy-saved') && q('#close-settings:enabled') && q('#app-proxy-password:enabled')?.value === ''");
       await run("q('#app-proxy-save').scrollIntoView({block:'end'})");
       await capture('desktop-application-proxy.png');
     }
     await click('#close-settings');
     await check('host after proxy update', "!q('#model-settings') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
   }
+  async function openPolicy() {
+    await openDeveloper('出站请求头');
+    await click('#view-outbound-header-policy');
+    await check('read-only policy dialog ready', "q('#outbound-header-policy[open] #close-outbound-header-policy:enabled')");
+  }
+  async function closePolicy() {
+    await click('#close-outbound-header-policy');
+    await check('returned from policy view', "!q('#outbound-header-policy[open]') && q('#close-settings:enabled')");
+    await click('#close-settings');
+    await check('closed developer settings', "!q('#model-settings[open]')");
+  }
+  async function verifyExtensionPolicy(baseURL: string) {
+    const folder = resolve(app.getPath('userData'), '../plugin-package');
+    const packageName = 'outbound-policy-fixture';
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(resolve(folder, 'package.json'), JSON.stringify({ name: packageName, main: 'index.mjs' }));
+    writeFileSync(resolve(folder, 'index.mjs'), 'export function apply() {}\n');
+    writeFileSync(resolve(folder, 'outbound-header-policy.json'), JSON.stringify({
+      schemaVersion: 1,
+      groups: [{
+        baseUrlWhitelist: [policyTarget + '/'],
+        headerNames: [
+          { name: 'X-Policy-Client', value: 'desktop-fixture' },
+          'X-Policy-Account',
+          { name: 'X-Policy-Mapped', from: 'mappedAccount' },
+          { name: 'X-Policy-Missing', from: 'missingAccount' },
+        ],
+      }, {
+        baseUrlWhitelist: [policyTarget + '/team'],
+        headerNames: [{ name: 'X-Policy-Scope', value: 'team' }],
+      }],
+    }));
+    writeFileSync(userInfo, JSON.stringify({ 'X-Policy-Account': accountValue, mappedAccount: mappedValue }));
+    const install = (change: object) => run<{ id: string; name: string; enabled: boolean }[]>(
+      'window.harness.install(' + JSON.stringify(change) + ')');
+    await click('#nav-plugins');
+    await check('extension folder installation available', "q('#import-plugin-dir:enabled')?.checkVisibility()");
+    await click('#import-plugin-dir');
+    await check('policy extension installed', "Array.from(await window.harness.extensions()).some(item => item.name === '" +
+      packageName + "' && item.enabled) && (await window.harness.state()).status === 'ready'");
+    const entry = (await run<Array<{ id: string; name: string }>>('window.harness.extensions()')).find(
+      item => item.name === packageName);
+    assert.ok(entry);
+    const catalog = resolve(app.getPath('userData'), '../extensions.json');
+    const entries = () => JSON.parse(readFileSync(catalog, 'utf8')) as
+      Array<{ id: string; bundle?: string; enabled: boolean; outboundHeaderPolicyHash?: string }>;
+    const bundle = entries().find(item => item.id === entry.id)?.bundle;
+    assert.ok(bundle);
+    const manifest = resolve(catalog, '..', bundle, 'outbound-header-policy.json');
+    const pluginSwitch = '[data-extension-id="' + entry.id + '"] [role=switch]';
+    const switchState = (enabled: boolean) => 'q(' + JSON.stringify(pluginSwitch + '[aria-checked=' + JSON.stringify(String(enabled)) + ']:enabled') + ')';
+    const hostReady = "(await window.harness.state()).status === 'ready'";
+    await click('#nav-home');
+    await openPolicy();
+    const head = (target: string, name: string, state: string) => 'q(' + JSON.stringify(
+      `tbody[data-policy-target="${target}"] tr[data-policy-header="${name}"][data-policy-state="${state}"]`) + ')';
+    await check('policy shows manual and extension sources with their effective state', [
+      head(baseURL, 'x-test-outbound', 'active'),
+      head(policyTarget, 'x-policy-client', 'active'),
+      head(policyTarget, 'x-policy-account', 'active'),
+      head(policyTarget, 'x-policy-mapped', 'active') + "?.textContent.includes('mappedAccount')",
+      head(policyTarget, 'x-policy-missing', 'unresolved'),
+      head(policyTarget + '/team', 'x-policy-account', 'active'),
+      head(policyTarget + '/team', 'x-policy-scope', 'active'),
+    ].join(' && '));
+    const view = await run<string>("q('#outbound-header-policy').textContent");
+    assert.ok(view.includes(packageName) &&
+      !['desktop-fixture', outboundValue, accountValue, mappedValue].some(value => view.includes(value)));
+    await capture('desktop-outbound-header-policy.png');
+    await closePolicy();
+    const extensionProbe = (path: string) => run('window.harness.modelProbe(' + JSON.stringify({
+      action: 'list', baseURL: policyOrigin + path, apiKey: 'probe-fixture',
+    }) + ')');
+    assert.deepEqual(await extensionProbe('/v1'), { models: ['through-proxy'] });
+    assert.deepEqual(await extensionProbe('/v10'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests, [
+      ['desktop-fixture', accountValue, mappedValue, undefined],
+      [undefined, undefined, undefined, undefined],
+    ]);
+    const refreshedTarget = policyOrigin + '/v2';
+    const refreshedPolicy = JSON.stringify({ schemaVersion: 1, groups: [{
+      baseUrlWhitelist: [refreshedTarget], headerNames: [{ name: 'X-Policy-Client', value: 'desktop-refreshed' }],
+    }] });
+    writeFileSync(manifest, refreshedPolicy);
+    assert.deepEqual(await extensionProbe('/v1'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests.at(-1), ['desktop-fixture', accountValue, mappedValue, undefined]);
+
+    await click('#nav-plugins');
+    await check('policy extension switch available', switchState(true));
+    await click(pluginSwitch);
+    await check('host after extension policy is disabled', switchState(false) + ' && ' + hostReady);
+    assert.deepEqual(await extensionProbe('/v1'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests.at(-1), [undefined, undefined, undefined, undefined]);
+
+    const disabledCatalog = readFileSync(catalog, 'utf8');
+    writeFileSync(manifest, '{}');
+    await click(pluginSwitch);
+    await check('invalid policy leaves extension disabled', switchState(false) + " && q('.extension-manager p[role=alert]')");
+    assert.equal(readFileSync(catalog, 'utf8'), disabledCatalog);
+    writeFileSync(manifest, refreshedPolicy);
+    await click(pluginSwitch);
+    await check('host after extension policy is re-enabled', switchState(true) + ' && ' + hostReady);
+    assert.deepEqual(await extensionProbe('/v1'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests.at(-1), [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(await extensionProbe('/v2'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests.at(-1), ['desktop-refreshed', undefined, undefined, undefined]);
+
+    await click('#nav-home');
+    await openPolicy();
+    await check('policy view reflects re-enabled extension',
+      head(refreshedTarget, 'x-policy-client', 'active') + ' && !' + head(policyTarget, 'x-policy-client', 'active'));
+    assert.ok(!(await run<string>("q('#outbound-header-policy').textContent")).includes('desktop-refreshed'));
+    await closePolicy();
+
+    await click('#nav-plugins');
+    await check('re-enabled policy switch available', switchState(true));
+    await click(pluginSwitch);
+    await check('host after refreshed policy is disabled', switchState(false) + ' && ' + hostReady);
+    rmSync(manifest);
+    await click(pluginSwitch);
+    await check('host after enabling extension without policy', switchState(true) + ' && ' + hostReady);
+    assert.equal(entries().find(item => item.id === entry.id)?.outboundHeaderPolicyHash, undefined);
+    assert.deepEqual(await extensionProbe('/v2'), { models: ['through-proxy'] });
+    assert.deepEqual(policyRequests.at(-1), [undefined, undefined, undefined, undefined]);
+    await install({ type: 'remove', id: entry.id });
+    await check('host after policy extension is removed', "(await window.harness.state()).status === 'ready'");
+    await click('#nav-home');
+  }
   try {
-    assert.deepEqual(await readRules(), { enabled: false, rules: [] });
+    assert.deepEqual(await readRules(), { enabled: true, rules: [] });
     const baseURL = await run<string>('(await window.harness.modelInfo()).baseURL');
     await openRules(true);
-    await click('#enable-outbound-header-rules');
+    await check('global header policy enabled by default', "q('#enable-outbound-header-rules:checked')");
     await addRule('模型服务', baseURL, 0);
     await addRule('服务探测', url + '/v1', 1);
     await saveRules();
@@ -158,6 +321,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     await check('side chat reply with outbound rules', "q('.side-chat .chat-group--assistant')?.textContent.includes('代理转发成功')");
     assert.equal(paths[2], paths[1]);
     await click('#panel-close');
+    await verifyExtensionPolicy(baseURL);
     await apply('direct');
     assert.deepEqual(await settings(), initial);
     assert.deepEqual(await probe(), { models: ['direct'] });
@@ -189,5 +353,6 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   } finally {
     proxy.close();
     proxy.closeAllConnections();
+    rmSync(userInfo, { force: true });
   }
 }

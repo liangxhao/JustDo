@@ -1,4 +1,4 @@
-import { CodeBracketIcon, PlusIcon, TrashIcon } from '@heroicons/react/24/outline';
+import { CodeBracketSquareIcon, PlusIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 import {
   MAX_OUTBOUND_HEADERS, MAX_OUTBOUND_NAME, MAX_OUTBOUND_RULES, MAX_OUTBOUND_TARGET,
@@ -7,11 +7,12 @@ import {
 } from '../outbound-headers.js';
 import { MAX_LANGUAGE_HEADER_VALUE } from '../language-models.js';
 import { i18nService } from './i18n';
+import { OutboundHeaderPolicyDialog, policyCopy } from './outbound-header-policy';
 import './outbound-header-settings.css';
 
 const copy = {
   zh: {
-    developer: '开发者模式', title: '出站请求头规则', manage: '管理规则', saved: '出站请求头规则已保存。',
+    title: '出站请求头规则', manage: '管理规则', saved: '出站请求头规则已保存。',
     summary: '为匹配的模型、语音和已启用的 HTTP MCP 请求添加自定义请求头。',
     targetHint: '请输入带协议的 HTTP 或 HTTPS 地址，可加路径前缀。同源且路径匹配的请求才会使用这些请求头。',
     enabled: '启用出站请求头规则', ruleEnabled: '启用此规则', addRule: '添加规则', removeRule: '删除规则', rule: '规则',
@@ -26,7 +27,7 @@ const copy = {
     noHeaders: '请至少添加一个请求头。', saveError: '无法保存出站请求头规则。请检查配置后重试。',
   },
   en: {
-    developer: 'Developer mode', title: 'Outbound request header rules', manage: 'Manage rules', saved: 'Outbound header rules saved.',
+    title: 'Outbound request header rules', manage: 'Manage rules', saved: 'Outbound header rules saved.',
     summary: 'Add custom headers to matching model, speech, and enabled HTTP MCP requests.',
     targetHint: 'Use an absolute HTTP or HTTPS URL with an optional path prefix. Headers apply to requests with the same origin and a matching path.',
     enabled: 'Enable outbound header rules', ruleEnabled: 'Enable this rule', addRule: 'Add rule', removeRule: 'Delete rule', rule: 'Rule',
@@ -86,23 +87,28 @@ function toRule(rule: DraftRule, stored: StoredSettings): OutboundHeaderUpdate['
 interface SettingsProps { busy: boolean; lock(value: boolean): void; edit(value: boolean): void }
 
 export function OutboundHeaderSettings({ busy, lock, edit }: SettingsProps) {
-  const t = copy[i18nService.getLanguage()];
-  const [open, setOpen] = useState(false);
+  const language = i18nService.getLanguage();
+  const t = copy[language];
+  const policy = policyCopy[language];
+  const [open, setOpen] = useState<'policy' | 'rules'>();
   const [saved, setSaved] = useState(false);
-  return <section id="outbound-header-settings" className="settings-card outbound-header-settings" aria-labelledby="outbound-developer-heading">
-    <header className="outbound-developer-heading">
-      <span><CodeBracketIcon aria-hidden="true" /></span>
-      <h2 id="outbound-developer-heading">{t.developer}</h2>
-    </header>
-    <div className="settings-row outbound-header-entry">
-      <div><strong>{t.title}</strong><p>{t.summary}</p>
+  return <section id="outbound-header-settings" className="outbound-header-settings" aria-labelledby="outbound-header-heading">
+    <div className="settings-row">
+      <div><strong id="outbound-header-heading">{policy.title}</strong><p>{t.summary}</p>
         {saved ? <p role="status">{t.saved}</p> : busy && !open && <p>{t.busy}</p>}</div>
-      <button type="button" id="open-outbound-header-rules" disabled={busy} onClick={() => { setSaved(false); setOpen(true); }}>
-        {t.manage}
-      </button>
+      <div className="outbound-header-actions">
+        <button type="button" id="view-outbound-header-policy" aria-haspopup="dialog" onClick={() => setOpen('policy')}>
+          <CodeBracketSquareIcon aria-hidden="true" />{policy.view}
+        </button>
+        <button type="button" id="open-outbound-header-rules" aria-haspopup="dialog" disabled={busy}
+          onClick={() => { setSaved(false); setOpen('rules'); }}>
+          {t.manage}
+        </button>
+      </div>
     </div>
-    {open && <OutboundHeaderRulesDialog busy={busy} edit={edit} lock={lock}
-      onClose={() => setOpen(false)} onSaved={() => { setSaved(true); setOpen(false); }} />}
+    {open === 'policy' && <OutboundHeaderPolicyDialog onClose={() => setOpen(undefined)} />}
+    {open === 'rules' && <OutboundHeaderRulesDialog busy={busy} edit={edit} lock={lock}
+      onClose={() => setOpen(undefined)} onSaved={() => { setSaved(true); setOpen(undefined); }} />}
   </section>;
 }
 

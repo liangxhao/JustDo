@@ -5,7 +5,12 @@ import { i18nService } from './i18n';
 
 const labels = {
   zh: {
-    application: '应用代理', browser: '浏览器代理', system: '跟随系统', direct: '直接连接', manual: '手动设置',
+    application: '代理设置', browser: '浏览器代理', system: '跟随系统', direct: '直接连接', manual: '手动设置',
+    appModes: {
+      direct: { label: '不使用代理', hint: '网络请求将直接连接，不使用系统或自定义代理。' },
+      system: { label: '使用系统代理', hint: '网络请求跟随系统代理。' },
+      manual: { label: '自定义代理', hint: '填写代理连接所需的信息。' },
+    },
     appHint: '用于模型、侧边聊天、语音和 MCP 请求。更改设置会重连模型服务，并关闭临时侧聊和终端。',
     browserHint: '仅用于内置网页。保存后会断开旧连接，必要时请刷新网页。本机回环地址默认直连。',
     address: '代理地址', format: '填写 HTTP 或 HTTPS 代理地址，账号和密码请在下方单独填写。',
@@ -21,7 +26,12 @@ const labels = {
     busy: '请先等待当前操作结束，或处理其他页面尚未保存的更改。',
   },
   en: {
-    application: 'Application proxy', browser: 'Browser proxy', system: 'Use system settings', direct: 'Direct', manual: 'Manual',
+    application: 'Proxy settings', browser: 'Browser proxy', system: 'Use system settings', direct: 'Direct', manual: 'Manual',
+    appModes: {
+      direct: { label: 'No proxy', hint: 'Connect directly without system or custom proxy settings.' },
+      system: { label: 'Use system proxy', hint: 'Network requests follow the system proxy.' },
+      manual: { label: 'Custom proxy', hint: 'Enter the proxy connection details.' },
+    },
     appHint: 'For model, side chat, speech and MCP requests. Changes reconnect the model service and close the temporary chat and terminal.',
     browserHint: 'For built-in web pages only. Saving closes existing connections. Reload pages if needed. Loopback addresses bypass the proxy by default.',
     address: 'Proxy URL', format: 'Enter an HTTP or HTTPS proxy address. Use the separate fields below for credentials.',
@@ -37,6 +47,8 @@ const labels = {
     busy: 'Wait for the current operation to finish or resolve unsaved changes on other pages.',
   },
 };
+
+const proxyModes = ['direct', 'system', 'manual'] as const;
 
 export function ProxySettings({ scope, active, busy, lock, edit }: {
   scope: ProxyScope; active: boolean; busy: boolean; lock(value: boolean): void; edit(value: boolean): void;
@@ -84,20 +96,30 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
       lock(false);
     }
   }
-  return <form className="settings-card proxy-settings" id={id} noValidate onSubmit={event => { event.preventDefault(); void apply(); }}>
-    <div className="settings-row">
-      <div><strong>{t[scope]}</strong><p>{browser ? t.browserHint : t.appHint}</p>
-        {!browser && value.mode === 'system' && <p>{t.systemHint}</p>}
+  return <form className={browser ? 'settings-card proxy-settings' : 'proxy-settings developer-proxy-settings'}
+    id={id} aria-label={t[scope]} noValidate onSubmit={event => { event.preventDefault(); void apply(); }}>
+    {browser ? <div className="settings-row">
+      <div><strong>{t.browser}</strong><p>{t.browserHint}</p>
         {value.mode !== 'direct' && <p>{t.risk}</p>}
       </div>
-      <select id={id + '-mode'} aria-label={t[scope]} value={value.mode} disabled={busy}
+      <select id={id + '-mode'} aria-label={t.browser} value={value.mode} disabled={busy}
         onChange={event => change({ ...value, mode: event.target.value as ProxyConfig['mode'] })}>
-        <option value="direct">{t.direct}</option>
-        <option value="system">{t.system}</option>
-        <option value="manual">{t.manual}</option>
+        {proxyModes.map(mode => <option key={mode} value={mode}>{t[mode]}</option>)}
       </select>
-    </div>
-    {value.mode === 'manual' && <>
+    </div> : <>
+      <h3 id={id + '-heading'}>{t.application}</h3>
+      <p>{t.appHint}</p>
+      <fieldset id={id + '-mode'} aria-labelledby={id + '-heading'} className="developer-proxy-options" disabled={busy}>
+        {proxyModes.map(mode => <label key={mode}>
+          <input type="radio" name={id} id={id + '-mode-' + mode} value={mode} checked={value.mode === mode}
+            onChange={() => change({ ...value, mode })} />
+          <span><strong>{t.appModes[mode].label}</strong><small>{t.appModes[mode].hint}</small></span>
+        </label>)}
+      </fieldset>
+      {value.mode === 'system' && <p>{t.systemHint}</p>}
+      {value.mode !== 'direct' && <p>{t.risk}</p>}
+    </>}
+    {value.mode === 'manual' && <div className="proxy-manual-fields">
       <div className="settings-row">
         <div><strong><label htmlFor={id + '-url'}>{t.address}</label></strong><p>{t.format}</p></div>
         <input type="url" autoComplete="off" spellCheck={false} maxLength={512} id={id + '-url'} disabled={busy}
@@ -124,7 +146,7 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
         <input autoComplete="off" spellCheck={false} maxLength={2048} id={id + '-bypass'} disabled={busy}
           placeholder="*.lan, 10.0.0.1" value={value.bypass} onChange={event => change({ ...value, bypass: event.target.value })} />
       </div>
-    </>}
+    </div>}
     <div className="settings-row">
       <div>{feedback ? <p id={id + '-' + feedback} role={feedback === 'saved' ? 'status' : 'alert'}>{t[feedback]}</p>
         : busy && <p>{t.busy}</p>}</div>

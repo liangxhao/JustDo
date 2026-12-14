@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon,
+  ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, CodeBracketIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon,
   FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PaintBrushIcon, PuzzlePieceIcon, QuestionMarkCircleIcon,
   MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon, UserCircleIcon,
 } from '@heroicons/react/24/outline';
@@ -19,7 +19,7 @@ import { ComputerSettings } from './computer-settings';
 import './settings.css';
 
 const pages = [
-  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 应用代理 网络 language startup sleep application proxy network'],
+  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 代理设置 网络 language startup sleep application proxy network'],
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题 深色 字体 字号 宽度 密度 代码 气泡 theme font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
@@ -38,11 +38,15 @@ const pages = [
 
 type Page = typeof pages[number][0];
 const developerClicks = 10;
-const developerSearchTerms = /开发者|出站|请求头|\b(?:developer|outbound|headers?)\b/i;
+const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
+const proxySearchTerms = /代理|\bproxy\b/i;
+const browserSearchTerms = /浏览器|\bbrowser\b/i;
 const copy = {
   zh: { back: '返回', settings: '设置', search: '搜索设置', empty: '没有匹配的设置', plugins: '返回插件管理',
+    developer: '开发者模式', developerDescription: '开发与调试相关的高级设置',
     discard: '放弃尚未保存的配置更改？', groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
   en: { back: 'Back', settings: 'Settings', search: 'Search settings', empty: 'No matching settings', plugins: 'Back to plugins',
+    developer: 'Developer mode', developerDescription: 'Advanced settings for development and debugging',
     discard: 'Discard unsaved settings?', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
@@ -68,9 +72,11 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const developerSection = useRef<HTMLElement>(null);
   const [modelFooter, setModelFooter] = useState<HTMLDivElement | null>(null);
   const terms = query.toLowerCase().trim().split(/\s+/);
-  const developerSearch = developerSearchTerms.test(query);
+  const developerSearch = developerSearchTerms.test(query) ||
+    (proxySearchTerms.test(query) && !browserSearchTerms.test(query));
   const developerVisible = page === 'general' && (generalTitleClicks >= developerClicks || developerSearch);
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)) ||
     (row[0] === 'general' && developerSearch));
@@ -88,7 +94,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   }, []);
   useEffect(() => { content.current?.scrollTo(0, 0); }, [page]);
   useEffect(() => {
-    if (developerVisible) document.getElementById('outbound-header-settings')?.scrollIntoView({ block: 'nearest' });
+    if (developerVisible) developerSection.current?.scrollIntoView({ block: 'start' });
   }, [developerVisible]);
   const title = pages.find(row => row[0] === page)?.[label];
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
@@ -126,10 +132,19 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
             onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>
           {page === 'general' && <GeneralSettings />}
-          <ProxySettings active={page === 'general'} scope="application" edit={editAppProxy}
-            busy={busy || saving || dirty || editingRole || editingSpeech || editingHeaders} lock={lock} />
-          {developerVisible && <OutboundHeaderSettings busy={busy || saving || dirty || editingRole || editingSpeech || editingProxy}
-            edit={editHeaders} lock={lock} />}
+          <section ref={developerSection} hidden={!developerVisible} id="developer-settings" className="settings-card settings-developer"
+            aria-labelledby="settings-developer-heading">
+            <header className="settings-developer-heading">
+              <span><CodeBracketIcon aria-hidden="true" /></span>
+              <div><h2 id="settings-developer-heading">{t.developer}</h2><p>{t.developerDescription}</p></div>
+            </header>
+            <div className="settings-developer-content">
+              <ProxySettings active={developerVisible} scope="application" edit={editAppProxy}
+                busy={busy || saving || dirty || editingRole || editingSpeech || editingHeaders} lock={lock} />
+              {developerVisible && <OutboundHeaderSettings busy={busy || saving || dirty || editingRole || editingSpeech || editingProxy}
+                edit={editHeaders} lock={lock} />}
+            </div>
+          </section>
           {page === 'appearance' && <AppearanceSettings />}
           {page === 'shortcuts' && <ShortcutSettings />}
           <div hidden={page !== 'speech'}>

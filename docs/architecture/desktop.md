@@ -40,6 +40,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 | `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
 | `speech.json` | [语音](../features/speech.md)服务的独立配置，密钥由系统安全存储加密 |
 | `outbound-headers.json` | [出站请求头规则](../features/outbound-headers.md)。Main 验证目标、按序原子写入，请求头值经系统安全存储加密并绑定规则身份、目标和字段名称 |
+| `plugin-<ID>/outbound-header-policy.json` 和可选的 `user_info.json` | [扩展出站策略和本机字段](../features/outbound-headers.md#扩展声明)。Main 在安装和重新启用时校验声明，加载时核对摘要，向设置页提供掩码视图 |
 | `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |
 | `profiles/<分区>/active.json` | 当前会话 ID、会话标题、更新时间、待确认的主输入与引导 ID、事件偏移 |
 | `profiles/<分区>/sessions/` | Harness JSONL 持久化服务管理的原生会话事件 |

@@ -382,10 +382,10 @@ export function ExtensionManager({ state, locked, category, searchQuery, toolbar
             onClick={() => { if (window.confirm(t.confirm)) void change({ type: 'remove', id: selected.id }); }}>
             <TrashIcon />{t.remove}
           </button>
-          <button type="button" className="plugin-hub-action update-extension" disabled={busy}
-            onClick={() => void change({ type: 'import', kind: selected.kind as 'plugin' | 'skill', id: selected.id, directory: selected.directory })}>
+          {selected.kind === 'skill' && <button type="button" className="plugin-hub-action update-extension" disabled={busy}
+            onClick={() => void change({ type: 'import', kind: 'skill', id: selected.id, directory: selected.directory })}>
             <ArrowPathIcon />{t.update}
-          </button>
+          </button>}
           <button type="button" className="plugin-hub-action" disabled={working} onClick={close}>{t.close}</button>
         </>}>
         {feedback}

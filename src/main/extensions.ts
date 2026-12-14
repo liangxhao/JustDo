@@ -6,10 +6,12 @@ import type { ExtensionChange, ExtensionInfo } from '../protocol.js';
 
 import { readExtensions, type Installed } from '../extensions/store.js';
 import { bundlePath, installBundle, readBundle } from '../extensions/bundle.js';
+import { extensionOutboundHeaderManifest, outboundHeaderManifestDigest, parseOutboundHeaderManifest } from '../extensions/outbound-header-policy.js';
 import { connection, credential, environment, scope } from '../extensions/mcp.js';
 import { writeDocument } from './replace-file.js';
 import type { OAuthRequest } from '../extensions/oauth.js';
 import { McpTokens } from './mcp-tokens.js';
+import { readInstalledOutboundHeaderManifest } from './outbound-header-policy.js';
 
 function checkStorage() {
   if (!safeStorage.isEncryptionAvailable() ||
@@ -26,6 +28,12 @@ function field(text: string, key: string) {
   const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
   return header?.split(/\r?\n/).find(line => line.startsWith(key + ':'))?.slice(key.length + 1)
     .trim().replace(/^['"]|['"]$/g, '');
+}
+
+function policyDigest(bytes: Buffer | undefined) {
+  if (bytes === undefined) return;
+  parseOutboundHeaderManifest(bytes);
+  return outboundHeaderManifestDigest(bytes);
 }
 
 export class ExtensionStore {
@@ -122,11 +130,17 @@ export class ExtensionStore {
       }
       items[items.indexOf(previous)] = { ...previous, enabled: false, grant: undefined, revocable: undefined };
     } else if (change.type === 'toggle' || change.type === 'remove') {
-      const index = items.findIndex(item => item.id === change.id);
-      if (index < 0) throw new Error('Unknown entry');
+      if (!previous) throw new Error('Unknown entry');
+      const index = items.indexOf(previous);
       if (change.type === 'remove') items.splice(index, 1);
-      else if (previous?.auth === 'OAuth' && !previous.grant) throw new Error('Authorization required');
-      else items[index].enabled = !items[index].enabled;
+      else {
+        if (previous.auth === 'OAuth' && !previous.grant) throw new Error('Authorization required');
+        const enabled = !previous.enabled;
+        const hash = enabled && previous.kind === 'plugin' && previous.bundle
+          ? policyDigest(readInstalledOutboundHeaderManifest(this.root, previous.bundle))
+          : previous.outboundHeaderPolicyHash;
+        items[index] = { ...previous, enabled, outboundHeaderPolicyHash: hash };
+      }
     } else {
       let item: Installed;
       const id = randomUUID();
@@ -149,10 +163,12 @@ export class ExtensionStore {
           item = { ...base, kind: 'skill', name, description: (field(pack.source, 'description') || name).slice(0, 300),
             materials: pack.materials };
         } else {
+          const hash = policyDigest(pack.files.get(extensionOutboundHeaderManifest));
           if (!await this.trust(win, [folder, pack.name, pack.source, pack.description].join('\n'))) return false;
           const bundle = 'plugin-' + id;
           incoming = { name: bundle, files: pack.files };
-          item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle };
+          item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle,
+            outboundHeaderPolicyHash: hash };
         }
       } else if (change.type === 'import' && (change.kind === 'skill' || change.kind === 'plugin')) {
         const plugin = change.kind === 'plugin';

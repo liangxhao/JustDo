@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 import { Channel, SendReceipt, SteerReceipt } from '../../protocol.js';
 import { ProxyChannel } from '../../proxy.js';
-import { OutboundHeaderChannel } from '../../outbound-headers.js';
+import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../outbound-headers.js';
 import { browser } from './browser.js';
 import { watch, commit } from './drawio.js';
 import { files } from './files.js';
@@ -27,6 +27,7 @@ const api: Window['harness'] = {
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
   proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   outboundHeaders: update => ipcRenderer.invoke(OutboundHeaderChannel, update),
+  outboundHeaderPolicy: () => ipcRenderer.invoke(OutboundHeaderPolicyChannel),
   autoLaunch: enabled => ipcRenderer.invoke(Channel.AutoLaunch, enabled),
   modelProbe: input => ipcRenderer.invoke(Channel.ModelProbe, input),
   watchPermission(listener) {

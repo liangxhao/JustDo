@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -7,7 +7,10 @@ import { build } from 'esbuild';
 
 const output = await build({
   stdin: {
-    contents: "export * from './src/outbound-headers.ts'; export * from './src/main/outbound-headers.ts';",
+    contents: `export * from './src/outbound-headers.ts';
+      export * from './src/main/outbound-headers.ts';
+      export * from './src/main/outbound-header-policy.ts';
+      export * from './src/extensions/outbound-header-policy.ts';`,
     resolveDir: dirname(import.meta.dirname),
   },
   write: false, platform: 'node', format: 'esm', bundle: true,
@@ -36,7 +39,8 @@ const output = await build({
 });
 
 const { loadOutboundHeaders, matchOutboundHeaders, normalizeOutboundHeaderName, normalizeOutboundHeaderValue,
-  normalizeOutboundTarget, OutboundHeaderLoadError } =
+  normalizeOutboundTarget, OutboundHeaderLoadError, createOutboundHeaderPolicy, loadExtensionHeaderPolicies,
+  parseOutboundHeaderManifest, extensionOutboundHeaderManifest, outboundHeaderManifestDigest } =
   await import('data:text/javascript;base64,' + Buffer.from(output.outputFiles[0].contents).toString('base64'));
 
 test('rules match the selected origin and whole pathname segments only', () => {
@@ -79,7 +83,7 @@ test('outbound header values persist encrypted and can only be retained on the s
     name: 'Model gateway', target: 'https://api.internal.invalid/v1', enabled: true,
     headers: [{ name: 'X-Tenant', value: secret }],
   };
-  assert.deepEqual(store.current(), { enabled: false, rules: [] });
+  assert.deepEqual(store.current(), { enabled: true, rules: [] });
   assert.equal(await store.save({ enabled: true, rules: [original] }), true);
   const { id } = store.current().rules[0];
   assert.deepEqual(store.current(), { enabled: true,
@@ -95,13 +99,113 @@ test('outbound header values persist encrypted and can only be retained on the s
     await assert.rejects(reopened.save({ enabled: true, rules: [{ ...unchanged, ...patch }] }), /new outbound header value/i);
     assert.equal(await readFile(file, 'utf8'), saved);
   }
-  assert.deepEqual(matchOutboundHeaders(reopened.rules(), original.target + '/chat'), [{ name: 'x-tenant', value: secret }]);
+  const active = () => createOutboundHeaderPolicy(reopened.policy(), { rules: [], issues: [] }).headers(original.target + '/chat');
+  assert.deepEqual(active(), [{ name: 'x-tenant', value: secret }]);
   assert.equal(await reopened.save({ enabled: false, rules: [unchanged] }), true);
-  assert.deepEqual(reopened.rules(), []);
+  assert.deepEqual(active(), []);
 
   const tampered = JSON.parse(saved);
   tampered.rules[0].target = 'https://elsewhere.invalid/v1';
   await writeFile(file, JSON.stringify(tampered));
   await assert.rejects(loadOutboundHeaders(workspace), error =>
     error instanceof OutboundHeaderLoadError && error.file === file && !error.message.includes(secret));
+});
+
+test('extension declarations resolve only approved target scopes and display no header values', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'extension-outbound-policy-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const catalog = join(workspace, 'extensions.json');
+  const bindingFile = join(workspace, 'user_info.json');
+  const target = 'http://gateway.invalid:8080/v1';
+  const privateTarget = target + '/private';
+  const extension = {
+    id: 'c2994ca1-d289-4399-99bb-009aa5e93bd4', kind: 'plugin', enabled: true, name: 'Gateway extension',
+    bundle: 'plugin-c2994ca1-d289-4399-99bb-009aa5e93bd4',
+  };
+  const root = join(workspace, extension.bundle);
+  await mkdir(root);
+  const manifest = {
+    schemaVersion: 1,
+    groups: [
+      { baseUrlWhitelist: [target + '/'], headerNames: ['X-Account',
+        { name: 'x-tenant', value: 'extension-old' }, { name: 'x-client', value: 'desktop' }] },
+      { baseUrlWhitelist: [target], headerNames: ['x-account', { name: 'x-tenant', from: 'tenantCredential' },
+        { name: 'x-unavailable', from: 'missing' }, { name: 'x-company', from: 'company' },
+        { name: 'x-managed', from: 'managed' }] },
+      { baseUrlWhitelist: [privateTarget], headerNames: [{ name: 'x-tenant', value: 'extension-private' }] },
+    ],
+  };
+  const source = Buffer.from(JSON.stringify(manifest));
+  const policy = join(root, extensionOutboundHeaderManifest);
+  await writeFile(policy, source);
+  extension.outboundHeaderPolicyHash = outboundHeaderManifestDigest(source);
+  await writeFile(catalog, JSON.stringify([null, { ...extension, id: null }, extension]));
+
+  const extensionPolicy = () => loadExtensionHeaderPolicies(workspace, catalog);
+  const emptyManual = { enabled: true, rules: [] };
+  assert.deepEqual(createOutboundHeaderPolicy(emptyManual, extensionPolicy()).headers(target + '/messages'), [
+    { name: 'x-client', value: 'desktop' },
+  ]);
+  await assert.rejects(readFile(bindingFile), { code: 'ENOENT' });
+
+  const secret = 'private-account-value';
+  const manualSecret = 'private-manual-value';
+  await writeFile(bindingFile, JSON.stringify({
+    'X-Account': secret, 'x-account': 'secondary', tenantCredential: 'mapped-tenant', company: 327, managed: false,
+  }));
+  const manual = { enabled: true, rules: [{
+    target: privateTarget, name: 'Workspace account', enabled: true, headers: [{ name: 'x-tenant', value: manualSecret }],
+  }] };
+  const combined = createOutboundHeaderPolicy(manual, extensionPolicy());
+  assert.deepEqual(combined.headers(target + '/messages?data=value'), [
+    { name: 'x-account', value: secret }, { name: 'x-tenant', value: 'mapped-tenant' }, { name: 'x-client', value: 'desktop' },
+    { name: 'x-company', value: '327' }, { name: 'x-managed', value: 'false' },
+  ]);
+  assert.equal(combined.headers(privateTarget + '/chat').find(entry => entry.name === 'x-tenant').value, manualSecret);
+  for (const outside of ['https://gateway.invalid:8080/v1/chat', 'http://gateway.invalid:8081/v1/chat',
+    'http://gateway.invalid.example:8080/v1/chat', 'http://gateway.invalid:8080/v10/chat']) {
+    assert.deepEqual(combined.headers(outside), []);
+  }
+
+  const view = combined.view();
+  assert.equal(JSON.stringify(view).includes(secret), false);
+  assert.equal(JSON.stringify(view).includes(manualSecret), false);
+  assert.equal(JSON.stringify(view).includes('mapped-tenant'), false);
+  assert.equal(JSON.stringify(view).includes('extension-old'), false);
+  const privateRows = view.rules.find(rule => rule.target === privateTarget).headers;
+  assert.deepEqual(privateRows.filter(h => h.name === 'x-tenant').map(h => [h.source, h.status]),
+    [['extension', 'overridden'], ['manual', 'active']]);
+  assert.deepEqual(privateRows.filter(h => h.status === 'active').map(h => h.name).sort(),
+    combined.headers(privateTarget + '/chat').map(h => h.name).sort());
+  assert.deepEqual(view.rules.find(rule => rule.target === target).headers.filter(h => h.name === 'x-account')
+    .map(h => [h.binding, h.status]), [['X-Account', 'active'], ['x-account', 'overridden']]);
+  assert.equal(view.rules.find(rule => rule.target === target).headers.find(h => h.name === 'x-unavailable').status, 'unresolved');
+
+  const disabled = createOutboundHeaderPolicy({ ...manual, enabled: false }, extensionPolicy());
+  assert.deepEqual(disabled.headers(target), []);
+  assert.ok(disabled.view().rules.every(rule => rule.headers.every(h => h.status === 'disabled')));
+
+  await writeFile(catalog, JSON.stringify([{ ...extension, enabled: false }]));
+  assert.deepEqual(createOutboundHeaderPolicy(manual, extensionPolicy()).headers(target), []);
+  await writeFile(catalog, JSON.stringify([extension]));
+  await writeFile(policy, Buffer.concat([source, Buffer.from(' ')]));
+  assert.deepEqual(extensionPolicy(), { rules: [], issues: [{ owner: extension.name, reason: 'changed' }] });
+});
+
+test('extension manifests reject local URLs, reserved headers, oversized policies and unsafe header values', () => {
+  const target = 'https://model.invalid/v1';
+  const manifest = (base, headers = [{ name: 'x-client', value: 'desktop' }]) => Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    groups: [{ baseUrlWhitelist: [base], headerNames: headers }],
+  }));
+  for (const url of ['http://localhost./v1', 'http://127.0.1/v1', 'http://[::ffff:7f00:1]/',
+    'http://169.254.3.9/', 'http://[::ffff:a9fe:102]/', 'http://[febf::1]/', 'http://[::]/',
+    'http://0.0.0.0/', target + '?secret=private', target + '#']) {
+    assert.throws(() => parseOutboundHeaderManifest(manifest(url)), /^Error: outbound-header-policy\.json: group 1, URL 1/);
+  }
+  for (const headers of [['Cookie'], [' X-Account '], [{ name: 'Authorization', from: 'token' }],
+    [{ name: 'x-client', value: 'bad\r\nsecret-value' }], [{ name: 'x-client', value: 'x', from: 'field' }]]) {
+    assert.throws(() => parseOutboundHeaderManifest(manifest(target, headers)), /outbound-header-policy\.json: group 1, header 1/);
+  }
+  assert.throws(() => parseOutboundHeaderManifest(Buffer.alloc(64 * 1024 + 1)), /64 KiB/);
 });

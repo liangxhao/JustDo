@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { safeStorage } from 'electron';
 import {
   MAX_OUTBOUND_HEADERS, MAX_OUTBOUND_NAME, MAX_OUTBOUND_RULES, normalizeOutboundHeaderName,
-  normalizeOutboundHeaderValue, normalizeOutboundTarget, type OutboundHeaderRule,
+  normalizeOutboundHeaderValue, normalizeOutboundTarget,
   type OutboundHeaderRuleInfo, type OutboundHeaderSettings,
 } from '../outbound-headers.js';
 import { withJsonFile } from './replace-file.js';
@@ -182,7 +182,7 @@ export async function loadOutboundHeaders(workspace: string) {
   let settings: Settings;
   try {
     const parsed = await readSettings(file);
-    settings = parsed ? unlock(parsed) : { enabled: false, rules: [] };
+    settings = parsed ? unlock(parsed) : { enabled: true, rules: [] };
   } catch {
     throw new OutboundHeaderLoadError(file);
   }
@@ -193,11 +193,13 @@ export async function loadOutboundHeaders(workspace: string) {
         rules: settings.rules.map(({ headers, ...rule }) => ({ ...rule, headerNames: headers.map(header => header.name) })),
       };
     },
-    rules(): readonly OutboundHeaderRule[] {
-      if (!settings.enabled) return [];
-      return settings.rules.filter(rule => rule.enabled).map(({ target, headers }) => ({
-        target, headers: headers.map(({ name, value }) => ({ name, value })),
-      }));
+    policy() {
+      return {
+        enabled: settings.enabled,
+        rules: settings.rules.map(({ target, name, enabled, headers }) => ({
+          target, name, enabled, headers: headers.map(({ name, value }) => ({ name, value })),
+        })),
+      };
     },
     save(raw: unknown): Promise<boolean> {
       return withJsonFile(file, async write => {

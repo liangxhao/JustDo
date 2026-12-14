@@ -1,6 +1,7 @@
 import { normalizeLanguageHeaderName, normalizeLanguageHeaderValue } from './language-models.js';
 
 export const OutboundHeaderChannel = 'network:outbound-headers';
+export const OutboundHeaderPolicyChannel = 'network:outbound-header-policy';
 export const MAX_OUTBOUND_RULES = 32;
 export const MAX_OUTBOUND_HEADERS = 16;
 export const MAX_OUTBOUND_TARGET = 2048;
@@ -26,6 +27,22 @@ export interface OutboundHeaderSettings {
   rules: OutboundHeaderRuleInfo[];
 }
 
+export interface OutboundHeaderPolicyView {
+  enabled: boolean;
+  inheritedRowsOmitted?: boolean;
+  rules: Array<{
+    target: string;
+    headers: Array<{
+      name: string;
+      source: 'manual' | 'extension';
+      owner: string;
+      binding?: string;
+      status: 'active' | 'disabled' | 'unresolved' | 'overridden';
+    }>;
+  }>;
+  issues: Array<{ owner: string; reason: 'changed' | 'invalid' }>;
+}
+
 export interface OutboundHeaderUpdate {
   enabled: boolean;
   rules: Array<{
@@ -37,9 +54,9 @@ export interface OutboundHeaderUpdate {
   }>;
 }
 
-export interface OutboundHeaderRule {
+export interface OutboundHeaderRule<Header extends { name: string } = OutboundHeader> {
   target: string;
-  headers: OutboundHeader[];
+  headers: Header[];
 }
 
 export function normalizeOutboundHeaderName(raw: unknown) {
@@ -79,18 +96,22 @@ export function normalizeOutboundTarget(raw: unknown): string | undefined {
   if (normalized.length <= MAX_OUTBOUND_TARGET) return normalized;
 }
 
-export function matchOutboundHeaders(rules: readonly OutboundHeaderRule[], target: URL | string): OutboundHeader[] {
+export function matchOutboundHeaders<Header extends { name: string; firstMatch?: true }>(
+  rules: readonly OutboundHeaderRule<Header>[], target: URL | string,
+): Header[] {
   if (rules.length === 0) return [];
   const endpoint = parseEndpoint(typeof target === 'string' ? target : target.href);
   if (!endpoint) return [];
-  const matched = new Map<string, OutboundHeader>();
+  const matched = new Map<string, Header>();
   for (const rule of rules) {
     // Host scopes can come from configured model/MCP endpoint URLs.
     const scope = parseEndpoint(rule.target);
     if (scope?.origin !== endpoint.origin) continue;
     const path = scope.pathname;
     if (path !== '/' && endpoint.pathname !== path && !endpoint.pathname.startsWith(path + '/')) continue;
-    for (const header of rule.headers) matched.set(header.name, header);
+    for (const header of rule.headers) {
+      if (!header.firstMatch || !matched.has(header.name)) matched.set(header.name, header);
+    }
   }
   return [...matched.values()];
 }

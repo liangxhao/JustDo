@@ -169,10 +169,11 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('#nav-plugins');
     await check('installed', "q('[data-extension=plugin] .plugin-hub-card-opener')");
     await click('[data-extension=plugin] .plugin-hub-card-opener');
-    await check('installed plugin details', "q('dialog[open] .update-extension:enabled')");
+    await check('installed plugin details without update',
+      "q('.plugin-hub-detail[open] .remove-extension:enabled') && !q('.plugin-hub-detail[open] .update-extension')");
     plugin(2);
-    await click('.update-extension');
-    await check('update completes', "q('[data-extension=plugin] [role=switch]:enabled') && q('#prompt:enabled')");
+    await click('.plugin-hub-detail[open] header .plugin-hub-icon-button');
+    await check('plugin switch available', "q('[data-extension=plugin] [role=switch]:enabled')");
     await click('[data-extension=plugin] [role=switch]');
     await registered('local_sample', false);
     await click('[data-extension=plugin] [role=switch]');
@@ -234,7 +235,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('#nav-home');
     await send('验证已装插件');
     await reply(3);
-    assert.equal((await state()).messages.at(-2)?.text, 'version-2');
+    assert.equal((await state()).messages.at(-2)?.text, 'version-1');
     await check('MCP launcher', "q('[data-panel-app=local]')");
     await click('[data-panel-app=local]');
     await check('MCP action', "q('[data-app-tool=mcp_local_echo]:enabled')");
@@ -326,7 +327,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('batch moved to trash', "q('#prompt:enabled') && q('.chat-trash button')");
     assert.ok((await state()).deletedSessions?.some(row => row.id === copy.sessionId));
     assert.equal(calls, 1);
-    console.info('[DesktopVerify] Passed chat management, skill, plugin upgrade and MCP approval');
+    console.info('[DesktopVerify] Passed chat management, skill import, plugin toggling and MCP approval');
   } finally {
     server.close();
     server.closeAllConnections();

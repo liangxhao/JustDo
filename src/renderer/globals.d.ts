@@ -10,6 +10,7 @@ interface Window {
     preferences(patch?: Partial<import('../preferences.js').Preferences>): Promise<import('../preferences.js').PreferenceState>;
     proxy(scope?: import('../proxy.js').ProxyScope, config?: import('../proxy.js').ProxyConfig): Promise<import('../proxy.js').ProxySettings>;
     outboundHeaders(update?: import('../outbound-headers.js').OutboundHeaderUpdate): Promise<import('../outbound-headers.js').OutboundHeaderSettings>;
+    outboundHeaderPolicy(): Promise<import('../outbound-headers.js').OutboundHeaderPolicyView>;
     autoLaunch(enabled: boolean): Promise<import('../preferences.js').PreferenceState>;
     modelProbe(input: import('../model-probe.js').ProbeInput): Promise<import('../model-probe.js').ProbeResult>;
     watchPermission(listener: (action: import('../protocol.js').AppPermission | null) => void): () => void;

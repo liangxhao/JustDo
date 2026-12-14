@@ -30,8 +30,77 @@
 .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-row > div { min-width: 0; }
 .settings-row strong { font-weight: 500; }
+.settings-body #reveal-developer-settings {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  user-select: none;
+}
+.settings-body #reveal-developer-settings:focus-visible { outline-offset: 5px; }
+.settings-developer.settings-card { padding: 0; }
+.settings-developer-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 14px 14px 0 0;
+  background: var(--surface-raised);
+}
+.settings-developer-heading > span {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+.settings-developer-heading svg { width: 20px; height: 20px; }
+.settings-body .settings-developer-heading h2,
+.settings-body .developer-proxy-settings h3 { margin: 0; font-size: 14px; }
+.settings-body .settings-developer-heading p { margin-top: 2px; font-size: 12px; }
+.settings-developer-content { padding-inline: 20px; }
+.settings-developer-content > * + * { border-top: 1px solid var(--border); }
 .proxy-settings .settings-row > select { flex: none; }
 .proxy-settings .settings-row > input { flex: 0 0 max(46%, 220px); }
+.proxy-settings.settings-card .proxy-manual-fields > .settings-row:first-child,
+.proxy-settings.settings-card .proxy-manual-fields + .settings-row { border-top: 1px solid var(--border); }
+.developer-proxy-settings { padding-top: 20px; }
+.developer-proxy-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+.developer-proxy-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.developer-proxy-options label:hover { background: var(--surface-raised); }
+.developer-proxy-options label:has(input:checked) { border-color: var(--primary); background: var(--primary-muted); }
+.developer-proxy-options label:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 1px; }
+.developer-proxy-options input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--primary); }
+.developer-proxy-options strong { display: block; font-size: 14px; font-weight: 500; }
+.settings-body .developer-proxy-options small { display: block; margin-top: 3px; font-size: 12px; }
+.developer-proxy-options:disabled label { opacity: .55; cursor: default; }
+.developer-proxy-settings .proxy-manual-fields {
+  margin-top: 14px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--surface-raised);
+}
 .settings-body :is(select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color])) {
   max-width: 100%; min-width: 0; padding: 8px 11px; color: inherit; border-radius: 9px;
   background: var(--background); border: 1px solid var(--border); font: inherit;
