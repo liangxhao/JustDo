@@ -1,31 +1,27 @@
 import {
   EXTERNAL_AGENT_CATALOG,
-  type ExternalAgentDefinition,
+  type ExternalAgentId,
+  externalAgentRuntimeId,
+  getExternalAgentDefinition,
   getExternalAgentRuntimeDisplayName,
+  RUNTIME_AGENT_ID_PREFIX,
 } from '../integrations/externalAgentCatalog';
 import type { ExternalAgentSettings } from '../integrations/externalAgents';
 import { normalizeOpenClawAgentId } from './agentId';
 import type { Agent } from './agents';
 
 /** Managed product identities, separate from ACP targets and editable assistant profiles. */
-export const RUNTIME_AGENT_ID_PREFIX = 'runtime-agent-';
 export interface RuntimeAgent extends Agent {
   runtimeTargetId: string;
 }
 
-export function runtimeAgentId(targetId: string): string {
-  const id = `${RUNTIME_AGENT_ID_PREFIX}${targetId}`;
-  if (!EXTERNAL_AGENT_CATALOG.some(target => target.id === targetId) ||
-      id.length > 64 || normalizeOpenClawAgentId(id) !== id)
-    throw new Error('agentExecutionTargetConflict');
-  return id;
-}
+export const runtimeAgentId = (targetId: ExternalAgentId): string => `${RUNTIME_AGENT_ID_PREFIX}${targetId}`;
 
 export const isReservedRuntimeAgentId = (id: string): boolean =>
   normalizeOpenClawAgentId(id).startsWith(RUNTIME_AGENT_ID_PREFIX);
 
-export const getRuntimeAgentTarget = (id: string): ExternalAgentDefinition | undefined =>
-  EXTERNAL_AGENT_CATALOG.find(target => runtimeAgentId(target.id) === id);
+export const getRuntimeAgentTarget = (id: string) =>
+  id.startsWith(RUNTIME_AGENT_ID_PREFIX) ? getExternalAgentDefinition(id.slice(RUNTIME_AGENT_ID_PREFIX.length)) : undefined;
 
 /** Product metadata ownership only; never execution or native-run authorization. */
 export const runtimeAgentRowIdentity = (targetId: string): string =>
@@ -53,6 +49,6 @@ export function projectRuntimeAgents(settings: ExternalAgentSettings): RuntimeAg
     createdAt: 0,
     updatedAt: 0,
     executionRevision: 1,
-    executionSelection: { runtimeId: `acp-${target.id}`, model: { kind: 'runtime-default' } },
+    executionSelection: { runtimeId: externalAgentRuntimeId(target.id), model: { kind: 'runtime-default' } },
   }));
 }

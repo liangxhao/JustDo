@@ -68,6 +68,15 @@ it('preserves unrelated reserved-ID owners even when a newly projected row would
     previousEntries: { [id.toUpperCase()]: foreign } })).toEqual({ [id.toUpperCase()]: foreign });
 });
 
+it('keeps a profile-owned ACP entry during partial sync even when it matches the old automatic shape', () => {
+  const settings = createDefaultExternalAgentSettings();
+  const workspace = '/project';
+  const claude = { workspace, runtime: { type: 'acp', acp: { agent: 'claude', backend: 'acpx', cwd: workspace } } };
+  const input = { stateDir: '/state', settings, entries: { claude } };
+  expect(projectRuntimeAgentEntries(input)).toEqual({});
+  expect(projectRuntimeAgentEntries({ ...input, protectedAgentIds: new Set(['claude']) })).toEqual({ claude });
+});
+
 it('keeps an existing user profile with exactly the managed display name and role home intact on disable', () => {
   const settings = createDefaultExternalAgentSettings();
   const id = runtimeAgentId('claude');

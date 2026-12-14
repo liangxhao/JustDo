@@ -108,6 +108,24 @@ describe('registerOpenClawModelHandlers', () => {
     });
   });
 
+  test('lists exact assistant runtime model IDs without consulting provider settings', async () => {
+    const requestGateway = vi.fn().mockResolvedValue({
+      models: [{ id: 'Native/Chat', name: 'Native Chat' }],
+    });
+    const getNativeLanguageProviders = vi.fn(emptyNativeProviders);
+    const client = {};
+    const runtime = { getGatewayClient: () => client, requestGateway };
+    registerOpenClawModelHandlers({ getRuntime: () => runtime as never, getNativeLanguageProviders });
+
+    await expect(handlers.get(OpenClawModelsIpc.List)?.({}, { runtimeId: 'acp-claude' })).resolves.toEqual({
+      success: true,
+      models: [{ id: 'Native/Chat', name: 'Native Chat', provider: 'acp-claude' }],
+    });
+    expect(requestGateway).toHaveBeenCalledWith('acpx.agentRuntimes.models', { runtimeId: 'acp-claude' },
+      { assertBeforeSend: expect.any(Function), timeoutMs: expect.any(Number) });
+    expect(getNativeLanguageProviders).not.toHaveBeenCalled();
+  });
+
   test('marks only applied external chat routes and exposes no credentials', async () => {
     const getNativeLanguageProviders = () => collectNativeLanguageProviders({
       models: { providers: { team: {

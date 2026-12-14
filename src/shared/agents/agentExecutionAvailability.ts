@@ -31,7 +31,7 @@ export const createAgentExecutionAvailability = (): AgentExecutionAvailability[]
 export function projectAgentExecutionAvailability(value: unknown): AgentExecutionAvailability[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('agentRuntimeUnknown');
   const runtimes = (value as { runtimes?: unknown }).runtimes;
-  if (!Array.isArray(runtimes) || runtimes.length > 32) throw new Error('agentRuntimeUnknown');
+  if (!Array.isArray(runtimes)) throw new Error('agentRuntimeUnknown');
   const result = createAgentExecutionAvailability();
   const seen = new Set<string>();
   for (const candidate of runtimes) {

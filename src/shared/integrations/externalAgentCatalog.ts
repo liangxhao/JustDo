@@ -34,7 +34,8 @@ export interface ExternalAgentDefinition {
 export const getExternalAgentRuntimeDisplayName = (definition: ExternalAgentDefinition): string =>
   definition.runtimeDisplayName ?? definition.name;
 
-const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u;
+export const RUNTIME_AGENT_ID_PREFIX = 'runtime-agent-';
+const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/u;
 
 /** Resolve the user-facing CLI without exposing bundled launcher paths. */
 export const getExternalAgentCliCommand = (
@@ -49,11 +50,9 @@ export const getExternalAgentCliCommand = (
 /**
  * Validates the build-time catalog and preserves literal ids for consumers.
  *
- * To ship another ACP agent, add one entry below. For an adapter implemented
- * as a bundled Node module, use NodeExecutable as the command and an
- * AcpxPluginRoot-relative entry file as the first argument. Then add the
- * package to plugins/extensions/acpx/package.json. Set cliCommand when the
- * adapter wraps a separately installed CLI. See
+ * This catalog owns product metadata. Register the launch policy separately
+ * in ACPX managed-targets.ts and declare Gateway ownership in its manifest.
+ * See the onboarding checklist in
  * docs/developer-integration/external-agent-integration-guide.md.
  */
 export const defineExternalAgentCatalog = <const T extends readonly ExternalAgentDefinition[]>(
@@ -61,7 +60,8 @@ export const defineExternalAgentCatalog = <const T extends readonly ExternalAgen
 ): T => {
   const ids = new Set<string>();
   for (const definition of definitions) {
-    if (!AGENT_ID_PATTERN.test(definition.id)) {
+    if (!AGENT_ID_PATTERN.test(definition.id) || RUNTIME_AGENT_ID_PREFIX.length + definition.id.length > 64 ||
+        definition.id === 'main' || definition.id.startsWith(RUNTIME_AGENT_ID_PREFIX)) {
       throw new Error(`Invalid external agent id: ${definition.id}`);
     }
     if (ids.has(definition.id)) {
@@ -139,5 +139,10 @@ export type ExternalAgentId = (typeof EXTERNAL_AGENT_CATALOG)[number]['id'];
 
 export const EXTERNAL_AGENT_IDS = EXTERNAL_AGENT_CATALOG.map(definition => definition.id);
 
-export const getExternalAgentDefinition = (id: string): ExternalAgentDefinition | undefined =>
-  EXTERNAL_AGENT_CATALOG.find(definition => definition.id === id);
+const targetsById = new Map<string, (typeof EXTERNAL_AGENT_CATALOG)[number]>(
+  EXTERNAL_AGENT_CATALOG.map(target => [target.id, target]),
+);
+
+export const getExternalAgentDefinition = (id: string) => targetsById.get(id);
+
+export const externalAgentRuntimeId = (targetId: ExternalAgentId) => `acp-${targetId}` as const;

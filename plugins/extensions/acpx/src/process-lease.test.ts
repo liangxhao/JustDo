@@ -80,6 +80,20 @@ describe('createAcpxProcessLeaseStore', () => {
     await expect(store.listOpen('gateway-test')).resolves.toEqual([openLease]);
   });
 
+  it('retires only the exact process when an older launch exits after reconnect', async () => {
+    const store = createStore();
+    const lease = makeLease(1);
+    await store.save({ ...lease, launchId: 'first' });
+    const successor = { ...lease, launchId: 'second', rootPid: 202 };
+    await Promise.all([
+      store.save(successor),
+      store.markState(lease.leaseId, 'closed', 'first'),
+    ]);
+    await expect(store.load(lease.leaseId)).resolves.toEqual(successor);
+    await store.markState(lease.leaseId, 'closed', 'second');
+    await expect(store.listOpen()).resolves.toEqual([]);
+  });
+
   it('rejects capacity overflow without evicting existing process ownership', async () => {
     const store = createStore();
     await Promise.all(

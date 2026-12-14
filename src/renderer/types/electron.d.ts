@@ -25,6 +25,7 @@ type DiagnosticExportResult =
   import('../../shared/cowork/diagnostics/sessionDiagnostics').DiagnosticExportResult;
 
 import type { AgentExecutionAvailability } from '../../shared/agents/agentExecutionAvailability';
+import type { AssistantRuntimeModelOverride } from '../../shared/agents/agentExecutionSelection';
 import type {
   Agent,
   AgentFileName,
@@ -959,9 +960,8 @@ interface IElectronAPI {
       }>;
     };
     models: {
-      list: (options?: {
-        agentId?: string;
-      }) => Promise<import('@shared/openclaw/models').OpenClawModelsListResult>;
+      list: (options?: import('@shared/openclaw/models').OpenClawModelsListOptions) =>
+        Promise<import('@shared/openclaw/models').OpenClawModelsListResult>;
       onChanged: (callback: () => void) => () => void;
     };
     memory: {
@@ -1054,6 +1054,7 @@ interface IElectronAPI {
     };
     startSession: (options: {
       modelRef?: string;
+      externalRuntimeModel?: AssistantRuntimeModelOverride;
       requireExternalModel?: true;
       appWorkspaceRequestId?: string;
       rendererDispatch?: boolean;

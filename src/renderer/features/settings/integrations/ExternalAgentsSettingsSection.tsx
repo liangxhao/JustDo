@@ -45,14 +45,6 @@ type TestAllProgress = {
   total: number;
 };
 
-const AGENT_ICON_STYLES: Record<ExternalAgentId, string> = {
-  claude: 'border-[#D97757]/20 bg-[#D97757]/10 text-[#C15F3C]',
-  codex: 'border-foreground/10 bg-foreground/[0.055] text-foreground',
-  opencode: 'border-[#211E1E] bg-[#211E1E] text-white',
-  'deepseek-harness': 'border-[#4D6BFE]/20 bg-[#4D6BFE]/10 text-[#4D6BFE]',
-  hermes: 'border-[#C99B2E]/20 bg-[#C99B2E]/10 text-[#9B7216]',
-};
-
 const SettingRow: React.FC<{
   label: string;
   description: string;
@@ -441,11 +433,7 @@ const ExternalAgentsSettingsSection: React.FC<Props> = ({
                 ) : null}
 
                 <div className="flex min-w-0 items-center gap-3">
-                  <span
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border shadow-sm ${AGENT_ICON_STYLES[definition.id]}`}
-                  >
-                    <ExternalAgentBrandIcon agentId={definition.id} className="h-6 w-6" />
-                  </span>
+                  <ExternalAgentBrandIcon agentId={definition.id} />
                   <div className="min-w-0 flex-1">
                     <h3 className="truncate text-sm font-semibold text-foreground">
                       {definition.name}

@@ -1122,9 +1122,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     const homeState = store.getState();
     const runtimeId = homeState.agent.agents.find(agent => agent.id === currentAgentId)
       ?.executionSelection?.runtimeId ?? AgentExecutionRuntimeId.OpenClaw;
-    const modelSelection = captureHomeComposerModelSelection(
-      homeState, currentAgentId, submission?.externalModelRef,
-    );
+    const modelSelection = {
+      ...captureHomeComposerModelSelection(homeState, currentAgentId, submission?.externalModelRef),
+      ...(submission?.externalRuntimeModel ? { externalRuntimeModel: submission.externalRuntimeModel } : {}),
+    };
     if (!ensureOpenClawReadyForSubmit()) return false;
     // Prevent duplicate submissions
     if (isStartingRef.current) return false;

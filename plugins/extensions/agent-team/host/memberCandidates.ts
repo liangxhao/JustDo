@@ -153,7 +153,7 @@ export async function discoverTeamMembers(
   if (external) {
     try {
       const inventory = await request<{ runtimes?: unknown }>('acpx.agentRuntimes.list', {});
-      if (Array.isArray(inventory?.runtimes) && inventory.runtimes.length <= 32) rows = inventory.runtimes;
+      if (Array.isArray(inventory?.runtimes)) rows = inventory.runtimes;
     } catch {
       // Local profiles remain visible when optional runtime inventory is unavailable.
     }

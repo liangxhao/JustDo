@@ -54,6 +54,7 @@ import {
   buildManagedOpenClawSubagentConfig,
   canonicalizeAgentEntry,
   constrainAgentEntryToAvailableModels,
+  isLegacyManagedAcpAgentEntry,
   listKnownOpenClawWorkspaceDirs,
   mergeManagedOpenClawSubagentConfig,
   projectRetiredManagedHeartbeat,
@@ -130,7 +131,6 @@ import {
 } from './plugins/extensionInventory';
 import { buildManagedMcpConfig } from './plugins/mcpAppsConfig';
 import {
-  buildManagedExternalAgentEntries,
   buildManagedOpenClawAcpConfig,
   buildOpenClawHookConfig,
   buildOpenClawMcpServers,
@@ -586,7 +586,8 @@ export class OpenClawConfigSync {
       const nativeEntries = configRecord(nativeAgents.entries);
       const settings = this.getExternalAgentSettings();
       if (Object.values(settings.agents).some(target => target.enabled) ||
-          Object.keys(nativeEntries).some(isReservedRuntimeAgentId)) {
+          Object.entries(nativeEntries).some(([id, entry]) =>
+            isReservedRuntimeAgentId(id) || isLegacyManagedAcpAgentEntry(id, entry))) {
         next.agents = { ...nativeAgents, defaults: { ...configRecord(nativeAgents.defaults), skipBootstrap: true },
           entries: projectRuntimeAgentEntries({ stateDir: this.engineManager.getStateDir(), settings, entries: nativeEntries,
             protectedAgentIds: new Set((this.getAgents?.() ?? []).map(agent => normalizeOpenClawAgentId(agent.id))) }) };
@@ -714,26 +715,10 @@ export class OpenClawConfigSync {
       throw new Error('The existing native working directory configuration is unavailable.');
     }
     const cwd = resolveTaskWorkingDirectory(workingDirectory, this.engineManager.getStateDir());
-    const entries = { ...configRecord(agents.entries) };
-    const managedEntries: string[] = [];
-    let entriesChanged = false;
-    for (const id of Object.keys(buildManagedExternalAgentEntries(cwd, this.getExternalAgentSettings()))) {
-      const entry = configRecord(entries[id]);
-      const runtime = configRecord(entry.runtime);
-      const acp = configRecord(runtime.acp);
-      if ([agents.entries, entry, runtime, acp].some(ownsConfigInclude)) {
-        throw new Error('The native working directory is owned by an included file.');
-      }
-      if (runtime.type !== 'acp' || acp.agent !== id || acp.backend !== OpenClawExtensionId.ACPX) continue;
-      managedEntries.push(id);
-      if (entry.workspace === cwd && acp.cwd === cwd) continue;
-      entries[id] = { ...entry, workspace: cwd, runtime: { ...runtime, acp: { ...acp, cwd } } };
-      entriesChanged = true;
-    }
-    const changed = defaults.cwd !== cwd || entriesChanged;
+    const changed = defaults.cwd !== cwd;
     const next = {
       ...current,
-      agents: { ...agents, defaults: { ...defaults, cwd }, ...(entriesChanged && { entries }) },
+      agents: { ...agents, defaults: { ...defaults, cwd } },
     };
     const content = changed ? `${JSON.stringify(next, null, 2)}\n` : original;
     return {
@@ -745,18 +730,7 @@ export class OpenClawConfigSync {
       },
       matchesRuntimeConfig: (config, restored) => {
         const runtimeAgents = configRecord(configRecord(config).agents);
-        if (configRecord(runtimeAgents.defaults).cwd !== (restored ? defaults.cwd : cwd)) return false;
-        const runtimeEntries = configRecord(runtimeAgents.entries);
-        const expectedEntries = restored ? configRecord(agents.entries) : entries;
-        return managedEntries.every(id => {
-          const entry = configRecord(runtimeEntries[id]);
-          const expectedEntry = configRecord(expectedEntries[id]);
-          const acp = configRecord(configRecord(entry.runtime).acp);
-          const expectedAcp = configRecord(configRecord(expectedEntry.runtime).acp);
-          return configRecord(entry.runtime).type === 'acp' && acp.agent === id &&
-            acp.backend === OpenClawExtensionId.ACPX && entry.workspace === expectedEntry.workspace &&
-            acp.cwd === expectedAcp.cwd;
-        });
+        return configRecord(runtimeAgents.defaults).cwd === (restored ? defaults.cwd : cwd);
       },
       publish: () => !changed || this.replaceConfigIfCurrent(configPath, original, content),
       restore: () => this.replaceConfigIfCurrent(configPath, content, original),
@@ -1365,7 +1339,6 @@ export class OpenClawConfigSync {
         ...this.buildAgentsEntries(
           primaryModel,
           availableModelRefs,
-          resolvedWorkspaceDir,
           externalAgentSettings,
         ),
       },
@@ -1521,9 +1494,8 @@ export class OpenClawConfigSync {
   /**
    * Build the canonical `agents.entries` roster for openclaw.json.
    *
-   * Embedded agents have stable role workspaces and inherit agents.defaults.cwd.
+   * Managed agents have stable role workspaces and inherit agents.defaults.cwd.
    * Duplicating cwd in their entries triggers a native roster reload on project changes.
-   * External ACP owners retain their existing project workspace contract.
    *
    * Per-agent `identity` (name, emoji) is set from the agent database so
    * OpenClaw picks it up natively.
@@ -1531,12 +1503,10 @@ export class OpenClawConfigSync {
   private buildAgentsEntries(
     defaultPrimaryModel: string,
     availableModelRefs: ReadonlySet<string>,
-    mainWorkspaceDir: string,
     externalAgentSettings: ExternalAgentSettings = createDefaultExternalAgentSettings(),
   ): { ownership: 'explicit'; entries: Record<string, Record<string, unknown>> } {
     const agents = this.getAgents?.() ?? [];
     const mainAgent = agents.find(agent => agent.id === 'main');
-    const externalEntries = buildManagedExternalAgentEntries(mainWorkspaceDir, externalAgentSettings);
     const protectedAgentIds = new Set(agents.map(agent => normalizeOpenClawAgentId(agent.id)));
 
     const list = [
@@ -1555,9 +1525,6 @@ export class OpenClawConfigSync {
         agents,
         fallbackPrimaryModel: defaultPrimaryModel,
       }),
-      ...Object.entries(externalEntries)
-        .filter(([id]) => !protectedAgentIds.has(id))
-        .map(([id, entry]) => ({ id, ...entry })),
     ];
 
     const entries = Object.fromEntries(
@@ -1566,10 +1533,7 @@ export class OpenClawConfigSync {
         const normalizedEntry = {
           ...entry,
           id: agentId,
-          workspace:
-            'runtime' in entry
-              ? mainWorkspaceDir
-              : resolveManagedAgentWorkspace(this.engineManager.getStateDir(), agentId),
+          workspace: resolveManagedAgentWorkspace(this.engineManager.getStateDir(), agentId),
         };
         const constrainedEntry = constrainAgentEntryToAvailableModels(
           normalizedEntry,
@@ -1803,7 +1767,7 @@ export class OpenClawConfigSync {
           },
           entries: Object.fromEntries(
             Object.entries(
-              this.buildAgentsEntries('', availableModelRefs, resolvedWorkspaceDir, externalAgentSettings)
+              this.buildAgentsEntries('', availableModelRefs, externalAgentSettings)
                 .entries,
             ).map(([id, entry]) => {
               if (resolveNativeLanguageModelReference(entry.model, nativeProviders)) return [id, entry];

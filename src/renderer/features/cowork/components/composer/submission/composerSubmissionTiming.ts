@@ -1,8 +1,11 @@
+import type { AssistantRuntimeModelOverride } from '@shared/agents/agentExecutionSelection';
+
 import type { SendMotionOrigin } from '@/libs/openclaw-chat/components/message/send-motion';
 
 export interface ComposerSubmissionMetadata {
   startedAt: number;
   externalModelRef?: string;
+  externalRuntimeModel?: AssistantRuntimeModelOverride;
   selectionContext?: string;
   sendMotionOrigin?: SendMotionOrigin;
   /** Recheck ordinary composer followup eligibility after asynchronous admission. */

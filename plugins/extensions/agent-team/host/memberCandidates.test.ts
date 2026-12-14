@@ -30,6 +30,11 @@ describe('Team member candidates', () => {
     };
     const request = vi.fn().mockResolvedValue({
       runtimes: [
+        // A growing catalog must not hide enabled members after the first 32 registrations.
+        ...Array.from({ length: 32 }, (_, i) => ({
+          runtimeId: `acp-other-${i}`, target: `other-${i}`, registered: false,
+          verifiedUseCases: [], permissionModes: [],
+        })),
         {
           runtimeId: 'acp-claude', target: 'claude', registered: true,
           reason: 'runtime-policy-check-required',

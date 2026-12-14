@@ -1,3 +1,4 @@
+import type { AssistantRuntimeModelOverride } from '@shared/agents/agentExecutionSelection';
 import type { CoworkAttachmentPayload } from '@shared/cowork/attachments';
 import type { CoworkInteractionKind } from '@shared/cowork/interactions/interactions';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
@@ -184,6 +185,7 @@ export interface CoworkStartOptions {
   /** Qualified model choice captured before first-turn preparation. */
   modelRef?: string;
   requireExternalModel?: true;
+  externalRuntimeModel?: AssistantRuntimeModelOverride;
   attachments?: CoworkAttachmentPayload[];
   clientTurnId?: string;
   startedAt?: number;

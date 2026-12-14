@@ -41,6 +41,15 @@ export type CompleteAcpRuntime = Omit<
     shutdown(): Promise<void>;
   };
 
+export interface HarnessRuntimeInput {
+  target: import('./harness/managed-targets.js').ManagedAcpTarget;
+  modelId?: string;
+  cwd?: string;
+  /** A missing conversation scope denotes an isolated catalog probe. */
+  scopeKey?: string;
+  mcpServer: import('./harness/managed-targets.js').HarnessMcpServer;
+}
+
 /** Product diagnostics retain the managed catalog's individual agent probe. */
 export type CompleteAcpxRuntime = CompleteAcpRuntime & {
   readonly managedHarnessPolicy?: import('./harness/managed-targets.js').ManagedHarnessPolicy;
@@ -48,13 +57,7 @@ export type CompleteAcpxRuntime = CompleteAcpRuntime & {
   readonly managedHarnessCwd?: string;
   doctorAgent(agentName: string): Promise<AcpRuntimeDoctorReport>;
   readProgressAgent?(handle: AcpRuntimeHandle): string | undefined;
-  createHarnessRuntime?(input: {
-    target: import('./harness/managed-targets.js').ManagedAcpTarget;
-    modelId?: string;
-    cwd?: string;
-    scopeKey?: string;
-    mcpServer: import('./harness/managed-targets.js').HarnessMcpServer;
-  }): Promise<CompleteAcpxRuntime>;
+  createHarnessRuntime?(input: HarnessRuntimeInput): Promise<CompleteAcpxRuntime>;
 };
 
 interface AcpTurnProgressObservation {

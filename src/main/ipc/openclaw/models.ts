@@ -1,10 +1,13 @@
 import { ipcMain } from 'electron';
 
 import {
+  type OpenClawModelChoice,
   OpenClawModelsIpc,
+  type OpenClawModelsListOptions,
   type OpenClawModelsListResult,
 } from '../../../shared/openclaw/models';
 import { normalizeOpenClawProviderId } from '../../../shared/providers';
+import { ACP_MODEL_DISCOVERY_TIMEOUT_MS } from '../../agents/acpSessionModel';
 import type { OpenClawRuntimeAdapter } from '../../engine';
 import type { readNativeLanguageProviders } from '../../openclaw/config/models/nativeLanguageProviders';
 
@@ -73,7 +76,7 @@ export const registerOpenClawModelHandlers = ({
 }: Dependencies): void => {
   ipcMain.handle(
     OpenClawModelsIpc.List,
-    async (_event, options?: { agentId?: string }): Promise<OpenClawModelsListResult> => {
+    async (_event, options?: OpenClawModelsListOptions): Promise<OpenClawModelsListResult> => {
       try {
         const runtime = getRuntime();
         if (!runtime) {
@@ -89,6 +92,18 @@ export const registerOpenClawModelHandlers = ({
             throw new Error('OpenClaw Gateway connection changed');
           }
         };
+        const runtimeId = nonEmptyString(options?.runtimeId);
+        if (runtimeId) {
+          const { models } = await runtime.requestGateway<{ models: Pick<OpenClawModelChoice, 'id' | 'name'>[] }>(
+            'acpx.agentRuntimes.models', { runtimeId },
+            { assertBeforeSend: assertCurrent, timeoutMs: ACP_MODEL_DISCOVERY_TIMEOUT_MS },
+          );
+          assertCurrent();
+          return {
+            success: true,
+            models: models.map(({ id, name }) => ({ id, name, provider: runtimeId })),
+          };
+        }
         const agentId = nonEmptyString(options?.agentId);
         const result = await runtime.requestGateway<{ models?: unknown }>(
           'models.list',

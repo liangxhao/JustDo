@@ -121,29 +121,6 @@ export const buildManagedOpenClawAcpConfig = (
   };
 };
 
-export const buildManagedExternalAgentEntries = (
-  workspaceDir: string,
-  settings: ExternalAgentSettings = createDefaultExternalAgentSettings(),
-): Record<string, Record<string, unknown>> =>
-  Object.fromEntries(
-    EXTERNAL_AGENT_CATALOG.filter(definition => settings.agents[definition.id].enabled).map(
-      definition => [
-        definition.id,
-        {
-          workspace: workspaceDir,
-          runtime: {
-            type: 'acp',
-            acp: {
-              agent: definition.id,
-              backend: OPENCLAW_ACP_BACKEND,
-              cwd: workspaceDir,
-            },
-          },
-        },
-      ],
-    ),
-  );
-
 export const ACPX_RESERVED_MCP_SERVER_NAMES = new Set(['openclaw-plugin-tools', 'openclaw-tools']);
 
 /**

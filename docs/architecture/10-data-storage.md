@@ -706,6 +706,8 @@ Main KV `activity.reportingSchedule` 只保存北京时间日期、已预留窗�
 
 会话历史区直接查询 OpenClaw `sessions.storage.status`，按 Agent 展示数据库、WAL、外部冷归档字节数与冷热 transcript 数量；技术与按助手明细折叠展示。合计只累加 `databaseBytes + walBytes + archiveBytes`；`embeddedArchiveBytes` 已包含在数据库大小内，不再累加。该统计不涵盖浏览器缓存、项目、附件文件，也不等于产品会话列表数量。
 
+OpenClaw 也会列出 ACP 允许列表中的目标。存储明细按外部 Agent 目录把目标 ID 和 `runtime-agent-<id>` 的各项计数与字节数相加，显示一行。与用户助手档案同名的 ID 单独展示。分组只影响展示，原生数据库、历史归属和归档操作保持独立。
+
 ```mermaid
 flowchart LR
   Settings[会话存储设置] --> IPC[Main 会话存储服务]

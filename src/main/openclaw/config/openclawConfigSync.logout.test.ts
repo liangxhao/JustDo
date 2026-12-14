@@ -157,13 +157,19 @@ test.each([true, false])('keeps runtime role identities consistent across config
   settings.agents.codex.enabled = true;
   const f = createConfigurationFixture(configured, 'local', undefined, [], [], settings);
   const id = runtimeAgentId('codex');
+  const workspace = path.join(f.stateDir, 'workspace');
+  const codex = { workspace, runtime: { type: 'acp', acp: { agent: 'codex', backend: 'acpx', cwd: workspace } } };
+  const claude = { identity: { name: 'Research' }, workspace };
+  fs.writeFileSync(f.configPath, JSON.stringify({ agents: { entries: { codex, claude } } }));
   for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin, BuiltinModelSyncReason.AuthLogout]) {
     expect(f.sync.sync(reason).ok).toBe(true);
     const config = f.read();
     expect(config.agents.entries[id]).toEqual({ identity: { name: 'Codex' },
       workspace: path.join(f.stateDir, 'agent-workspaces', id) });
     expect(config.agents.defaults.skipBootstrap).toBe(true);
-    expect(config.agents.entries.codex.runtime.type).toBe('acp');
+    expect(config.agents.entries).not.toHaveProperty('codex');
+    expect(config.agents.entries.claude).toEqual(claude);
+    expect(config.acp.allowedAgents).toContain('codex');
   }
   const historyFile = path.join(f.stateDir, 'history-metadata-preserved');
   fs.writeFileSync(historyFile, 'native ownership stays outside config');
@@ -3450,18 +3456,9 @@ describe('OpenClaw auth logout config sync', () => {
       ],
     } as never);
 
-    const result = (
-      sync as unknown as {
-        buildAgentsEntries: (
-          fallback: string,
-          available: ReadonlySet<string>,
-          workspace: string,
-        ) => { ownership: 'explicit'; entries: Record<string, Record<string, unknown>> };
-      }
-    ).buildAgentsEntries(
+    const result = sync['buildAgentsEntries'](
       'custom-provider/custom-model',
       new Set(['custom-provider/custom-model']),
-      'E:/workspace/project',
     );
 
     expect(result.ownership).toBe('explicit');

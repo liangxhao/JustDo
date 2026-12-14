@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import path from 'path';
 
 import { normalizeOpenClawAgentId } from '../../../../shared/agents/agentId';
@@ -5,7 +7,7 @@ import {
   type AgentRuntimeSettings,
   createDefaultAgentRuntimeSettings,
 } from '../../../../shared/agents/agentRuntimeSettings';
-import { EXTERNAL_AGENT_CATALOG } from '../../../../shared/integrations/externalAgentCatalog';
+import { getExternalAgentDefinition } from '../../../../shared/integrations/externalAgentCatalog';
 import { OPENCLAW_COMPACTION_TIMEOUT_SECONDS } from '../../../../shared/openclaw/compaction';
 import { OpenClawExtensionId } from '../../../../shared/plugins/nativeIds';
 import type { Agent } from '../../../data/coworkStore';
@@ -99,22 +101,22 @@ export const constrainAgentEntryToAvailableModels = (
   };
 };
 
+export function isLegacyManagedAcpAgentEntry(agentId: string, entry: unknown): boolean {
+  if (!getExternalAgentDefinition(agentId) || !isRecord(entry) || typeof entry.workspace !== 'string') {
+    return false;
+  }
+  return isDeepStrictEqual(entry, {
+    workspace: entry.workspace,
+    runtime: { type: 'acp', acp: { agent: agentId, backend: OpenClawExtensionId.ACPX, cwd: entry.workspace } },
+  });
+}
+
 export const mergeAgentEntriesWithManagedMainSettings = (
   managedEntries: Record<string, unknown>,
   existingEntries: Record<string, unknown>,
 ): Record<string, unknown> => {
-  const externalAgentIds = new Set<string>(EXTERNAL_AGENT_CATALOG.map(definition => definition.id));
   const unmanagedExistingEntries = Object.fromEntries(
-    Object.entries(existingEntries).filter(([agentId, entry]) => {
-      if (!externalAgentIds.has(agentId)) {
-        return true;
-      }
-      if (!isRecord(entry) || !isRecord(entry.runtime) || entry.runtime.type !== 'acp') {
-        return true;
-      }
-      const acp = isRecord(entry.runtime.acp) ? entry.runtime.acp : {};
-      return acp.agent !== agentId || acp.backend !== OpenClawExtensionId.ACPX;
-    }),
+    Object.entries(existingEntries).filter(([agentId, entry]) => !isLegacyManagedAcpAgentEntry(agentId, entry)),
   );
   const entries: Record<string, unknown> = {
     ...managedEntries,

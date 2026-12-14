@@ -18,29 +18,36 @@ main 不能禁用，默认隐藏助手选择器。设置中的“允许切换主
 
 ### 执行运行时选择
 
+新增外部 Agent 时，按[外部 Agent 接入指南](../../developer-integration/external-agent-integration-guide.md#最短接入路径)登记目标、启动策略和插件归属。助手设置与 Team 复用同一份目标目录。
+
 助手设置包含独立的“执行运行时”和运行时模型。下拉列表用“产品名（内置）”标识默认运行时，用“Agent 显示名（外部）”标识在“外部连接 → Agent 委派”中已启用并保存的运行时。停用外部运行时后，已配置使用它的助手仍显示当前选择。选中已启用的外部运行时时，设置页读取 ACPX 目录以显示其可用状态。OpenClaw 使用应用的模型目录；外部运行时的 native 模型标识按原样保存，留空表示在创建时解析该运行时默认模型。选择项可保存不等于可执行：只有所属适配器报告已注册，并通过当前用途及权限模式验证时，才可准备新会话。
 
-外部 Agent 的启用设置也供 [Agent Team 成员发现](../../plugins/extensions/agent-team/guide.md) 使用。宿主为支持对应用途的目标提供稳定执行身份。用户可按需创建助手档案来定制模型、角色和显示名称。
+外部 Agent 的启用设置也供 [Agent Team 成员发现](../../plugins/extensions/agent-team/guide.md) 使用。宿主为每个支持的目标只自动创建一个稳定角色 `runtime-agent-<id>`。原生 ACP 直接按目标 ID 委派。配置同步移除符合旧版自动生成结构的同名 ACP 条目，保留自定义助手和历史会话。用户可按需创建助手档案来定制模型、角色和显示名称。
 
 主界面默认使用 `main`。在「设置 → 助手」中可为 `main` 保存外部执行运行时。新建外部会话
 使用该运行时自己的认证和模型配置。外部 Agent 设置需要「完全访问」，首页会话需要选择「完全权限」。
 
-更改助手的默认运行时只影响新会话。创建时固定选择与来源版本，模型解析后固定精确模型。历史会话
-按原绑定继续执行，外部会话输入框展示固定运行时和模型。首次原生模型解析可能启动 CLI，使用独立的等待预算。
+更改助手的默认运行时只影响新会话。首页输入框的模型菜单从所选助手的外部运行时读取模型。选择仅用于这次新会话，
+选回助手默认项即使用档案的模型设置。创建时固定选择与来源版本，模型解析后固定精确模型。历史会话
+按原绑定继续执行，外部会话输入框展示固定运行时和模型。首次读取原生目录或解析模型可能启动 CLI，使用独立的等待预算。
 新建会话时，OpenClaw 按指定运行时获取并校验精确模型。常规续聊沿用已固定的模型，由原生执行入口校验当前模型。
 已绑定外部会话先确认所选权限受原运行时
 支持，再保存权限变更。未确认的创建结果只查询原身份，不自动重试创建。认证引用尚无对应适配器支持
 时拒绝执行，不转用其他账号或模型。
 
 Windows 隔离桌面探针从实际首页发送、设置编辑、侧栏历史和重启续聊入口验证 `main` 的运行时切换。
-它使用独立数据目录、真实 Electron、私有 Gateway、真实 OpenCode CLI 与本机测试模型。
-探针核对模型实际收到的用户输入、每轮精确原生终态及重启前后的同一会话身份。
+它使用独立数据目录、真实 Electron、私有 Gateway、指定的 Agent CLI 和本机测试模型服务。
+探针核对模型实际收到的用户输入、每轮精确原生终态及重启前后的同一会话身份。Claude 场景还会用首页菜单选中 Haiku，
+核对发给模型服务的 ID、会话绑定，以及新会话恢复使用助手默认项。
 运行前先构建伴随插件并准备仓库锁定的原生运行时及 Electron ABI。
 
 ```powershell
 node scripts/plugins/build-app-plugins.mjs
 node scripts/test/plugin-host/verify-development-application.mjs --runtime "<prepared-runtime>" --main-runtime-opencode "<absolute-path-to-opencode.exe>"
+node scripts/test/plugin-host/verify-development-application.mjs --runtime "<prepared-runtime>" --main-runtime-claude "<absolute-path-to-claude.exe>"
 ```
+
+同一探针也支持 `--main-runtime-codex`、`--main-runtime-deepseek-harness` 和 `--main-runtime-hermes`，分别接收已安装的 `codex.exe`、`dsh.cmd` 和 Hermes Python 环境中的 `python.exe` 绝对路径。
 
 ### 角色目录与工程规则
 
@@ -50,7 +57,7 @@ node scripts/test/plugin-host/verify-development-application.mjs --runtime "<pre
 
 切换助手不复制、改写或删除工程文件；工程规则仍有效，其中若包含 main 专属身份指令，用户应将它们整理到角色文件中，避免与新助手身份冲突。所有原生助手（包括 main）的角色文件固定在 `stateDir/agent-workspaces/<agentId>`。配置中的 `agents.defaults.workspace` 指向该角色目录根，受管条目显式指定各自 workspace。受管内嵌助手继承指向所选工程的 `agents.defaults.cwd`，普通目录切换无需更新这些助手的条目。具体会话仍以 `sessions.create.cwd` 持久化自己的任务目录。受管配置使用原生 `agents.defaults.skipBootstrap: true` 关闭工作区角色模板生成，继续保留原生工程 workspace/cwd 与权限语义，以及现有角色和工程规则加载。
 
-切换工程、常规保存和登录/退出登录同步都保持角色目录稳定。ACP 外部执行器保留其原有工程 workspace/cwd 合约。
+切换工程、常规保存和登录/退出登录同步都保持角色目录稳定。原生 ACP 委派执行工程任务时通过 `sessions_spawn.cwd` 指定任务目录，省略时可能继承发起助手的角色目录。
 
 ### 模板初始化与已有文件
 

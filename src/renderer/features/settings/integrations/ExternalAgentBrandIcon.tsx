@@ -1,9 +1,12 @@
 import type { ExternalAgentId } from '@shared/integrations/externalAgents';
 import React from 'react';
 
-type Props = {
-  agentId: ExternalAgentId;
-  className?: string;
+const AGENT_ICON_STYLES: Record<ExternalAgentId, string> = {
+  claude: 'border-[#D97757]/20 bg-[#D97757]/10 text-[#C15F3C]',
+  codex: 'border-foreground/10 bg-foreground/[0.055] text-foreground',
+  opencode: 'border-[#211E1E] bg-[#211E1E] text-white',
+  'deepseek-harness': 'border-[#4D6BFE]/20 bg-[#4D6BFE]/10 text-[#4D6BFE]',
+  hermes: 'border-[#C99B2E]/20 bg-[#C99B2E]/10 text-[#9B7216]',
 };
 
 const sharedProps = {
@@ -14,7 +17,7 @@ const sharedProps = {
 // Brand silhouettes retain their owners' trademarks. Claude and DeepSeek paths
 // are from Simple Icons (CC0); Codex is from @lobehub/icons-static-svg (MIT).
 // OpenCode and Hermes geometry follows the projects' official repository assets.
-const ExternalAgentBrandIcon: React.FC<Props> = ({ agentId, className }) => {
+const renderGlyph = (agentId: ExternalAgentId, className: string): React.ReactElement => {
   switch (agentId) {
     case 'claude':
       return (
@@ -69,4 +72,10 @@ const ExternalAgentBrandIcon: React.FC<Props> = ({ agentId, className }) => {
   }
 };
 
-export default ExternalAgentBrandIcon;
+export default function ExternalAgentBrandIcon({ agentId }: { agentId: ExternalAgentId }) {
+  return (
+    <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border shadow-sm ${AGENT_ICON_STYLES[agentId]}`}>
+      {renderGlyph(agentId, 'h-6 w-6')}
+    </span>
+  );
+}

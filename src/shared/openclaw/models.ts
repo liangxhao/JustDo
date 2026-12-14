@@ -3,6 +3,11 @@ export const OpenClawModelsIpc = {
   Changed: 'openclaw:models:changed',
 } as const;
 
+export interface OpenClawModelsListOptions {
+  agentId?: string;
+  runtimeId?: string;
+}
+
 export type OpenClawModelUnavailableReason = 'missing-auth' | 'auth-failed';
 
 export interface OpenClawModelChoice {

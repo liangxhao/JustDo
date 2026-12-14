@@ -4,13 +4,13 @@ const { setTimeout: delay } = require('node:timers/promises');
 const uiTimeoutMs = 45_000;
 const replyTimeoutMs = 150_000;
 const settingsTimeoutMs = 420_000;
-const mainRuntimeTurns = {
+const mainRuntimeTurns = (target) => ({
   openClawFirst: 'fixture-main-openclaw',
   openClawFollowUp: 'fixture-main-openclaw-follow-up',
-  openCodeFirst: 'fixture-main-opencode',
-  openCodeFollowUp: 'fixture-main-opencode-follow-up',
-  openCodeAfterRestart: 'fixture-main-opencode-after-restart',
-};
+  externalFirst: 'fixture-main-' + target,
+  externalFollowUp: 'fixture-main-' + target + '-follow-up',
+  externalAfterRestart: 'fixture-main-' + target + '-after-restart',
+});
 const mainRuntimeReply = (prompt) => `${prompt}-reply`;
 
 function interactWithControl({ selector, label, match, action, value }) {
@@ -82,7 +82,9 @@ async function waitFor(label, read, timeoutMs = uiTimeoutMs) {
 }
 
 async function runMainAgentRuntimeUi({ window, context, check }) {
-  const { phase = 'initial', runtimeId, externalSessionId } = context.mainAgentRuntime;
+  const { phase = 'initial', runtimeId, target, name, externalSessionId, modelId,
+    alternateModelLabel } = context.mainAgentRuntime;
+  const turns = mainRuntimeTurns(target);
   const evaluate = (fn, ...args) => window.webContents.executeJavaScript(
     '(' + fn.toString() + ')(' + args.map((arg) => JSON.stringify(arg)).join(',') + ')',
   );
@@ -95,6 +97,7 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     'save', 'settingsSaved', 'agentManager', 'agentMainLabel', 'agentExecutionRuntime', 'model', 'newChat',
     'coworkSendMessage', 'permissionModeTitle', 'permissionModeAsk', 'permissionModeFull',
     'permissionModeFullConfirmAction', 'agentExecutionRuntimeNotVerified',
+    'agentExecutionRuntimeDefaultLabel', 'agentExecutionNewSessionsOnly',
   ]);
   const control = (options) => evaluate(interactWithControl, options);
   const click = (selector, label, match = 'text') => waitFor(
@@ -109,7 +112,8 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
   const openSettings = () => click('button', labels.settings, 'aria');
   const closeSettings = async () => {
     await click('button', labels.back, 'aria');
-    await waitFor('the settings view to close', () => evaluate(() => !document.querySelector('#settings-page-title')));
+    await waitFor('the settings view to close', () => evaluate(() =>
+      !document.querySelector('#settings-page-title')?.getClientRects().length));
   };
   const saveSettings = async () => {
     const selector = 'form button[type="submit"]';
@@ -143,7 +147,11 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     assert.equal(session.id, id);
     assert.equal(session.agentId, 'main');
     assert.equal(session.executionSelection?.runtimeId ?? 'openclaw', expectedRuntime);
-    if (expectedRuntime !== 'openclaw') assert.equal(session.permissionMode, 'full');
+    if (expectedRuntime !== 'openclaw') {
+      assert.equal(session.permissionMode, 'full');
+      assert.equal(session.modelRef, runtimeId + '/' + modelId);
+      if (alternateModelLabel) assert.deepEqual(session.executionSelection?.model, { kind: 'native', id: modelId });
+    }
     return session;
   };
   const waitForCompletedTurns = (id, count) => waitFor(`${count} completed turns for ${id}`, async () => {
@@ -213,6 +221,27 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
       (await control({ ...permissionButton, action: 'read' })) === labels.permissionModeFull
     ));
   };
+  const defaultModelTrigger = {
+    selector: 'button[aria-expanded]',
+    label: name + ' · ' + labels.agentExecutionRuntimeDefaultLabel,
+    match: 'title',
+  };
+  const selectNativeRuntimeModel = async () => {
+    await click(defaultModelTrigger.selector, defaultModelTrigger.label, defaultModelTrigger.match);
+    await waitFor('the alternate Claude model from its actual native catalog', () => control({
+      selector: '[role="group"] button', label: alternateModelLabel, match: 'span', action: 'click',
+    }), replyTimeoutMs);
+    await waitFor('the chosen native model in the composer', () => control({
+      selector: 'button[aria-expanded]', label: alternateModelLabel, match: 'title', action: 'read',
+    }));
+    check('main-external-model-selected-via-ui', { runtimeId, modelId });
+  };
+  const checkBoundModelDisplay = () => waitFor('the fixed external model on a saved conversation', async () => {
+    const text = await control({
+      selector: 'div[title]', label: labels.agentExecutionNewSessionsOnly, match: 'title', action: 'read',
+    });
+    return typeof text === 'string' && text.includes(runtimeId + '/' + modelId);
+  });
   const checkExternalConversationPermission = async (sessionId) => {
     await click(permissionButton.selector, permissionButton.label, permissionButton.match);
     await click('button[role="option"]', labels.permissionModeAsk, 'span');
@@ -231,20 +260,21 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     assert.ok(savedId, 'Resume the exact conversation reported by the first application launch');
     await inspectSession(savedId, runtimeId);
     await openSession(savedId);
+    if (alternateModelLabel) await checkBoundModelDisplay();
     await waitFor('the restored external reply in the saved conversation',
-      () => replyCount(mainRuntimeReply(mainRuntimeTurns.openCodeFirst)));
+      () => replyCount(mainRuntimeReply(turns.externalFirst)));
     const previousIds = (await listSessions()).map(({ id }) => id).sort();
-    await sendAndRead(mainRuntimeTurns.openCodeAfterRestart);
+    await sendAndRead(turns.externalAfterRestart);
     await waitForCompletedTurns(savedId, 3);
     assert.deepEqual((await listSessions()).map(({ id }) => id).sort(), previousIds);
     await inspectSession(savedId, runtimeId);
     check('main-external-after-restart', { sessionId: savedId, runtimeId });
-    return { externalSessionId: savedId };
+    return { externalSessionId: savedId, externalModelId: modelId };
   }
 
   assert.equal(phase, 'initial');
   assert.equal(await hasApplicationModel(), true, 'The application resolved the fixture provider');
-  const openClawId = await sendInNewSession(mainRuntimeTurns.openClawFirst);
+  const openClawId = await sendInNewSession(turns.openClawFirst);
   await waitForCompletedTurns(openClawId, 1);
   await inspectSession(openClawId, 'openclaw');
   check('main-openclaw-first-message', { sessionId: openClawId });
@@ -252,10 +282,10 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
   await openSettings();
   await click('button', labels.integrationsTab, 'title');
   await click('button[role="tab"]', labels.integrationAgentDelegationTab);
-  const openCodeLabel = 'OpenCode ' + labels.externalAgentsEnabledState;
-  await waitFor(openCodeLabel, () => control({
+  const targetLabel = name + ' ' + labels.externalAgentsEnabledState;
+  await waitFor(targetLabel, () => control({
     selector: 'input[type="checkbox"]',
-    label: openCodeLabel,
+    label: targetLabel,
     match: 'aria',
     action: 'toggle',
   }));
@@ -264,9 +294,9 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     labels.externalAgentsPermissionFullAccess, 'title');
   await click('[role="alertdialog"] button', labels.confirm);
   await saveSettings();
-  await waitFor('OpenCode enabled with full access', async () => {
+  await waitFor(name + ' enabled with full access', async () => {
     const result = await evaluate(() => window.electron.openclaw.externalAgents.getSettings());
-    return result.success && result.settings?.agents?.opencode?.enabled
+    return result.success && result.settings?.agents?.[target]?.enabled
       && result.settings.permissionMode === 'full-access';
   });
   check('external-agent-settings-via-ui', { runtimeId });
@@ -283,7 +313,7 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     action: 'state',
   }));
   assert.equal(currentRuntime.value, 'openclaw');
-  await waitFor('the enabled OpenCode execution runtime', () => control({
+  await waitFor('the enabled ' + name + ' execution runtime', () => control({
     ...runtimeSelect,
     action: 'select',
     value: runtimeId,
@@ -293,13 +323,16 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
     const agents = await evaluate(() => window.electron.agents.list());
     return agents.find((agent) => agent.id === 'main')?.executionSelection?.runtimeId === runtimeId;
   }, replyTimeoutMs);
+  await waitFor('the assistant editor to finish saving', async () => (
+    (await control({ selector: '.agent-profile-footer button', label: labels.save, action: 'state' }))?.disabled
+  ));
   check('main-runtime-selected-via-ui', { runtimeId });
   await closeSettings();
 
   await openSession(openClawId);
   await waitFor('the original OpenClaw reply in the old conversation',
-    () => replyCount(mainRuntimeReply(mainRuntimeTurns.openClawFirst)));
-  await sendAndRead(mainRuntimeTurns.openClawFollowUp);
+    () => replyCount(mainRuntimeReply(turns.openClawFirst)));
+  await sendAndRead(turns.openClawFollowUp);
   await waitForCompletedTurns(openClawId, 2);
   await inspectSession(openClawId, 'openclaw');
   check('old-main-conversation-continues-on-openclaw', { sessionId: openClawId });
@@ -316,18 +349,30 @@ async function runMainAgentRuntimeUi({ window, context, check }) {
 
   await click('button', labels.newChat, 'title');
   await useFullConversationPermission();
-  const newId = await sendInNewSession(mainRuntimeTurns.openCodeFirst);
+  if (alternateModelLabel) await selectNativeRuntimeModel();
+  const newId = await sendInNewSession(turns.externalFirst);
   await waitForCompletedTurns(newId, 1);
   await inspectSession(newId, runtimeId);
-  check('main-external-new-conversation', { sessionId: newId, runtimeId });
+  if (alternateModelLabel) await checkBoundModelDisplay();
+  check('main-external-new-conversation', { sessionId: newId, runtimeId, modelId });
   await checkExternalConversationPermission(newId);
   const previousIds = (await listSessions()).map(({ id }) => id).sort();
-  await sendAndRead(mainRuntimeTurns.openCodeFollowUp);
+  await sendAndRead(turns.externalFollowUp);
   await waitForCompletedTurns(newId, 2);
   assert.deepEqual((await listSessions()).map(({ id }) => id).sort(), previousIds);
   await inspectSession(newId, runtimeId);
   check('main-external-follow-up', { sessionId: newId, runtimeId });
-  return { openClawSessionId: openClawId, externalSessionId: newId };
+  if (alternateModelLabel) {
+    const agents = await evaluate(() => window.electron.agents.list());
+    assert.deepEqual(agents.find(agent => agent.id === 'main')?.executionSelection,
+      { runtimeId, model: { kind: 'runtime-default' } });
+    await click('button', labels.newChat, 'title');
+    await waitFor('the runtime default in the next conversation', () => control({
+      ...defaultModelTrigger, action: 'read',
+    }));
+    check('main-external-model-only-applies-to-one-conversation', { runtimeId, modelId });
+  }
+  return { openClawSessionId: openClawId, externalSessionId: newId, externalModelId: modelId };
 }
 
 module.exports = { mainRuntimeReply, mainRuntimeTurns, runMainAgentRuntimeUi };

@@ -6,6 +6,7 @@ import {
   AppPluginIpc,
   type AppPluginSnapshot,
 } from '../../../plugins/sdk/app-plugin-sdk/contracts';
+import type { AssistantRuntimeModelOverride } from '../../shared/agents/agentExecutionSelection';
 import {
   type AgentRuntimeSettings,
   AgentRuntimeSettingsIpc,
@@ -224,7 +225,7 @@ import type {
   MemoryLibraryBrowseRequest,
   MemoryLibraryReadRequest,
 } from '../../shared/openclaw/memoryLibrary';
-import { OpenClawModelsIpc } from '../../shared/openclaw/models';
+import { OpenClawModelsIpc, type OpenClawModelsListOptions } from '../../shared/openclaw/models';
 import {
   SessionStorageIpc,
   type SessionStoragePolicyInput,
@@ -853,7 +854,7 @@ contextBridge.exposeInMainWorld('electron', {
         ipcRenderer.invoke(OpenClawHistoryIpc.GetCompactionDetails, params),
     },
     models: {
-      list: (options?: { agentId?: string }) => ipcRenderer.invoke(OpenClawModelsIpc.List, options),
+      list: (options?: OpenClawModelsListOptions) => ipcRenderer.invoke(OpenClawModelsIpc.List, options),
       onChanged: (callback: () => void) => {
         const handler = () => callback();
         ipcRenderer.on(OpenClawModelsIpc.Changed, handler);
@@ -960,6 +961,7 @@ contextBridge.exposeInMainWorld('electron', {
     // Session management
     startSession: (options: {
       modelRef?: string;
+      externalRuntimeModel?: AssistantRuntimeModelOverride;
       requireExternalModel?: true;
       rendererDispatch?: boolean;
       prompt: string;

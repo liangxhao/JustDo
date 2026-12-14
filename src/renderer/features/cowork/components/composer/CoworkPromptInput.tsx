@@ -112,7 +112,7 @@ import {
 } from '@/features/cowork/coworkSlice';
 import { CoworkAttachmentPayload } from '@/features/cowork/coworkTypes';
 import ModelSelector from '@/features/models/ModelSelector';
-import { isSameModelIdentity } from '@/features/models/modelSlice';
+import { isSameModelIdentity, type Model } from '@/features/models/modelSlice';
 import { enrichModelsFromOpenClawCatalog } from '@/features/models/openclawModelCatalog';
 import {
   matchesOpenClawModelRef,
@@ -167,6 +167,8 @@ import { useGoalReadiness } from './submission/useGoalReadiness';
 // CoworkAttachment is aliased from the Redux-persisted DraftAttachment type
 // so that attachment state survives view switches (cowork ↔ skills, etc.)
 type CoworkAttachment = DraftAttachment;
+
+const EMPTY_MODELS: Model[] = [];
 
 const isSlashMenuInput = (value: string): boolean =>
   value === '/' || (value.startsWith('/') && resolveSlashInput(value).command !== null);
@@ -346,6 +348,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ? currentSessionExecution
       : currentAgent?.executionSelection;
     const externalExecution = !!executionSelection && !supportsOpenClawSlashCommands(executionSelection.runtimeId);
+    const externalRuntimeId = externalExecution ? executionSelection.runtimeId : undefined;
+    const externalRuntimeName = externalRuntimeId
+      ? getAgentExecutionRuntimeDefinition(externalRuntimeId)?.name ?? externalRuntimeId
+      : undefined;
+    const homeRuntimeId = !sessionId && !isSideChat && !remoteManaged && !companionModel
+      ? externalRuntimeId
+      : undefined;
     const showWorktreeCheckbox = useSelector(
       (state: RootState) => state.cowork.config.showWorktreeCheckbox === true,
     );
@@ -533,6 +542,49 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       ? null
       : (confirmedPropModel ?? agentSelectedModel);
     const modelSelectionContextKey = `${sessionId ?? '__home__'}\0${effectiveAgentId ?? ''}`;
+    const homeRuntimeModelContextKey = homeRuntimeId
+      ? `${modelSelectionContextKey}\0${homeRuntimeId}\0${currentAgent?.executionRevision ?? 0}`
+      : undefined;
+    const [homeRuntimeModels, setHomeRuntimeModels] = useState<{
+      contextKey: string | undefined;
+      catalog?: { choices: Model[]; defaultName?: string; stale?: true };
+      selected?: Model;
+      request?: symbol;
+    }>(() => ({ contextKey: homeRuntimeModelContextKey }));
+    if (homeRuntimeModels.contextKey !== homeRuntimeModelContextKey) {
+      setHomeRuntimeModels({ contextKey: homeRuntimeModelContextKey });
+    }
+    const homeCatalog = homeRuntimeModels.catalog;
+    useEffect(() => {
+      if (!homeCatalog || homeCatalog.stale) return;
+      // Gateway also announces unrelated config writes. Refresh on next open,
+      // without discarding the active menu or a still-running native lookup.
+      return window.electron?.openclaw?.models?.onChanged?.(() => {
+        setHomeRuntimeModels(current => current.catalog === homeCatalog
+          ? { ...current, catalog: { ...homeCatalog, stale: true } } : current);
+      });
+    }, [homeCatalog]);
+    const configuredRuntimeModelId = externalExecution && executionSelection.model.kind === RuntimeModelKind.Native
+      ? executionSelection.model.id
+      : undefined;
+    const loadHomeRuntimeModels = async () => {
+      if (!homeRuntimeId || homeRuntimeModels.request || (homeCatalog && !homeCatalog.stale)) return;
+      const request = Symbol();
+      setHomeRuntimeModels(current => ({ ...current, catalog: undefined, request }));
+      const result = await coworkService.listModels({ runtimeId: homeRuntimeId });
+      setHomeRuntimeModels(current => {
+        if (current.request !== request) return current;
+        if (!result.success) return { ...current, request: undefined };
+        const choices: Model[] = [];
+        let defaultName: string | undefined;
+        for (const { id, name } of result.models) {
+          if (id === configuredRuntimeModelId) defaultName = name;
+          else choices.push({ id, name, provider: externalRuntimeName, providerKey: homeRuntimeId });
+        }
+        return { ...current, request: undefined, catalog: { choices, defaultName } };
+      });
+    };
+    const homeRuntimeModelId = homeRuntimeModels.selected?.id;
     const manualModelSelection = useSelector(
       (state: RootState) => state.cowork.manualModelSelections[modelSelectionContextKey],
     );
@@ -1652,6 +1704,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           startedAt: Date.now(),
           sendMotionOrigin: captureSendMotionOrigin(textareaRef.current),
           isDraftCurrent: captureComposerDraftLifetime(currentDraftKeyRef.current),
+          ...(homeRuntimeId && homeRuntimeModelId
+            ? { externalRuntimeModel: { runtimeId: homeRuntimeId, modelId: homeRuntimeModelId } }
+            : {}),
         };
         const owner = { contextKey: modelSelectionContextKey, token: Symbol() };
         const modelContext = renderedModelContextRef.current;
@@ -1703,7 +1758,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
       },
       [modelSelectionContextKey, sessionId, appComposer, getValue, isTemporarySideChat,
-        onSideChatCommand, disabled, draftKey, setValue],
+        onSideChatCommand, disabled, draftKey, setValue, homeRuntimeId, homeRuntimeModelId],
     );
 
     const handleSlashCommandSelect = useCallback(
@@ -3055,13 +3110,27 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {supportsAgentControls && contextUsageBadge}
                     {showModelSelector && !remoteManaged && (
                       <div className="flex min-w-0 max-w-56 items-center">
-                        {externalExecution && !companionModel ? (
+                        {homeRuntimeId ? (
+                          <ModelSelector
+                            key={homeRuntimeModelContextKey}
+                            dropdownDirection="up"
+                            dropdownAlign="right"
+                            value={homeRuntimeModels.selected}
+                            defaultLabel={`${externalRuntimeName} · ${homeCatalog?.defaultName ??
+                              configuredRuntimeModelId ?? i18nService.t('agentExecutionRuntimeDefaultLabel')}`}
+                            models={homeCatalog?.choices ?? EMPTY_MODELS}
+                            disabled={disabled || preparingSend}
+                            loading={homeRuntimeModels.request !== undefined}
+                            onOpen={() => void loadHomeRuntimeModels()}
+                            onChange={selected =>
+                              setHomeRuntimeModels(current => ({ ...current, selected: selected ?? undefined }))}
+                          />
+                        ) : externalExecution && !companionModel ? (
                           <div
                             className="truncate px-2.5 text-sm text-muted"
                             title={i18nService.t('agentExecutionNewSessionsOnly')}
                           >
-                            {getAgentExecutionRuntimeDefinition(executionSelection.runtimeId)?.name ??
-                              executionSelection.runtimeId}
+                            {externalRuntimeName}
                             {' · '}
                             {sessionModelRef ||
                               (executionSelection.model.kind === RuntimeModelKind.Native

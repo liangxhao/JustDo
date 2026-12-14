@@ -7,6 +7,7 @@ import {
 import {
   EXTERNAL_AGENT_CATALOG,
   type ExternalAgentId,
+  externalAgentRuntimeId,
 } from '../integrations/externalAgentCatalog';
 
 export type {
@@ -36,6 +37,11 @@ export const AgentExecutionSelectionError = {
   SessionUnavailable: 'sessionUnavailable',
 } as const;
 
+export interface AssistantRuntimeModelOverride {
+  runtimeId: string;
+  modelId: string;
+}
+
 export interface AgentExecutionRuntimeDefinition {
   runtimeId: string;
   name: string;
@@ -48,7 +54,7 @@ export interface AgentExecutionRuntimeDefinition {
 export const AGENT_EXECUTION_RUNTIME_CATALOG: readonly AgentExecutionRuntimeDefinition[] = [
   { runtimeId: AgentExecutionRuntimeId.OpenClaw, name: 'OpenClaw', kind: 'openclaw' },
   ...EXTERNAL_AGENT_CATALOG.map(target => ({
-    runtimeId: `acp-${target.id}`,
+    runtimeId: externalAgentRuntimeId(target.id),
     name: target.name,
     kind: 'acp' as const,
     ownerPluginId: 'acpx',

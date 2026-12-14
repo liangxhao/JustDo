@@ -30,7 +30,20 @@
 | Agent Team 任务协作成员 | 复用托管运行时，验证 `collaboration` 用途的真实派发与结果回传。 |
 | Agent Team 群聊成员 | 复用托管运行时，按实际 CLI、adapter 和模型验证 `discussion` 用途。 |
 
-下列产品登记和部署步骤适用于以上用途。
+### 新增一个标准 ACP CLI 要改哪些地方
+
+假设部署环境已安装支持 `example-agent acp` 的 CLI。可从[原生命令模板](#42-原生-acp-命令模板)开始，按下表核对同一目标的三个标识。
+
+| 标识 | 在哪里登记 | 哪些地方自动复用 |
+| --- | --- | --- |
+| `example-agent` | [产品目录](../../src/shared/integrations/externalAgentCatalog.ts)登记名称和命令，[ACPX 目标表](../../plugins/extensions/acpx/src/harness/managed-targets.ts)用同名键登记启动策略 | 启用设置、ACP 允许列表、`sessions_spawn.agentId` |
+| `acp-example-agent` | [插件 manifest](../../plugins/extensions/acpx/openclaw.plugin.json) 的 `providers` 和 `activation.onAgentHarnesses`，顺序与产品目录一致 | 助手运行时、原生模型目录、Team 执行绑定 |
+| `runtime-agent-example-agent` | 由宿主生成，勿手写助手配置或插入数据库 | 受管角色、Team 自动成员、存储明细 |
+
+产品目录负责展示和用户设置，ACPX 负责启动和执行，Gateway 在插件加载前读取静态归属声明。
+这三处由[发布契约测试](../../tests/openclaw/runtime/acpx-plugin-contract.test.ts)核对。
+已有标准 CLI 可直接复用传输和打包流程。只有随包增加依赖或文件时才需要调整交付检查。
+助手选择器、Team 发现、存储页面均按目录派生，无需为该 Agent 编写分支或新增轮询。
 
 1. 确认命令能在目标平台非交互启动，凭据已准备，stdout 只输出 ACP 协议数据。
 2. 在 `EXTERNAL_AGENT_CATALOG` 增加稳定 ID、名称和结构化 `adapter` 命令，默认停用；包装器按需登记 `cliCommand`。
@@ -43,7 +56,7 @@
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
 | 产品目录       | [externalAgentCatalog.ts](../../src/shared/integrations/externalAgentCatalog.ts)                                                                                                                                                     | 增加一项；类型、设置默认值和页面列表随目录派生                       |
 | 中英文说明     | [settingsTranslations.ts](../../src/renderer/services/i18n/settingsTranslations.ts)                                                                                                                                                  | 复用通用 CLI 标签；无需逐 Agent 翻译命令名                           |
-| 图标与样式     | [ExternalAgentBrandIcon.tsx](../../src/renderer/features/settings/integrations/ExternalAgentBrandIcon.tsx)、[ExternalAgentsSettingsSection.tsx](../../src/renderer/features/settings/integrations/ExternalAgentsSettingsSection.tsx) | 增加图标分支和 `AGENT_ICON_STYLES` 项                                |
+| 图标与样式     | [ExternalAgentBrandIcon.tsx](../../src/renderer/features/settings/integrations/ExternalAgentBrandIcon.tsx) | 增加图标分支和 `AGENT_ICON_STYLES` 项 |
 | adapter 与依赖 | [ACPX 扩展](../plugins/extensions/acpx/overview.md)                                                                                                                                                                                  | 原生 CLI 可依赖部署方安装；内置 adapter 进入扩展源码或锁定的生产依赖 |
 | 构建与归档检查 | [runtime 资源同步](../../scripts/openclaw/sync-openclaw-runtime-resources.cjs)、[打包校验](../../scripts/packaging/electron-builder-hooks.cjs)                                                                                       | 内置方案增加入口和目标平台必需文件校验；预安装方案记录环境前提       |
 
@@ -63,9 +76,12 @@ Team 工具和界面按已启用的目标、当前权限和运行时用途发现
 2. 原生 ACP 目标可使用 `nativeLaunch` 包装自己的启动策略。策略按 `NativeAcpPolicyInput`
    与 `NativeAcpPolicyLaunch` 接口提供命令与参数、进程环境、CLI 版本和原生模型 ID。策略在
    隔离目录中按需导入认证与模型配置，并关闭 Agent 自带的工具、环境 MCP、插件和未经控制的
-   用户与工程配置。固定模型的目标设置 `fixedModel: true`，由 ACPX 核对实际会话的模型。
+   用户与工程配置。该启动器返回的 `policy.modelId` 会将目录限定到一个模型。固定模型的目标设置
+   `fixedModel: true`，由 ACPX 核对实际会话的模型。支持切换模型时，实现能传递所选模型的
+   `prepareLaunch`，按需加载启动策略，并让 ACP 会话报告可用模型及当前模型。
    [原生 ACP 启动接口](../../plugins/extensions/acpx/src/harness/native-acp-launch.ts)
-3. 在目标条目通过 `discussion.modelIds` 返回已验证的群聊模型，可选 `defaultModelId` 指定
+3. 支持群聊时，`discussion.policyVersion` 必须与启动策略返回的 `policyVersion` 一致。
+   通过 `discussion.modelIds` 返回已验证的群聊模型，可选 `defaultModelId` 指定
    群聊默认模型。后端会持久化尚未确认的输入时，声明 `persistUnsettledInput: true`，由托管流程
    跟踪处置结果。现有托管会话要求外部 Agent 设置为「完全访问」，普通会话或 Team 来源会话使用
    「完全权限」。
@@ -87,9 +103,17 @@ OpenCode、DeepSeek Harness 和 Hermes 共用原生 ACP 启动器。Codex、Clau
 新增或升级 CLI 后，可用[普通会话探针](../../plugins/extensions/acpx/scripts/probe-ordinary-harness.mjs)的 `--progress`，
 在隔离 Gateway 上核对实际 Tool 的实时状态和整轮完成后的精确回执。
 
-`acpx.agentRuntimes.list` 提供登记与候选用途。创建会话或成员时，`acpx.agentRuntimes.resolve`
-启动目标并解析实际的原生模型。群聊的候选、选定模型资格和实际运行共用目标的 `discussion` 规则。
-按已验证的 CLI、adapter、模型和能力发布资格。
+### 验证运行时和模型
+
+| Gateway 方法 | 验收重点 |
+| --- | --- |
+| `acpx.agentRuntimes.list` | 检查注册状态和候选用途。仅出现在列表中，尚不能证明真实任务可以执行。 |
+| `acpx.agentRuntimes.models` | 新建会话的模型菜单按 `runtimeId` 读取。原生 `availableModels` 提供模型 ID 和名称，目录排除占位值 `default`，并受启动策略的 `modelId` 和可选的 `catalogModelIds` 约束。 |
+| `acpx.agentRuntimes.resolve` | 创建会话或成员时解析实际模型，核对最终 `modelRef` 与选择一致。群聊另按 `discussion` 规则核对已验证模型。 |
+
+模型 ID 原样传递。首次请求模型目录可能启动 CLI，已绑定会话继续使用原模型。
+参见[助手运行时选择](../features/assistants/profiles-and-subagents.md#执行运行时选择)和
+[ACPX 登记与解析](../../plugins/extensions/acpx/src/agent-runtime-registration.ts)。
 
 组队和群聊的组织者及固定来源汇总当前使用内置助手。
 [异构成员运行时验收](../plugins/extensions/agent-team/validation.md#异构成员运行时验收)
@@ -150,8 +174,8 @@ ACP 与 MCP 配置投影位于 [mcpProjection.ts](../../src/main/openclaw/config
 | ---------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `acp.enabled` / `acp.dispatch.enabled`         | 至少有一个 Agent 启用时为 `true`，全部停用时为 `false`                               |
 | `acp.allowedAgents` / `acp.defaultAgent`       | 启用项按目录顺序生成；第一个启用项为默认 Agent                                       |
-| `agents.entries.<id>.runtime`                  | 启用项生成 `type: 'acp'`，指定 `acp.agent` 与 `backend: 'acpx'`；不注入主 Agent 模型 |
-| owner `workspace` / `runtime.acp.cwd`          | 使用配置同步器传入的受管工作区；实际委派还需核验原生会话的 cwd                       |
+| `agents.entries.runtime-agent-<id>`            | 为支持的用途生成唯一受管角色。原生 ACP 委派直接使用允许列表中的目标 ID |
+| `sessions_spawn.cwd`                           | 工程任务显式传入任务目录。省略时可能继承发起助手的角色目录 |
 | `plugins.entries.acpx`                         | 保持启用，`startupProbe: false`；全部 Agent 停用时仍可单独诊断                       |
 | `plugins.entries.acpx.config.diagnosticAgents` | 登记全部目录 ID，不受启用状态限制                                                    |
 | `plugins.entries.acpx.config.agents.<id>`      | 有 `adapter` 的目录项投影为 `command` 和 `args`，包括尚未启用的 Agent                |
@@ -169,8 +193,8 @@ ACP 与 MCP 配置投影位于 [mcpProjection.ts](../../src/main/openclaw/config
 
 ### 方式 A：Agent 原生支持 ACP（推荐）
 
-如果 Agent 已经提供稳定的 ACP 启动命令，例如 `example-agent acp`，只需要注册结构化命令，
-无需再开发协议转换层。
+如果 Agent 已经提供稳定的 ACP 启动命令，例如 `example-agent acp`，可直接注册结构化命令并复用传输层。
+助手与 Team 仍需登记托管启动策略及 manifest 归属。
 
 适合条件：
 
@@ -248,8 +272,9 @@ adapter 的职责是把 ACP 请求转换为目标 Agent 能理解的调用，并
 - 在整个目录中唯一，发布后保持稳定。
 - ACP 目标 ID 使用目录中的原值。派生的 `runtime-agent-<id>` 须符合 OpenClaw 助手身份的 64 字符上限。
 
-ID 还会写入原生 `agents.entries`。请选择独立于 `main`、现有外部 Agent 和助手档案的 ID。发生同名冲突时，配置同步保留已有助手的身份，外部 Agent 的普通会话和 Team 使用独立的受管身份。原生 ACP 委派仍按同名条目解析默认目录和执行设置，调用者可以通过 `sessions_spawn.cwd` 指定任务目录。
-目录校验只检查目录内部的格式和重复项，不能代替跨入口的命名审查。
+避开 `main`、保留前缀 `runtime-agent-`、现有外部 Agent 和助手档案的 ID。配置同步只为外部目标自动创建 `runtime-agent-<id>` 角色，并保留用户自定义的同名助手。没有同名原生配置时，`sessions_spawn(runtime="acp", agentId="<id>")` 的新会话归发起助手，执行器仍为指定目标。已有会话保留原始归属。
+存储明细将原始目标 ID 和受管角色的统计合并显示，遇到产品自建助手时单独展示。无需迁移原生历史。
+目录定义会检查格式、派生角色长度、保留名称和重复项。接入前仍需核对已有助手档案和其他插件的命名。
 
 不要把版本号、用户名称、安装路径或模型名称放进 ID。例如使用 `example-agent`，不要使用
 `example-agent-v2`、`alice-example-agent` 或 `gpt-example-agent`。
@@ -358,11 +383,8 @@ adapter: {
 
 ### 5.2 图标
 
-需要同步修改：
-
-- `src/renderer/features/settings/integrations/ExternalAgentBrandIcon.tsx`
-- `src/renderer/features/settings/integrations/ExternalAgentsSettingsSection.tsx` 中的
-  `AGENT_ICON_STYLES`
+在 [ExternalAgentBrandIcon.tsx](../../src/renderer/features/settings/integrations/ExternalAgentBrandIcon.tsx) 中添加
+`renderGlyph` 的 SVG 分支和 `AGENT_ICON_STYLES` 对应样式。设置页自动按产品目录渲染。
 
 请使用该 Agent 的官方图标或品牌方允许使用的图标，不要用首字母临时代替。SVG 应使用
 `currentColor` 以适配主题；同时确认图标许可证和商标使用要求，并在需要时补充第三方声明。
@@ -395,7 +417,7 @@ adapter 的协议、会话／模型、权限、认证及进程生命周期合同
    `scripts/openclaw/sync-openclaw-runtime-resources.cjs` 的目标依赖/必需文件检查；
 5. 更新 `scripts/packaging/electron-builder-hooks.cjs` 的目录与安装包归档校验，使缺少 adapter 时构建
    直接失败；
-6. 为上述校验补充 `tests/scripts/` 下的测试。
+6. 在 `tests/openclaw/runtime/` 和 `tests/packaging/` 分别覆盖运行时同步和安装包校验。
 
 构建每个目标平台时，都应在该目标的全新 runtime 目录中安装依赖。不要把 Windows 的
 `node_modules` 复制到 macOS/Linux，也不要把 x64 产物复用到 arm64。
@@ -479,8 +501,8 @@ ACPX 封装与当前锁定的 OpenClaw 源码基线对齐，上游版本及本�
 - 产品目录、ACPX 托管目标和 manifest 公布同一组目标 ID。
 - 启用后进入 `allowedAgents`，停用后移除；
 - 第一个启用项成为 `defaultAgent`；
-- 为新 Agent 生成 `runtime.type = "acp"` 的运行时 owner；
-- owner workspace 和 ACP 默认 cwd 指向配置同步器的受管工作区，实际委派的 cwd 与任务项目一致；
+- 为新 Agent 只生成一个受管角色，确认允许列表中的目标 ID 能独立完成 ACP 委派；
+- 核对实际委派的 cwd 与任务项目一致；
 - 不把主 Agent 模型错误地注入外部 Agent；
 - 命令 token 展开正确，包含空格和中文的路径保持为单个 argv；
 - Agent 不在目录中时，IPC 测试请求被拒绝。
@@ -555,6 +577,20 @@ npm run openclaw:runtime:win-x64
 [开发与排障](../development.md)从锁定 pristine 包重新准备 runtime；不在旧补丁产物上增加
 兼容转换或手工修补。重新加载代码与连接测试的正常流程应分别处理。
 
+根目录的常规测试不覆盖 ACPX 的全部源码测试和 Agent Team 独立测试。准备好运行时和插件依赖后，从仓库根目录用 PowerShell 运行专项测试。
+如果使用其他平台或路径，将 `OPENCLAW_RUNTIME` 指向含有 `dist/plugin-sdk` 的运行时根目录。
+
+```powershell
+$env:OPENCLAW_RUNTIME = (Resolve-Path 'vendor/openclaw-runtime/win-x64').Path
+node node_modules/vitest/vitest.mjs run --config scripts/test/openclaw/acpx.vitest.config.mts
+node node_modules/vitest/vitest.mjs run --config plugins/extensions/agent-team/vitest.config.ts host/memberCandidates.test.ts tests/native/discussion-managed-service.test.ts tests/native/collaboration.test.ts
+```
+
+桌面端可参考[助手运行时验证命令](../features/assistants/profiles-and-subagents.md#执行运行时选择)。
+[桌面探针](../../scripts/test/plugin-host/verify-development-application.mjs)的 `--main-runtime-*` 参数对应已实现的 CLI 场景。
+新增 CLI 时按其启动方式、模型和期望请求补充[启动与模型场景](../../scripts/test/plugin-host/fixtures/main-agent-runtime-model.mjs)
+和[界面操作](../../scripts/test/openclaw/fixtures/main-agent-runtime-ui.cjs)，不能只替换参数中的名称。
+
 随后构建目标安装包，例如：
 
 ```bash
@@ -573,6 +609,8 @@ npm run dist:win
 8. 验证读操作、写操作、命令、MCP 工具、取消和应用退出；
 9. 关闭会话或应用后检查所属进程清理；取消回合后检查工作已停止以及会话是否仍可继续；
 10. 重启应用后再次委派，确认保存状态、认证和会话行为正常。
+11. 在“设置 → 助手”中选择该运行时并保存。新建会话，分别验证默认模型和可选的指定模型，核对实际请求。切换默认运行时后，回到旧会话续聊并确认绑定保持不变。
+12. 在 Agent Team 中分别验证已声明支持的任务协作和群聊用途，确认目标只生成一个自动成员。检查存储明细、历史条数和占用合计。
 
 预安装 CLI 方案需事先部署约定版本；远端服务方案需保留服务网络。断网依赖验收不应把这些
 必要前提也移除。验收记录至少写明应用/runtime/adapter 版本、OS/CPU、交付方式、认证前提、
@@ -586,10 +624,10 @@ npm run dist:win
 | 点击测试提示“未登记”             | 请求的 ID 是否与目录 ID 完全一致；IPC 是否使用最新目录                 |
 | 找不到可执行文件                 | 命令是否依赖 PATH；token 是否展开；安装包是否包含目标平台文件          |
 | 开发环境可用，安装包不可用       | runtime 同步/归档检查是否遗漏 adapter、可选依赖或原生文件              |
-| 测试通过，但委派失败             | 检查 `allowedAgents`、默认 Agent、runtime owner、workspace、会话路由   |
+| 测试通过，但委派失败             | 检查 `allowedAgents`、默认 Agent、发起助手、工作目录和会话路由 |
 | 设置页能测试，Team 找不到成员    | 核对已保存的启用状态、`acpx.agentRuntimes.list` 的注册与用途、来源会话权限 |
 | 能协作，选作群聊成员失败         | 核对 `acpx.agentRuntimes.resolve` 返回的精确原生模型与 `discussion` 资格 |
-| 提示 `Unknown agent id`          | enabled Agent 是否生成了对应的 ACP runtime owner；ID 是否在各层一致    |
+| 提示 `Unknown agent id`          | 检查 ACP 目标 ID 与允许列表、适配器注册名是否一致 |
 | 提示 model 未被 Agent 声明       | 是否错误传入主 Agent 模型；adapter 是否正确发布自己的模型列表          |
 | 未指定模型却出现主 Agent 模型    | 检查任务创建处是否把主会话模型作为 ACP fallback 注入                   |
 | 认证在终端可用、应用中不可用     | 比较环境变量、用户目录、隔离状态目录和凭据文件权限                     |

@@ -3,7 +3,6 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createDefaultExternalAgentSettings } from '../../../shared/integrations/externalAgents';
 import { EnginePhase } from '../../../shared/openclaw/engineStatus';
 import { BuiltinModelSyncReason } from '../../../shared/providers/builtinModels';
 import {
@@ -2244,11 +2243,8 @@ describe('OpenClawConfigSyncService', () => {
           configPath, stateDir, getNativeMcpDataBindings, getExtensionMcpServerNames,
           phase: uninitialized ? 'ready' : 'running',
         });
-        const settings = createDefaultExternalAgentSettings();
-        settings.agents.claude.enabled = true;
         const projection = new OpenClawConfigSync({
           engineManager: harness.engineManager,
-          getExternalAgentSettings: () => settings,
         } as never);
         harness.configSync.planWorkingDirectoryPublication.mockImplementation(cwd => projection.planWorkingDirectoryPublication(cwd));
         const otherPublication = { ...config, diagnostics: { enabled: true } };
@@ -2275,21 +2271,19 @@ describe('OpenClawConfigSyncService', () => {
         });
 
         const saved = await harness.service.updateWorkingDirectory(nextCwd, savePreference);
-        expect(saved).toBe(outcome === 'applied' || uninitialized);
+        const applied = outcome === 'applied' || outcome === 'included ACP entry';
+        expect(saved).toBe(applied || uninitialized);
         expect(savePreference).toHaveBeenCalledTimes(saved || outcome === 'preference write failed' ? 1 : 0);
-        if (outcome === 'applied') {
+        if (applied) {
           expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({
             ...config,
-            agents: { ...config.agents, defaults: { ...config.agents.defaults, cwd: nextCwd }, entries: {
-              ...config.agents.entries,
-              claude: { workspace: nextCwd, runtime: { type: 'acp', acp: { agent: 'claude', backend: 'acpx', cwd: nextCwd } } },
-            } },
+            agents: { ...config.agents, defaults: { ...config.agents.defaults, cwd: nextCwd } },
           });
         } else {
           expect(fs.readFileSync(configPath, 'utf8')).toBe(outcome === 'superseded' ? JSON.stringify(otherPublication) : original);
         }
         expect(harness.engineManager.waitForGatewayConfigReload.mock.calls.map(([generation]) => generation))
-          .toEqual(outcome === 'included ACP entry' || uninitialized ? [] : rollbackConfirmed ? [7, 8] : [7]);
+          .toEqual(uninitialized ? [] : rollbackConfirmed ? [7, 8] : [7]);
         expect(getNativeMcpDataBindings).not.toHaveBeenCalled();
         expect(getExtensionMcpServerNames).not.toHaveBeenCalled();
         expect(harness.configSync.prepareWorkspaceExtensionInventory).not.toHaveBeenCalled();

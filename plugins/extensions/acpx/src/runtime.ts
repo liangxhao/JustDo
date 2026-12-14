@@ -39,7 +39,7 @@ import {
   resolveAgentCommand,
   splitCommandParts,
 } from './command-line.js';
-import { type HarnessMcpServer, MANAGED_AGENT_DEFINITIONS, type ManagedAcpTarget } from './harness/managed-targets.js';
+import { MANAGED_AGENT_DEFINITIONS } from './harness/managed-targets.js';
 import {
   ensureSessionWithModelRef,
   withAcpxSessionOptions,
@@ -64,6 +64,7 @@ import type {
   CompleteAcpRuntime,
   CompleteAcpRuntimeTurn,
   CompleteAcpxRuntime,
+  HarnessRuntimeInput,
 } from './runtime-proxy.js';
 import {
   type AcpLoadedSessionRecord,
@@ -384,6 +385,16 @@ function resolveBridgeSession(
   return handle.bridgeSession === undefined ? handle : handle.bridgeSession;
 }
 
+// A catalog transport owns exactly one temporary session. ACPX reads it back
+// for status and close, but it has no history to resume after shutdown.
+function createCatalogSessionStore(): AcpRuntimeOptions['sessionStore'] {
+  let record: AcpLoadedSessionRecord;
+  return {
+    load: async id => record?.acpxRecordId === id ? record : undefined,
+    save: async value => { record = value; },
+  };
+}
+
 /** OpenClaw-managed ACP runtime implementation backed by the upstream acpx runtime. */
 export class AcpxRuntime implements CompleteAcpxRuntime {
   readonly ownerAwareSessions = 1 as const;
@@ -407,9 +418,7 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
   private readonly cwd: string;
-  private readonly harnessRuntimeFactory: (
-    input: Parameters<NonNullable<CompleteAcpxRuntime['createHarnessRuntime']>>[0],
-  ) => Promise<CompleteAcpxRuntime>;
+  private readonly harnessRuntimeFactory: (input: HarnessRuntimeInput) => Promise<CompleteAcpxRuntime>;
 
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.harnessRuntimeFactory = async input => {
@@ -439,12 +448,32 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
           AGENT_RUNTIME_MCP_SERVER: JSON.stringify(input.mcpServer),
         },
       });
+      // A client may exit before it returns a session handle. Capture its
+      // exact launch, but keep the lease until owned client cleanup settles.
+      let ended: { leaseId: string; launchId: string } | undefined;
+      const observeEnd = (event: AcpProcessLaunch) => {
+        const identity = readAcpxProcessLeaseIdentity([event.command, ...event.args]);
+        if (identity && identity.gatewayInstanceId === this.gatewayInstanceId)
+          ended = { leaseId: identity.leaseId, launchId: event.launchId };
+      };
       let isolated: AcpxRuntime;
       try {
         this.generationRegistry.assertRunning();
         isolated = new AcpxRuntime(
           {
             ...options,
+            sessionStore: input.scopeKey === undefined ? createCatalogSessionStore() : options.sessionStore,
+            processLifecycle: {
+              ...options.processLifecycle,
+              onExit: event => {
+                observeEnd(event);
+                return options.processLifecycle?.onExit?.(event);
+              },
+              onSpawnFailed: event => {
+                observeEnd(event);
+                return options.processLifecycle?.onSpawnFailed?.(event);
+              },
+            },
             cwd: launch.privateCwd ?? input.cwd ?? options.cwd,
             agentRegistry: {
               resolve: target => {
@@ -470,15 +499,19 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
         await launch.retire?.();
         throw error;
       }
-      const retire = launch.retire;
-      if (retire) {
-        const shutdown = isolated.shutdown.bind(isolated);
-        let retiring: Promise<void> | undefined;
-        isolated.shutdown = async () => {
-          await shutdown();
-          await (retiring ??= retire());
-        };
-      }
+      const retireManagedProcess = async () => {
+        await launch.retire?.();
+        if (ended) {
+          // Leave stale metadata to recovery if the store is unavailable.
+          await this.processLeaseStore?.markState(ended.leaseId, 'closed', ended.launchId).catch(() => {});
+        }
+      };
+      const shutdown = isolated.shutdown.bind(isolated);
+      let retiring: Promise<void> | undefined;
+      isolated.shutdown = async () => {
+        await shutdown();
+        await (retiring ??= retireManagedProcess());
+      };
       Object.defineProperty(isolated, 'managedHarnessPolicy', { value: Object.freeze(launch.policy),
         enumerable: true, configurable: false, writable: false });
       if (launch.privateCwd) Object.defineProperty(isolated, 'managedHarnessCwd', { value: launch.privateCwd });
@@ -596,13 +629,7 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
   }
 
   /** A new transport reloads the same persisted native session with a new run MCP grant. */
-  createHarnessRuntime(input: {
-    target: ManagedAcpTarget;
-    mcpServer: HarnessMcpServer;
-    modelId?: string;
-    cwd?: string;
-    scopeKey?: string;
-  }): Promise<CompleteAcpxRuntime> {
+  createHarnessRuntime(input: HarnessRuntimeInput): Promise<CompleteAcpxRuntime> {
     return this.harnessRuntimeFactory(input);
   }
 
@@ -920,6 +947,7 @@ export class AcpxRuntime implements CompleteAcpxRuntime {
     }
     await this.processLeaseStore.save({
       ...identity,
+      launchId: process.launchId,
       sessionKey,
       wrapperRoot: this.wrapperRoot,
       wrapperPath: extractGeneratedWrapperPath(command),

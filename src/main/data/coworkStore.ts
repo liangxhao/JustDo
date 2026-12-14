@@ -55,6 +55,7 @@ import type {
 } from '../../shared/cowork/sessionRun';
 import { CoworkSessionSource, isSupportedSessionSource } from '../../shared/cowork/sessionSource';
 import { TASK_WORKSPACE_DIRECTORY } from '../../shared/cowork/taskWorkspace';
+import { externalAgentRuntimeId } from '../../shared/integrations/externalAgentCatalog';
 import {
   type ExternalAgentSettings,
   parseExternalAgentSettings,
@@ -1696,7 +1697,7 @@ export class CoworkStore {
       this.getOne<Record<string, unknown>>('SELECT * FROM agents WHERE id = ?', [agentId]) ?? {})) return;
     const target = getRuntimeAgentTarget(agentId);
     const agent = this.getAgent(agentId);
-    if (!target || !agent?.enabled || selection.runtimeId !== `acp-${target.id}` ||
+    if (!target || !agent?.enabled || selection.runtimeId !== externalAgentRuntimeId(target.id) ||
         selection.model.kind === RuntimeModelKind.Provider || selection.authProfileRef !== undefined)
       throw new Error('agentExecutionSelectionInvalid');
   }

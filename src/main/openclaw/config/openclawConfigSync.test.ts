@@ -48,7 +48,6 @@ import {
 import { OpenClawConfigSync } from './openclawConfigSync';
 import {
   buildManagedAcpxPluginEntry,
-  buildManagedExternalAgentEntries,
   buildManagedOpenClawAcpConfig,
   buildOpenClawHookConfig,
 } from './plugins/mcpProjection';
@@ -758,72 +757,6 @@ describe('OpenClaw managed ACP config', () => {
     });
   });
 
-  test('publishes every enabled ACP harness as a configured runtime owner', () => {
-    const settings = createDefaultExternalAgentSettings();
-    settings.agents.claude.enabled = true;
-    settings.agents.codex.enabled = true;
-
-    expect(buildManagedExternalAgentEntries('C:/workspace', settings)).toEqual({
-      claude: {
-        workspace: 'C:/workspace',
-        runtime: {
-          type: 'acp',
-          acp: {
-            agent: 'claude',
-            backend: OpenClawExtensionId.ACPX,
-            cwd: 'C:/workspace',
-          },
-        },
-      },
-      codex: {
-        workspace: 'C:/workspace',
-        runtime: {
-          type: 'acp',
-          acp: {
-            agent: 'codex',
-            backend: OpenClawExtensionId.ACPX,
-            cwd: 'C:/workspace',
-          },
-        },
-      },
-    });
-  });
-
-  test('does not inject the embedded Agent model into ACP runtime owners', () => {
-    const settings = createDefaultExternalAgentSettings();
-    settings.agents.codex.enabled = true;
-    const sync = new OpenClawConfigSync({
-      getAppPluginDefaults: () => appNativePolicies,
-      getAppPluginPolicy: () => ({ skills: ['agent-team'], sandboxTools: ['task_assistants', 'assistants_create', 'team_discussion'], surfaces: { 'agent-team': { silentReply: { group: 'allow' } } } }),
-      getAgents: () => [],
-      engineManager: { getStateDir: () => '/state' },
-    } as never);
-
-    const result = (
-      sync as unknown as {
-        buildAgentsEntries: (
-          fallback: string,
-          available: ReadonlySet<string>,
-          workspace: string,
-          externalAgentSettings: ReturnType<typeof createDefaultExternalAgentSettings>,
-        ) => { entries: Record<string, Record<string, unknown>> };
-      }
-    ).buildAgentsEntries(
-      'custom4/oc/arbitrary-model-v2',
-      new Set(['custom4/oc/arbitrary-model-v2']),
-      'C:/workspace',
-      settings,
-    );
-
-    expect(result.entries.codex).toMatchObject({
-      runtime: {
-        type: 'acp',
-        acp: { agent: 'codex', backend: OpenClawExtensionId.ACPX },
-      },
-    });
-    expect(result.entries.codex).not.toHaveProperty('model');
-  });
-
   test('keeps the existing assistant when an enabled ACP target has the same ID', () => {
     const settings = createDefaultExternalAgentSettings();
     settings.agents.codex.enabled = true;
@@ -833,42 +766,21 @@ describe('OpenClaw managed ACP config', () => {
       engineManager: { getStateDir: () => '/state' },
     } as never);
 
-    const { entries } = sync['buildAgentsEntries'](model, new Set([model]), '/project', settings);
+    const { entries } = sync['buildAgentsEntries'](model, new Set([model]), settings);
 
     expect(entries.codex).toMatchObject({ identity: { name: 'Existing assistant' }, model: { primary: model } });
     expect(entries.codex).not.toHaveProperty('runtime');
     expect(buildManagedOpenClawAcpConfig(settings).allowedAgents).toContain('codex');
   });
 
-  test('reconciles managed ACP runtime owners when an external agent is toggled', () => {
-    const settings = createDefaultExternalAgentSettings();
-    settings.agents.codex.enabled = true;
-    const managedCodex = buildManagedExternalAgentEntries('/managed', settings);
-    const staleEntries = {
-      main: { workspace: '/existing' },
-      codex: {
-        runtime: {
-          type: 'acp',
-          acp: { agent: 'codex', backend: OpenClawExtensionId.ACPX },
-        },
-      },
+  test('removes the old automatic ACP entry but preserves customized native entries', () => {
+    const codex = {
+      workspace: '/managed',
+      runtime: { type: 'acp', acp: { agent: 'codex', backend: 'acpx', cwd: '/managed' } },
     };
-
-    expect(mergeAgentEntriesWithManagedMainSettings(managedCodex, staleEntries)).toEqual({
-      main: { workspace: '/existing' },
-      ...managedCodex,
-    });
-    expect(mergeAgentEntriesWithManagedMainSettings({}, staleEntries)).toEqual({
-      main: { workspace: '/existing' },
-    });
-  });
-
-  test('does not replace an unrelated native agent with a managed ACP target', () => {
-    const settings = createDefaultExternalAgentSettings();
-    settings.agents.codex.enabled = true;
-    const managed = buildManagedExternalAgentEntries('/managed', settings);
-    const existing = { codex: { model: { primary: 'internal/model' }, workspace: '/role' } };
-    expect(mergeAgentEntriesWithManagedMainSettings(managed, existing)).toEqual(existing);
+    const custom = { codex: { ...codex, identity: { name: 'Research' } } };
+    expect(mergeAgentEntriesWithManagedMainSettings({}, { codex })).toEqual({});
+    expect(mergeAgentEntriesWithManagedMainSettings({}, custom)).toEqual(custom);
   });
 
   test('registers native ACP commands without a runtime downloader', () => {

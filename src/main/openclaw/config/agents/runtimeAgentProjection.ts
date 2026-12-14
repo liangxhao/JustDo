@@ -8,8 +8,10 @@ import {
   isReservedRuntimeAgentId,
   projectRuntimeAgents,
 } from '../../../../shared/agents/runtimeAgents';
+import { EXTERNAL_AGENT_IDS, getExternalAgentRuntimeDisplayName } from '../../../../shared/integrations/externalAgentCatalog';
 import type { ExternalAgentSettings } from '../../../../shared/integrations/externalAgents';
 import { isRecord } from '../configShape';
+import { isLegacyManagedAcpAgentEntry } from './agentProjection';
 import { resolveManagedAgentWorkspace } from './agentWorkspace';
 
 export function isManagedRuntimeAgentEntry(stateDir: string, agentId: string, entry: unknown): boolean {
@@ -17,7 +19,7 @@ export function isManagedRuntimeAgentEntry(stateDir: string, agentId: string, en
   return !!target && isRecord(entry) && !('runtime' in entry) &&
     typeof entry.workspace === 'string' &&
     path.normalize(entry.workspace) === path.normalize(resolveManagedAgentWorkspace(stateDir, agentId)) &&
-    isRecord(entry.identity) && entry.identity.name === (target.runtimeDisplayName ?? target.name);
+    isRecord(entry.identity) && entry.identity.name === getExternalAgentRuntimeDisplayName(target);
 }
 
 /** Read-only negative admission check. No config content or credentials cross this port. */
@@ -40,9 +42,10 @@ export function projectRuntimeAgentEntries(input: {
   protectedAgentIds?: ReadonlySet<string>;
 }): Record<string, unknown> {
   const expectedWorkspace = (id: string) => resolveManagedAgentWorkspace(input.stateDir, id);
+  const previousEntries = input.previousEntries ?? {};
   const reserved = new Map<string, Record<string, unknown>>();
   const foreign = new Map<string, unknown>();
-  for (const source of [input.previousEntries ?? {}, input.entries]) {
+  for (const source of [previousEntries, input.entries]) {
     for (const [id, entry] of Object.entries(source)) {
       if (!isReservedRuntimeAgentId(id)) continue;
       if (input.protectedAgentIds?.has(id) || !isManagedRuntimeAgentEntry(input.stateDir, id, entry)) {
@@ -51,7 +54,14 @@ export function projectRuntimeAgentEntries(input: {
       } else if (!foreign.has(id)) reserved.set(id, { ...reserved.get(id), ...(entry as Record<string, unknown>) });
     }
   }
-  const entries = Object.fromEntries(Object.entries(input.entries).filter(([id]) => !isReservedRuntimeAgentId(id)));
+  const entries = Object.fromEntries(Object.entries(input.entries).filter(([id, entry]) =>
+    !isReservedRuntimeAgentId(id) &&
+    (input.protectedAgentIds?.has(id) || !isLegacyManagedAcpAgentEntry(id, entry))));
+  for (const id of EXTERNAL_AGENT_IDS) {
+    if (Object.hasOwn(entries, id) || !Object.hasOwn(previousEntries, id)) continue;
+    const previous = previousEntries[id];
+    if (!isLegacyManagedAcpAgentEntry(id, previous)) entries[id] = previous;
+  }
   for (const [id, entry] of foreign) entries[id] = entry;
   for (const agent of projectRuntimeAgents(input.settings)) {
     if (!agent.enabled || [...foreign.keys()].some(id => normalizeOpenClawAgentId(id) === agent.id)) continue;

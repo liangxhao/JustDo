@@ -1,6 +1,12 @@
 import { BrowserWindow, ipcMain } from 'electron';
 
-import { AgentExecutionRuntimeId, AgentExecutionSelectionOrigin, RuntimeModelKind } from '../../../shared/agents/agentExecutionSelection';
+import {
+  AgentExecutionRuntimeId,
+  AgentExecutionSelectionError,
+  AgentExecutionSelectionOrigin,
+  type AssistantRuntimeModelOverride,
+  RuntimeModelKind,
+} from '../../../shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '../../../shared/agents/agents';
 import {
   parseBrowserAnnotationPrompt,
@@ -76,6 +82,7 @@ interface StartSessionOptions {
   attachments?: CoworkAttachmentPayload[];
   agentId?: string;
   modelRef?: string;
+  externalRuntimeModel?: AssistantRuntimeModelOverride;
   requireExternalModel?: true;
   clientTurnId?: string;
   startedAt?: number;
@@ -322,30 +329,37 @@ export const registerCoworkSessionExecutionHandlers = ({
       const agent = store.getAgent(agentId);
       if (!agent || !agent.enabled || agent.deletedAt)
         return { success: false, error: 'agentUnavailable' };
-      const executionSelection = agent.executionSelection;
-      const externalRuntime = executionSelection && executionSelection.runtimeId !== AgentExecutionRuntimeId.OpenClaw;
-      if (externalRuntime && (options.worktree || options.appWorkspaceRequestId))
+      const savedSelection = agent.executionSelection;
+      let executionSelection = savedSelection?.runtimeId === AgentExecutionRuntimeId.OpenClaw
+        ? undefined : savedSelection;
+      if (executionSelection && (options.worktree || options.appWorkspaceRequestId))
         return { success: false, error: t('agentExecutionBranchUnavailable') };
+      const override = options.externalRuntimeModel;
+      if (override !== undefined) {
+        if (!executionSelection || override?.runtimeId !== executionSelection.runtimeId)
+          return { success: false, error: AgentExecutionSelectionError.BindingConflict };
+        executionSelection = { ...executionSelection, model: { kind: RuntimeModelKind.Native, id: override.modelId } };
+      }
       const resolveInitialModelRef = (requested: string) => {
         if (options.requireExternalModel) return hasNativeLanguageModel?.(requested) ? requested : undefined;
         return resolveConfiguredInitialModelRef(requested);
       };
       let selectedModelRef: string | undefined;
-      if (externalRuntime) {
-        selectedModelRef = executionSelection.model.kind === RuntimeModelKind.Native
+      if (executionSelection) {
+        selectedModelRef = executionSelection.model.kind === RuntimeModelKind.Native && typeof executionSelection.model.id === 'string'
           ? `${executionSelection.runtimeId}/${executionSelection.model.id}` : undefined;
         if (options.requireExternalModel ||
             (options.modelRef !== undefined && options.modelRef !== selectedModelRef))
-          return { success: false, error: 'agentExecutionBindingConflict' };
+          return { success: false, error: AgentExecutionSelectionError.BindingConflict };
       } else if (options.modelRef !== undefined) {
         selectedModelRef = resolveInitialModelRef(options.modelRef.trim());
         if (!selectedModelRef) return { success: false, error: t('selectedModelUnavailable') };
       }
       const assertInitialModelAvailable = () => {
-        if (!externalRuntime && selectedModelRef && resolveInitialModelRef(selectedModelRef) !== selectedModelRef)
+        if (!executionSelection && selectedModelRef && resolveInitialModelRef(selectedModelRef) !== selectedModelRef)
           throw Object.assign(new Error(t('selectedModelUnavailable')), { requestSent: false });
       };
-      const initialModelRef = externalRuntime ? selectedModelRef : selectedModelRef ??
+      const initialModelRef = executionSelection ? selectedModelRef : selectedModelRef ??
         (agentId === 'main' ? undefined : agent.model.trim() || undefined);
       let resolvedWorkspaceRoot = resolveTaskWorkingDirectory(selectedWorkspaceRoot);
       // An explicit local commit avoids remote discovery. An unborn repository
@@ -366,7 +380,7 @@ export const registerCoworkSessionExecutionHandlers = ({
           undefined,
           undefined,
           reservedSessionId,
-          externalRuntime ? { executionDefault: { selection: executionSelection,
+          executionSelection ? { executionDefault: { selection: executionSelection,
             sourceRevision: agent.executionRevision ?? 0, origin: AgentExecutionSelectionOrigin.AssistantDefault } }
             : { captureExecutionDefault: false },
         );
@@ -562,7 +576,7 @@ export const registerCoworkSessionExecutionHandlers = ({
                 },
               }
             : {}),
-          ...(selectedModelRef && !externalRuntime && !pluginSubmission
+          ...(selectedModelRef && !executionSelection && !pluginSubmission
             ? { beforeNativeSend: async () => assertInitialModelAvailable() }
             : {}),
           onAccepted: prepared => {

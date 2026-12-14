@@ -342,6 +342,101 @@ test('switching the home assistant to an external runtime removes unavailable ac
   expect(captureHomeComposerModelSelection(store.getState(), 'main', 'team/default')).toEqual({});
 });
 
+test('reuses the current native catalog and submits a chosen or configured model', async () => {
+  const assistant = {
+    id: 'main', name: 'Main', description: '', icon: '', model: '',
+    enabled: true, isDefault: true, skillIds: [],
+    executionRevision: 1,
+    executionSelection: { runtimeId: 'acp-claude', model: { kind: 'native' as const, id: 'sonnet' } },
+  };
+  store.dispatch(setAgents([assistant]));
+  store.dispatch(setAvailableModels([]));
+  const oldCatalog = Promise.withResolvers<OpenClawModelsListResult>();
+  const currentCatalog = Promise.withResolvers<OpenClawModelsListResult>();
+  const choices = {
+    success: true,
+    models: [
+      { id: 'opus', name: 'Opus', provider: 'acp-claude' },
+      { id: 'family/Haiku', name: 'Haiku', provider: 'acp-claude' },
+    ],
+  };
+  const listModels = vi.fn().mockReturnValueOnce(oldCatalog.promise)
+    .mockReturnValueOnce(currentCatalog.promise).mockResolvedValue(choices);
+  let notifyModelsChanged: (() => void) | undefined;
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    openclaw: { models: {
+      list: listModels,
+      onChanged: (callback: () => void) => {
+        notifyModelsChanged = callback;
+        return () => { notifyModelsChanged = undefined; };
+      },
+    } },
+  });
+  const onSubmit = vi.fn((_prompt: string, ..._rest: unknown[]) => false);
+  const { unmount } = render(
+    <Provider store={store}>
+      <CoworkPromptInput size="large" showModelSelector onSubmit={onSubmit} />
+    </Provider>,
+  );
+  const initialPicker = screen.getByRole('button', { name: 'Claude · sonnet' });
+  fireEvent.click(initialPicker);
+  fireEvent.click(initialPicker);
+  fireEvent.click(initialPicker);
+  expect(listModels).toHaveBeenCalledExactlyOnceWith({ runtimeId: 'acp-claude' });
+
+  act(() => store.dispatch(setAgents([{
+    ...assistant,
+    executionRevision: 2,
+    executionSelection: { ...assistant.executionSelection, model: { kind: 'native', id: 'opus' } },
+  }])));
+  const defaultLabel = 'Claude · opus';
+  fireEvent.click(screen.getByRole('button', { name: defaultLabel }));
+  act(() => notifyModelsChanged?.());
+  await act(async () => currentCatalog.resolve(choices));
+  const haiku = await screen.findByRole('button', { name: 'Haiku' });
+  await act(async () => oldCatalog.resolve({
+    success: true,
+    models: [{ id: 'stale', name: 'Stale model', provider: 'acp-claude' }],
+  }));
+  expect(screen.queryByRole('button', { name: 'Stale model' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Opus' })).toBeNull();
+  fireEvent.click(haiku);
+
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use the selected model' } });
+  const send = screen.getByRole('button', { name: i18nService.t('coworkSendMessage') });
+  fireEvent.click(send);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+  expect(onSubmit.mock.calls[0][5]).toMatchObject({
+    externalRuntimeModel: { runtimeId: 'acp-claude', modelId: 'family/Haiku' },
+  });
+
+  const selectedModel = screen.getByRole('button', { name: 'Haiku' });
+  fireEvent.click(selectedModel);
+  expect(listModels).toHaveBeenCalledTimes(2);
+  act(() => notifyModelsChanged?.());
+  expect(screen.getByRole('button', { name: 'Claude · Opus' })).toBeTruthy();
+  fireEvent.click(selectedModel);
+  expect(listModels).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Haiku' })).toBe(selectedModel);
+  listModels.mockImplementationOnce(() => { throw new Error('Model bridge unavailable'); });
+  fireEvent.click(selectedModel);
+  await waitFor(() => expect(selectedModel.getAttribute('aria-busy')).toBe('false'));
+  expect(listModels).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByRole('button', { name: defaultLabel }));
+  fireEvent.click(send);
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+  expect(onSubmit.mock.calls[1][5]).not.toHaveProperty('externalRuntimeModel');
+
+  fireEvent.click(screen.getByRole('button', { name: defaultLabel }));
+  await screen.findByRole('button', { name: 'Haiku' });
+  expect(listModels).toHaveBeenCalledTimes(4);
+  unmount();
+  expect(notifyModelsChanged).toBeUndefined();
+});
+
 test.each([
   { action: 'sends', status: 'error', isStreaming: false, button: 'coworkSendMessage' },
   { action: 'queues', status: 'running', isStreaming: true, button: 'coworkQueueMessage' },

@@ -55,11 +55,11 @@ it('checks the current factory policy before a group attempt even if an earlier 
   state.current = true; state.attempt.mockClear(); state.stop.mockResolvedValue(undefined);
   const shutdown = vi.fn(async () => {});
   const harness = createManagedAcpHarness({
-    target: 'codex', generation: 'version-change', isEnabled: () => true,
+    target: 'codex', generation: 'policy-change', isEnabled: () => true,
     qualification: () => ({ supported: true }), isModelSupported: () => true,
     isDiscussionModelSupported: () => true,
     createRuntime: async () => ({ shutdown, managedHarnessPolicy: { target: 'codex',
-      cliVersion: 'codex-cli 0.166.0-alpha.5.1', adapterVersion: '2.1.1', policyVersion: 1 } }) as never,
+      adapterVersion: '2.1.1', policyVersion: 2 } }) as never,
     onRun: () => () => {},
   });
   await expect(harness.runAttempt({ ...input, provider: 'acp-codex', modelId: 'gpt-5.4', chatType: 'group' } as never))

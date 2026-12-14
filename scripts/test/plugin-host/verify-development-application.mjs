@@ -12,9 +12,11 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 
-import { nativeFixtureEnvironment } from '../../../plugins/extensions/acpx/scripts/probe-native-acp-fixture.mjs';
 import { prepareDevelopmentAppPlugins } from '../../plugins/prepare-development-app-plugins.mjs';
 import { appPluginAssetsPlugin } from '../../plugins/vite-app-plugin-assets.mjs';
+import {
+  createMainRuntimeModelFixture, mainAgentRuntimeScenarios, mainRuntimeEnvironment,
+} from './fixtures/main-agent-runtime-model.mjs';
 import { discoverAppPluginSources } from './source-discovery.mjs';
 import { DEVELOPMENT_APPLICATION_BODY_COMPLETE, prepareDevelopmentProjectBaseline, projectDevelopmentRuntime,
   waitForDevelopmentApplication } from './project-development-runtime.mjs';
@@ -32,14 +34,20 @@ const { mainRuntimeReply, mainRuntimeTurns } = require('../openclaw/fixtures/mai
 const args = process.argv.slice(2);
 const modelSettingsHotReload = args.at(-1) === '--model-settings-hot-reload';
 if (modelSettingsHotReload) args.pop();
-const mainOpenCode = args.length === 4 && args[2] === '--main-runtime-opencode' ? args[3] : undefined;
+const runtimeFlag = '--main-runtime-';
+const mainTarget = args.length === 4 && args[2].startsWith(runtimeFlag)
+  ? args[2].slice(runtimeFlag.length) : undefined;
+const mainScenario = mainTarget && Object.hasOwn(mainAgentRuntimeScenarios, mainTarget)
+  ? mainAgentRuntimeScenarios[mainTarget] : undefined;
+const mainExecutable = mainScenario && args[3];
 assert.ok(args.length === 0 ||
-  ((args.length === 2 || (mainOpenCode && !modelSettingsHotReload)) && args[0] === '--runtime' && args[1]),
-  'Use [--runtime <prepared-runtime>] [--model-settings-hot-reload | --main-runtime-opencode <absolute path to opencode.exe>]');
-if (mainOpenCode) assert.ok(
-  path.isAbsolute(mainOpenCode) && path.basename(mainOpenCode).toLowerCase() === 'opencode.exe' &&
-    fs.statSync(mainOpenCode).isFile(),
-  'Pass the full path to the opencode.exe discovered first on the fixture PATH',
+  ((args.length === 2 || (mainExecutable && !modelSettingsHotReload)) && args[0] === '--runtime' && args[1]),
+  'Use [--runtime <prepared-runtime>] [--model-settings-hot-reload | --main-runtime-<' +
+    Object.keys(mainAgentRuntimeScenarios).join('|') + '> <absolute native executable path>]');
+if (mainScenario) assert.ok(
+  path.isAbsolute(mainExecutable) && path.basename(mainExecutable).toLowerCase() === mainScenario.executableName &&
+    fs.statSync(mainExecutable).isFile(),
+  'Pass the full path to the installed ' + mainScenario.executableName,
 );
 await mkdir(path.join(repo, '.work'), { recursive: true });
 const root = await mkdtemp(path.join(repo, '.work', 'app-plugin-hot-'));
@@ -47,20 +55,18 @@ const profile = path.join(root, 'profile');
 const resultFile = path.join(root, 'result.json');
 const profileStore = path.join(root, 'profile-store.cjs');
 const marker = path.join(repo, 'dist-electron/.electron-ready');
-const net = createNetServer();
-await new Promise(resolve => net.listen(0, '127.0.0.1', resolve));
+const net = await reserveLoopbackPort(0);
 const port = net.address().port;
-const gatewayReservation = createNetServer();
-await new Promise(resolve => gatewayReservation.listen(0, '127.0.0.1', resolve));
-const gatewayPort = gatewayReservation.address().port;
-await new Promise(resolve => net.close(resolve));
+const gatewayReservations = await reserveGatewayPorts();
+const gatewayPort = gatewayReservations[0].address().port;
+await closeReservation(net);
 const runtime = args[1] ?? (modelSettingsHotReload
   ? path.join(repo, 'vendor', 'openclaw-runtime', 'current') : undefined);
 const runtimeProjection = runtime
   ? await projectDevelopmentRuntime({ repo, root, runtime }) : undefined;
 const appRoot = runtimeProjection?.appRoot ?? repo;
 if (!runtimeProjection) prepareDevelopmentAppPlugins();
-if (mainOpenCode) {
+if (mainScenario) {
   const { bundleProductExtension } = require('../../openclaw/sync-openclaw-runtime-resources.cjs');
   const { precompileOpenClawExtensions } = require('../../openclaw/precompile-openclaw-extensions.cjs');
   const source = path.join(repo, 'plugins/extensions/acpx');
@@ -108,67 +114,35 @@ await writeFile(path.join(profile, 'openclaw/state/gateway-port.json'),
 let model;
 let mainAgentRuntime;
 let completedIdentity;
-if (mainOpenCode || modelSettingsHotReload) {
+if (mainScenario || modelSettingsHotReload) {
   const manifest = await readFile(path.join(runtimeProjection.runtimeRoot, 'runtime-patch-manifest.json'));
   const runtimeVersion = JSON.parse(manifest).openclawVersion;
   assert.equal(runtimeVersion, `v${runtimeProjection.runtimeVersion}`);
   const { version: appVersion } = JSON.parse(await readFile(path.join(appRoot, 'package.json'), 'utf8'));
   completedIdentity = { appVersion, runtimeVersion, runtimeBuildId: createHash('sha256').update(manifest).digest('hex') };
 }
-const modelCalls = { application: 0, external: 0 };
-const expectedPrompts = {
-  application: [mainRuntimeTurns.openClawFirst, mainRuntimeTurns.openClawFollowUp],
-  external: [mainRuntimeTurns.openCodeFirst, mainRuntimeTurns.openCodeFollowUp, mainRuntimeTurns.openCodeAfterRestart],
-};
-if (mainOpenCode) {
+const modelId = 'main-runtime-fixture';
+let modelFixture;
+if (mainScenario) {
+  const turns = mainRuntimeTurns(mainTarget);
   const home = path.join(profile, 'home');
   const appData = path.join(profile, 'appdata');
   const localAppData = path.join(profile, 'localappdata');
   await Promise.all([home, appData, localAppData].map(directory => mkdir(directory)));
-  const modelId = 'main-runtime-fixture';
   const providerId = 'fixture-local';
-  model = createHttpServer((request, response) => {
-    const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
-    const route = pathname.startsWith('/external/') ? 'external' : 'application';
-    if (request.method !== 'POST' || !pathname.endsWith('/chat/completions')) {
-      response.writeHead(404).end();
-      return;
-    }
-    let body = '';
-    request.setEncoding('utf8').on('data', chunk => { body += chunk; });
-    request.on('end', () => {
-      let payload;
-      try { payload = JSON.parse(body); } catch { response.writeHead(400).end(); return; }
-      modelCalls[route]++;
-      const userText = (payload.messages ?? []).filter(message => message.role === 'user')
-        .map(({ content }) => Array.isArray(content)
-          ? content.filter(part => part.type === 'text').map(part => part.text).join('\n')
-          : typeof content === 'string' ? content : '').join('\n');
-      // The CLI can append user-role context after the current prompt.
-      const prompt = userText.match(/\bfixture-main-[a-z-]+\b/gu)?.at(-1);
-      const content = expectedPrompts[route].includes(prompt) ? mainRuntimeReply(prompt) : 'fixture-unexpected-prompt';
-      const fields = { id: `fixture-${route}-${modelCalls[route]}`, created: 1, model: payload.model };
-      if (!payload.stream) {
-        response.setHeader('Content-Type', 'application/json');
-        response.end(JSON.stringify({ ...fields, object: 'chat.completion', choices: [
-          { index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' },
-        ] }));
-        return;
-      }
-      response.setHeader('Content-Type', 'text/event-stream');
-      const write = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({
-        ...fields, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }],
-      })}\n\n`);
-      write({ role: 'assistant' });
-      write({ content });
-      write({}, 'stop');
-      response.end('data: [DONE]\n\n');
-    });
+  modelFixture = createMainRuntimeModelFixture({
+    scenario: mainScenario,
+    expectedPrompts: {
+      application: [turns.openClawFirst, turns.openClawFollowUp],
+      external: [turns.externalFirst, turns.externalFollowUp, turns.externalAfterRestart],
+    },
+    reply: mainRuntimeReply,
   });
-  await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
-  const endpoint = `http://127.0.0.1:${model.address().port}`;
+  model = modelFixture.server;
+  const endpoint = await modelFixture.listen();
   mainAgentRuntime = {
-    phase: 'initial', runtimeId: 'acp-opencode', home, appData, localAppData,
+    phase: 'initial', runtimeId: 'acp-' + mainTarget, target: mainTarget, name: mainScenario.name,
+    modelId: mainScenario.modelId, alternateModelLabel: mainScenario.alternateModelLabel, home, appData, localAppData,
     configuredModel: {
       model: { defaultModel: modelId, defaultModelProvider: providerId, availableModels: [] },
       providers: { [providerId]: { enabled: true, identity: randomUUID(), displayName: 'Fixture OpenClaw',
@@ -177,8 +151,8 @@ if (mainOpenCode) {
         models: [{ id: modelId, name: 'Fixture OpenClaw', enabled: true, contextLength: 131072, maxTokens: 4096 }] } },
     },
     env: {
-      ...await nativeFixtureEnvironment('opencode', home, endpoint + '/external'),
-      PATH: path.dirname(mainOpenCode) + path.delimiter + process.env.PATH,
+      ...await mainRuntimeEnvironment({ target: mainTarget, executable: mainExecutable, home, endpoint }),
+      PATH: path.dirname(mainExecutable) + path.delimiter + process.env.PATH,
       APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home,
     },
   };
@@ -250,7 +224,7 @@ try {
     });
   }
   delete env.ELECTRON_RUN_AS_NODE;
-  await new Promise(resolve => gatewayReservation.close(resolve));
+  await Promise.all(gatewayReservations.map(closeReservation));
   const runs = [];
   for (const phase of mainAgentRuntime ? ['initial', 'resume'] : [undefined]) {
     if (mainAgentRuntime) {
@@ -288,7 +262,8 @@ try {
   if (mainAgentRuntime) {
     assert.notEqual(runs[1].gatewayPid, runs[0].gatewayPid, 'Resume launched a new Gateway process');
     assert.equal(runs[1].evidence.externalSessionId, runs[0].evidence.externalSessionId);
-    console.log(JSON.stringify({ success: true, runs, modelCalls, evidence: root }));
+    const { calls: modelCalls, models: wireModels } = modelFixture.verify(modelId);
+    console.log(JSON.stringify({ success: true, runs, modelCalls, wireModels, evidence: root }));
   } else {
     console.log(JSON.stringify({ ...runs[0], evidence: root }));
   }
@@ -297,8 +272,7 @@ try {
     if (child?.exitCode === null && child.signalCode === null)
       await electronShutdown.stopElectron(child);
   } finally {
-    if (gatewayReservation.listening)
-      await new Promise(resolve => gatewayReservation.close(resolve));
+    await Promise.all(gatewayReservations.filter(server => server.listening).map(closeReservation));
     await Promise.race([server?.close(), delay(5000)]);
     if (model) {
       model.closeAllConnections();
@@ -311,5 +285,34 @@ try {
     output.end();
   }
 }
+function reserveLoopbackPort(port) {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer();
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(server);
+    });
+  });
+}
+
+function closeReservation(server) {
+  return new Promise(resolve => server.close(resolve));
+}
+
+async function reserveGatewayPorts() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const gateway = await reserveLoopbackPort(0);
+    try {
+      // Native Gateway derives its MCP App sandbox socket from the adjacent port.
+      return [gateway, await reserveLoopbackPort(gateway.address().port + 1)];
+    } catch (error) {
+      await closeReservation(gateway);
+      if (!['EACCES', 'EADDRINUSE', 'ERR_SOCKET_BAD_PORT'].includes(error.code)) throw error;
+    }
+  }
+  throw new Error('Could not reserve adjacent loopback sockets for the private Gateway and its sandbox');
+}
+
 // vite-plugin-electron can retain build watchers after its server has closed.
 process.exit(0);

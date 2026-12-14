@@ -28,7 +28,9 @@ does not establish that it is installed, enabled, or authorized in this product.
 
 1. Use the advertised `sessions_spawn` tool with `runtime: "acp"` and an exact
    enabled catalog `agentId`. Put the requested work in `task`, including its
-   objective, relevant context, working directory, and expected result.
+   objective, relevant context, and expected result. For project work, pass
+   the current task's absolute working directory in `cwd` when supported.
+   Without it, the session can inherit the requesting assistant's role directory.
 2. Read the current schema before selecting `mode`, `thread`, or other options.
    Use a persistent session for requested ongoing work, or one-shot behavior
    when that is the requested outcome and the schema supports it. Request a

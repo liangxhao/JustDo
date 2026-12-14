@@ -7,6 +7,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { appendBehaviorPluginPrompt, behaviorSessionParticipants, type BehaviorSubmissionParticipant } from '../../../../tests/plugins/host/mainBehaviorParticipants';
+import type { AssistantRuntimeModelOverride } from '../../../shared/agents/agentExecutionSelection';
 import { composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt } from '../../../shared/browser/browserMessageContext';
 import { SessionStartIpc } from '../../../shared/cowork/sessionStart';
 import {
@@ -269,9 +270,8 @@ describe('explicit first-message model selection', () => {
       hasNativeLanguageModel,
       getEngineNotReadyResponse: vi.fn(),
     });
-    const start = (modelRef: unknown, requireExternalModel?: true) => handlers.get('cowork:session:start')!({}, {
-      prompt: 'hello', modelRef, requireExternalModel,
-    });
+    const start = (modelRef: unknown, requireExternalModel?: true, externalRuntimeModel?: AssistantRuntimeModelOverride) =>
+      handlers.get('cowork:session:start')!({}, { prompt: 'hello', modelRef, requireExternalModel, externalRuntimeModel });
     return { start, createSession, startSession, ensureEngineRunning, nativeSend };
   };
 
@@ -284,6 +284,32 @@ describe('explicit first-message model selection', () => {
       selection, sourceRevision: 4, origin: 'assistant-default',
     } });
     expect(providerCatalog).not.toHaveBeenCalled();
+  });
+
+  test('pins an explicit native model for the new conversation while keeping the assistant preference', async () => {
+    const runtimeId = 'acp-claude';
+    const selection = { runtimeId, model: { kind: 'native' as const, id: 'Vendor/Default' } };
+    const h = setup({ executionSelection: selection });
+
+    await expect(h.start(undefined, undefined, { runtimeId, modelId: 'Vendor/Selected' }))
+      .resolves.toMatchObject({ success: true });
+    await expect(h.start(undefined)).resolves.toMatchObject({ success: true });
+
+    expect(h.createSession.mock.calls.map(call => call[6])).toEqual([
+      'acp-claude/Vendor/Selected', 'acp-claude/Vendor/Default',
+    ]);
+    expect(h.createSession.mock.calls[0][10]).toMatchObject({ executionDefault: {
+      sourceRevision: 4,
+      selection: { runtimeId, model: { kind: 'native', id: 'Vendor/Selected' } },
+    } });
+    expect(providerCatalog).not.toHaveBeenCalled();
+  });
+
+  test('rejects a model choice for a runtime the assistant no longer uses', async () => {
+    const h = setup({ executionSelection: { runtimeId: 'acp-opencode', model: { kind: 'runtime-default' } } });
+    await expect(h.start(undefined, undefined, { runtimeId: 'acp-claude', modelId: 'opus' }))
+      .resolves.toMatchObject({ success: false, error: 'agentExecutionBindingConflict' });
+    expect(h.createSession).not.toHaveBeenCalled();
   });
 
   test('rejects an application provider choice with the same reference as the fixed runtime model', async () => {

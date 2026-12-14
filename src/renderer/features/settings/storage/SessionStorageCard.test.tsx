@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -7,7 +7,8 @@ import { sessionStorageTranslations } from '@/services/i18n/sessionStorageTransl
 
 import SessionStorageCard, { totalSessionStorageBytes } from './SessionStorageCard';
 
-vi.mock('react-redux', () => ({ useSelector: () => [{ id: 'main', name: 'Main assistant' }] }));
+const agents = vi.hoisted(() => ({ profiles: [] as Array<{ id: string; name: string }> }));
+vi.mock('react-redux', () => ({ useSelector: () => agents.profiles }));
 vi.mock('@/services/i18n', () => ({ i18nService: { t: (key: string) => key } }));
 const status = {
   agents: [
@@ -34,6 +35,7 @@ const policy = { enabled: true, afterDays: 47, revision: 'a', applied: true };
 const api = { getStatus: vi.fn(), getPolicy: vi.fn(), savePolicy: vi.fn(), run: vi.fn() };
 beforeEach(() => {
   vi.resetAllMocks();
+  agents.profiles = [{ id: 'main', name: 'Main assistant' }];
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   Object.defineProperty(window, 'electron', {
     configurable: true,
@@ -62,6 +64,43 @@ it('labels native history separately and keeps database details collapsed initia
   expect(details?.textContent).toContain('storageWal');
   expect(details?.textContent).toContain('storageEmbeddedHint');
 });
+
+it('combines external agent storage aliases without merging matching user profiles', async () => {
+  agents.profiles.push(
+    { id: 'codex', name: 'Research assistant' },
+    { id: 'RUNTIME-AGENT-OPENCODE', name: 'Legacy author' },
+  );
+  const row = (agentId: string) => ({ ...status.agents[0], agentId });
+  api.getStatus.mockResolvedValue({
+    success: true,
+    value: { ...status, agents: [
+      row('claude'),
+      {
+        ...row('runtime-agent-claude'),
+        databaseBytes: 20, walBytes: 5, archiveBytes: 7, embeddedArchiveBytes: 8,
+        hotTranscripts: 2, coldTranscripts: 3,
+      },
+      row('codex'),
+      row('runtime-agent-codex'),
+      row('runtime-agent-opencode'),
+      row('opencode'),
+    ] },
+  });
+  render(<SessionStorageCard />);
+  await screen.findByText('107 B');
+  fireEvent.click(screen.getByText('storageDetails'));
+
+  const table = screen.getByRole('table', { name: 'storageAgents' });
+  const headers = within(table).getAllByRole('rowheader');
+  expect(headers.map(header => header.textContent)).toEqual([
+    'Claude', 'Research assistant', 'Codex', 'Legacy author', 'OpenCode',
+  ]);
+  const claude = within(table).getByRole('rowheader', { name: 'Claude' }).closest('tr')!;
+  expect(within(claude).getAllByRole('cell').map(cell => cell.textContent)).toEqual([
+    '30 B', '7 B', '10 B', '3', '4', '12 B',
+  ]);
+});
+
 it('shows unknown agents and preserves custom input through polling', async () => {
   render(<SessionStorageCard />);
   const days = await screen.findByRole('spinbutton');

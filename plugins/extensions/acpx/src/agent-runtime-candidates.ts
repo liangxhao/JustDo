@@ -1,7 +1,9 @@
 import type { OpenClawPluginApi } from '../runtime-api.js';
 import type { registerManagedAgentHarnesses } from './agent-runtime-registration.js';
 
+/** This read must not initialize ACP, probe a login, or activate a harness. */
 export const AGENT_RUNTIMES_LIST_METHOD = 'acpx.agentRuntimes.list';
+const AGENT_RUNTIMES_MODELS_METHOD = 'acpx.agentRuntimes.models';
 
 const USE_CASES = ['conversation', 'collaboration', 'discussion', 'organizer'] as const;
 export type ManagedUseCase = typeof USE_CASES[number];
@@ -23,7 +25,6 @@ export interface ManagedAgentRuntimeDescriptor {
   reason?: string;
 }
 
-/** This read must not initialize ACP, probe a login, or activate a harness. */
 export function registerAgentRuntimeCandidates(
   api: OpenClawPluginApi,
   registry: ReturnType<typeof registerManagedAgentHarnesses>,
@@ -44,6 +45,28 @@ export function registerAgentRuntimeCandidates(
         return;
       }
       respond(true, { runtimes: registry.list() });
+    },
+    { scope: 'operator.read' },
+  );
+  api.registerGatewayMethod(
+    AGENT_RUNTIMES_MODELS_METHOD,
+    async ({ params, respond }) => {
+      const runtimeId = params?.runtimeId;
+      if (typeof runtimeId !== 'string') {
+        respond(false, undefined, {
+          code: 'INVALID_REQUEST',
+          message: 'A managed runtime ID is required.',
+        });
+        return;
+      }
+      try {
+        respond(true, { models: await registry.listModels(runtimeId) });
+      } catch {
+        respond(false, undefined, {
+          code: 'UNAVAILABLE',
+          message: 'The managed agent model catalog is unavailable.',
+        });
+      }
     },
     { scope: 'operator.read' },
   );

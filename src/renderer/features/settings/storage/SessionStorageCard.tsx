@@ -1,12 +1,16 @@
 import './sessionStorage.css';
 
 import { ArchiveBoxIcon, ArrowPathIcon } from '@heroicons/react/24/outline';
+import { normalizeOpenClawAgentId } from '@shared/agents/agentId';
+import { getRuntimeAgentTarget } from '@shared/agents/runtimeAgents';
+import { getExternalAgentDefinition } from '@shared/integrations/externalAgentCatalog';
 import type {
+  SessionStorageAgent,
   SessionStorageErrorCode,
   SessionStoragePolicy,
   SessionStorageStatus,
 } from '@shared/openclaw/sessionStorage';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import { i18nService } from '@/services/i18n';
@@ -18,6 +22,36 @@ export const totalSessionStorageBytes = (status: SessionStorageStatus) =>
     (sum, agent) => sum + agent.databaseBytes + agent.walBytes + agent.archiveBytes,
     0,
   );
+
+function groupStorageAgents(
+  stats: readonly SessionStorageAgent[],
+  profiles: readonly { id: string; name: string }[],
+) {
+  const names = new Map(profiles.map(profile => [normalizeOpenClawAgentId(profile.id), profile.name]));
+  const rows = new Map<string, SessionStorageAgent & { name: string }>();
+  for (const agent of stats) {
+    const profileName = names.get(agent.agentId);
+    const target = profileName === undefined
+      ? getExternalAgentDefinition(agent.agentId) ?? getRuntimeAgentTarget(agent.agentId)
+      : undefined;
+    // The raw target ID may itself belong to a user profile.
+    const id = target && !names.has(target.id) ? target.id : agent.agentId;
+    const row = rows.get(id);
+    rows.set(id, row
+      ? {
+          ...row,
+          databaseBytes: row.databaseBytes + agent.databaseBytes,
+          walBytes: row.walBytes + agent.walBytes,
+          archiveBytes: row.archiveBytes + agent.archiveBytes,
+          embeddedArchiveBytes: row.embeddedArchiveBytes + agent.embeddedArchiveBytes,
+          hotTranscripts: row.hotTranscripts + agent.hotTranscripts,
+          coldTranscripts: row.coldTranscripts + agent.coldTranscripts,
+        }
+      : { ...agent, agentId: id, name: profileName ?? target?.name ?? id });
+  }
+  return [...rows.values()];
+}
+
 const bytes = (value: number) => {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(2)} KiB`;
@@ -32,6 +66,7 @@ const primaryButtonClass =
 export default function SessionStorageCard() {
   const agents = useSelector((state: RootState) => state.agent.agents);
   const [status, setStatus] = useState<SessionStorageStatus | null>(null);
+  const storageAgents = useMemo(() => status ? groupStorageAgents(status.agents, agents) : [], [status, agents]);
   const [policy, setPolicy] = useState<SessionStoragePolicy | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [days, setDays] = useState('30');
@@ -288,13 +323,13 @@ export default function SessionStorageCard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {status.agents.map(agent => (
+                    {storageAgents.map(agent => (
                       <tr key={agent.agentId} className="border-t border-border">
                         <th
                           scope="row"
                           className="px-3 py-2.5 text-left font-medium text-foreground"
                         >
-                          {agents.find(a => a.id === agent.agentId)?.name ?? agent.agentId}
+                          {agent.name}
                         </th>
                         {[
                           bytes(agent.databaseBytes),

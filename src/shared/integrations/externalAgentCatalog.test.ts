@@ -31,9 +31,10 @@ describe('external agent build-time catalog', () => {
       defaultEnabled: false,
     } as const;
     expect(() => defineExternalAgentCatalog([definition, definition])).toThrow(/Duplicate/u);
-    expect(() => defineExternalAgentCatalog([{ ...definition, id: '../unsafe' }])).toThrow(
-      /Invalid/u,
-    );
+    expect(defineExternalAgentCatalog([{ ...definition, id: 'a'.repeat(50) }])).toHaveLength(1);
+    for (const id of ['a'.repeat(51), 'main', 'runtime-agent-claude', '../unsafe']) {
+      expect(() => defineExternalAgentCatalog([{ ...definition, id }])).toThrow(/Invalid/u);
+    }
     expect(() =>
       defineExternalAgentCatalog([{ ...definition, adapter: { command: 'node', args: [''] } }]),
     ).toThrow(/argument/u);

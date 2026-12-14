@@ -14,7 +14,7 @@ import type { CoworkSubagentConversationIdentity } from '@shared/cowork/subagent
 import { isGatewayToolFailureNotice } from '@shared/cowork/toolFailureNotice';
 import type { WorktreeInitialCommitOffer } from '@shared/cowork/worktreeInitialCommit';
 import { isInternalManagedSubagentHandoffError } from '@shared/openclaw/internalRunError';
-import type { OpenClawModelsListResult } from '@shared/openclaw/models';
+import type { OpenClawModelsListOptions, OpenClawModelsListResult } from '@shared/openclaw/models';
 import type { PermissionMode } from '@shared/security/approvals';
 import { flushSync } from 'react-dom';
 
@@ -1729,15 +1729,15 @@ export class CoworkService {
     return result;
   }
 
-  async listModels(options?: { agentId?: string }): Promise<OpenClawModelsListResult> {
+  async listModels(options?: OpenClawModelsListOptions): Promise<OpenClawModelsListResult> {
     if (!window.electron?.openclaw?.models?.list) {
       return { success: false, models: [], error: 'listModels API not available' };
     }
-    return window.electron.openclaw.models.list(options).catch(error => ({
-      success: false,
-      models: [],
-      error: error instanceof Error ? error.message : String(error),
-    }));
+    try {
+      return await window.electron.openclaw.models.list(options);
+    } catch (error) {
+      return { success: false, models: [], error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async getRecentCwds(limit?: number): Promise<string[]> {

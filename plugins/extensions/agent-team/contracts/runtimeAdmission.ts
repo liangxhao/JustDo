@@ -19,17 +19,21 @@ export function assertTeamRuntimeUseCase(
   runtimeId: string,
   useCase: AgentExecutionUseCase,
   permissionMode: string,
+  discussionModelId?: string,
 ): TeamRuntimeEvidence {
   if (runtimeId === AgentExecutionRuntimeId.OpenClaw)
     return { runtimeId, verifiedUseCases: Object.values(AgentExecutionUseCase) };
   const rows = (value as { runtimes?: unknown } | null)?.runtimes;
-  if (!Array.isArray(rows) || rows.length > 32) throw new Error('teamExecutionRuntimeNotVerified');
+  if (!Array.isArray(rows)) throw new Error('teamExecutionRuntimeNotVerified');
   const matches = rows.filter(row => row && typeof row === 'object' && row.runtimeId === runtimeId);
   const runtime = matches.length === 1 ? matches[0] : undefined;
   if (!runtime || runtime.registered !== true || !Array.isArray(runtime.verifiedUseCases) ||
       !runtime.verifiedUseCases.includes(AgentExecutionUseCase.Conversation) ||
       !runtime.verifiedUseCases.includes(useCase) || !Array.isArray(runtime.permissionModes) ||
-      !runtime.permissionModes.includes(permissionMode)) throw new Error('teamExecutionRuntimeNotVerified');
+      !runtime.permissionModes.includes(permissionMode) ||
+      (discussionModelId !== undefined && (!Array.isArray(runtime.verifiedDiscussionModelIds) ||
+        !runtime.verifiedDiscussionModelIds.includes(discussionModelId))))
+    throw new Error('teamExecutionRuntimeNotVerified');
   return { runtimeId, verifiedUseCases: runtime.verifiedUseCases.filter((kind: unknown) =>
     Object.values(AgentExecutionUseCase).includes(kind as AgentExecutionUseCase)) };
 }

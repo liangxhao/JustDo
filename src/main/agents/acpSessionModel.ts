@@ -5,7 +5,7 @@ import {
 import { type AgentExecutionSelection, RuntimeModelKind } from '../../shared/agents/agentExecutionSelection';
 
 // Native discovery may need to start the adapter and read its catalog.
-const MODEL_RESOLVE_TIMEOUT_MS = 60_000;
+export const ACP_MODEL_DISCOVERY_TIMEOUT_MS = 60_000;
 type Request = <T>(method: string, params: Record<string, unknown>, options?: { timeoutMs: number }) => Promise<T>;
 
 export async function prepareAcpSessionModel(input: {
@@ -31,7 +31,7 @@ export async function prepareAcpSessionModel(input: {
       model: { kind: RuntimeModelKind.Native, id: preparedModelRef.slice(runtimeId.length + 1) },
       reuseVerifiedModelFor: useCase,
     } : { model: selection.model }),
-  }, { timeoutMs: MODEL_RESOLVE_TIMEOUT_MS }).catch(() => {
+  }, { timeoutMs: ACP_MODEL_DISCOVERY_TIMEOUT_MS }).catch(() => {
     assertCurrent();
     return reject();
   });

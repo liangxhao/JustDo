@@ -67,17 +67,6 @@ function nativeModelId(runtimeId: string, ref: string): string {
   return ref.slice(runtimeId.length + 1);
 }
 
-function hasCurrentDiscussionModel(inventory: unknown, runtimeId: string, modelId: string, permissionMode: string): boolean {
-  const rows = (inventory as { runtimes?: unknown } | null)?.runtimes;
-  if (!Array.isArray(rows) || rows.length > 32) return false;
-  const matches = rows.filter(row => row && typeof row === 'object' && row.runtimeId === runtimeId);
-  if (matches.length !== 1) return false;
-  const models = matches[0].verifiedDiscussionModelIds;
-  if (!Array.isArray(models) || !models.includes(modelId)) return false;
-  assertTeamRuntimeUseCase(inventory, runtimeId, AgentExecutionUseCase.Discussion, permissionMode);
-  return true;
-}
-
 export async function verifyDiscussionMemberRuntime(
   api: OpenClawPluginApi, runtimeId: string, expectedModelRef: string, permissionMode: string,
   assertCurrent: () => void,
@@ -101,8 +90,8 @@ export async function assertDiscussionMemberRuntimeAvailable(
   if (runtimeId === AgentExecutionRuntimeId.OpenClaw) return;
   const modelId = nativeModelId(runtimeId, expectedModelRef);
   const inventory = await rpc(api, 'acpx.agentRuntimes.list', {});
-  if (!hasCurrentDiscussionModel(inventory, runtimeId, modelId, productPermissionModes[permissionMode] ?? ''))
-    throw new Error('teamExecutionRuntimeNotVerified');
+  assertTeamRuntimeUseCase(inventory, runtimeId, AgentExecutionUseCase.Discussion,
+    productPermissionModes[permissionMode] ?? '', modelId);
 }
 
 export async function managedDiscussionSecurity(

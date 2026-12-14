@@ -76,8 +76,20 @@ The managed external-agent catalog still owns installation, admission and
 diagnostics. Ordinary-session harnesses use explicit runtime/provider identities;
 they do not replace an assistant ID with an ACP target or spawn a subagent.
 The read-only `acpx.agentRuntimes.list` inventory reports registration separately
-from verified use cases and permission modes. `resolve` checks the versioned native
-policy and model catalog before a session can be prepared. For an exact model,
+from verified use cases and permission modes. `acpx.agentRuntimes.models` reads
+the current catalog for one runtime, starting an isolated native status probe
+on request when the catalog is cold. Overlapping requests share the probe for
+the same runtime, backend and configuration. A stalled session handshake is
+bounded by the picker request budget. Cleanup shuts down the isolated client
+before the next probe. Catalog discovery keeps its single temporary record
+in memory until shutdown. Conversation records retain their usual storage.
+After isolated shutdown, native exit or spawn-failure evidence releases only
+the matching launch's process lease, even when no session handle was available.
+The catalog returns exact model IDs
+and native names even when the current native model is the `default` alias.
+Picker requests preserve the existing verification state.
+`resolve` checks the versioned native policy and model catalog before a session
+can be prepared. For an exact model,
 `reuseVerifiedModelFor` allows reuse only when that model already qualifies for
 the requested use case under the current backend and configuration. After discovery and
 transport cleanup complete, Gateway catalog and harness registrations can read

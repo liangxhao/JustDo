@@ -47,6 +47,7 @@ type AcpxProcessLeaseState = 'open' | 'closing' | 'closed' | 'lost';
 /** Persisted identity and command metadata for one ACPX wrapper process. */
 export type AcpxProcessLease = {
   leaseId: string;
+  launchId?: string;
   gatewayInstanceId: string;
   sessionKey: string;
   wrapperRoot: string;
@@ -62,7 +63,7 @@ export type AcpxProcessLeaseStore = {
   load(leaseId: string): Promise<AcpxProcessLease | undefined>;
   listOpen(gatewayInstanceId?: string): Promise<AcpxProcessLease[]>;
   save(lease: AcpxProcessLease): Promise<void>;
-  markState(leaseId: string, state: AcpxProcessLeaseState): Promise<void>;
+  markState(leaseId: string, state: AcpxProcessLeaseState, expectedLaunchId?: string): Promise<void>;
 };
 
 export function normalizeAcpxProcessLease(value: unknown): AcpxProcessLease | undefined {
@@ -83,6 +84,7 @@ export function normalizeAcpxProcessLease(value: unknown): AcpxProcessLease | un
   }
   return {
     leaseId: record.leaseId,
+    ...(typeof record.launchId === 'string' ? { launchId: record.launchId } : {}),
     gatewayInstanceId: record.gatewayInstanceId,
     sessionKey: record.sessionKey,
     wrapperRoot: record.wrapperRoot,
@@ -142,9 +144,12 @@ export function createAcpxProcessLeaseStore(params: {
         await params.store.register(lease.leaseId, lease);
       });
     },
-    async markState(leaseId, state) {
+    async markState(leaseId, state, expectedLaunchId) {
       await update(async () => {
         if (state === 'closed' || state === 'lost') {
+          // Reconnecting a session can reuse its lease before an old exit arrives.
+          if (expectedLaunchId !== undefined &&
+              normalizeAcpxProcessLease(await params.store.lookup(leaseId))?.launchId !== expectedLaunchId) return;
           await params.store.delete(leaseId);
           return;
         }
