@@ -147,13 +147,42 @@ export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; p
   { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;
 export type SessionMatch = { id: string; snippet: string; messageId?: string };
 
+export const SessionInspection = {
+  Read: 'read', CopyId: 'copy-id', CopySummary: 'copy-summary', ExportLog: 'export-log',
+} as const;
+
+export const SessionRuntimeEvent = {
+  TurnStart: 'turn/start', TurnEnd: 'turn/end', StepStart: 'step/start', StepEnd: 'step/end',
+  ToolCall: 'tool/call', ToolResult: 'tool/result',
+} as const;
+
+type TurnResult = 'completed' | 'aborted' | 'blocked' | 'error' | 'max-tokens' | 'interrupted' | 'forked';
+type FailureKind = NonNullable<SessionView['failure']>;
+
+type RuntimeEvent = { time: number; turn: number } & (
+  | { type: typeof SessionRuntimeEvent.TurnStart }
+  | { type: typeof SessionRuntimeEvent.TurnEnd; result: TurnResult; failure?: FailureKind }
+  | { type: typeof SessionRuntimeEvent.StepStart | typeof SessionRuntimeEvent.StepEnd; step: number }
+  | { type: typeof SessionRuntimeEvent.ToolCall; step: number; call: number; tool?: string }
+  | { type: typeof SessionRuntimeEvent.ToolResult; step: number; call?: number;
+      outcome: typeof Phase.Completed | typeof Phase.Failed | typeof Phase.Cancelled | typeof Phase.Interrupted | typeof Phase.Unknown }
+);
+
 export interface SessionDiagnostics {
   status?: RunStatus;
   permissionMode: PermissionMode;
+  awaiting?: 'answer' | 'approval';
+  createdAt: number;
+  lastActiveAt: number;
+  cwd?: string;
   inputs: number;
   replies: number;
   toolCalls: number;
-  lastTurn?: { number: number; time: number; result: 'completed' | 'aborted' | 'blocked' | 'error' | 'max-tokens' | 'interrupted' | 'forked' };
+  toolFailures: number;
+  models: string[];
+  usage: import('./application-settings.js').ReportedUsage;
+  lastTurn?: { number: number; time: number; elapsedMs: number; result: TurnResult; failure?: FailureKind };
+  log?: { events: RuntimeEvent[]; omitted: number };
 }
 
 export interface AppPermission { id: string; server: string; name: string; content: string }
@@ -217,7 +246,7 @@ export type Command =
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
   | { type: 'usage'; sessionId: string; days: import('./application-settings.js').UsageDays }
-  | { type: 'diagnostics'; sessionId: string; targetId: string }
+  | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./session-export.js').SessionExportFormat }
   | { type: 'read' }
   | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }

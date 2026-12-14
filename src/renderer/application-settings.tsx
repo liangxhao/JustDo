@@ -113,7 +113,7 @@ function Conversations({ state }: Props) {
       id={feedback === t.exported ? 'storage-exported' : undefined}>{feedback}</p>}
     {exportRow && !disabled && createPortal(
       <SessionDialog key={exportRow.id} kind="export" row={exportRow} sessionId={state.sessionId}
-        onDismiss={dismissExport} onExport={format => void exportConversation(exportRow.id, format)} onError={() => report(t.failure)} />,
+        onDismiss={dismissExport} onExport={format => void exportConversation(exportRow.id, format)} />,
       document.body)}
   </section>;
 }

@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme } from 'electron';
 
 import { createDrawioHost } from '../drawio/main.js';
 import { drawingControl } from '../drawio/control.js';
@@ -12,14 +12,14 @@ import { CommandMode, CommandSandboxChannel, isCommandMode } from '../command-sa
 import { loadCommandSandbox } from './command-sandbox.js';
 import { RuntimeSettingsChannel } from '../runtime-settings.js';
 import { loadRuntimeSettings } from './runtime-settings.js';
-import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
+import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/appearance-themes.js';
 import type { PreferenceState } from '../preferences.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { loadWorkspaceHistory } from './workspace-history.js';
 import { Attachments } from './attachments.js';
-import { saveConversation } from './session-export.js';
+import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './session-export.js';
 import { isSessionExportFormat, SessionExportFormat } from '../session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './replace-file.js';
 import { sessionGroups } from './groups.js';
@@ -106,7 +106,7 @@ function offline(): Snapshot {
   return withBrand({ sessionId: '', status: Status.Error, messages: [] });
 }
 
-const pendingExports = new Set<{ sessionId: string; targetId: string; title?: string }>();
+const pendingExports = new Set<{ sessionId: string; targetId: string; title?: string; allowRunning?: true }>();
 
 function workspaceIdentity() {
   return workspaceSession ? workspaceGeneration + ':' + workspaceSession : undefined;
@@ -121,7 +121,7 @@ function forward(state: Snapshot) {
   // Switching away and back cannot revive an export waiting on a dialog or file lock.
   for (const job of pendingExports) {
     const target = state.sessions?.find(row => row.id === job.targetId);
-    if (state.sessionId !== job.sessionId || state.runId || state.status === Status.Starting ||
+    if (state.sessionId !== job.sessionId || (!job.allowRunning && state.runId) || state.status === Status.Starting ||
         !target || (job.title !== undefined && target.title !== job.title)) pendingExports.delete(job);
   }
   if (uiOwner && state.sessionId !== uiOwner) {
@@ -514,15 +514,39 @@ async function connectRenderer() {
     const result = await request(host, { type: 'search', sessionId, query });
     return result.matches ?? [];
   });
-  listen(Channel.Diagnostics, async (targetId, sessionId) => {
-    const current = host;
+  listen(Channel.Diagnostics, async input => {
+    const { sessionId, targetId, action } = (input ?? {}) as { sessionId?: string; targetId?: string; action?: unknown };
+    const source = host;
     const generation = workspaceGeneration;
-    if (switching || closing || !current?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
-        sessionId !== workspaceSession) throw new Error('Invalid diagnostics target');
-    const { diagnostics } = await request(current, { type: 'diagnostics', sessionId, targetId });
-    if (!diagnostics || current !== host || generation !== workspaceGeneration || switching || closing)
-      throw new Error('Diagnostics target changed');
-    return diagnostics;
+    if (!source?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' || sessionId !== workspaceSession ||
+        switching || closing || (action !== SessionInspection.Read && action !== SessionInspection.CopyId &&
+          action !== SessionInspection.CopySummary && action !== SessionInspection.ExportLog))
+      throw new Error('Invalid session inspection request');
+    const current = () => source === host && source.connected && generation === workspaceGeneration &&
+      !switching && !closing && !win.isDestroyed();
+    const saving = action === SessionInspection.ExportLog;
+    const job = saving ? { sessionId, targetId, allowRunning: true as const } : undefined;
+    if (job) pendingExports.add(job);
+    try {
+      const result = await request(source, action === SessionInspection.CopyId ? { type: 'read' } :
+        { type: 'diagnostics', sessionId, targetId, includeLog: saving });
+      if (!current() || result.sessionId !== sessionId || result.status === Status.Starting ||
+          !result.sessions?.some(row => row.id === targetId)) throw new Error('Session inspection target changed');
+      if (action === SessionInspection.CopyId) {
+        clipboard.writeText(targetId);
+        return;
+      }
+      const { diagnostics } = result;
+      if (!diagnostics) throw new Error('Diagnostics unavailable');
+      if (action === SessionInspection.CopySummary) {
+        clipboard.writeText(JSON.stringify(diagnosticSummary(targetId, diagnostics), null, 2));
+        return;
+      }
+      if (job) return await saveDiagnosticLog(win, targetId, diagnostics, () => current() && pendingExports.has(job));
+      return diagnostics;
+    } finally {
+      if (job) pendingExports.delete(job);
+    }
   });
   listen(Channel.Export, async payload => {
     const { sessionId, targetId, format = SessionExportFormat.Markdown } = (payload ?? {}) as Extract<Command, { type: 'export' }>;

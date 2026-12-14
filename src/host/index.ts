@@ -617,11 +617,13 @@ function dispatch(command: HostCommand) {
       const target = entries.find(row => row.id === command.targetId && hasListedMessages(row));
       const current = () => !closing && directoryReady && command.sessionId === state.sessionId && state.status !== Status.Starting;
       if (!target || !current()) return reply(false);
-      void readSessionDiagnostics(ctx, target.id).then(summary => {
+      void readSessionDiagnostics(ctx, target.id, command.includeLog).then(summary => {
         const entry = entries.find(row => row.id === target.id && hasListedMessages(row));
         if (!entry || !current()) return reply(false);
+        const active = entry.id === state.sessionId;
         reply(true, { diagnostics: { ...summary, permissionMode: permissionModeOf(entry),
-          status: entry.id === state.sessionId ? state.status : entry.pending ? Status.Unknown : undefined } });
+          status: active ? state.status : entry.pending ? Status.Unknown : undefined,
+          awaiting: active ? (state.question ? 'answer' : state.approval ? 'approval' : undefined) : undefined } });
       }).catch(() => reply(false));
       return;
     }

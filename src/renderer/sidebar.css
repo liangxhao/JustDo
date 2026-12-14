@@ -61,7 +61,9 @@
   border: 1px solid var(--primary); border-radius: 8px; background: var(--surface); color: var(--foreground);
   font-size: 12px; line-height: 20px;
 }
-.session-dialog footer { flex-wrap: wrap; }
+.session-dialog > form { display: flex; flex-direction: column; max-height: calc(90vh - 46px); }
+.session-dialog-content { overflow-y: auto; }
+.session-dialog footer { flex-wrap: wrap; flex-shrink: 0; }
 .session-delete-dialog { width: min(384px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 16px; }
 .session-delete-dialog::backdrop { background: rgb(0 0 0 / 50%); }
 .session-delete-dialog header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; }

@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, writeFileS
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { dirname, resolve, sep } from 'node:path';
-import { type BaseWindow, BrowserWindow, dialog, type SaveDialogOptions, shell } from 'electron';
+import { type BaseWindow, BrowserWindow, clipboard, dialog, type SaveDialogOptions, shell } from 'electron';
 import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
 import type { RuntimeSettings } from '../src/runtime-settings.js';
+import { SessionRuntimeEvent } from '../src/protocol.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -96,33 +97,106 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await press('Escape');
   await check('escape restores the target row', `!q('.session-menu') && document.activeElement === q('${other}')`);
 
-  const inspect = async (action: string, ready: string) => {
+  const inspect = async (action: string, ready: string, verify?: () => Promise<void>) => {
     await run(`q('${other}').focus()`);
     await press('F10');
     await check('keyboard opens ' + action, `q('.session-menu #${action}:enabled')`);
     await click('#' + action);
     const selector = '#' + action + '-dialog[open]';
     await check('inspect the inactive conversation via ' + action, `q('${selector}')?.checkVisibility() && (${ready})`);
+    await verify?.();
     await run(`q('${selector}').requestClose()`);
     await check('return without changing conversations', `!q('#${action}-dialog') && q('[data-session-id="${selected}"][aria-current=page]')`);
     assert.equal((await state()).sessionId, selected);
   };
-  await inspect('session-details', `q('#session-details-dialog').textContent.includes('${original}')`);
-  await inspect('session-diagnostics', `
-    q('#session-diagnostics-dialog').textContent.includes('${original}') &&
-    [...document.querySelectorAll('#session-diagnostics-summary dd')].some(row =>
-      row.textContent === '${previous.messages.filter(row => row.role === 'user').length}')
+  const userMessages = previous.messages.filter(row => row.role === 'user').length;
+  assert.ok(previous.usage?.reported);
+  const fact = (container: string, label: string) => `[...document.querySelectorAll('${container} dt')]
+    .find(term => term.textContent === '${label}')?.nextElementSibling?.textContent`;
+  await inspect('session-details', `
+    q('#session-details-dialog').textContent.includes('${original}') &&
+    ${fact('#session-detail-stats', '用户消息')} === '${userMessages}' &&
+    Number(${fact('#session-detail-stats', '工具调用')}) > 0 &&
+    ${fact('#session-detail-usage', '缓存读取')} === '${previous.usage?.cacheRead.toLocaleString('zh')}' &&
+    ${fact('#session-detail-usage', 'Token 总数')} === '${((previous.usage?.input ?? 0) + (previous.usage?.output ?? 0)).toLocaleString('zh')}'
   `);
-  await run(`q('${other}').focus()`);
-  await press('F10');
-  assert.equal(await run(`(async () => {
-    const clipboard = navigator.clipboard;
-    const original = clipboard.writeText;
-    let value;
-    clipboard.writeText = async text => { value = text; };
-    try { q('#copy-session-id').click(); return value; }
-    finally { clipboard.writeText = original; }
-  })()`), original);
+  const originalClipboardWrite = clipboard.writeText;
+  let copiedText = '';
+  clipboard.writeText = text => { copiedText = text; };
+  try {
+    await run(`q('${other}').focus()`);
+    await press('F10');
+    await click('#copy-session-id');
+    await check('copy exact native ID on the inactive conversation', "q('.notice')?.textContent === '主会话 ID 已复制'");
+    assert.equal(copiedText, original);
+    const idCopy = `window.harness.copySessionId('${selected}', 'missing-session')`;
+    assert.equal(await run(idCopy + '.then(() => true, () => false)'), false);
+    assert.equal(copiedText, original);
+
+    await inspect('session-diagnostics', `
+      q('#session-diagnostics-dialog').textContent.includes('${original}') &&
+      ${fact('#session-diagnostics-summary', '状态')} === '未打开' &&
+      ${fact('#session-diagnostics-summary', '最近记录的轮次')}?.includes('已完成')
+    `, async () => {
+      await click('#copy-session-inspection');
+      await check('copy diagnostic summary', "q('#session-diagnostics-dialog [role=status]')?.textContent === '已复制'");
+      const summary = JSON.parse(copiedText);
+      assert.equal(summary.sessionId, original);
+      assert.equal(summary.inputs, userMessages);
+      assert.equal(summary.status, 'inactive');
+
+      const destination = resolve(directory, 'session-diagnostics.json');
+      dialog.showSaveDialog = async (_window: BaseWindow | SaveDialogOptions, options?: SaveDialogOptions) => {
+        assert.deepEqual(options?.filters?.[0]?.extensions, ['json']);
+        return { canceled: false, filePath: destination };
+      };
+      try {
+        await click('#export-session-log');
+        await check('save native runtime log', "q('#session-diagnostics-dialog [role=status]')?.textContent === '诊断日志已导出'");
+        const contents = readFileSync(destination, 'utf8');
+        const { events, ...log } = JSON.parse(contents);
+        assert.equal(log.sessionId, original);
+        assert.equal(log.eventsOmitted, 0);
+        assert.deepEqual(log.lastTurn, summary.lastTurn);
+        const types = new Set(events.map((event: { type: string }) => event.type));
+        for (const type of Object.values(SessionRuntimeEvent)) assert.ok(types.has(type));
+        assert.ok(events.some((event: { type: string; call?: number }) =>
+          event.type === SessionRuntimeEvent.ToolResult && event.call !== undefined));
+        assert.doesNotMatch(contents, /"arguments"|"content"|"message"|"cwd"|断开工作目录后继续/);
+      } finally {
+        dialog.showSaveDialog = originalPicker;
+      }
+    });
+  } finally {
+    clipboard.writeText = originalClipboardWrite;
+  }
+  await click(manage);
+  await click('#session-details');
+  await check('details count exactly one user message and one reply in a new conversation', `
+    q('#session-details-dialog[open]') && ${fact('#session-detail-stats', '用户消息')} === '1' &&
+    ${fact('#session-detail-stats', '模型回复')} === '1' && ${fact('#session-detail-stats', '消息总数')} === '2' &&
+    ${fact('#session-detail-stats', '工具调用')} === '0' && ${fact('#session-detail-usage', 'Token 总数')} === '16'
+  `);
+  await run("q('#session-details-dialog').requestClose()");
+  await check('close selected details', "!q('#session-details-dialog')");
+  const abandoned = resolve(directory, 'abandoned-session-log.json');
+  const exportLog = `window.harness.exportSessionDiagnostics('${selected}', '${original}')`;
+  try {
+    dialog.showSaveDialog = async () => ({ canceled: true, filePath: '' });
+    assert.equal(await run(exportLog), false);
+    dialog.showSaveDialog = async () => {
+      await run(`window.harness.select('${selected}', '${original}')`);
+      await check('switched to another session while choosing a log destination',
+        `q('[data-session-id="${original}"][aria-current=page]') && q('#prompt:enabled')`);
+      return { canceled: false, filePath: abandoned };
+    };
+    await assert.rejects(run(exportLog), /Destination context changed/);
+    assert.equal(existsSync(abandoned), false);
+  } finally {
+    dialog.showSaveDialog = originalPicker;
+  }
+  await run(`window.harness.select('${original}', '${selected}')`);
+  await check('return to selected conversation', `q('[data-session-id="${selected}"][aria-current=page]') && q('#prompt:enabled')`);
   await click(manage);
   await check('export formats', "q('#export-chat:enabled')");
   await click('#export-chat');
@@ -659,7 +733,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     }
     assert.deepEqual((await state()).registeredTools?.toSorted(), ['create_diagram', 'read_diagram', 'update_diagram']);
     await click('#nav-home');
-    await check('chat menu available', "q('.session-item [aria-current=page]')");
+    await check('chat menu available', `q('${manage}:enabled')`);
     await click(manage);
     await check('export action', "q('#export-chat')");
     await click('#export-chat');
@@ -678,6 +752,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('duplicate opens', "q('#prompt:enabled') && (await window.harness.state()).sessionId !== " + JSON.stringify(selected));
     const copy = await state();
     assert.equal(copy.messages.filter(m => m.role === 'user').length, 8);
+    const report = await run<Pick<import('../src/protocol.js').SessionDiagnostics, 'inputs' | 'models' | 'usage' | 'lastTurn' | 'toolFailures'>>(
+      `window.harness.sessionDiagnostics('${copy.sessionId}', '${copy.sessionId}')`);
+    assert.equal(report.inputs, 8);
+    assert.deepEqual(report.models, []);
+    assert.equal(report.usage.reported, 0);
+    assert.equal(report.lastTurn, undefined);
+    assert.equal(report.toolFailures, 0);
     const copyCursor = cursorFor(copy.sessionId);
     const copyFiles = nativeDirectory(copyCursor, copy.sessionId);
     mkdirSync(copyCursor + '.tmp');

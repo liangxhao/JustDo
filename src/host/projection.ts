@@ -157,7 +157,7 @@ class StreamOrder {
   }
 }
 
-function resultPhase({ error, message }: SessionEvent<'tool/result'>['data']) {
+export function resultPhase({ error, message }: SessionEvent<'tool/result'>['data']) {
   if (error?.code === 'TOOL_OUTCOME_UNKNOWN') return Phase.Unknown;
   if (error?.code === 'TOOL_NOT_STARTED') return Phase.Interrupted;
   if (error?.code === 'ABORTED' || error?.code === 'ABORTED_BEFORE_DISPATCH' ||

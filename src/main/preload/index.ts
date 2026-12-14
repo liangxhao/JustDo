@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { Channel, SendReceipt, SteerReceipt } from '../../protocol.js';
+import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../protocol.js';
 import { CommandSandboxChannel } from '../../command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../runtime-settings.js';
 import { ProxyChannel } from '../../proxy.js';
@@ -56,7 +56,14 @@ const api: Window['harness'] = {
   install: change => ipcRenderer.invoke(Channel.Install, change),
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
-  sessionDiagnostics: (sessionId, targetId) => ipcRenderer.invoke(Channel.Diagnostics, targetId, sessionId),
+  sessionDiagnostics: (sessionId, targetId) =>
+    ipcRenderer.invoke(Channel.Diagnostics, { sessionId, targetId, action: SessionInspection.Read }),
+  copySessionId: (sessionId, targetId) =>
+    ipcRenderer.invoke(Channel.Diagnostics, { sessionId, targetId, action: SessionInspection.CopyId }),
+  copySessionDiagnostics: (sessionId, targetId) =>
+    ipcRenderer.invoke(Channel.Diagnostics, { sessionId, targetId, action: SessionInspection.CopySummary }),
+  exportSessionDiagnostics: (sessionId, targetId) =>
+    ipcRenderer.invoke(Channel.Diagnostics, { sessionId, targetId, action: SessionInspection.ExportLog }),
   exportSession: (sessionId, targetId, format) => ipcRenderer.invoke(Channel.Export, { sessionId, targetId, format }),
   workspace: selection => ipcRenderer.invoke(Channel.Workspace, selection),
   permissionMode: (sessionId, mode) => ipcRenderer.invoke(Channel.PermissionMode, mode, sessionId),

@@ -19,7 +19,7 @@ const labels = {
     groups: '对话分组', add: '新建分组', move: '移动到分组', none: '未分组', time: '按时间分组', folder: '按工作区分组',
     noFolder: '未设置工作区', days: ['今天', '昨天', '过去 7 天', '过去 30 天', '更早'],
     batch: '批量操作', all: '全选', duplicate: '复制当前会话', copyId: '复制主会话 ID', export: '导出',
-    details: '会话详情', diagnostics: '诊断',
+    details: '会话详情', diagnostics: '诊断', copiedId: '主会话 ID 已复制',
     failure: '操作失败，请重试', moreRows: '加载更多', searching: '搜索中…',
     more: '管理对话', rename: '重命名', pin: '置顶', pinChat: '置顶对话', unpin: '取消置顶', remove: '删除', delete: '删除对话',
     cancel: '取消',
@@ -30,7 +30,7 @@ const labels = {
     groups: 'Chat groups', add: 'New group', move: 'Move to group', none: 'Ungrouped', time: 'Group by time',
     folder: 'Group by workspace', noFolder: 'No workspace', days: ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Earlier'],
     batch: 'Batch actions', all: 'Select All', duplicate: 'Duplicate conversation', copyId: 'Copy main session ID', export: 'Export',
-    details: 'Session details', diagnostics: 'Diagnostics',
+    details: 'Session details', diagnostics: 'Diagnostics', copiedId: 'Main session ID copied',
     failure: 'Action failed. Try again.', moreRows: 'Load more', searching: 'Searching…',
     more: 'Manage chat', rename: 'Rename', pin: 'Pin', pinChat: 'Pin conversation', unpin: 'Unpin', remove: 'Delete', delete: 'Delete conversation',
     cancel: 'Cancel',
@@ -55,6 +55,7 @@ interface SidebarProps {
   draftIds?: string[];
   onManage(id: string, action: SessionAction): void;
   onDelete(ids: string[]): void;
+  onNotice(message: string): void;
   sessionId: string;
   sessions: Rows;
   hasDraft(id: string): boolean;
@@ -99,7 +100,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
 }
 
 export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, minContent, folder, rail,
-  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete }: SidebarProps) {
+  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, onNotice }: SidebarProps) {
   const home = page === 'chat';
   const { shortcuts } = usePreferences();
   const searchKey = shortcuts.search ?? defaultShortcuts.search;
@@ -268,7 +269,9 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
       case 'batch': setSelection([row.id]); break;
       case 'pin': onManage(row.id, { type: 'pin', pinned: !row.pinned }); break;
       case 'duplicate': onManage(row.id, { type: 'duplicate' }); break;
-      case 'copyId': void navigator.clipboard.writeText(row.id).catch(() => setError(true)); break;
+      case 'copyId':
+        void window.harness.copySessionId(target.owner, row.id).then(() => onNotice(t.copiedId), () => setError(true));
+        break;
     }
   }
   const today = dayIndex(Date.now());
@@ -521,7 +524,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
             if (!locked) void window.harness.exportSession(sessionId, dialogRow.id, format).catch(() => setError(true)).finally(() => {
               if (document.activeElement === document.body) actions.target.anchor.trigger.focus({ preventScroll: true });
             });
-          }} onError={() => setError(true)} />}
+          }} />}
     </aside>}
   </>;
 }

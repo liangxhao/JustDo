@@ -481,7 +481,7 @@ export function Desktop() {
   return <div className="desktop">
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
-      folder={model.workspace} onDelete={removeChats}
+      folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
       rail={{
         scheduleBadge: { unread: scheduleController.unread, failed: scheduleController.failed },
         onWorkspace: () => { setPage('chat'); showWorkspace(true); },

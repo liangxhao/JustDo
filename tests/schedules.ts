@@ -28,6 +28,7 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
     await check('full page for schedules', "q('#nav-schedules[aria-current=page]') && q('#schedule-task-list')?.checkVisibility() && !q('#prompt')?.checkVisibility()");
   };
   const add = async (name: string, message: string, delay: number) => {
+    await check('can create a task for the current session', "q('#schedule-new:enabled')");
     await click('#schedule-new');
     await check('task editor', "q('#schedule-editor[open] #schedule-text')");
     await run(`(() => {
