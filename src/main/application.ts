@@ -76,6 +76,7 @@ import { BrowserAgentBridge } from './browser/browserAgentBridge';
 import { resolveBrowserDesktopSession } from './browser/browserDesktopSession';
 import { EmbeddedBrowserGatewayBridge } from './browser/embeddedBrowserGatewayBridge';
 import { captureWebpageEmbedConnection } from './chat/embed/webpageEmbedConnection';
+import type { ChromeBrowserTarget } from './chrome/chromeBrowserTurns';
 import { ChromeExtensionChatController } from './chrome/chromeExtensionChatController';
 import { ChromeExtensionChatServer } from './chrome/chromeExtensionChatServer';
 import {
@@ -1623,13 +1624,13 @@ const bindEmbeddedBrowserGateway = (): void => {
     },
     getSidePanelExecution: run => chromeExtensionChatServer?.resolveBrowserTurn(run),
     claimDesktopChrome: async (threadId, runId, signal) => {
-      const target = await chromeExtensionChatServer?.claimDesktopBrowser(threadId, signal);
-      if (target) return target;
-      signal.throwIfAborted();
-      return {
+      const createDailyTarget = (): ChromeBrowserTarget => ({
         execute: (command, operationSignal) => dailyChromeBrowser.runCommand(command, { runId }, operationSignal),
         close: () => dailyChromeBrowser.closeRun(runId),
-      };
+      });
+      const target = await chromeExtensionChatServer?.claimDesktopBrowser(threadId, signal, createDailyTarget);
+      signal.throwIfAborted();
+      return target ?? createDailyTarget();
     },
     releaseScope: (sessionId, closePages) =>
       browserAgentBridge.releaseExecutionScope(sessionId, closePages),

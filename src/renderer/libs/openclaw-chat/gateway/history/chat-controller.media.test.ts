@@ -38,6 +38,38 @@ test.each([
   ]);
 });
 
+const stagedScreenshotName = 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png';
+
+test.each([
+  ['Windows path', 'C:\\Users\\fixture\\state\\media\\outbound\\' + stagedScreenshotName],
+  ['encoded path', 'C:/Users/fixture%23QA/state/media/outbound/' + stagedScreenshotName],
+  ['file URL', 'file:///C:/Users/fixture%23QA/state/media/outbound/' + stagedScreenshotName],
+])('hydrates a prior assistant screenshot linked with a %s in Markdown', async (_format, path) => {
+  const readAssistantMediaDataUrl = vi.fn().mockResolvedValue({
+    success: true,
+    dataUrl: 'data:image/png;base64,YWJj',
+  });
+  vi.stubGlobal('window', { electron: { openclaw: { engine: { readAssistantMediaDataUrl } } } });
+  const content = `这是截图。\n\n![当前页面](${path})\n\n![其他图](C:/Users/fixture/private.png)`;
+  const controller = new ChatController();
+  const [assistant, user] = await (
+    controller as unknown as {
+      resolveManagedHistoryImages(messages: unknown[], sessionKey: string): Promise<unknown[]>;
+    }
+  ).resolveManagedHistoryImages([
+    { role: 'assistant', content },
+    { role: 'user', content },
+  ], 'agent:main:session');
+  expect(readAssistantMediaDataUrl).toHaveBeenCalledExactlyOnceWith({
+    source: path.replaceAll('\\', '%5C'), sessionKey: 'agent:main:session',
+  });
+  expect(normalizeMessage(assistant).content).toContainEqual({
+    type: 'attachment',
+    attachment: { kind: 'image', label: '当前页面', url: 'data:image/png;base64,YWJj' },
+  });
+  expect(user).toEqual({ role: 'user', content });
+});
+
 test('preserves unrelated inline images alongside original assistant delivery paths', async () => {
   const controller = new ChatController();
   const [resolved] = await (

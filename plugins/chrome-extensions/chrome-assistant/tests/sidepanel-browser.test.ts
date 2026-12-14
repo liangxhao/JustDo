@@ -10,6 +10,7 @@ import {
   BROWSER_ACTION_REQUEST,
   BROWSER_CLAIM_REQUEST,
   BROWSER_RELEASE_REQUEST,
+  CHROME_ACTION_UNCONFIRMED,
   createSidePanelBrowserClient,
 } from '../conversation-overlay/modules/sidepanel-browser-client.js';
 
@@ -20,6 +21,9 @@ const listenerSet = <T extends (...args: never[]) => unknown>() => {
     emit: (...args: Parameters<T>) => listeners.forEach(listener => listener(...args)),
   };
 };
+
+const refsFrom = (reply: { result?: { snapshot?: string } }) =>
+  Array.from((reply.result?.snapshot ?? '').matchAll(/\[ref=([^\]]+)\]/gu), match => match[1]);
 
 const scriptHostDenied = () => new Error(
   'Cannot access contents of the page. Extension manifest must request permission to access this host.',
@@ -92,7 +96,10 @@ const setup = (senderTab?: { id: number }, globalPanel = false) => {
     onDispatch();
     return { text: 'Shared desktop page' };
   });
-  const desktopDocuments = { reserve: vi.fn(async () => ({ url, execute: executeDesktop })) };
+  const desktopDocuments = {
+    isRelayConnected: vi.fn(() => true),
+    reserve: vi.fn(async () => ({ url, execute: executeDesktop })),
+  };
   const broker = createBrowserActionBroker({ chromeApi, accessReady: Promise.resolve(), policy, desktopDocuments });
   registerSidePanelBrowser({ chromeApi, broker });
   const client = createSidePanelBrowserClient(chromeApi);
@@ -104,12 +111,28 @@ const setup = (senderTab?: { id: number }, globalPanel = false) => {
   };
 };
 
+type SidePanelClick = (
+  options: { tabId: number; assertGrantedDocument: () => Promise<string>; onDispatch: () => void },
+  prepare: () => Promise<unknown>,
+  confirm: (pointerToken: string) => Promise<unknown>,
+) => Promise<unknown>;
+
 test('uses only the granted side-panel document without relay consent and hides the grant from results', async () => {
-  const { client, executeScript, policy } = setup();
+  const { client, executeScript, policy, desktopDocuments, tab } = setup();
+  const verifiedDocument = vi.fn();
+  const clickSidePanel = vi.fn<SidePanelClick>(async ({ assertGrantedDocument, onDispatch }, prepare, confirm) => {
+    verifiedDocument(await assertGrantedDocument());
+    await prepare();
+    await confirm('pinned-control');
+    onDispatch();
+    return { clicked: true, trustedInput: true };
+  });
+  Object.assign(desktopDocuments, { clickSidePanel });
   policy.epochIsCurrent.mockReturnValue(false);
   policy.requireTab.mockRejectedValue(new Error('Relay is disabled.'));
   const grant = await client.reserve(42, 5, 'thread', 'turn');
   expect(grant).toEqual(expect.any(String));
+  executeScript.mockResolvedValueOnce([{ documentId: 'page-document', result: tab.url }]);
 
   const result = await client.request({
     threadId: 'thread', grant,
@@ -117,11 +140,179 @@ test('uses only the granted side-panel document without relay consent and hides 
   });
 
   expect(result).toMatchObject({ ok: true, result: { targetId: 'chrome-page', clicked: true } });
+  expect(clickSidePanel).toHaveBeenCalledWith(
+    expect.objectContaining({ tabId: 42 }),
+    expect.any(Function),
+    expect.any(Function),
+  );
+  expect(verifiedDocument).toHaveBeenCalledWith(tab.url);
+  expect(executeScript).toHaveBeenCalledWith(expect.objectContaining({
+    target: { tabId: 42, documentIds: ['page-document'] },
+    args: [expect.any(String), { action: 'act', kind: 'click', ref: 'e1', preparePointer: true }],
+  }));
   expect(executeScript).toHaveBeenLastCalledWith(expect.objectContaining({
     target: { tabId: 42, documentIds: ['page-document'] },
+    args: [expect.any(String), { action: 'act', kind: 'click', pointerToken: 'pinned-control' }],
   }));
   expect(policy.requireTab).not.toHaveBeenCalled();
+  await expect(client.request({ grant, command: { action: 'screenshot' } })).resolves.toMatchObject({ ok: false });
+  expect(desktopDocuments.reserve).not.toHaveBeenCalled();
   client.releaseTurn('thread', 'turn');
+});
+
+test.each(['before dispatch', 'after dispatch'])(
+  'does not replay a trusted side-panel click when the debugger fails %s',
+  async phase => {
+    const { client, executeScript, desktopDocuments, tab } = setup();
+    const clickSidePanel = vi.fn<SidePanelClick>(async ({ assertGrantedDocument, onDispatch }, prepare, confirm) => {
+      await assertGrantedDocument();
+      if (phase === 'after dispatch') {
+        await prepare();
+        await confirm('pinned-control');
+        onDispatch();
+      }
+      throw new Error('Debugger connection closed.');
+    });
+    Object.assign(desktopDocuments, { clickSidePanel });
+    const grant = await client.reserve(42, 5, 'thread', 'turn');
+    executeScript.mockImplementation(async ({ args }) => [{
+      documentId: 'page-document',
+      result: args ? { clicked: true } : tab.url,
+    }]);
+
+    try {
+      const result = await client.request({
+        grant,
+        command: { action: 'act', request: { kind: 'click', ref: 'e1' } },
+      });
+
+      expect(result).toMatchObject(phase === 'before dispatch'
+        ? { ok: true, result: { clicked: true, userActivation: false, trustedInput: false } }
+        : { ok: false, error: CHROME_ACTION_UNCONFIRMED });
+      const dispatched = executeScript.mock.calls
+        .map(([script]) => script)
+        .filter(script => script.args?.[1]?.kind === 'click');
+      expect(dispatched.map(script => script.args[1])).toEqual(phase === 'after dispatch'
+        ? [
+            { action: 'act', kind: 'click', ref: 'e1', preparePointer: true },
+            { action: 'act', kind: 'click', pointerToken: 'pinned-control' },
+          ]
+        : [{ action: 'act', kind: 'click', ref: 'e1' }]);
+    } finally {
+      client.releaseAll();
+    }
+  },
+);
+
+test.each(['before verification', 'before locating the control', 'after locating the control'])(
+  'does not click the old document when the global side panel switches tabs %s',
+  async phase => {
+    const { client, executeScript, desktopDocuments, tab } = setup(undefined, true);
+    const clickSidePanel = vi.fn<SidePanelClick>(async ({ assertGrantedDocument, onDispatch }, prepare, confirm) => {
+      if (phase === 'before verification') tab.active = false;
+      await assertGrantedDocument();
+      if (phase === 'before locating the control') tab.active = false;
+      await prepare();
+      await confirm('pinned-control');
+      onDispatch();
+      return { clicked: true, trustedInput: true };
+    });
+    Object.assign(desktopDocuments, { clickSidePanel });
+    const grant = await client.reserve(42, 5, 'thread', 'turn');
+    executeScript.mockResolvedValueOnce([{ documentId: 'page-document', result: tab.url }]);
+    if (phase === 'after locating the control') {
+      executeScript.mockImplementationOnce(async () => {
+        tab.active = false;
+        return [{ documentId: 'page-document', result: { pointerToken: 'pinned-control' } }];
+      });
+    }
+
+    try {
+      await expect(client.request({
+        grant,
+        command: { action: 'act', request: { kind: 'click', ref: 'e1' } },
+      })).resolves.toMatchObject({ ok: false });
+      expect(executeScript).not.toHaveBeenCalledWith(expect.objectContaining({
+        args: [expect.any(String), { action: 'act', kind: 'click', ref: 'e1' }],
+      }));
+    } finally {
+      client.releaseAll();
+    }
+  },
+);
+
+test('screenshots the current side-panel document and withholds the image after a document replacement', async () => {
+  const { client, executeScript, desktopDocuments, tab } = setup();
+  const image = { type: 'image', data: '/9j/2Q==', mimeType: 'image/jpeg' };
+  const capture = vi.fn(async ({ assertGrantedDocument }: { assertGrantedDocument: () => Promise<void> }) => {
+    await assertGrantedDocument();
+    return image;
+  });
+  Object.assign(desktopDocuments, { screenshotSidePanel: capture });
+  desktopDocuments.isRelayConnected.mockReturnValue(false);
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockResolvedValue([{ documentId: 'page-document', result: tab.url }]);
+  const screenshot = () => client.request({ grant, command: { action: 'screenshot' } });
+
+  try {
+    await expect(client.request({ grant, command: { action: 'status' } }))
+      .resolves.toMatchObject({ ok: true, result: { viewportScreenshot: true } });
+    expect(capture).not.toHaveBeenCalled();
+    expect(desktopDocuments.isRelayConnected).not.toHaveBeenCalled();
+    await expect(screenshot()).resolves.toMatchObject({
+      ok: true, result: { content: [image], details: { targetId: 'chrome-page' } },
+    });
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({ tabId: 42, format: 'jpeg' }));
+    expect(executeScript).toHaveBeenLastCalledWith(expect.objectContaining({
+      target: { tabId: 42, documentIds: ['page-document'] },
+    }));
+    capture.mockImplementationOnce(async ({ assertGrantedDocument }) => {
+      await assertGrantedDocument();
+      executeScript.mockResolvedValueOnce([{ documentId: 'replacement', result: tab.url }]);
+      return image;
+    });
+    await expect(screenshot()).resolves.toMatchObject({ ok: false, error: 'The Chrome document changed.' });
+  } finally {
+    client.releaseAll();
+  }
+});
+
+test('scrolls the granted page up and down and reports when the page cannot move', async () => {
+  const { client, executeScript, desktopDocuments } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: func(...args) },
+  ]);
+  vi.stubGlobal('innerHeight', 500);
+  vi.stubGlobal('scrollY', 0);
+  const scrollBy = vi.fn(({ top }: ScrollToOptions) => {
+    vi.stubGlobal('scrollY', Math.max(0, window.scrollY + (top ?? 0)));
+  });
+  vi.stubGlobal('scrollBy', scrollBy);
+  const press = (key: string) => client.request({
+    grant, command: { action: 'act', request: { kind: 'press', key } },
+  });
+
+  try {
+    await expect(press('PageDown')).resolves.toMatchObject({
+      ok: true, result: { targetId: 'chrome-page', scrolled: true, deltaY: 400 },
+    });
+    await expect(press('PageUp')).resolves.toMatchObject({
+      ok: true, result: { scrolled: true, deltaY: -400 },
+    });
+    await expect(press('PageUp')).resolves.toMatchObject({
+      ok: true, result: { scrolled: false, deltaY: 0 },
+    });
+    await expect(press('Enter')).resolves.toMatchObject({ ok: false });
+    expect(scrollBy).toHaveBeenCalledTimes(3);
+    expect(executeScript).toHaveBeenLastCalledWith(expect.objectContaining({
+      target: { tabId: 42, documentIds: ['page-document'] },
+    }));
+    expect(desktopDocuments.reserve).not.toHaveBeenCalled();
+  } finally {
+    client.releaseAll();
+    vi.unstubAllGlobals();
+  }
 });
 
 test('limits Chrome reads and snapshot references to the requested page section and character budget', async () => {
@@ -134,19 +325,185 @@ test('limits Chrome reads and snapshot references to the requested page section 
   document.querySelector('main')!.innerText = 'Order details';
   const button = document.querySelector('main button')!;
   Object.defineProperty(button, 'getClientRects', { value: () => [{}] });
+  const scrollIntoView = vi.fn();
+  Object.defineProperty(button, 'scrollIntoView', { value: scrollIntoView });
+  const rect = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue({
+    left: 40, top: 10, right: 140, bottom: 35,
+  } as DOMRect);
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => button });
   const read = (command: object) => client.request({ grant, command });
   await expect(read({ action: 'text', selector: 'main', maxChars: 5 }))
     .resolves.toMatchObject({ ok: true, result: { text: 'Order', truncated: true } });
   await expect(read({ action: 'text', selector: '#absent' })).resolves.toMatchObject({ ok: false });
-  await expect(read({ action: 'snapshot', selector: 'main button' })).resolves.toMatchObject({
-    ok: true, result: { snapshot: '[ref=e1] button Submit' },
-  });
+  const snapshot = await read({ action: 'snapshot', selector: 'main button' });
+  expect(snapshot).toMatchObject({ ok: true, result: { snapshot: expect.stringContaining('] button Submit') } });
+  const [ref] = refsFrom(snapshot);
+  await expect(read({ action: 'act', request: { kind: 'scrollIntoView', ref } }))
+    .resolves.toMatchObject({ ok: true, result: { scrolledIntoView: ref, inViewport: true } });
+  rect.mockReturnValue({ left: -4000, right: -3900, top: 20, bottom: 45 } as DOMRect);
+  await expect(read({ action: 'act', request: { kind: 'scrollIntoView', ref } }))
+    .resolves.toMatchObject({ ok: true, result: { inViewport: false } });
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
   await expect(read({ action: 'snapshot', selector: 'main', maxChars: 4 })).resolves.toMatchObject({
     ok: true, result: { snapshot: '', truncated: true },
   });
-  await expect(read({ action: 'act', request: { kind: 'click', ref: 'e1' } })).resolves.toMatchObject({ ok: false });
+  await expect(read({ action: 'act', request: { kind: 'click', ref } })).resolves.toMatchObject({ ok: false });
+  await expect(read({ action: 'act', request: { kind: 'scrollIntoView', ref } }))
+    .resolves.toMatchObject({ ok: false });
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
   client.releaseAll();
   document.body.replaceChildren();
+  Reflect.deleteProperty(document, 'elementFromPoint');
+});
+
+test('selects a native option from the current Chrome snapshot without clearing the field on an invalid choice', async () => {
+  const { client, executeScript } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: func(...args) },
+  ]);
+  document.body.innerHTML = '<select aria-label="Region"><option value="cn">China</option>' +
+    '<option value="ca">Canada</option><option value="mx" disabled>Mexico</option></select>';
+  const select = document.querySelector('select')!;
+  Object.defineProperty(select, 'getClientRects', { value: () => [{}] });
+  const change = vi.fn();
+  select.addEventListener('change', change);
+  try {
+    const limited = await client.request({ grant, command: { action: 'snapshot', maxChars: 43 } });
+    expect(limited).toMatchObject({
+      ok: true, result: { snapshot: expect.stringContaining('] select Region'), truncated: true },
+    });
+    const snapshot = await client.request({ grant, command: { action: 'snapshot' } });
+    expect(snapshot).toMatchObject({
+      ok: true, result: { snapshot: expect.stringContaining('"label":"Canada","value":"ca"') },
+    });
+    const [ref] = refsFrom(snapshot);
+    const choose = (value: string, reference = ref) => client.request({
+      grant, command: { action: 'act', request: { kind: 'select', ref: reference, values: [value] } },
+    });
+    await expect(choose('ca', refsFrom(limited)[0])).resolves.toMatchObject({ ok: false });
+    await expect(choose('ca')).resolves.toMatchObject({ ok: true, result: { selected: ['ca'] } });
+    await expect(choose('mx')).resolves.toMatchObject({ ok: false });
+    expect(select.value).toBe('ca');
+    expect(change).toHaveBeenCalledOnce();
+
+    select.addEventListener('change', () => { select.value = 'ca'; }, { once: true });
+    await expect(choose('cn')).resolves.toMatchObject({
+      ok: true, result: { selected: ['ca'], completed: false },
+    });
+  } finally {
+    client.releaseAll();
+    document.body.replaceChildren();
+  }
+});
+
+test('reports the fields applied when an input event replaces the next snapshot reference', async () => {
+  const { client, executeScript } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: await func(...args) },
+  ]);
+  document.body.innerHTML = '<input aria-label="Name"><input aria-label="City">';
+  const [name, city] = Array.from(document.querySelectorAll('input'));
+  for (const element of [name, city]) Object.defineProperty(element, 'getClientRects', { value: () => [{}] });
+  name.addEventListener('input', () => city.replaceWith(city.cloneNode()));
+
+  try {
+    const snapshot = await client.request({ grant, command: { action: 'snapshot' } });
+    const [nameRef, cityRef] = refsFrom(snapshot);
+    await expect(client.request({
+      grant, command: { action: 'act', request: { kind: 'fill', fields: [
+        { ref: nameRef, value: 'Alice' }, { ref: cityRef, value: 'Toronto' },
+      ] } },
+    })).resolves.toMatchObject({ ok: true, result: { filled: [nameRef], completed: false, stoppedAt: cityRef } });
+    expect(name.value).toBe('Alice');
+    expect(document.querySelector<HTMLInputElement>('[aria-label="City"]')?.value).toBe('');
+  } finally {
+    client.releaseAll();
+    document.body.replaceChildren();
+  }
+});
+
+test('reports rejected and reverted Chrome input without clearing a rejected number', async () => {
+  const { client, executeScript } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: await func(...args) },
+  ]);
+  document.body.innerHTML = '<input type="number" value="17" aria-label="Quantity"><input aria-label="Code">';
+  const [quantity, code] = Array.from(document.querySelectorAll('input'));
+  for (const element of [quantity, code]) Object.defineProperty(element, 'getClientRects', { value: () => [{}] });
+  const onQuantityInput = vi.fn();
+  quantity.addEventListener('input', onQuantityInput);
+  code.addEventListener('input', () => { code.value = ''; });
+  const type = (ref: string, text: string) =>
+    client.request({ grant, command: { action: 'act', request: { kind: 'type', ref, text } } });
+
+  try {
+    const snapshot = await client.request({ grant, command: { action: 'snapshot' } });
+    const [quantityRef, codeRef] = Array.from(
+      String(snapshot.result.snapshot).matchAll(/\[ref=(\S+?)\]/gu), ([, ref]) => ref,
+    );
+    await expect(type(quantityRef, '23')).resolves.toMatchObject({ ok: true, result: { typed: true } });
+    await expect(type(quantityRef, 'eleven')).resolves.toMatchObject({ ok: true, result: { typed: false } });
+    expect(quantity.value).toBe('23');
+    expect(onQuantityInput).toHaveBeenCalledOnce();
+    await expect(type(codeRef, 'unsupported')).resolves.toMatchObject({ ok: true, result: { typed: false } });
+    expect(code.value).toBe('');
+  } finally {
+    client.releaseAll();
+    document.body.replaceChildren();
+  }
+});
+
+test('reports only the radio selection retained after filling the same group', async () => {
+  const { client, executeScript } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: await func(...args) },
+  ]);
+  document.body.innerHTML = '<input type="radio" name="region"><input type="radio" name="region">';
+  const [first, second] = Array.from(document.querySelectorAll('input'));
+  for (const element of [first, second]) Object.defineProperty(element, 'getClientRects', { value: () => [{}] });
+
+  try {
+    const snapshot = await client.request({ grant, command: { action: 'snapshot' } });
+    const refs = Array.from(String(snapshot.result.snapshot).matchAll(/\[ref=(\S+?)\]/gu), ([, ref]) => ref);
+    await expect(client.request({
+      grant, command: { action: 'act', request: { kind: 'fill', fields: refs.map(ref => ({
+        ref, type: 'radio', value: true,
+      })) } },
+    })).resolves.toMatchObject({ ok: true, result: { filled: [refs[1]], completed: false } });
+    expect(first.checked).toBe(false);
+    expect(second.checked).toBe(true);
+  } finally {
+    client.releaseAll();
+    document.body.replaceChildren();
+  }
+});
+
+test('waits for a current-document condition and reports a missed deadline without sending input', async () => {
+  const { client, executeScript } = setup();
+  const grant = await client.reserve(42, 5, 'thread', 'turn');
+  const selectorCheck = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  executeScript.mockImplementation(async ({ func, args }) => [
+    { documentId: 'page-document', result: await func(...args) },
+  ]);
+  const wait = (selector: string, timeoutMs: number) => client.request({
+    grant, command: { action: 'act', request: { kind: 'wait', selector, timeoutMs } },
+  });
+
+  try {
+    const pending = wait('#ready', 400);
+    await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(2));
+    document.body.innerHTML = '<main id="ready"></main>';
+    await expect(pending).resolves.toMatchObject({ ok: true, result: { matched: true } });
+    await expect(wait('#missing', 5)).resolves.toMatchObject({ ok: true, result: { matched: false } });
+  } finally {
+    selectorCheck.mockRestore();
+    client.releaseAll();
+    document.body.replaceChildren();
+  }
 });
 
 test('uses the existing relay grant on the same side-panel tab when the script probe lacks host access', async () => {
@@ -156,8 +513,12 @@ test('uses the existing relay grant on the same side-panel tab when the script p
 
   expect(grant).toEqual(expect.any(String));
   expect(desktopDocuments.reserve).not.toHaveBeenCalled();
-  await expect(client.request({ grant, command: { action: 'status' } }))
-    .resolves.toMatchObject({ ok: true, result: { running: true } });
+  const status = () => client.request({ grant, command: { action: 'status' } });
+  await expect(status())
+    .resolves.toMatchObject({ ok: true, result: { running: true, connection: 'extension' } });
+  desktopDocuments.isRelayConnected.mockReturnValueOnce(false);
+  await expect(status())
+    .resolves.toEqual({ ok: false, error: 'The Chrome connection is unavailable.' });
   expect(desktopDocuments.reserve).not.toHaveBeenCalled();
   await expect(client.request({ grant, command: { action: 'text' } }))
     .resolves.toEqual({ ok: true, result: { text: 'Shared desktop page', targetId: 'chrome-page' } });

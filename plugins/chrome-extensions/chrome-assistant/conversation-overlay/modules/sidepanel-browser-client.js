@@ -48,7 +48,10 @@ export function createSidePanelBrowserClient(chromeApi = globalThis.chrome) {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
         // A lost reply after handing a write to the worker cannot prove it failed.
-        resolve(response ?? (['act', 'navigate', 'open'].includes(message.command?.action)
+        const command = message.command;
+        const write = command?.action === 'navigate' || command?.action === 'open' ||
+          (command?.action === 'act' && command.request?.kind !== 'wait');
+        resolve(response ?? (write
           ? { ok: false, error: CHROME_ACTION_UNCONFIRMED }
           : unavailable()));
       });

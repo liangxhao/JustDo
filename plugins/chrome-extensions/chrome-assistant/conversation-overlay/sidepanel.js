@@ -333,7 +333,7 @@ const client = new AppServerClient((method, params) => {
       lastPushedDisplay = params.display;
       renderDisplayHistory(params.display);
     }
-    if (settled) void refreshCurrentHistory(params.threadId);
+    if (settled || params.historyChanged === true) void refreshCurrentHistory(params.threadId);
   }
   if (method === 'turn/completed') {
     if (!isSettledTurnNotification(params)) return;

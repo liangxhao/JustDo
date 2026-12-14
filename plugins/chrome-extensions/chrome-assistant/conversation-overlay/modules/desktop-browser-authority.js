@@ -138,7 +138,7 @@ export function createDesktopBrowserAuthority({
           return target;
         };
         const execute = async (target, command) => {
-          if (target.taskTab && ['tabs', 'snapshot', 'text'].includes(command?.action)) {
+          if (target.taskTab && ['tabs', 'snapshot', 'text', 'screenshot'].includes(command?.action)) {
             // Only a task-created tab can follow a navigation. Preserve the original
             // sharing and tab revisions, and give the new document fresh refs.
             const { tabId, windowId, targetId, epoch } = target.document;
@@ -155,7 +155,7 @@ export function createDesktopBrowserAuthority({
           if (command?.headless === true || (command?.browser !== undefined && command.browser !== 'chrome'))
             return failure('The shared Chrome page requires the foreground Chrome browser.');
           if (command?.action === 'open') {
-            const url = browserPageUrl(command.url);
+            const url = browserPageUrl(command.url ?? command.targetUrl);
             if (!url) return failure('Opening a Chrome tab requires an HTTP(S) URL.');
             const tab = await createTaskTab(chromeApi, policy, getRelayOwner(), url.href, signal, isCurrent, assertCurrent);
             try {
@@ -169,7 +169,9 @@ export function createDesktopBrowserAuthority({
           }
           if (command?.action === 'status') {
             assertCurrent();
-            return { ok: true, result: { enabled: true, running: true, browser: 'chrome' } };
+            return { ok: true, result: {
+              enabled: true, running: true, browser: 'chrome', connection: 'extension', viewportScreenshot: true,
+            } };
           }
           if (command?.action === 'tabs') {
             if (!entry.targetId && entry.selected.locator) await reserve(entry.selected.locator);

@@ -21,4 +21,8 @@ export interface ChromeExtensionMessageDisplay {
   sourceId?: string;
   sourceIndex?: number;
   sourceSegmentId?: string;
+  /** Exact execution owning assistant content in authenticated native history. Null marks conflicting stamps. */
+  sourceRunId?: string | null;
+  /** A persisted cumulative Chat buffer saved when the native run stopped. */
+  stoppedPartial?: true;
 }

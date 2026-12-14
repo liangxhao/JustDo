@@ -75,7 +75,8 @@ function fixture() {
       },
     };
   };
-  return { api, hub, turn, connect };
+  const createDailyTarget = vi.fn(() => ({ execute: vi.fn() }));
+  return { api, hub, turn, connect, createDailyTarget };
 }
 
 const pendingOperation = async (
@@ -232,7 +233,7 @@ describe('browser app-server observation lifecycle', () => {
     const peer = f.connect(request, 'browser-web-launch-background');
     const registration = peer.binding.extensions![ChromeAppServerMethod.BrowserRegister];
     await registration({ connected: true });
-    const target = await f.hub.claimDesktopBrowser('one', new AbortController().signal);
+    const target = await f.hub.claimDesktopBrowser('one', new AbortController().signal, f.createDailyTarget);
     expect(target).toBeDefined();
     await expect(target!.execute({ action: 'snapshot' }, new AbortController().signal))
       .resolves.toEqual({ snapshot: 'granted page' });
@@ -251,7 +252,7 @@ describe('browser app-server observation lifecycle', () => {
       .mockRejectedValueOnce(new Error('Client request timed out.'));
     const peer = f.connect(request, 'browser-web-launch-background');
     await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
-    const target = await f.hub.claimDesktopBrowser('one', signal);
+    const target = await f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget);
     const click = { action: 'act', request: { kind: 'click', ref: 'e1' } };
     await expect(target!.execute(click, signal)).rejects.toThrow('The reference expired.');
     await expect(target!.execute(click, signal)).rejects.toThrow('Check the page before trying again.');
@@ -264,12 +265,91 @@ describe('browser app-server observation lifecycle', () => {
     const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
       .mockResolvedValueOnce({ ok: false, error: 'Share a tab in Chrome.' })
       .mockResolvedValueOnce({ ok: false, code: 'connection-unavailable', error: 'Connection expired.' });
-    await expect(f.hub.claimDesktopBrowser('one', signal)).resolves.toBeUndefined();
+    await expect(f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget)).resolves.toBeUndefined();
 
     const peer = f.connect(request, 'browser-web-launch-background');
     await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
-    await expect(f.hub.claimDesktopBrowser('one', signal)).rejects.toThrow('Share a tab in Chrome.');
-    await expect(f.hub.claimDesktopBrowser('one', signal)).resolves.toBeUndefined();
+    await expect(f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget)).rejects.toThrow('Share a tab in Chrome.');
+    await expect(f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget)).resolves.toBeUndefined();
+  });
+
+  it('falls back before dispatch when the desktop extension disconnects after browser status', async () => {
+    const f = fixture();
+    const status = { enabled: true, running: true, browser: 'chrome', connection: 'extension' };
+    const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
+      .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockResolvedValueOnce({ ok: true, result: status });
+    const peer = f.connect(request, 'browser-web-launch-background');
+    await peer.binding.extensions![ChromeAppServerMethod.BrowserRegister]({ connected: true });
+    const open = { action: 'open', url: 'https://example.test/' };
+    const daily = {
+      execute: vi.fn(async () => ({ ok: true, targetId: 'daily-tab' })),
+      close: vi.fn(),
+    };
+    const createDailyTarget = vi.fn(() => daily);
+    const signal = new AbortController().signal;
+    const target = await f.hub.claimDesktopBrowser('one', signal, createDailyTarget);
+
+    await expect(target!.execute({ action: 'status' }, signal)).resolves.toEqual(status);
+    expect(createDailyTarget).not.toHaveBeenCalled();
+    await peer.detach();
+    await expect(target!.execute(open, AbortSignal.abort())).rejects.toThrow();
+    expect(createDailyTarget).not.toHaveBeenCalled();
+    await expect(target!.execute(open, signal)).resolves.toEqual({ ok: true, targetId: 'daily-tab' });
+    expect(daily.execute).toHaveBeenCalledWith(open, signal);
+    expect(createDailyTarget).toHaveBeenCalledOnce();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ChromeAppServerMethod.BrowserClaim,
+      ChromeAppServerMethod.BrowserAction,
+    ]);
+    await target!.close?.();
+    expect(daily.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the desktop extension route after an unconfirmed page request', async () => {
+    const f = fixture();
+    const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
+      .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockRejectedValueOnce(new Error('Client request timed out.'))
+      .mockResolvedValueOnce({ ok: false, code: 'connection-unavailable', error: 'Reconnect Chrome.' });
+    const peer = f.connect(request, 'browser-web-launch-background');
+    const register = peer.binding.extensions![ChromeAppServerMethod.BrowserRegister];
+    await register({ connected: true });
+    const signal = new AbortController().signal;
+    const target = await f.hub.claimDesktopBrowser('one', signal, f.createDailyTarget);
+    const open = { action: 'open', url: 'https://example.test/' };
+
+    await expect(target!.execute(open, signal)).rejects.toThrow('Check the page before trying again.');
+    await expect(target!.execute({ action: 'tabs' }, signal)).rejects.toThrow('Reconnect Chrome.');
+    await register({ connected: false });
+    await expect(target!.execute({ action: 'tabs' }, signal)).rejects.toThrow('connection changed');
+    expect(f.createDailyTarget).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses daily Chrome when the relay explicitly rejects the first page action before dispatch', async () => {
+    const f = fixture();
+    const relayReply = deferred<{ ok: false; code: string }>();
+    const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
+      .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockReturnValueOnce(relayReply.promise);
+    const peer = f.connect(request, 'browser-web-launch-background');
+    const register = peer.binding.extensions![ChromeAppServerMethod.BrowserRegister];
+    await register({ connected: true });
+    const signal = new AbortController().signal;
+    const daily = { execute: vi.fn(async () => ({ ok: true, targetId: 'daily-tab' })) };
+    const createDailyTarget = vi.fn(() => daily);
+    const target = await f.hub.claimDesktopBrowser('one', signal, createDailyTarget);
+    const open = { action: 'open', url: 'https://example.test/' };
+
+    const result = target!.execute(open, signal);
+    expect(createDailyTarget).not.toHaveBeenCalled();
+    await register({ connected: false });
+    relayReply.resolve({ ok: false, code: 'connection-unavailable' });
+
+    await expect(result).resolves.toEqual({ ok: true, targetId: 'daily-tab' });
+    expect(daily.execute).toHaveBeenCalledExactlyOnceWith(open, signal);
+    expect(createDailyTarget).toHaveBeenCalledOnce();
   });
 
   it('sends detached website draft text with slash command interpretation disabled', async () => {
@@ -579,9 +659,10 @@ describe('browser app-server observation lifecycle', () => {
       expect.objectContaining({ turn: expect.objectContaining({ id: f.turn.id, status: 'interrupted' }) }));
   });
 
-  it('does not promote historical commentary into a final answer after exact settlement', async () => {
+  it('continues observing final media after exact settlement with only historical commentary', async () => {
     const f = fixture();
-    vi.mocked(f.api.getMessages).mockResolvedValue([{ role: 'assistant', text: 'Only commentary' }]).mockResolvedValueOnce([]);
+    const commentary = { role: 'assistant', text: 'Only commentary', display: { phase: 'commentary', sourceSegmentId: 'commentary' } };
+    vi.mocked(f.api.getMessages).mockResolvedValue([commentary]).mockResolvedValueOnce([]);
     let listener!: Parameters<ChromeExtensionChatApi['subscribeThreadEvents']>[1];
     vi.mocked(f.api.subscribeThreadEvents).mockImplementation(async (_id, callback) => {
       listener = callback;
@@ -610,13 +691,75 @@ describe('browser app-server observation lifecycle', () => {
     });
     await microtasks();
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(peer.notify).not.toHaveBeenCalledWith(AppServerNotificationMethod.TurnCompleted, expect.anything());
 
+    const image = { type: 'image', url: '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full' };
+    vi.mocked(f.api.getMessages).mockResolvedValue([
+      commentary,
+      { role: 'assistant', text: '', rawMessage: { role: 'assistant', content: [image] } },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(peer.notify).toHaveBeenCalledWith(ChromeAppServerNotificationMethod.ThreadUpdated, expect.objectContaining({
+      display: expect.objectContaining({
+        turns: [expect.objectContaining({ items: expect.arrayContaining([
+          expect.objectContaining({ rawMessage: expect.objectContaining({ content: [image] }) }),
+        ]) })],
+      }),
+    }));
+    expect(peer.notify).toHaveBeenCalledWith(AppServerNotificationMethod.TurnCompleted,
+      expect.objectContaining({ turn: expect.objectContaining({ status: 'completed', completedAt: 2 }) }));
     const completed = peer.notify.mock.calls.filter(([method]) => method === AppServerNotificationMethod.ItemCompleted);
     expect(completed).toContainEqual([AppServerNotificationMethod.ItemCompleted,
       expect.objectContaining({ item: expect.objectContaining({ type: 'agentMessage', text: 'Only commentary', phase: 'commentary' }) })]);
     expect(completed.some(([, params]) => (params.item as { phase?: string })?.phase === 'final_answer')).toBe(false);
-    expect(peer.notify).toHaveBeenCalledWith(AppServerNotificationMethod.TurnCompleted,
-      expect.objectContaining({ turn: expect.objectContaining({ status: 'completed', completedAt: 2 }) }));
+  });
+
+  it('invalidates subscribed history when native media arrive after final text and execution settlement', async () => {
+    const f = fixture();
+    const final = { role: 'assistant', text: 'Screenshot follows', display: { phase: 'final_answer' } };
+    vi.mocked(f.api.getMessages).mockResolvedValue([final]).mockResolvedValueOnce([]);
+    vi.mocked(f.api.getTurnState).mockResolvedValue({ id: f.turn.id, status: 'completed', executionSettled: true });
+    let onDelivery: (() => void) | undefined;
+    vi.mocked(f.api.subscribeThreadEvents).mockImplementation(async (_id, _listener, callback) => {
+      onDelivery = callback;
+      return vi.fn();
+    });
+    const peer = f.connect();
+    await peer.binding.turns.start({
+      threadId: 'one', input: [{ type: 'text', text: 'Screenshot' }], chrome: { clientTurnId: f.turn.id },
+    });
+    await microtasks();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(peer.notify).toHaveBeenCalledWith(AppServerNotificationMethod.TurnCompleted, expect.anything());
+    expect(onDelivery).toBeTypeOf('function');
+
+    peer.notify.mockClear();
+    const reads = vi.mocked(f.api.getMessages).mock.calls.length;
+    const image = { type: 'image', url: '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full' };
+    vi.mocked(f.api.getMessages).mockResolvedValue([
+      final,
+      { role: 'assistant', text: '', rawMessage: { role: 'assistant', content: [image] } },
+    ]);
+    onDelivery?.();
+    expect(peer.notify.mock.calls).toEqual([
+      [ChromeAppServerNotificationMethod.ThreadUpdated, { threadId: 'one', historyChanged: true }],
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.api.getMessages).toHaveBeenCalledTimes(reads);
+    const read = await peer.binding.threads.read!({ threadId: 'one', chrome: { includeDisplay: true } });
+    expect(read).toMatchObject({
+      thread: { chrome: { display: { turns: [{ items: [
+        { phase: 'final_answer', text: 'Screenshot follows' },
+        { rawMessage: { content: [image] } },
+      ] }] } } },
+    });
+
+    await peer.detach();
+    await microtasks();
+    peer.notify.mockClear();
+    onDelivery?.();
+    expect(peer.notify).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported execution overrides and malformed browser input before dispatch with explicit proof', async () => {

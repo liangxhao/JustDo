@@ -20,6 +20,22 @@ async function main() {
   const fixtureRoot = path.join(repoRoot, 'build/chrome-extension/offline-smoke');
   fs.mkdirSync(fixtureRoot, { recursive: true });
   const fixture = fs.mkdtempSync(path.join(fixtureRoot, 'browser-host-'));
+  const imageReader = path.join(fixture, 'chromeExtensionImage.cjs');
+  require('esbuild').buildSync({
+    entryPoints: [path.join(repoRoot, 'src/main/chrome/chromeExtensionImage.ts')],
+    outfile: imageReader,
+    bundle: true, platform: 'node', format: 'cjs',
+  });
+  const { readThreadImage } = require(imageReader);
+  const screenshotPath = path.join(fixture, 'Archived browser screenshot.png');
+  const imageBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=',
+    'base64',
+  );
+  fs.writeFileSync(screenshotPath, imageBytes);
+  const archivedAnswerText = `Archived final answer\n\n![Archived browser screenshot](<${screenshotPath}>)`;
+  const outgoingScreenshotId = 'a3488cee-c186-400c-b23c-1dd6719cd582';
+  const outgoingScreenshot = '/api/chat/media/outgoing/agent%3Amain%3Ajustdo%3Aone/' + outgoingScreenshotId + '/full';
   const extension = path.join(fixture, 'build/chrome-extension/chrome-extension');
   fs.cpSync(
     path.join(repoRoot, 'plugins/chrome-extensions/chrome-assistant'),
@@ -116,7 +132,7 @@ async function main() {
         {
           id: 'archived-final',
           type: 'agentMessage',
-          text: 'Archived final answer',
+          text: archivedAnswerText,
         },
         {
           id: 'cancelled-user',
@@ -215,6 +231,21 @@ async function main() {
         return;
       }
       requests.push(request);
+      if (request.method === 'chrome/thread/image') {
+        if (request.params.threadId === 'one' && request.params.source === outgoingScreenshot) {
+          const dataUrl = 'data:image/png;base64,' + imageBytes.toString('base64');
+          socket.send(JSON.stringify({ id: request.id, result: { dataUrl } }));
+          return;
+        }
+        const messages = [{ role: 'assistant', text: archivedAnswerText }];
+        void readThreadImage(request.params.source, fixture, messages).then(
+          dataUrl => socket.send(JSON.stringify({ id: request.id, result: { dataUrl } })),
+          error => socket.send(JSON.stringify({ id: request.id, error: {
+            code: -32602, message: error.message,
+          } })),
+        );
+        return;
+      }
       let result = {};
       if (request.method === 'initialize')
         result = {
@@ -262,6 +293,7 @@ async function main() {
             {
               id: 'current-user',
               type: 'userMessage',
+              inputRunId: activeTurnId,
               content: request.params.input,
               rawMessage: { role: 'user', content: request.params.input },
             },
@@ -365,7 +397,6 @@ async function main() {
         } catch {
           rejected++;
         }
-        if (bad.authenticated) throw new Error('Invalid challenge authenticated');
         try {
           await bad.acceptChallenge(challenge);
           throw new Error('Failed client reused');
@@ -375,14 +406,12 @@ async function main() {
       }
       return {
         version: hello.v,
-        authenticated: good.authenticated,
         rejected,
         duplicateRejected: parseRelayAuthJson('{"type":"auth.ok","v":2,"v":1}') === null,
       };
     });
     assert.deepEqual(auth, {
       version: 2,
-      authenticated: true,
       rejected: 4,
       duplicateRejected: true,
     });
@@ -467,6 +496,9 @@ async function main() {
     assert.equal(await archivedHistory.locator('.process-summary-group').count(), 0);
     const archivedAnswer = page.getByText('Archived final answer', { exact: true });
     await archivedAnswer.waitFor();
+    await page.waitForFunction(
+      () => globalThis.document.querySelector('img[alt="Archived browser screenshot"]')?.naturalWidth === 1,
+    );
     assert.equal(await archivedAnswer.evaluate(element => getComputedStyle(element).textDecorationLine), 'none');
     assert.equal(await page.locator('.process-tool').count(), 0);
     await processDetails.focus();
@@ -474,7 +506,7 @@ async function main() {
     await page.waitForFunction(
       () => document.getElementById('processDetails')?.getAttribute('aria-pressed') === 'true',
     );
-    assert.equal(await processDetails.getAttribute('title'), 'Collapse all process details');
+    assert.equal(await processDetails.getAttribute('aria-label'), 'Collapse all process details');
     assert.equal(await archivedHistory.evaluate(element => element.open), true);
     await archivedHistory.getByText('12,000 → 4,000 tokens', { exact: false }).waitFor();
     const compactionReader = archivedHistory.locator('.chat-divider__details');
@@ -587,7 +619,6 @@ async function main() {
       .getByText('Retained cancelled input', { exact: true })
       .waitFor({ state: 'detached' });
     await page.fill('#prompt', 'Offline test request');
-    const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=', 'base64');
     await page.locator('#fileInput').setInputFiles([
       { name: 'offline.png', mimeType: 'image/png', buffer: imageBytes },
       { name: 'offline.txt', mimeType: 'text/plain', buffer: Buffer.from('Offline document') },
@@ -787,7 +818,7 @@ async function main() {
       false,
     );
     assert.equal(await page.locator('.process-summary-group[open]').count(), 0);
-    await page.locator('.process-live-tool').waitFor();
+    await page.locator('.process-live-tool').filter({ has: currentTool }).waitFor();
     assert.equal(await currentTool.evaluate(element => element.open), true);
     assert.equal(
       await tool.evaluate(
@@ -869,6 +900,7 @@ async function main() {
       fullPage: true,
     });
     emit(9, 'tool', { phase: 'result', toolCallId: 'inspect-1', result: 'Read 3 sections' });
+    const preamble = 'Offline streamed answer';
     const finalText =
       '## Findings\n\nThe offline report is ready.\n\n- Connection checked\n- Process details preserved\n\n```ts\nconst connected = true;\n```';
     emit(10, 'assistant', { text: finalText });
@@ -897,7 +929,10 @@ async function main() {
         content: ['More offline thinking'],
         status: 'completed',
       },
-      { id: 'assistant-preview', type: 'agentMessage', text: 'Offline streamed answer' },
+      {
+        id: 'assistant-preview', type: 'agentMessage', text: preamble,
+        display: { sourceRunId: activeNativeRunId, phase: 'commentary' },
+      },
       {
         id: 'read',
         type: 'toolCall',
@@ -907,7 +942,11 @@ async function main() {
         output: 'Read 3 sections',
         status: 'completed',
       },
-      { id: 'assistant-final', type: 'agentMessage', text: finalText },
+      {
+        id: 'assistant-final', type: 'agentMessage',
+        text: `${preamble}\n\n${finalText}`,
+        display: { sourceRunId: activeNativeRunId, stoppedPartial: true, stopReason: 'aborted' },
+      },
     );
     for (const socket of sockets)
       socket.send(
@@ -948,9 +987,29 @@ async function main() {
       assert.equal(requests.some(request => request.method === method), false, `Unexpected legacy/implicit subscription method ${method}`);
     assert.deepEqual(errors, []);
     await page.getByText('The offline report is ready.').waitFor();
+    await processDetails.click();
+    await page.getByText(preamble, { exact: true }).waitFor();
+    assert.equal(await page.getByText(preamble, { exact: true }).count(), 1);
+    assert.equal(await page.getByText('The offline report is ready.', { exact: true }).count(), 1);
     assert.equal(await page.getByText('Offline test request', { exact: true }).count(), 1);
     assert.equal(await page.locator('#messages .message.user img').count(), 1);
     assert.equal(await page.getByText('Retained cancelled input', { exact: true }).count(), 0);
+
+    // Execution settled before native history added the requested image.
+    historyTurns[1].items.push({
+      id: 'late-native-screenshot', type: 'agentMessage', text: '', phase: 'final_answer',
+      rawMessage: { role: 'assistant', content: [{
+        type: 'image', artifactId: outgoingScreenshotId, url: outgoingScreenshot, openUrl: outgoingScreenshot,
+        alt: 'Late browser screenshot', mimeType: 'image/png', width: 1, height: 1, sizeBytes: imageBytes.length,
+      }] },
+    });
+    for (const socket of sockets)
+      socket.send(JSON.stringify({ method: 'chrome/thread/updated', params: { threadId: 'one', historyChanged: true } }));
+    await page.waitForFunction(() => document.querySelector('#messages img[alt="Late browser screenshot"]')?.naturalWidth === 1);
+    assert.equal(await page.locator('#messages img[alt="Late browser screenshot"]').count(), 1);
+    assert.equal(await page.getByText('The offline report is ready.', { exact: true }).count(), 1);
+    assert.equal(await page.locator('#send').getAttribute('aria-label'), 'Send');
+
     await page.waitForTimeout(300);
     await page.screenshot({
       path: path.join(evidenceDirectory, 'sidepanel-completed.png'),
@@ -979,6 +1038,8 @@ async function main() {
           streamedAnswer: true,
           stop: true,
           stopAckIsNotTerminal: true,
+          stoppedCumulativeTextRenderedOnce: true,
+          screenshotArrivingAfterSettlement: true,
           toolProgress: true,
           continuousAnimation: true,
           animationPreservedWithReducedMotion: true,

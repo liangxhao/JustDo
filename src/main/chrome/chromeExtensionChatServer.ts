@@ -9,6 +9,7 @@ import {
   type ChromeExtensionAppServerCapability,
   type ChromeExtensionChatApi,
 } from './chromeAppServerTypes';
+import type { ChromeBrowserTarget } from './chromeBrowserTurns';
 import type { ChromeWebLaunchService } from './chromeWebLaunchService';
 
 export * from './chromeAppServerTypes';
@@ -67,8 +68,8 @@ export class ChromeExtensionChatServer {
 
   hasConnectedBrowserRelay() { return this.hub.hasConnectedBrowserRelay(); }
 
-  claimDesktopBrowser(threadId: string, signal: AbortSignal) {
-    return this.hub.claimDesktopBrowser(threadId, signal);
+  claimDesktopBrowser(threadId: string, signal: AbortSignal, createDailyTarget: () => ChromeBrowserTarget) {
+    return this.hub.claimDesktopBrowser(threadId, signal, createDailyTarget);
   }
 
   start(): Promise<void> {

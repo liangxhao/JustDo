@@ -55,6 +55,114 @@ const chat = (
 const items = (view: ChromeExtensionStream) => view.project().turns.flatMap(turn => turn.items);
 
 describe('extension live projection', () => {
+  it('uses the stopped buffer only for new text and keeps independent authored replies', () => {
+    const view = new ChromeExtensionStream('one');
+    const first = {
+      type: 'agentMessage', text: 'I will look for the capture tool.',
+      display: { phase: 'commentary' },
+    };
+    const second = {
+      type: 'agentMessage', text: 'Trying another capture method.',
+      display: { sourceRunId: 'input-1', sourceSegmentId: 'preamble-2' },
+    };
+    const tool = { type: 'toolCall', toolUseId: 'capture-1' };
+    const stopped = {
+      type: 'agentMessage', text: `${first.text}\n\n${second.text}`,
+      display: { sourceRunId: 'input-1', stoppedPartial: true, stopReason: 'aborted' as const },
+    };
+    view.setHistory(acceptedHistory([first, tool, second, stopped]));
+    expect(items(view).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual([first.text, second.text]);
+
+    const plainReply = { ...stopped, display: { sourceRunId: 'input-1' } };
+    const otherRun = { ...stopped, display: { ...stopped.display, sourceRunId: 'other' } };
+    const suffix = 'A new partial reply.';
+    const attachment = { type: 'attachment', attachment: { kind: 'image', url: 'capture.png' } };
+    const withSuffix = {
+      ...stopped,
+      text: stopped.text + suffix,
+      rawMessage: { content: [{ type: 'text', text: stopped.text + suffix }, attachment] },
+    };
+    view.setHistory(acceptedHistory([first, tool, second, withSuffix, plainReply, otherRun]));
+    expect(items(view).filter(item => item.type === 'agentMessage'))
+      .toMatchObject([
+        { text: first.text },
+        { text: second.text },
+        { text: suffix, rawMessage: { content: [{ type: 'text', text: suffix }, attachment] } },
+        plainReply,
+        otherRun,
+      ]);
+
+    view.setHistory(acceptedHistory([
+      { ...first, text: 'test' },
+      { ...stopped, text: 'testing the page' },
+    ]));
+    expect(items(view).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual(['test', 'testing the page']);
+
+    const code = '    const result = true;';
+    view.setHistory(acceptedHistory([first, { ...stopped, text: `${first.text}\n\n${code}` }]));
+    expect(items(view).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual([first.text, code]);
+
+    view.setHistory(acceptedHistory([
+      { ...first, display: { ...first.display, sourceRunId: null } },
+      { ...stopped, text: first.text },
+    ]));
+    expect(items(view).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual([first.text, first.text]);
+  });
+
+  it('preserves progress available only live and recovers it from native history after reopening', () => {
+    const view = new ChromeExtensionStream('one');
+    view.setHistory(acceptedHistory());
+    view.bindRun('run-1');
+    view.accept(agent(1, 'assistant', { text: 'First step.' }));
+    view.accept(agent(2, 'tool', { phase: 'start', toolCallId: 'tool-1', name: 'browser' }));
+    view.accept(agent(3, 'assistant', { text: 'Second step.' }));
+    view.accept(chat('aborted', 'First step.\n\nSecond step.\n\nNew text.'));
+    const stopped = {
+      type: 'agentMessage', text: 'First step.\n\nSecond step.\n\nNew text.',
+      display: { sourceRunId: 'run-1', stoppedPartial: true, stopReason: 'aborted' as const },
+    };
+    view.setHistory(acceptedHistory([stopped]));
+    view.finish(true);
+    expect(items(view).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual(['First step.', 'Second step.', 'New text.']);
+
+    const reopened = new ChromeExtensionStream('one');
+    reopened.setHistory(acceptedHistory([stopped]));
+    expect(items(reopened).filter(item => item.type === 'agentMessage').map(item => item.text))
+      .toEqual([stopped.text]);
+  });
+
+  it.each([
+    ['Browser screenshot', 'Browser screenshots are unavailable.'],
+    ['See https://example.', 'See https://example.com'],
+  ])('keeps a stopped reply whole when native history completes %s', (preview, answer) => {
+    const view = new ChromeExtensionStream('one');
+    view.setHistory(acceptedHistory());
+    view.bindRun('run-1');
+    view.accept(agent(1, 'assistant', { text: 'I will check.' }));
+    view.accept(agent(2, 'tool', { phase: 'start', toolCallId: 'tool-1', name: 'browser' }));
+    view.accept(agent(3, 'assistant', { text: preview }));
+    const liveKey = items(view).find(item => item.text === preview)?.displayKey;
+    expect(liveKey).toBeDefined();
+
+    const stopped = {
+      type: 'agentMessage', text: `I will check.\n\n${answer}`,
+      display: { sourceRunId: 'run-1', stoppedPartial: true, stopReason: 'aborted' as const },
+    };
+    view.accept(chat('aborted', stopped.text));
+    view.setHistory(acceptedHistory([stopped]));
+    view.finish(true);
+
+    expect(items(view).filter(item => item.type === 'agentMessage')).toMatchObject([
+      { text: 'I will check.' },
+      { text: answer, displayKey: liveKey },
+    ]);
+  });
+
   it('interrupts only current live items when the exact native run fails', () => {
     const view = new ChromeExtensionStream('one');
     view.setHistory(history([
@@ -633,6 +741,34 @@ describe('extension live projection', () => {
         .filter(item => item.type === 'agentMessage')
         .map(item => item.text),
     ).toEqual(['First.', 'Second.']);
+  });
+
+  it('preserves commentary with a reused segment ID or conflicting run stamps', () => {
+    const view = new ChromeExtensionStream('one');
+    view.accept(agent(5, 'item', {
+      kind: 'preamble', phase: 'update', itemId: 'commentary-2', progressText: 'Current progress.',
+      assistantTextScope: { id: 'scope-1', commentarySnapshot: 'message' },
+    }));
+    const otherRun = {
+      type: 'agentMessage', text: 'Other run.',
+      display: { sourceId: 'other-message', sourceSegmentId: 'commentary-2', sourceRunId: 'other-run' },
+    };
+    const visibleText = () => items(view).filter(item => item.type === 'agentMessage').map(item => item.text);
+
+    view.setHistory(history([otherRun]));
+    expect(visibleText()).toEqual(['Other run.', 'Current progress.']);
+
+    view.setHistory(history([
+      {
+        type: 'agentMessage', text: 'Conflicting run.',
+        display: { sourceId: 'message-1', sourceSegmentId: 'commentary-1', sourceRunId: null },
+      },
+      {
+        type: 'agentMessage', text: 'Current progress',
+        display: { sourceId: 'message-1', sourceSegmentId: 'commentary-2', sourceRunId: 'run-1' },
+      },
+    ]));
+    expect(visibleText()).toEqual(['Conflicting run.', 'Current progress.']);
   });
 
   it('preserves a revised whole-message snapshot and historical media until history catches up', () => {

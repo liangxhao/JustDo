@@ -63,7 +63,14 @@ describe('DailyChromeBrowser', () => {
         content: [{ type: 'text', text: `Successfully navigated to ${taskTab.url}.` }],
       };
       if (name === 'list_pages') return pages(privateTab, taskTab);
-      if (name === 'click' || name === 'fill') return { content: [] };
+      if (name === 'click' || name === 'fill' || name === 'hover' || name === 'drag' || name === 'wait_for')
+        return { content: [] };
+      if (name === 'take_screenshot') return {
+        content: [
+          { type: 'text', text: '/private/runtime/path' },
+          { type: 'image', mimeType: 'image/jpeg', data: '/9j/2Q==' },
+        ],
+      };
       throw new Error(`Unexpected test tool ${name}`);
     });
 
@@ -92,7 +99,31 @@ describe('DailyChromeBrowser', () => {
     expect(mcp.callTool).toHaveBeenLastCalledWith({
       name: 'fill', arguments: { uid: '5_2', value: 'hello', pageId: taskTab.id },
     }, expect.anything(), expect.anything());
+    const input = (request: Record<string, unknown>) => command({
+      action: 'act', request: { ...request, targetId: opened.targetId },
+    });
+    await input({ kind: 'hover', ref: '5_2' });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({
+      name: 'hover', arguments: { uid: '5_2', pageId: taskTab.id },
+    }, expect.anything(), expect.anything());
+    await input({ kind: 'drag', startRef: '5_2', endRef: '5_3' });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({
+      name: 'drag', arguments: { from_uid: '5_2', to_uid: '5_3', pageId: taskTab.id },
+    }, expect.anything(), expect.anything());
+    await expect(input({ kind: 'wait', text: 'Ready', timeoutMs: 5_000 })).resolves.toMatchObject({ matched: true });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({
+      name: 'wait_for', arguments: { text: ['Ready'], visible: true, timeout: 5_000, pageId: taskTab.id },
+    }, expect.anything(), expect.anything());
+    await expect(command({ action: 'screenshot', targetId: opened.targetId })).resolves.toEqual({
+      content: [{ type: 'image', mimeType: 'image/jpeg', data: '/9j/2Q==' }],
+      details: { ok: true, targetId: opened.targetId },
+    });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({
+      name: 'take_screenshot', arguments: { format: 'jpeg', quality: 75, pageId: taskTab.id },
+    }, expect.anything(), expect.anything());
     mcp.callTool.mockClear();
+    await expect(command({ action: 'screenshot', targetId: opened.targetId }, otherRunId))
+      .rejects.toThrow('Open a tab for this task');
     await expect(command({
       action: 'act', request: { kind: 'click', ref: '5_2', targetId: opened.targetId, button: 'right' },
     })).rejects.toThrow('requested input options');
@@ -106,6 +137,72 @@ describe('DailyChromeBrowser', () => {
     expect(mcp.close).toHaveBeenCalledTimes(1);
   });
 
+  it('returns a detailed viewport PNG within the product screenshot budget', async () => {
+    const { browser, command } = fixture();
+    const image = { type: 'image', mimeType: 'image/png', data: 'AQID'.repeat(1024 * 1024) };
+    mcp.callTool
+      .mockImplementationOnce(async ({ arguments: { url } }) => pages({ ...taskTab, url }))
+      .mockResolvedValueOnce({
+        ...pages(taskTab),
+        content: [{ type: 'text', text: 'Successfully navigated to the task tab.' }],
+      })
+      .mockResolvedValueOnce(pages(taskTab))
+      .mockResolvedValueOnce({ content: [image] });
+    const opened = await command({ action: 'open', url: taskTab.url }) as { targetId: string };
+    await expect(command({ action: 'screenshot', targetId: opened.targetId, type: 'png' }))
+      .resolves.toEqual({ content: [image], details: { ok: true, targetId: opened.targetId } });
+    await browser.closeRun(runId);
+  });
+
+  it('finds a late named control and reports observed new pages without granting their control', async () => {
+    const { browser, command } = fixture();
+    const popup = { id: 28, title: 'Report', url: 'https://example.test/report?token=hidden' };
+    const inaccessibleTab = { id: 29, title: 'File', url: 'file:///private/report.html' };
+    mcp.callTool.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'new_page') return pages({ ...taskTab, url: args.url });
+      if (name === 'navigate_page') return {
+        ...pages(taskTab), content: [{ type: 'text', text: `Successfully navigated to ${taskTab.url}.` }],
+      };
+      if (name === 'list_pages') return pages(taskTab, popup, inaccessibleTab);
+      if (name === 'take_snapshot') {
+        const children = Array.from({ length: 1_600 }, (_, index) => ({
+          id: `5_${index + 1}`, role: 'button', name: `Another unrelated action ${index}`,
+        }));
+        children.push({ id: '5_1601', role: 'link', name: '去投稿' });
+        return {
+          content: [{ type: 'text', text: children.map(node => `uid=${node.id} ${node.role} "${node.name}"`).join('\n') }],
+          structuredContent: { snapshot: { id: '5_0', role: 'RootWebArea', children } },
+        };
+      }
+      if (name === 'click') return {
+        content: [],
+        structuredContent: {
+          openedPages: [popup, inaccessibleTab], navigatedToUrl: `${taskTab.url}?session=hidden`,
+        },
+      };
+      throw new Error(`Unexpected test tool ${name}`);
+    });
+
+    const { targetId } = await command({ action: 'open', url: taskTab.url }) as { targetId: string };
+    const full = await command({ action: 'snapshot', targetId }) as { snapshot: string; truncated?: boolean };
+    expect(full.truncated).toBe(true);
+    expect(full.snapshot).not.toContain('去投稿');
+    const filtered = await command({ action: 'snapshot', targetId, query: '投稿', maxChars: 50 });
+    expect(filtered).toMatchObject({ snapshot: 'uid=5_1601 link "去投稿"' });
+
+    const result = await command({ action: 'act', request: { kind: 'click', ref: '5_1601', targetId } });
+    expect(mcp.callTool).toHaveBeenLastCalledWith({
+      name: 'click', arguments: { uid: '5_1601', pageId: taskTab.id },
+    }, expect.anything(), expect.anything());
+    expect(result).toEqual({
+      ok: true, targetId,
+      openedTabs: [{ title: 'Report', url: 'https://example.test/report?token=%5BREDACTED%5D' }, {}],
+      navigatedToUrl: `${taskTab.url}?session=%5BREDACTED%5D`,
+    });
+    await expect(command({ action: 'tabs' })).resolves.toMatchObject({ tabCount: 1 });
+    await browser.closeRun(runId);
+  });
+
   it('reports a connected Chrome without exposing existing tabs in browser status', async () => {
     const { browser, command } = fixture();
     mcp.connect.mockRejectedValueOnce(new Error('Connection unavailable'));
@@ -113,7 +210,7 @@ describe('DailyChromeBrowser', () => {
 
     await expect(command({ action: 'status' })).rejects.toThrow('could not start');
     await expect(command({ action: 'status' })).resolves.toEqual({
-      enabled: true, running: true, browser: 'chrome',
+      enabled: true, running: true, browser: 'chrome', connection: 'cdp',
     });
     expect(mcp.callTool).toHaveBeenCalledOnce();
     await browser.dispose();

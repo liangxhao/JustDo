@@ -52,11 +52,11 @@ export const toChromeDisplay = (
         });
       }
       if (message.text || message.rawMessage) {
+        const phase = message.display?.phase ?? message.rawMessage?.phase;
         items.push({
           ...(message.rawMessage ? { rawMessage: message.rawMessage } : {}),
           id: nextItemId(),
-          phase: message.rawMessage?.phase === 'final_answer' || message.rawMessage?.phase === 'commentary'
-            ? message.rawMessage.phase : null,
+          phase: phase === 'final_answer' || phase === 'commentary' ? phase : null,
           text: message.text,
           type: 'agentMessage',
           ...(message.display ? { display: message.display } : {}),

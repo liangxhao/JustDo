@@ -23,7 +23,7 @@
 | 桌面明确用 Chrome，当前 relay 已认证且可用 | Chrome 扩展的 `chrome` profile | 首次操作受保护标签时，在 Chrome 分享目标或明确创建并授权任务页 |
 | 桌面明确用 Chrome，扩展连接不可用 | 日常 Chrome | 首次连接按 Chrome 的调试授权操作 |
 | Chrome 扩展侧栏发起 | 固定当前轮获授权的 Chrome 标签和文档 | 在目标页通过 Chrome 工具栏打开侧栏，即可操作当页 |
-| 定时任务 | 默认后台内置 | 已保存的兼容设置沿用原策略。任务使用独立授权 |
+| 定时任务 | 同桌面对话的选择规则，内置使用无头模式 | 任务使用独立授权 |
 
 普通桌面任务只要求启动 Chrome 或把链接交给 Chrome 时，通过 `browser(action=launch, browser=chrome)` 复用 Main 的 `launchOrFocusChrome`。读页、输入和点击使用本轮控制授权。Chrome 历史会话从桌面继续时，以当前发送入口为准。候选的 `@Chrome` 选页需要单独取得当轮授权。
 
@@ -345,7 +345,7 @@ guest preload 的 `sendToHost` 改为窄的 guest→Main allowlist：验证真�
 4. 每次工具调用经 exact run/toolCall/v2 guard。内置 Main 直接创建页面，不需要 Cowork 伪会话或 BrowserPanel；Chrome 经固定原生 RPC 计划执行，不临时换浏览器。
 5. whole-run 精确终态后关准入、drain，再按页面 owner 回收/转交；Chrome 仅释放本运行控制及自建页，不关借用标签。取消或资源异常不是终态。
 
-未来门面须覆盖[现行内置浏览器后台执行范围](../architecture/08-scheduled-tasks.md#内置浏览器后台执行)。其他 native 任务若需纳入，须另证权限和执行等价性；无法覆盖现行范围时明确列为切换阻塞。工作区由原生准备/fsPolicy 核验，不借最近聊天 cwd。
+未来门面须覆盖[现行定时任务浏览器执行范围](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)。其他 native 任务若需纳入，须另证权限和执行等价性；无法覆盖现行范围时明确列为切换阻塞。工作区由原生准备/fsPolicy 核验，不借最近聊天 cwd。
 
 ### 用户设置
 

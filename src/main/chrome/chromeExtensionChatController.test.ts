@@ -497,6 +497,59 @@ describe('ChromeExtensionChatController', () => {
     );
     expect(readAssistantMedia).toHaveBeenCalledTimes(2);
   });
+  it('signals visible deliveries and rechecks history after the subscribed Gateway reconnects', async () => {
+    const sessionKey = 'agent:main:justdo:one';
+    const client = {};
+    let generation = 1;
+    const runtime = Object.assign(new EventEmitter(), {
+      ensureReady: vi.fn(async () => {}),
+      getSessionKeysForSession: () => [sessionKey],
+      getGatewayClient: () => client,
+      getGatewayClientGeneration: () => generation,
+      requestGateway: vi.fn(async () => ({})),
+    });
+    const controller = new ChromeExtensionChatController({
+      ensureEngineRunning: vi.fn(),
+      getRouter: vi.fn(),
+      getRuntime: () => runtime as never,
+      getStore: () => ({
+        getSession: () => ({ id: 'one', source: CoworkSessionSource.ChromeExtension }),
+      }) as never,
+    });
+    const listener = vi.fn();
+    const onHistoryChanged = vi.fn();
+    const dispose = await controller.subscribeThreadEvents('one', listener, onHistoryChanged);
+    expect(onHistoryChanged).not.toHaveBeenCalled();
+    const message = {
+      role: 'assistant', content: [{
+        type: 'image', url: '/api/chat/media/outgoing/agent%3Amain/11111111-1111-4111-8111-111111111111/full',
+      }],
+    };
+    const append = (payload: unknown) => runtime.emit('gatewayEvent', { event: 'session.message', payload });
+    append({ sessionKey: sessionKey + ':child', message });
+    append({ sessionKey, message: { ...message, display: false } });
+    append({ sessionKey, message: { ...message, role: 'toolResult' } });
+    append({ sessionKey, message });
+    generation += 1;
+    append({ sessionKey, message });
+    expect(onHistoryChanged).toHaveBeenCalledExactlyOnceWith();
+    runtime.emit('gatewayReady');
+    await vi.waitFor(() => expect(onHistoryChanged).toHaveBeenCalledTimes(2));
+    runtime.emit('gatewayReady');
+    await Promise.resolve();
+    dispose();
+    append({ sessionKey, message });
+
+    expect(onHistoryChanged).toHaveBeenCalledTimes(2);
+    expect(listener).not.toHaveBeenCalled();
+    expect(runtime.requestGateway.mock.calls).toEqual([
+      ['sessions.messages.subscribe', { key: sessionKey }],
+      ['sessions.messages.subscribe', { key: sessionKey }],
+      ['sessions.messages.subscribe', { key: sessionKey }],
+      ['sessions.messages.unsubscribe', { key: sessionKey }],
+    ]);
+  });
+
   it('subscribes to native live events, isolates sessions and releases listeners', async () => {
     const runtime = Object.assign(new EventEmitter(), {
       ensureReady: vi.fn(async () => {}),

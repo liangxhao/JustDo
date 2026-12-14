@@ -1034,7 +1034,8 @@ export class BrowserAgentBridge {
       if (!executionScope.sessionId || !path.isAbsolute(executionScope.workspaceDir)) {
         throw new Error('The browser execution scope is invalid.');
       }
-      this.executionScopes.set(executionScope.sessionId, executionScope);
+      // A status probe observes the session without taking ownership of its pending work.
+      if (command.action !== 'status') this.executionScopes.set(executionScope.sessionId, executionScope);
     }
     try {
       return await this.execute(command, signal, executionScope);

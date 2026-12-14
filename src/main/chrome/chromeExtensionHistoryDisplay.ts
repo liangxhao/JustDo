@@ -8,6 +8,7 @@ import {
 } from '../../shared/chrome/chromeExtensionDisplay';
 import { isFailedRunMessage } from '../../shared/openclaw/runFailureDisplay';
 import { isGatewayInjectedModelRef, readModelRef } from '../../shared/providers/modelRef';
+import { appServerNativeMessageRunIds } from '../clients/appServer/protocol/appServerHistory';
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value)
@@ -97,6 +98,25 @@ export function readChromeExtensionHistoryDisplay(value: unknown): {
   if (isFailedRunMessage(value)) display.nativeFailure = true;
   const stopReason = message.stopReason ?? message.stop_reason;
   if (stopReason === 'error' || stopReason === 'aborted') display.stopReason = stopReason;
+  if (role === 'assistant') {
+    const runIds = appServerNativeMessageRunIds(value);
+    if (message.phase === 'final_answer') {
+      display.phase = message.phase;
+    } else if (message.phase === 'commentary' || stopReason === 'toolUse') {
+      display.phase = 'commentary';
+    }
+    const abort = record(message.openclawAbort);
+    const abortRunId = abort?.aborted === true && typeof abort.runId === 'string' && abort.runId.trim()
+      ? abort.runId : undefined;
+    if (runIds.length || abortRunId) {
+      const runId = abortRunId ?? runIds[0];
+      display.sourceRunId = runIds.every(id => id === runId) ? runId : null;
+    }
+    if (abortRunId && display.sourceRunId === abortRunId) {
+      display.stoppedPartial = true;
+      display.stopReason = 'aborted';
+    }
+  }
   if (
     Array.isArray(message.content) &&
     message.content.some(block => {

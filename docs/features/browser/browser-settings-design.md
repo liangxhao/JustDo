@@ -1,6 +1,6 @@
 # 浏览器默认选择、实时工作区与控制权
 
-浏览器设置控制桌面对话中的助手能否操作内置浏览器。开启时优先使用内置浏览器，用户仍可在对话中指定 Chrome。关闭时桌面对话中的助手只通过 Chrome 浏览。右侧工作区提供可以直接操作的内置网页，前台使用 Electron webview，后台使用 Main 的隐藏离屏 BrowserWindow。
+浏览器设置控制桌面对话和助手定时任务能否使用内置浏览器。开启时默认使用内置浏览器，用户仍可在对话或定时任务中明确指定 Chrome。关闭时这两个入口都使用 Chrome。右侧工作区提供可以直接操作的内置网页，前台使用 Electron webview，后台使用 Main 的隐藏离屏 BrowserWindow。
 
 源码保持两侧各自的生命周期入口：Main 的 `browser/browserAgentBridge.ts` 持有内置 guest、连接和操作上下文，辅助能力归 `agent`、`downloads`、`history`、`data`、`recording`、`pdf` 和 `preview`；Renderer 的 `features/browser/BrowserPanel.tsx` 持有网页面板，标注、录制、人工介入、数据对话框与 PDF 分别归对应领域目录。Chrome 扩展接入、Native Messaging 和设置动作由独立的 `src/main/chrome/` 维护，专属共享合同位于 `src/shared/chrome/`。测试与实现相邻；原生 OpenClaw 的 browser Tool、配对接口及通用页面标注/录制格式保留原生名称。
 
@@ -20,11 +20,12 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 | 桌面，开关开启 | 普通请求优先使用内置浏览器，明确指定 Chrome 时使用 Chrome |
 | 桌面，开关关闭 | 浏览请求使用 Chrome。明确要求内置浏览器的操作收到设置提示 |
 | Chrome 扩展侧栏 | 使用侧栏当前网页，权限随本轮和当前文档 |
-| 内置后台任务和委派执行 | 沿用内置浏览器的执行范围和后台规则 |
+| 助手定时任务 | 同桌面对话的默认和显式选择。选中内置浏览器时使用无头模式 |
+| 委派执行 | 沿用执行来源的权限范围和后台规则 |
 
-设置页使用「允许助手控制内置浏览器」开关，新安装默认开启。沿用 `app_config.browserDefaultTarget` 存储，旧选择中的「内置浏览器」映射为开启，「Chrome」「日常 Chrome」「浏览器扩展」映射为关闭。改动即时保存，桌面对话的后续工具调用按新设置执行。
+设置页使用「允许助手控制内置浏览器」开关，新安装默认开启。沿用 `app_config.browserDefaultTarget` 存储，旧选择中的「内置浏览器」映射为开启，「Chrome」「日常 Chrome」「浏览器扩展」映射为关闭。改动即时保存，桌面对话和定时任务的后续浏览器选择按当前设置执行。
 
-关闭开关时，已发出的操作由原浏览器完成。若本轮已有内置目标，后续操作会收到提示，可从新一轮对话请求 Chrome。无法确认桌面发送设备时，助手会收到连接提示，内置浏览器保持关闭。外部客户端、定时任务和有独立执行范围的委派沿用各自的规则。
+关闭开关时，已发出的操作由原浏览器完成。若本轮已有内置目标，后续操作会收到提示，可从新一轮对话请求 Chrome。无法确认桌面发送设备时，助手会收到连接提示，内置浏览器保持关闭。外部客户端和有独立执行范围的委派沿用各自的规则。
 
 「安装 Chrome 扩展」独立展示随包版本、扩展管理页、扩展文件夹和安装更新步骤。保持桌面应用运行，点击 Chrome 工具栏的扩展图标即可打开[侧栏对话](../../plugins/chrome-extensions/chrome-assistant/side-panel.md)。普通聊天无需配置网页控制。安装入口不发起配对或连接测试，等待 CDP 授权时也可使用。
 
@@ -35,18 +36,41 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 
 ### Agent 工具与 Chrome 连接
 
-模型使用现有 `browser` 工具。普通桌面网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。应用浏览器插件是 Gateway 中该工具的唯一提供方，定时任务沿用原有的工具权限。
+模型使用现有 `browser` 工具。普通桌面和定时任务的网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。应用浏览器插件是 Gateway 中该工具的唯一提供方，定时任务沿用原有的工具权限。
 用户设置仅保存在应用配置，不触发改写 Gateway 浏览器 profile 或重启。
 
-桌面选择 Chrome 后，已连接的扩展优先。「打开网页」会创建任务标签，保留用户原来的页面。操作已有网页时，多个标签已共享则选择最近聚焦 Chrome 窗口中的活动共享标签。扩展使用 Tab Access 已授权的调试连接访问共享标签。扩展连接不可用时，尚未选中目标的任务使用日常 Chrome。操作已有网页但尚无明确共享目标时，工具把原因返回给 Agent。
+桌面对话和定时任务查询状态后仍可选择本轮的浏览器。继续使用 Chrome 时复用同轮已经建立的查询连接，在确定改用内置浏览器时释放尚未绑定页面请求的 Chrome 连接。
+
+桌面对话和定时任务选择 Chrome 后，已连接的扩展优先。「打开网页」会创建任务标签，保留用户原来的页面。操作已有网页时，多个标签已共享则选择最近聚焦 Chrome 窗口中的活动共享标签。扩展使用 Tab Access 已授权的调试连接访问共享标签。扩展连接不可用时，尚未绑定扩展页面的任务可使用日常 Chrome。扩展在首个页面请求中明确回复尚未派发且连接不可用时，新开页面的请求也可转入日常 Chrome。已使用的页面引用继续绑定原连接，结果未知的操作先核对页面。操作已有网页但尚无明确共享目标时，工具把原因返回给 Agent。
 桌面扩展为本轮新建的任务标签在刷新或跳转后，只要原窗口、标签和共享权限持续有效，就能通过 `tabs`、`snapshot` 或 `text` 读取新页面。继续点击或输入前需要重新获取快照。此前已共享的用户页面和侧栏页面仍按原文档授权。
 
 日常 Chrome 由 Main 调用随包 Chrome DevTools MCP，连接用户打开并授权调试的 Chrome。它只操作本轮创建的标签。首次连接由 Chrome 展示调试授权。设置中的测试实际枚举标签并结束探测连接。
 这些路由使用随包依赖，安装 Playwright 不会改变浏览器选择。
 
-用户仅要求桌面「打开 Chrome」或将网址交给 Chrome 时，模型使用 `action=launch` 和 `browser=chrome`。Main 以 Gateway 确认的本轮桌面发送设备为准，复用系统 Chrome 启动入口。回执表示已启动，无操作标签句柄。
+用户仅要求「打开 Chrome」或将网址交给 Chrome 时，模型使用 `action=launch` 和 `browser=chrome`。Main 核对本轮的桌面发送设备或原生定时任务身份后，复用系统 Chrome 启动入口。回执表示已启动，无操作标签句柄。
 
 Chrome 扩展侧栏通过自身的已认证连接绑定本轮当前文档。通过工具栏在普通网页打开侧栏时，使用 Chrome 本次交互授予的当前标签访问权限。若建立页面连接时缺少脚本权限，而同一标签已有 Tab Access 共享且扩展中继在线，则复用扩展的 CDP 连接。两条通道都绑定同一标签和文档，权限失效时反馈当前页面不可用。已发出的操作保留原通道及结果，未知结果需要先核对页面。
+
+### 工具动作与执行范围
+
+`browser` 保留稳定的工具名称与参数结构。公共说明只介绍通用工作流程。针对具体浏览器的能力清单由 `status` 按实际连接返回。桌面对话和定时任务尚未绑定目标时，查询状态后仍可指定浏览器。已绑定目标的操作继续沿用该目标。
+
+| 动作 | 内置浏览器 | Chrome 扩展 | 日常 Chrome（CDP） |
+| --- | --- | --- | --- |
+| `status`、`tabs`、`text`、`snapshot` | 支持 | 读取本轮授权的标签页。页面读取限主文档 | 操作本轮创建的标签页。可在整页无障碍快照中按标签筛选后输出引用 |
+| `open`、`navigate` | 支持 | 桌面对话可创建任务标签。侧栏的 `open` 和扩展的 `navigate` 使用当前页的同源地址 | `open` 创建任务标签，`navigate` 在本轮任务标签内访问 HTTP(S) |
+| `launch` | 桌面独立入口。指定 `browser=chrome` 时启动系统 Chrome | 桌面启动入口独立于扩展连接 | 桌面启动入口独立于 CDP 连接 |
+| `doctor`、`start`、`stop`、`profiles`、`importprofile`、`focus`、`close` | 支持 | — | — |
+| `screenshot` | 支持 | 本轮已绑定标签页的视口 | 本轮任务标签的视口截图 |
+| `console`、`requests`、`errors`、`emulate`、`pdf`、`download`、`waitfordownload`、`upload`、`dialog` | 支持 | — | — |
+| `act` 的 `click`、`type`、`press` | 支持 | 已授权的原生调试连接发送鼠标事件，点击可返回已经观察到的新页。新标签使用各自的权限。支持可编辑文本和富文本控件。可用 `PageDown` 和 `PageUp` 滚动有焦点的滚动区或页面 | 支持按引用点击、输入和按键，并返回已观察到的导航或新页 |
+| `act` 的 `scrollIntoView`、`select` | 支持 | 使用当前快照引用滚动到元素或选择原生下拉框 | — |
+| `act` 的 `fill` | 支持 | 基于当前快照引用填写表单，返回实际完成的字段 | — |
+| `act` 的 `wait` | 支持 | 当前文档的可见文字条件或 CSS 选择器 | 等待可见文字或无障碍名称 |
+| `act` 的 `hover`、`drag` | 支持 | — | 本轮任务标签内按快照引用操作 |
+| `act` 的 `batch`、`clickCoords`、`resize`、`evaluate`、`close` | 支持 | — | — |
+
+各路径的 `status` 返回对应的 `capabilities`，包含可用动作、`act` 子动作和本路径的使用说明。Chrome 的状态另附 `connection=extension` 或 `connection=cdp`。常用的共同行为可直接调用。连接已绑定的任务不会为了执行不支持的操作改用另一个页面。Chrome 截图限于已绑定标签页的视口。用户要求查看截图时，调用 `screenshot` 并传入 `deliver=true`。暂存成功后，Gateway 从工具的受信媒体结果中生成原生图片附件。直接调用和 Code Mode 都可以使用此参数，并读取 `screenshotDeliveryQueued` 和 `screenshotPath`。普通侧栏截图沿用当页授权，短时使用绑定标签页的调试接口。
 
 ### 扩展包版本与连接状态
 
@@ -139,7 +163,7 @@ flowchart LR
 | ------------------------------------------ | ---------------------------------------------------------------------------- |
 | 普通会话省略 headless，或显式 false        | 打开当前会话的侧栏浏览器                                                     |
 | 普通会话中用户明确要求无头/后台，传入 true | Main 创建隐藏页面，不显示侧栏或聚焦窗口                                      |
-| 原生授权的 `isolated` 或 `current` 助手定时任务 | 受信运行绑定固定 true；显式 false 返回冲突                                |
+| 选中内置浏览器的助手定时任务               | Main 强制使用无头模式                                                        |
 | 关联到产品会话的子 Agent／群聊成员         | 省略参数时在来源会话侧栏打开，但页面、target 和工作区归本次子执行所有        |
 | 没有产品会话锚点的独立群聊或原生执行       | 必须显式传入 `headless: true`；省略或 false 返回可操作的说明，不借用当前聊天 |
 
@@ -159,7 +183,7 @@ flowchart LR
 
 公开 V2 factory、最终工具权限 hook 和 exact toolCall 共同准入，绑定原生 sessionId/lifecycleRevision、runId、jobId 与工作区；模型参数、key 形状或提示词不能授予权限。原生禁止 host-control、仅允许 sandbox 或提供不同文件根时拒绝执行。workspace-only 下上传/输出继续受 canonical 工作区约束，工具拒绝本地 file 文档及执行中的 file 跳转；用户手动侧栏浏览不因此改变。
 
-定时任务适用的会话目标、任务形态和权限见[内置浏览器后台执行](../../architecture/08-scheduled-tasks.md#内置浏览器后台执行)。
+定时任务适用的会话目标、任务形态和权限见[定时任务的浏览器选择](../../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)。
 
 Main 将普通会话的 canonical key 映射到产品会话时，先查询显式原生／历史绑定，再按共享会话键合约查询普通会话 ID；普通会话不要求另存一份 native key。映射必须同时符合当前助手归属和完整有效 key，已重绑会话不能通过旧 key 回退。该映射只确定产品页面归属，后续仍核验工作区和历史绑定的原生 sessionId，不替代上述原生运行准入。
 
@@ -299,9 +323,9 @@ webview 内部 Shadow DOM 的焦点统一归到已登记的外层 webview，避�
 
 共享 profile 不再采用此前独立 partition 的“清所有 worker、无迟到 POST”验收标准，页面销毁不能证明共享站点活动已排空。
 
-另有真实原生定时入口 `scripts/test/browser/verify-browser-cron.cjs`，使用选定运行时的随包 Node 并传入 `--runtime-dir <runtime>`。Windows 隔离验证已通过冻结的 v2026.10.7 Gateway、当前源码的插件和 Main/Electron：只创建一次 at job，等待原生 timer 自动触发，通过认证 SDK 接收原始插件事件、实际 cron.get 和产品 mapper 准入；模型省略 headless，连续打开、读取网页和截图均实际执行，图像返回本地合成模型。
+原生定时探针 `scripts/test/browser/verify-browser-cron.cjs` 使用冻结运行时的随包 Node 与 `--runtime-dir <runtime>` 参数。默认创建一次 at job 并等待原生 timer。其他场景覆盖显式 Chrome、关闭内置后默认 Chrome，以及原生手动运行。认证 SDK 接收原始插件事件并读取真实 `cron.get`，通过当前 Main 和浏览器插件实际打开网页、读取正文、截图，再将图像返回本地合成模型。
 
-核对同一原生运行的精确成功 executionSettled 终态、后续 settled release、cron.runs 成功记录、自有页面回收和两个进程正常退出，不调用 cron.run 冒充定时触发。测试关闭隔离目录的可选 Node 编译缓存，避免其退出时序列化拖延，不改变任务或工具授权。
+探针验证精确的 `executionSettled` 终态、后续 release 和同一 job/session 的 `cron.runs` 成功记录。内置分支使用隐藏 Electron 页面，验证页面回收。Chrome 分支使用独立资料和随包 CDP 服务，验证仅能访问本轮任务标签，并释放调试连接。
 
 两种入口及边界见[隔离验证说明](../../../tests/browser/background/README.md)。真实定时验证使用已校验完整性的冻结原生产物，报告明确 `strictCurrentSourceProof:false`：它不验证按当前完整源码重新组装的安装包。公司实际模型、业务站点/SSO、锁屏/睡眠和 macOS/Linux 尚未验收。
 
@@ -319,6 +343,8 @@ webview 内部 Shadow DOM 的焦点统一归到已登记的外层 webview，避�
 共用每页队列，并在实际执行与完成后核对当前 target、guest 和 owner，避免并行调用交叉加载。
 
 同一 guest 动作串行。DOM eN ref 绑定快照和文档；部分无导航输入后节点仍有效可继续使用，点击/脚本/批量变化等会主动失效。AX 引用在同文档且节点仍存在时可自解析，导航或移除后失效。模型不提交内部 snapshot ID。
+
+`text` 指定 `selector` 时只读取匹配的元素，未匹配时返回错误。`act` 批处理中有步骤失败时，返回失败状态和已执行步骤的结果。
 
 快照递归同源 frame/open Shadow DOM，合并可获得的跨域 AX 语义，连续兼容快照可标记新增节点。截图是私有观察结果，不替换网页承载；带标签图在离屏副本绘制，不改页面 DOM。evaluate 只在无 Node/Electron 权限的 isolated world 执行，输入输出有界。
 

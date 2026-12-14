@@ -2,6 +2,7 @@ import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseStagedBrowserScreenshotSource } from '../../shared/openclaw/assistantMedia';
 import type { ChromeExtensionMessage } from './chromeExtensionChatServer';
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -26,9 +27,13 @@ export async function readThreadImage(
 ): Promise<string> {
   if (!source || source.length > 4096 || /[\r\n\0]/.test(source))
     throw new Error('Invalid image reference.');
+  const stagedScreenshot = parseStagedBrowserScreenshotSource(source);
   const decode = (value: string) => {
     try {
-      return decodeURI(value);
+      // Narrative in the same block can contain a literal percent sign.
+      return stagedScreenshot
+        ? decodeURIComponent(value.replace(/%(?![\da-f]{2})/giu, '%25'))
+        : decodeURI(value);
     } catch {
       return value;
     }
@@ -90,12 +95,11 @@ export async function readThreadImage(
   };
   if (!messages.some(referencesImage))
     throw new Error('Image is not referenced by this conversation.');
-  let filePath = source;
-  if (/^(?:file|localfile):/i.test(filePath))
-    filePath = fileURLToPath(filePath.replace(/^localfile:/i, 'file:'));
+  let filePath = reference;
+  if (/^(?:file|localfile):/i.test(source))
+    filePath = fileURLToPath(source.replace(/^localfile:/i, 'file:'));
   else if (/^[a-z][a-z\d+.-]*:/i.test(filePath) && !/^[a-z]:[\\/]/i.test(filePath))
     throw new Error('Unsupported image source.');
-  if (!/^(?:file|localfile):/i.test(source)) filePath = decode(filePath);
   // Check after decoding and resolution: encoded backslashes and a network cwd
   // must not turn transcript references into SMB filesystem requests.
   const rejectNetworkPath = (value: string) => {

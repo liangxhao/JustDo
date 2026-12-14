@@ -1,5 +1,5 @@
 import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
-import { sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
+import { sanitizeBrowserHistoryUrl, sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
 import type { AppServerConnectionContext } from '../clients/appServer/protocol/appServerProtocol';
 import { isAppServerRecord } from '../clients/appServer/protocol/appServerProtocol';
 import type { CoworkAutomaticErrorRetryOwner, CoworkNativeAcceptedBinding, CoworkNativeSendBinding } from '../engine/types';
@@ -15,12 +15,35 @@ export type ChromeBrowserTarget = {
   close?: () => void | Promise<void>;
 };
 
+export class ChromeBrowserConnectionUnavailableError extends Error {}
+
+export const isChromeBrowserConnectionUnavailable = (
+  value: unknown,
+): value is { ok: false; code: 'connection-unavailable'; error?: unknown } =>
+  isAppServerRecord(value) && value.ok === false && value.code === 'connection-unavailable';
+
+export function describeChromeBrowserOutcome(opened: unknown, navigated: unknown) {
+  const openedTabs = Array.isArray(opened) ? opened.flatMap(tab => {
+    if (!isAppServerRecord(tab)) return [];
+    const url = typeof tab.url === 'string' ? sanitizeBrowserHistoryUrl(tab.url) : null;
+    if (!url) return [{}];
+    return [{ url, ...(typeof tab.title === 'string' ? { title: tab.title.slice(0, 240) } : {}) }];
+  }) : [];
+  const navigatedToUrl = typeof navigated === 'string' ? sanitizeBrowserHistoryUrl(navigated) : null;
+  return {
+    ...(openedTabs.length ? { openedTabs } : {}),
+    ...(navigatedToUrl ? { navigatedToUrl } : {}),
+  };
+}
+
 function sanitizeResultUrls(value: unknown): unknown {
   if (!isAppServerRecord(value)) return value;
+  const { openedTabs, navigatedToUrl, ...result } = value;
   return {
-    ...value,
-    ...(typeof value.url === 'string' ? { url: sanitizeBrowserUrl(value.url) } : {}),
-    ...(typeof value.requestedUrl === 'string' ? { requestedUrl: sanitizeBrowserUrl(value.requestedUrl) } : {}),
+    ...result,
+    ...(typeof result.url === 'string' ? { url: sanitizeBrowserUrl(result.url) } : {}),
+    ...(typeof result.requestedUrl === 'string' ? { requestedUrl: sanitizeBrowserUrl(result.requestedUrl) } : {}),
+    ...describeChromeBrowserOutcome(openedTabs, navigatedToUrl),
   };
 }
 
@@ -29,19 +52,27 @@ export async function requestChromeBrowserAction(
   params: { threadId: string; grant: string; command: Record<string, unknown> },
   signal: AbortSignal,
   assertCurrent: () => void,
+  onDispatch?: () => void,
 ): Promise<unknown> {
   signal.throwIfAborted();
   assertCurrent();
   let response: unknown;
   try {
+    onDispatch?.();
     response = await request(ChromeAppServerMethod.BrowserAction, params, { signal, timeoutMs: 25_000 });
     signal.throwIfAborted();
-    assertCurrent();
+    if (!isChromeBrowserConnectionUnavailable(response)) assertCurrent();
   } catch (error) {
     // A lost app-server reply cannot establish whether Chrome applied a write.
-    if (['act', 'open', 'navigate'].includes(String(params.command.action)))
+    const { action, request: input } = params.command;
+    if (action === 'open' || action === 'navigate' ||
+        (action === 'act' && (!isAppServerRecord(input) || input.kind !== 'wait')))
       throw new Error('Chrome may have applied the action. Check the page before trying again.');
     throw error;
+  }
+  if (isChromeBrowserConnectionUnavailable(response)) {
+    throw new ChromeBrowserConnectionUnavailableError(typeof response.error === 'string'
+      ? response.error : 'The Chrome extension connection is unavailable.');
   }
   if (!response || typeof response !== 'object' || !('ok' in response))
     throw new Error('The Chrome extension returned an invalid browser response.');

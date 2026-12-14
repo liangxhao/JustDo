@@ -84,6 +84,8 @@ Chrome app-server 发现版本为 4，Native Messaging 版本为 2。旧私有 w
 
 ### 隔离 Chromium 夹具
 
+从仓库根目录运行 `node plugins/chrome-extensions/chrome-assistant/tests/chromium-browser-actions.cjs <playwright-core 路径>`。夹具在全新 Chrome profile 和本地 HTTP 页面上加载生产浏览器动作模块，验证普通侧栏和共享调试连接的真实 DOM 值、旧引用和模态框边界、位移、PNG、新页及同源导航。入口使用测试扩展的回环地址权限，Native Messaging 与实际安装状态由独立流程验证。
+
 本机 HTTP／WebSocket 夹具验证组装后的真实侧栏，页面错误为 0。覆盖模型目录、显式恢复、标准 Item 与增强流并存时正文不重复、精确 logical turn 停止，以及原有动画和阅读交互。
 
 夹具还验证命令选择只回一次、服务端给出的 App 选项、Secret 密码输入、撤回后旧按钮不能回复、标准图片／文档扩展字段、图片显示及历史接管不重复。

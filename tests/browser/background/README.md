@@ -138,62 +138,41 @@ headless requests must complete without Renderer participation. Reports retain
 observed versions, identities, scopes, image dimensions and artifact paths,
 without persisting base64 tool results.
 
-## Real native cron timer probe
+## Native cron browser probe
 
-This is separate from the Main fixture above. Run the following with an
-explicit prepared runtime and its own bundled Node executable:
+Run the probe with the bundled Node executable from the prepared runtime.
 
 ```powershell
 & '<runtime>/node-runtime/node.exe' scripts/test/browser/verify-browser-cron.cjs --runtime-dir '<runtime>'
 ```
 
-It validates the frozen runtime's expected version/target, complete prepared
-artifact and current patch-set hashes before launching. It records the native
-bundle/SDK and freshly compiled Main/plugin hashes. `strictCurrentSourceProof`
-remains false: independently compiling current Main/plugin sources with a frozen
-native runtime does not validate a fresh complete application/runtime build.
-The separate native-source verification outcome and reason are preserved in the
-report; an artifact-only pass cannot substitute for that source proof.
+The default scenario, `timer-embedded`, tests the native timer with the embedded
+browser enabled. Pass `--scenario timer-explicit-chrome` to test an explicit
+Chrome request with the embedded preference enabled, `--scenario manual-default-chrome`
+to test native `cron.run` with the embedded preference disabled, or
+`--scenario manual-embedded` to test the manual embedded route.
 
-The probe gives both the Gateway process and public SDK importer a fresh short
-`build/bnc-*` home, state, config, cache and temporary tree. Inherited environment
-is restricted to Windows system essentials. Model and website endpoints are
-explicitly loopback. This does not claim an OS-level public-network block.
-The current embedded-browser plugin is copied and compiled into that isolated
-tree. The selected runtime is read-only; no existing user Gateway, credentials,
-browser profile or transcript is opened. Native fixture state/logs remain under `build/`; bounded,
-redacted summaries and the actual screenshot remain in
+The probe verifies the frozen runtime's version, target, prepared artifact and
+current patch-set hashes. It compiles the current Main and browser plugin
+sources separately. The runtime, job store, provider and browser profiles
+are isolated. Chrome cases use an extra minimized Chrome instance with a
+fresh profile and the bundled Chrome DevTools MCP. The model and test website
+use loopback endpoints. The synthetic provider sends real browser tool calls
+and checks the page marker and screenshot in subsequent model requests.
+
+Main consumes the authenticated native tool events, reads the job through
+`cron.get`, and runs the production adapter. Embedded cases require a hidden
+Electron page. Chrome cases require the same task-owned Chrome tab to handle
+open, text and screenshot, with only that task tab visible to the browser tool.
+The probe verifies the exact native execution and its settled release, the
+persistent job-run receipt and process cleanup. Test state stays under
+`build/bnc-*`. Redacted summaries and screenshots go under
 `.agent-tasks/browser-artifacts/native-cron-*`.
-The disposable fixture disables Node's compile cache through the supported
-`NODE_DISABLE_COMPILE_CACHE=1` flag, recorded in its report. Native process
-retirement still uses the application's full shutdown allowance and requires a
-real successful exit.
 
-A real authenticated `GatewayClient` creates one `cron.add` job with a future
-`at` schedule and waits for the native timer. There is no `cron.run` or direct
-agent launch. A deterministic local OpenAI-compatible provider receives the real
-browser schema and emits `open`, `text` and `screenshot` calls with `headless`
-omitted, followed by final text. It requires the actual open result to report
-headless mode, the actual page marker to return through the native tool result,
-and the actual screenshot image to appear in the next model request.
-
-Authenticated plugin events are forwarded unchanged over process IPC to the
-actual Main controller, bridge and Electron host. Main gets the real job through
-native `cron.get`, then calls the production `mapGatewayJob`; no job or execution
-identity is fabricated. The probe requires exact requested/released/native
-whole-run terminal identity, an `end` terminal with `executionSettled:true`,
-settled release and owned-page destruction, then the matching persistent
-`cron.runs` job/session receipt. Native timer receipts may omit `runId`; the
-probe never invents it or derives authority from a session-key suffix. Every
-requested command must have been normalized to headless mode, with zero
-Renderer calls, native show events or focus events. Both native child processes
-must actually exit successfully; a forced kill fails the report.
-
-This exercises a real native timer, Gateway/plugin execution and Main/Electron
-browser transport. Its provider is an explicit synthetic protocol fixture, so it
-does not validate a company model, SSO, production job persistence or a running
-user Gateway. Failures remain failures and are not converted to simulated events
-or weaker cleanup assertions.
+The report separates frozen runtime and current source proof. The provider is
+a deterministic protocol fixture. The probe covers the locked Gateway and
+current Main with the Chrome CDP transport. The extension uses separate
+tests, and installed-app, company model and SSO validation remain separate.
 
 ## Real native model-retry probe
 

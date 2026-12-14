@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, nativeImage } = require('electron');
 
-const [fixture, artifactRoot] = process.argv.slice(2);
+const [fixture, artifactRoot, scenarioJson] = process.argv.slice(2);
+const scenario = JSON.parse(scenarioJson);
 const repository = path.resolve(__dirname, '../../..');
 for (const candidate of [fixture, artifactRoot]) {
   const relative = path.relative(repository, candidate);
@@ -53,6 +54,7 @@ const rpcWaiters = new Map();
 let rpcSequence = 0;
 let controller;
 let browser;
+let dailyChrome;
 let host;
 let finished = false;
 const send = value => {
@@ -95,6 +97,7 @@ async function finish(code) {
   clearTimeout(deadline);
   try {
     controller?.revoke();
+    await dailyChrome?.dispose();
     await browser?.stop();
     await host?.waitForDrain();
     assertHidden();
@@ -148,7 +151,6 @@ process.on('message', message => {
     if (event.event === 'plugin.embedded-browser.requested') {
       const { run, requestId, toolCallId, command, policy } = event.payload;
       assert.equal(run.trigger, 'cron');
-      assert.equal(command.headless, true, 'The native plugin must force background mode');
       report.requests.push({
         run,
         requestId,
@@ -164,8 +166,8 @@ process.on('message', message => {
       assert.equal(event.payload.discardPages, false);
       assert.deepEqual(event.payload.run, report.requests[0].run);
       await until(
-        () => BrowserWindow.getAllWindows().length === 0,
-        'native terminal release destroys the exact task page',
+        () => scenario.chrome ? report.chromeClosed === true : BrowserWindow.getAllWindows().length === 0,
+        'native terminal release closes the browser execution scope',
       );
       await host.waitForDrain();
       assertHidden();
@@ -193,8 +195,53 @@ app
       undefined,
       host,
     );
+    if (scenario.chrome) {
+      dailyChrome = new implementation.DailyChromeBrowser({
+        resolveRuntime: async () => ({ nodePath: scenario.nodePath, entryPath: path.join(fixture, 'chrome-mcp.mjs') }),
+      });
+    }
+    const recordScreenshot = (result, mode) => {
+      const image = result.content?.find(block => block.type === 'image');
+      assert.ok(image?.data?.length > 100);
+      const png = Buffer.from(image.data, 'base64');
+      const decoded = nativeImage.createFromBuffer(png);
+      const size = decoded.getSize();
+      if (mode === 'embedded') assert.deepEqual(size, { width: 1280, height: 800 });
+      const bitmap = decoded.toBitmap();
+      const colors = new Set();
+      for (let index = 0; index < bitmap.length; index += 400)
+        colors.add(bitmap.subarray(index, index + 4).toString('hex'));
+      assert.ok(colors.size > 3, 'The actual native cron screenshot was blank');
+      report.screenshot = { ...size, bytes: png.length, colors: colors.size, mode };
+      fs.writeFileSync(path.join(artifactRoot, 'native-cron.png'), png);
+    };
     controller = new implementation.EmbeddedBrowserGatewayBridge({
       getDesktopSession: () => null,
+      isDesktopEmbeddedBrowserEnabled: () => scenario.embeddedEnabled,
+      claimDesktopChrome: async (threadId, runId) => {
+        assert.ok(dailyChrome, 'Embedded cron unexpectedly claimed Chrome');
+        assert.match(threadId, /^browser-run:[a-f0-9]{64}$/u);
+        assert.equal(report.chromeClaim, undefined, 'The cron run uses one Chrome claim');
+        report.chromeClaim = { threadId, runId };
+        return {
+          execute: async (command, signal) => {
+            assert.equal(command.headless, undefined, 'Chrome must receive no embedded headless hint');
+            report.executions.push({ action: command.action, browser: 'chrome' });
+            const result = await dailyChrome.runCommand(command, { runId }, signal);
+            if (command.action === 'open') {
+              const tabs = await dailyChrome.runCommand({ action: 'tabs' }, { runId }, signal);
+              assert.deepEqual(tabs.tabs.map(tab => tab.targetId), [result.targetId]);
+            }
+            if (command.action === 'screenshot') recordScreenshot(result, 'chrome');
+            assertHidden();
+            return result;
+          },
+          close: async () => {
+            await dailyChrome.closeRun(runId);
+            report.chromeClosed = true;
+          },
+        };
+      },
       getScheduledTask: async id => {
         const raw = await rpc('cron.get', { id });
         if (!raw) return null;
@@ -209,7 +256,9 @@ app
         return mapped;
       },
       execute: async (sessionKey, command, signal, scope) => {
-        report.executions.push({ sessionKey, action: command.action, scope });
+        assert.equal(scenario.chrome, false, 'Chrome cron unexpectedly selected the embedded browser');
+        assert.equal(command.headless, true, 'The selected embedded route must always be headless');
+        report.executions.push({ sessionKey, action: command.action, scope, browser: 'embedded' });
         assert.equal(scope.headlessOnly, true);
         const identity = report.requests.at(-1).run;
         assert.equal(scope.runId, identity.runId);
@@ -221,21 +270,7 @@ app
           assert.equal(result.headless, true);
           assert.equal(BrowserWindow.getAllWindows().length, 1);
         }
-        if (command.action === 'screenshot') {
-          const image = result.content?.find(block => block.type === 'image');
-          assert.ok(image?.data?.length > 100);
-          const png = Buffer.from(image.data, 'base64');
-          const decoded = nativeImage.createFromBuffer(png);
-          report.screenshot = { ...decoded.getSize(), bytes: png.length };
-          assert.deepEqual(decoded.getSize(), { width: 1280, height: 800 });
-          const bitmap = decoded.toBitmap();
-          const colors = new Set();
-          for (let index = 0; index < bitmap.length; index += 400)
-            colors.add(bitmap.subarray(index, index + 4).toString('hex'));
-          report.screenshot.colors = colors.size;
-          assert.ok(colors.size > 3, 'The actual native cron screenshot was blank');
-          fs.writeFileSync(path.join(artifactRoot, 'native-cron.png'), png);
-        }
+        if (command.action === 'screenshot') recordScreenshot(result, 'embedded');
         assertHidden();
         return result;
       },

@@ -208,6 +208,53 @@ test('does not assign a child debugger session input through the root debugger',
   await expect(bridge.executeCommand('justdo:session-1', { action: 'errors' })).resolves.toMatchObject({ details: { errorCount: 1 } });
 });
 
+test('keeps a file chooser owned by the original run after another run checks status', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-chooser-status-'));
+  temporaryRoots.push(workspace);
+  const filePath = path.join(workspace, 'file.txt');
+  fs.writeFileSync(filePath, 'fixture');
+  const listeners = new Map<string, (...args: unknown[]) => void>();
+  let attached = false;
+  const sendCommand = vi.fn(async () => undefined);
+  const owner = { sessionId: 'session-1', runId: 'chooser-run', workspaceDir: workspace, headlessOnly: false };
+  bridge = new BrowserAgentBridge(vi.fn(), () => true, () => workspace);
+  bridge.registerIpc();
+  electron.guests.set(7, {
+    id: 7, getType: () => 'webview', isDestroyed: () => false,
+    session: electron.partition, hostWebContents: { id: 10 },
+    getURL: () => 'https://example.com/', getTitle: () => 'Upload fixture',
+    debugger: {
+      isAttached: () => attached, attach: () => { attached = true; }, detach: vi.fn(),
+      on: (name: string, callback: (...args: unknown[]) => void) => listeners.set(name, callback),
+      off: vi.fn(), sendCommand,
+    },
+  });
+  registerGuest(7);
+  const browser = bridge;
+  const execute = vi.spyOn(browser as unknown as { executeOnGuest(): Promise<unknown> }, 'executeOnGuest');
+  execute.mockImplementationOnce(async () => {
+    const status = await browser.executeCommand('justdo:session-1', { action: 'status' }, undefined, {
+      ...owner, runId: 'status-run',
+    });
+    expect(status).toMatchObject({ enabled: true, tabCount: 1 });
+    listeners.get('message')!({}, 'Page.fileChooserOpened', { backendNodeId: 42, mode: 'selectSingle' });
+    return { details: {}, content: [] };
+  });
+
+  const click = await browser.executeCommand('justdo:session-1', {
+    action: 'act', request: { kind: 'click', selector: '#choose-file' },
+  }, undefined, owner);
+  expect(click).toMatchObject({ details: { fileChooser: { pending: true } } });
+
+  const upload = await browser.executeCommand('justdo:session-1', {
+    action: 'upload', paths: ['file.txt'],
+  }, undefined, owner);
+  expect(upload).toMatchObject({ completed: true });
+  expect(sendCommand).toHaveBeenCalledWith('DOM.setFileInputFiles', {
+    files: [fs.realpathSync(filePath)], backendNodeId: 42,
+  });
+});
+
 test('uploads to a file input selected inside an open shadow root', async () => {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-browser-shadow-upload-'));
   temporaryRoots.push(temporaryRoot);

@@ -27,6 +27,7 @@ type Item = Record<string, unknown> & {
   displayKey?: string;
   display?: ChromeExtensionMessageDisplay;
   rawMessage?: Record<string, unknown>;
+  liveRunId?: string;
   /** Native commentary ownership, used only to reconcile this browser view. */
   preambleItemId?: string;
   commentaryItemIds?: readonly string[];
@@ -66,6 +67,7 @@ function projectItem(item: Exclude<TurnItem, { type: 'compaction' }>, turn: Assi
       ...identity,
       type: 'agentMessage',
       text: item.text,
+      liveRunId: turn.runId,
       ...(item.preambleItemId ? { preambleItemId: item.preambleItemId } : {}),
       ...(item.commentarySnapshot === 'message' && item.assistantTextScopeId
         ? {
@@ -130,10 +132,16 @@ function itemText(item: Item): string {
       : '';
 }
 
+function matchesRun(history: Item, live: Item): boolean {
+  const sourceRunId = history.display?.sourceRunId;
+  return sourceRunId === undefined || live.liveRunId === undefined || sourceRunId === live.liveRunId;
+}
+
 function sameItem(history: Item, live: Item): boolean {
-  if (history.type !== live.type) return false;
+  if (history.type !== live.type || history.display?.stoppedPartial) return false;
   if (live.type === 'toolCall')
     return Boolean(live.toolUseId) && history.toolUseId === live.toolUseId;
+  if (!matchesRun(history, live)) return false;
   if (
     live.preambleItemId &&
     history.display?.sourceSegmentId &&
@@ -182,12 +190,74 @@ function withoutItemText(item: Item): Item | null {
   return hasRichContent ? withItemText(item, '') : null;
 }
 
+/** The native Stop snapshot can carry text already shown in this run's process. */
+function projectStoppedPartials(turn: ChromeDisplayTurn): ChromeDisplayTurn {
+  if (!turn.items.some(item => item.display?.stoppedPartial)) return turn;
+  const prefixes = new Map<string, Item[]>();
+  const items: Item[] = [];
+  let inputRunId: string | undefined;
+  for (const item of turn.items) {
+    if (item.type === 'userMessage' || item.type === 'phaseBoundary') {
+      prefixes.clear();
+      inputRunId = item.pendingInput ? undefined : readInputRunId(item);
+    }
+    const commentary = item.display?.phase === 'commentary' || item.display?.sourceSegmentId;
+    const sourceRunId = item.display?.sourceRunId === undefined ? item.liveRunId : item.display.sourceRunId;
+    if (sourceRunId !== undefined && sourceRunId !== inputRunId) inputRunId = undefined;
+    // Native tool-use rows can lack their own run stamp. The exact persisted
+    // input identifies their lane until a conflicting native run or reset.
+    const runId = sourceRunId ?? (commentary ? inputRunId : undefined);
+    const text = item.type === 'agentMessage' ? itemText(item) : '';
+    if (!runId || !text.trim()) {
+      items.push(item);
+      continue;
+    }
+    const previous = prefixes.get(runId) ?? [];
+    if (!item.display?.stoppedPartial) {
+      if (item.liveRunId || commentary) {
+        previous.push(item);
+        prefixes.set(runId, previous);
+      }
+      items.push(item);
+      continue;
+    }
+    let remainder = text;
+    let replacedLive: Item | undefined;
+    for (const prior of previous) {
+      const prefix = itemText(prior).trim();
+      const candidate = remainder.trimStart();
+      if (!candidate.startsWith(prefix)) break;
+      const tail = candidate.slice(prefix.length);
+      const lineBreak = /^[ \t]*(?:\r\n|[\r\n]){1,2}/u.exec(tail)?.[0];
+      const sentenceEnd = /[.!?。！？]$/u.test(prefix);
+      // The current live fragment may finish in the middle of a word. Let the
+      // adjacent native Stop row complete it without splitting the sentence.
+      if (prior === items[items.length - 1] && prior.liveRunId === runId && !prior.rawMessage &&
+          (prior.status === 'streaming' || prior.status === 'interrupted') &&
+          tail.trim() && !lineBreak) {
+        replacedLive = items.pop();
+        break;
+      }
+      // Chat can concatenate sentences without whitespace. Keep an unfinished
+      // word whole if the available buffer has no segment boundary.
+      if (tail && !/^\s/u.test(tail) && !sentenceEnd) break;
+      // Consume the separator while preserving the new paragraph's indentation.
+      remainder = lineBreak ? tail.slice(lineBreak.length) : tail.replace(/^[ \t]/u, '');
+    }
+    const projected = remainder === text ? item
+      : remainder.trim() ? withItemText(item, remainder) : withoutItemText(item);
+    if (projected) items.push(replacedLive ? { ...projected, displayKey: replacedLive.displayKey } : projected);
+  }
+  return { ...turn, items };
+}
+
 function mergeItem(history: Item, live: Item): Item {
   if (live.type !== 'toolCall') {
     return itemText(history).startsWith(itemText(live))
       ? {
           ...history,
           id: live.id,
+          liveRunId: live.liveRunId,
           displayKey: live.displayKey,
           status: live.status,
           startedAt: live.startedAt,
@@ -215,6 +285,7 @@ function mergeItem(history: Item, live: Item): Item {
 function reconcileItems(
   history: Item[],
   live: Item[],
+  runId: string,
 ): { items: Item[]; matches: number[]; covered: boolean } {
   const toolIndex = (item: Item) =>
     item.type === 'toolCall' ? history.findIndex(candidate => sameItem(candidate, item)) : -1;
@@ -233,6 +304,7 @@ function reconcileItems(
       );
       let candidates = history.flatMap((candidate, position) =>
         candidate.type === item.type &&
+        matchesRun(candidate, item) &&
         candidate.display?.sourceSegmentId &&
         owners.has(candidate.display.sourceSegmentId) &&
         itemText(candidate).trim()
@@ -247,6 +319,7 @@ function reconcileItems(
       if (item.commentaryItemIds && sourceId) {
         candidates = history.flatMap((candidate, position) =>
           candidate.type === item.type &&
+          matchesRun(candidate, item) &&
           candidate.display?.sourceId === sourceId &&
           candidate.display.sourceSegmentId &&
           itemText(candidate).trim()
@@ -299,6 +372,11 @@ function reconcileItems(
   }
   const replacements = new Map<number, Item | null>();
   const insertions = new Map<number, Item[]>();
+  const stoppedIndex = history.findIndex(item =>
+    item.type === 'agentMessage' &&
+    item.display?.stoppedPartial && item.display.sourceRunId === runId && itemText(item).trim(),
+  );
+  let lastMatch = -1;
   let covered = true;
   for (let index = 0; index < live.length; index += 1) {
     const match = matches[index];
@@ -319,6 +397,7 @@ function reconcileItems(
             ? candidate.status !== 'inProgress' && Boolean(candidate.output || !item.output)
             : historicalText.includes(itemText(item))));
     if (match >= 0) {
+      lastMatch = Math.max(lastMatch, match);
       if (group) {
         const prefix = group
           .slice(0, -1)
@@ -346,7 +425,9 @@ function reconcileItems(
       }
     } else {
       const followingMatch = matches.slice(index + 1).find(value => value >= 0);
-      const position = followingMatch ?? history.length;
+      const boundary = item.type !== 'systemMessage' && stoppedIndex > lastMatch
+        ? stoppedIndex : history.length;
+      const position = Math.min(followingMatch ?? history.length, boundary);
       insertions.set(position, [...(insertions.get(position) ?? []), item]);
     }
   }
@@ -691,13 +772,13 @@ export class ChromeExtensionStream {
     };
     const turn = this.state.activeTurn;
     if (!turn?.items.length)
-      return { ...history, turns: this.projectOptimisticInputs(history.turns) };
+      return { ...history, turns: this.projectOptimisticInputs(history.turns.map(projectStoppedPartials)) };
     const turns = history.turns.slice();
     const index = this.anchor ?? Math.max(0, turns.length - 1);
     const historical = turns[index] ?? { id: turn.id, items: [] };
     const failed = this.failedLiveRunId === turn.runId;
     const live = projectLiveItems(turn);
-    const { items } = reconcileItems(historical.items, live);
+    const { items } = reconcileItems(historical.items, live, turn.runId);
     const liveKeys = failed ? new Set(live.map(item => item.displayKey)) : null;
     turns[index] = this.retainDisplayKeys({
       ...historical,
@@ -710,7 +791,7 @@ export class ChromeExtensionStream {
       ) : items,
       processMode: failed ? 'failed' : 'live',
     });
-    return { ...history, turns: this.projectOptimisticInputs(turns) };
+    return { ...history, turns: this.projectOptimisticInputs(turns.map(projectStoppedPartials)) };
   }
 
   finishCompleted(turnId: string): void {
@@ -741,7 +822,7 @@ export class ChromeExtensionStream {
       const historical =
         this.history.turns[this.anchor ?? Math.max(0, this.history.turns.length - 1)]?.items ?? [];
       const live = projectLiveItems(this.state.activeTurn, false);
-      const { covered } = reconcileItems(historical, live);
+      const { covered } = reconcileItems(historical, live, this.state.activeTurn.runId);
       // A rewritten final answer may differ from the live text. Use it only
       // after anchoring to the exact persisted input and final tool segment.
       const hasDurableAnswer = completedTurnIndex >= 0 && historical.reduce((hasAnswer, item) => {
@@ -771,7 +852,7 @@ export class ChromeExtensionStream {
       const historical = this.history.turns[index];
       if (historical) {
         const live = projectLiveItems(this.state.activeTurn, false);
-        const { matches } = reconcileItems(historical.items, live);
+        const { matches } = reconcileItems(historical.items, live, this.state.activeTurn.runId);
         const ids = new Map(matches.map((match, position) => [match, live[position]]));
         this.history = {
           ...this.history,

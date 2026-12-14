@@ -53,8 +53,28 @@ export interface MediaPlaybackBridge {
   releaseAssistantMediaPlayback: (request: OpenClawAssistantMediaReleaseRequest) => Promise<OpenClawAssistantMediaReleaseResult>;
 }
 
+/** Identify the legacy Markdown form of a staged browser screenshot. Main verifies its actual root. */
+export function parseStagedBrowserScreenshotSource(source: unknown): string | null {
+  if (typeof source !== 'string' || source.length > 2_048) return null;
+  const location = source.trim();
+  const fileUrl = /^file:/iu.test(location);
+  const urlPath = /^file:\/\/(\/(?!\/)[^?#]*)$/iu.exec(location)?.[1];
+  if (fileUrl && (!urlPath || /%(?:2f|5c)/iu.test(urlPath))) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPath ?? location).replace(/\\/gu, '/');
+  } catch {
+    return null;
+  }
+  if (fileUrl) decoded = decoded.replace(/^\/([a-z]:\/)/iu, '$1');
+  if (!/^(?:\/(?!\/)|[a-z]:\/)/iu.test(decoded) || /[\x00-\x1f\x7f]/u.test(decoded))
+    return null;
+  return /\/media\/outbound\/embedded-browser-screenshot---[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.(?:png|jpe?g)$/iu
+    .test(decoded) ? decoded : null;
+}
+
 export interface OpenClawAssistantMediaRequest {
-  /** Canonical media://inbound URI or session-bound managed outgoing image route. */
+  /** Managed image source or a browser screenshot reference from native history. */
   source: string;
   /** Session scope used by Gateway authorization and verified against outgoing routes. */
   sessionKey: string;

@@ -136,6 +136,43 @@ describe('OpenClaw assistant media bridge', () => {
     );
   });
 
+  test('loads a staged browser screenshot through the session Gateway and rejects other roots', async () => {
+    const stateDir = path.resolve('media-fixture-state#QA');
+    const name = 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png';
+    const outbound = path.join(stateDir, 'media', 'outbound');
+    const screenshot = path.join(outbound, name);
+    const manager = {
+      getStateDir: () => stateDir,
+      getStatus: () => ({ phase: 'running' }),
+      getGatewayConnectionInfo: () => ({ port: 6126, token: 'gateway-token' }),
+    } as unknown as OpenClawEngineManager;
+    const realpath = vi.spyOn(fs.promises, 'realpath').mockImplementation(async value => path.resolve(String(value)));
+    const fetchMock = vi.fn().mockResolvedValue(new Response('test-image', { headers: { 'Content-Type': 'image/png' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const sessionKey = 'agent:main:justdo:session-1';
+
+    await expect(readOpenClawAssistantMedia(manager, { source: encodeURI(screenshot).replaceAll('#', '%23'), sessionKey }))
+      .resolves.toEqual({
+        success: true, dataUrl: 'data:image/png;base64,dGVzdC1pbWFnZQ==', mimeType: 'image/png',
+      });
+    const request = new URL(fetchMock.mock.calls[0][0]);
+    expect(request.pathname).toBe('/__openclaw__/assistant-media');
+    expect(request.searchParams.get('source')).toBe(screenshot);
+    expect(request.searchParams.get('sessionKey')).toBe(sessionKey);
+
+    await expect(readOpenClawAssistantMedia(manager, {
+      source: path.resolve('other-state', 'media', 'outbound', name), sessionKey,
+    })).resolves.toMatchObject({ success: false });
+    await expect(readOpenClawAssistantMedia(manager, {
+      source: 'file://server/share/media/outbound/' + name, sessionKey,
+    })).resolves.toMatchObject({ success: false });
+    realpath.mockImplementation(async value => value === outbound
+      ? outbound : path.resolve('other-state', name));
+    await expect(readOpenClawAssistantMedia(manager, { source: screenshot, sessionKey }))
+      .resolves.toMatchObject({ success: false });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   test('rejects non-managed sources before making a network request', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

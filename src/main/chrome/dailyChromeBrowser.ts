@@ -5,6 +5,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { type CallToolResult, CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import { sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
+import { isAppServerRecord } from '../clients/appServer/protocol/appServerProtocol';
+import { describeChromeBrowserOutcome } from './chromeBrowserTurns';
 
 interface DailyChromeBrowserDependencies {
   resolveRuntime: () => Promise<{ nodePath: string; entryPath: string }>;
@@ -26,6 +28,9 @@ interface ChromePage {
 const MCP_TIMEOUT_MS = 45_000;
 const NAVIGATION_TIMEOUT_MS = 25_000;
 const SNAPSHOT_MAX_CHARS = 50_000;
+const DEFAULT_WAIT_MS = 10_000;
+const MAX_WAIT_MS = 25_000;
+const SCREENSHOT_MAX_BASE64_LENGTH = Math.ceil((5 * 1024 * 1024) / 3) * 4;
 
 const createRun = (): ChromeRun => ({
   abort: new AbortController(),
@@ -46,6 +51,32 @@ const readPages = (result: CallToolResult): ChromePage[] => {
 
 const readText = (result: CallToolResult): string =>
   result.content.flatMap(entry => entry.type === 'text' ? [entry.text] : []).join('\n');
+
+const redactSnapshotUrls = (text: string): string =>
+  text.replace(/https?:\/\/[^\s"'<>]+/giu, sanitizeBrowserUrl);
+
+function filterSnapshot(root: unknown, tokens: string[], maximum: number) {
+  if (!isAppServerRecord(root)) throw new Error('Chrome did not return a searchable accessibility snapshot.');
+  const pending: unknown[] = [root];
+  const lines: string[] = [];
+  let remaining = maximum;
+  while (pending.length) {
+    const node = pending.pop();
+    if (!isAppServerRecord(node)) continue;
+    const { id, name, role, children } = node;
+    if (Array.isArray(children)) {
+      for (let index = children.length - 1; index >= 0; index -= 1) pending.push(children[index]);
+    }
+    if (typeof id !== 'string' || typeof name !== 'string') continue;
+    const label = name.toLowerCase();
+    if (!tokens.every(token => label.includes(token))) continue;
+    const line = `uid=${id} ${typeof role === 'string' ? `${role} ` : ''}${JSON.stringify(redactSnapshotUrls(name))}`;
+    if (line.length + Number(lines.length > 0) > remaining) return { text: lines.join('\n'), truncated: true };
+    remaining -= line.length + Number(lines.length > 0);
+    lines.push(line);
+  }
+  return { text: lines.join('\n'), truncated: false };
+}
 
 const readUrl = (command: Record<string, unknown>): string => {
   const value = command.url ?? command.targetUrl;
@@ -115,8 +146,23 @@ const actCall = (request: Record<string, unknown>) => {
       return withKind('press_key', {
         key: requiredString(request.key, 'a key'),
       }, ['key']);
+    case 'hover':
+      return withKind('hover', { uid: requiredString(request.ref, 'a current snapshot ref') }, ['ref']);
+    case 'drag':
+      return withKind('drag', {
+        from_uid: requiredString(request.startRef, 'a source snapshot ref'),
+        to_uid: requiredString(request.endRef, 'a destination snapshot ref'),
+      }, ['startRef', 'endRef']);
+    case 'wait': {
+      const timeout = typeof request.timeoutMs === 'number' && Number.isSafeInteger(request.timeoutMs)
+        ? Math.min(Math.max(1, request.timeoutMs), MAX_WAIT_MS)
+        : DEFAULT_WAIT_MS;
+      return withKind('wait_for', {
+        text: [requiredString(request.text, 'visible text to wait for')], timeout, visible: true,
+      }, ['text', 'timeoutMs']);
+    }
     default:
-      throw new Error('Daily Chrome supports click, type, and press.');
+      throw new Error('Daily Chrome supports click, type, press, hover, drag, and waiting for visible text.');
   }
 };
 
@@ -178,6 +224,7 @@ export class DailyChromeBrowser {
         entryPath, '--autoConnect', '--page-id-routing', '--experimentalStructuredContent',
         '--no-usage-statistics', '--no-performance-crux', '--no-javascript-evaluation',
         '--no-file-navigations', '--no-source-maps',
+        '--screenshot-max-width=1440', '--screenshot-max-height=1080',
       ],
       env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' },
       stderr: 'ignore',
@@ -215,6 +262,8 @@ export class DailyChromeBrowser {
       }) as CallToolResult;
     } catch {
       signal.throwIfAborted();
+      if (name === 'wait_for')
+        throw new Error('Chrome could not confirm the wait condition before the connection ended.');
       throw new Error('Chrome lost the connection or timed out. Verify the page before repeating an action.');
     }
     signal.throwIfAborted();
@@ -223,6 +272,8 @@ export class DailyChromeBrowser {
       if (/connect to chrome|DevToolsActivePort|remote debugging|permission.*(denied|notification)/iu.test(error)) {
         throw new Error('Open Chrome, enable remote debugging in chrome://inspect/#remote-debugging, and approve Chrome’s connection prompt.');
       }
+      if (name === 'wait_for')
+        throw new Error('Chrome did not confirm that the requested text became visible.');
       throw new Error('Chrome could not complete the request. Check the task tab and refresh its snapshot before sending more input.');
     }
     return result;
@@ -242,7 +293,7 @@ export class DailyChromeBrowser {
   private async execute(run: ChromeRun, command: Record<string, unknown>, signal: AbortSignal) {
     if (command.action === 'status') {
       await this.call(run, signal, 'list_pages');
-      return { enabled: true, running: true, browser: 'chrome' };
+      return { enabled: true, running: true, browser: 'chrome', connection: 'cdp' };
     }
     if (command.action === 'tabs') {
       if (run.targets.size === 0) return { ok: true, tabs: [], tabCount: 0 };
@@ -269,8 +320,8 @@ export class DailyChromeBrowser {
       run.targets.set(targetId, page.id);
       return { ok: true, ...describePage(loaded, targetId) };
     }
-    if (!['snapshot', 'text', 'navigate', 'act'].includes(String(command.action))) {
-      throw new Error('Daily Chrome supports status, tabs, open, text, snapshot, navigate, and basic page input.');
+    if (!['snapshot', 'screenshot', 'text', 'navigate', 'act'].includes(String(command.action))) {
+      throw new Error('Daily Chrome supports status, tabs, open, text, snapshot, screenshot, navigate, and act.');
     }
     const request = command.action === 'act' ? readAct(command) : command;
     const targetId = requiredString(request.targetId, 'the tab ID returned by open');
@@ -279,23 +330,53 @@ export class DailyChromeBrowser {
     const action = command.action === 'act' ? actCall(request) : undefined;
     const url = command.action === 'navigate' ? readUrl(command) : undefined;
     if (command.selector !== undefined || command.frame !== undefined) {
-      throw new Error('Daily Chrome observations currently use the full page accessibility snapshot.');
+      throw new Error('Daily Chrome observations do not support selecting a frame or region.');
     }
+    if (command.action === 'screenshot' && (command.fullPage === true || command.labels === true ||
+        command.ref !== undefined || command.element !== undefined))
+      throw new Error('Daily Chrome captures the task tab viewport without element cropping or labels.');
     const current = readWebPage(readPages(await this.call(run, signal, 'list_pages')), pageId);
     if (url) return { ok: true, ...describePage(await this.navigate(run, signal, pageId, url), targetId) };
+    if (command.action === 'screenshot') {
+      const format = command.type === 'png' ? 'png' : 'jpeg';
+      const result = await this.call(run, signal, 'take_screenshot', {
+        pageId, format, ...(format === 'jpeg' ? { quality: 75 } : {}),
+      });
+      const mimeType = `image/${format}`;
+      const image = result.content.find(entry => entry.type === 'image' && entry.mimeType === mimeType);
+      if (image?.type !== 'image' || !image.data || image.data.length > SCREENSHOT_MAX_BASE64_LENGTH)
+        throw new Error('Chrome did not return a viewport image within the screenshot size limit.');
+      return {
+        content: [{ type: 'image', data: image.data, mimeType }],
+        details: { ok: true, targetId },
+      };
+    }
     if (action) {
-      await this.call(run, signal, action.name, { ...action.args, pageId });
-      return { ok: true, targetId };
+      const result = await this.call(run, signal, action.name, { ...action.args, pageId });
+      const blockedByDialog = result.structuredContent?.dialog !== undefined;
+      return {
+        ok: true, targetId,
+        ...(action.name === 'wait_for' ? { matched: true } : {}),
+        ...(blockedByDialog ? { blockedByDialog: true } : {}),
+        ...describeChromeBrowserOutcome(
+          result.structuredContent?.openedPages,
+          result.structuredContent?.navigatedToUrl,
+        ),
+      };
     }
     const result = await this.call(run, signal, 'take_snapshot', { pageId });
-    const body = readText(result).replace(/https?:\/\/[^\s"'<>]+/giu, sanitizeBrowserUrl);
     const maximum = typeof command.maxChars === 'number' && Number.isSafeInteger(command.maxChars)
       ? Math.max(0, Math.min(command.maxChars, SNAPSHOT_MAX_CHARS)) : SNAPSHOT_MAX_CHARS;
-    const truncated = body.length > maximum;
+    const tokens = command.action === 'snapshot' && typeof command.query === 'string'
+      ? command.query.toLowerCase().split(/\s+/u).filter(Boolean) : [];
+    const body = tokens.length ? '' : redactSnapshotUrls(readText(result));
+    const { text, truncated } = tokens.length
+      ? filterSnapshot(result.structuredContent?.snapshot, tokens, maximum)
+      : { text: body.slice(0, maximum), truncated: body.length > maximum };
     return {
       ok: true,
       ...describePage(current, targetId),
-      ...(command.action === 'text' ? { text: body.slice(0, maximum) } : { format: 'aria', snapshot: body.slice(0, maximum) }),
+      ...(command.action === 'text' ? { text } : { format: 'aria', snapshot: text }),
       ...(truncated ? { truncated } : {}),
     };
   }

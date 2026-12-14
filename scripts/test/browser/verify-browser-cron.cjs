@@ -1,10 +1,11 @@
 'use strict';
 
-// Explicit real native at-timer probe; never connects to the user's Gateway.
+// Explicit native timer and manual-run probe using disposable Gateway and browser state.
 // <runtime>/node-runtime/node.exe scripts/test/browser/verify-browser-cron.cjs --runtime-dir <runtime>
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { createHash, randomBytes, randomInt } = require('node:crypto');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -14,7 +15,21 @@ const { pathToFileURL } = require('node:url');
 const root = path.resolve(__dirname, '../../..');
 const args = process.argv.slice(2);
 assert.equal(args[0], '--runtime-dir');
-assert.equal(args.length, 2, 'Pass only --runtime-dir <prepared-runtime>');
+assert.ok(args.length === 2 || (args.length === 4 && args[2] === '--scenario'),
+  'Pass --runtime-dir <prepared-runtime> [--scenario <name>]');
+const scenarios = {
+  'timer-embedded': { manual: false, embeddedEnabled: true, chrome: false },
+  'timer-explicit-chrome': { manual: false, embeddedEnabled: true, chrome: true, explicit: true },
+  'manual-default-chrome': { manual: true, embeddedEnabled: false, chrome: true },
+  'manual-embedded': { manual: true, embeddedEnabled: true, chrome: false },
+};
+const scenarioName = args[3] ?? 'timer-embedded';
+assert.ok(Object.hasOwn(scenarios, scenarioName), 'Unknown browser cron scenario');
+const scenario = scenarios[scenarioName];
+const chromePath = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']
+  .map(key => process.env[key] && path.join(process.env[key], 'Google', 'Chrome', 'Application', 'chrome.exe'))
+  .find(candidate => candidate && fs.existsSync(candidate));
+if (scenario.chrome) assert.ok(chromePath, 'Chrome is required for this isolated CDP scenario');
 const runtime = fs.realpathSync(path.resolve(args[1]));
 const executable = fs.realpathSync(path.join(runtime, 'node-runtime/node.exe'));
 assert.equal(
@@ -86,6 +101,15 @@ const systemEnvironment = new Set([
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([key]) => systemEnvironment.has(key.toUpperCase())),
 );
+// Chrome's debugger distinguishes the explicit fixture profile using the real
+// Windows known folders. Gateway and Electron still use synthetic homes.
+const chromeFolderKeys = new Set([
+  'ALLUSERSPROFILE', 'APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
+  'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
+  'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE',
+]);
+const chromeEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  systemEnvironment.has(key.toUpperCase()) || chromeFolderKeys.has(key.toUpperCase())));
 const inheritedPath = Object.keys(env).find(key => key.toUpperCase() === 'PATH');
 if (inheritedPath) {
   env.PATH = `${path.dirname(executable)}${path.delimiter}${env[inheritedPath]}`;
@@ -126,8 +150,9 @@ const report = {
   fixture,
   artifactRoot,
   workspace,
+  scenario: scenarioName,
   boundaries:
-    'real frozen native Gateway, authenticated SDK, at timer, current plugin and Main/Electron; deterministic local provider, no company model or SSO',
+    'frozen native Gateway, authenticated SDK, timer or manual cron.run, current plugin and Main/Electron; local provider and isolated browser state',
   runtime: {
     root: runtime,
     node: process.version,
@@ -174,6 +199,8 @@ const report = {
 };
 let gateway;
 let electron;
+let chrome;
+let chromeDebugger;
 let socket;
 let lifecycle;
 let gatewayLog = '';
@@ -187,6 +214,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const redact = value =>
   String(value)
     .replaceAll(token, '<fixture-token>')
+    .replace(/ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[^\s"']+/gu, '<fixture-debugger>')
     .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/gu, '<synthetic-image>')
     .replace(/[A-Za-z0-9+/]{1024,}={0,2}/gu, '<long-encoded-payload>');
 async function until(read, description, timeout = 30000) {
@@ -246,7 +274,7 @@ const provider = http.createServer(async (request, response) => {
     }
     const input = JSON.parse(raw);
     const browser = (input.tools ?? []).find(tool => tool.function?.name === 'browser');
-    assert.ok(browser, 'Native cron must actually advertise the embedded browser schema');
+    assert.ok(browser, 'Native cron must advertise the browser tool permitted by its job');
     const messages = input.messages ?? [];
     const toolResults = messages.filter(message => message.role === 'tool');
     report.providerRequests.push({
@@ -259,19 +287,22 @@ const provider = http.createServer(async (request, response) => {
     let command;
     let callId;
     if (modelStep === 0) {
-      command = { action: 'open', url: report.pageUrl };
+      command = {
+        action: 'open', url: report.pageUrl,
+        ...(scenario.explicit ? { browser: 'chrome', headless: true } : {}),
+      };
       callId = 'fixtureopen';
     }
     if (modelStep === 1) {
       const output = textOf(
         toolResults.find(message => message.tool_call_id === 'fixtureopen')?.content,
       );
-      assert.match(output, /"headless"\s*:\s*true/u);
+      assert.equal(/"headless"\s*:\s*true/u.test(output), !scenario.chrome);
       targetId = /"targetId"\s*:\s*"([^"]+)"/u.exec(output)?.[1];
       assert.ok(targetId);
       report.providerResults.open = {
         toolCallId: 'fixtureopen',
-        headless: true,
+        headless: !scenario.chrome,
         targetId,
       };
       command = { action: 'text', targetId };
@@ -283,7 +314,7 @@ const provider = http.createServer(async (request, response) => {
       );
       assert.match(output, /native-cron-page-verified/u);
       report.providerResults.text = { toolCallId: 'fixturetext', markerSeen: true };
-      command = { action: 'screenshot', targetId };
+      command = { action: 'screenshot', targetId, type: 'png' };
       callId = 'fixturescreenshot';
     }
     if (modelStep === 3) {
@@ -361,6 +392,43 @@ const site = http.createServer((request, response) => {
   );
 });
 
+async function startIsolatedChrome() {
+  const profile = path.join(fixture, 'chrome-profile');
+  chrome = spawn(chromePath, [
+    '--user-data-dir=' + profile,
+    '--start-minimized', '--window-position=-32000,-32000',
+    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+    '--no-first-run', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
+    '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=127.0.0.1',
+    new URL('/unrelated', report.pageUrl).href,
+  ], { env: chromeEnvironment, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  chrome.stderr.on('data', chunk => {
+    report.chromeDiagnostics = redact((report.chromeDiagnostics ?? '') + chunk).slice(-2000);
+  });
+  chrome.once('error', error => { failure = error; });
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  await until(() => fs.existsSync(portFile), 'isolated Chrome debugging port');
+  const port = Number(fs.readFileSync(portFile, 'utf8').split(/\r?\n/u)[0]);
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+  const endpoint = 'http://127.0.0.1:' + port;
+  const version = await (await fetch(endpoint + '/json/version')).json();
+  chromeDebugger = version.webSocketDebuggerUrl;
+  assert.equal(new URL(chromeDebugger).origin, 'ws://127.0.0.1:' + port);
+  report.chrome = version.Browser;
+  return endpoint;
+}
+
+async function closeIsolatedChrome() {
+  if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
+  const stopped = once(chrome, 'exit');
+  const ws = chromeDebugger && new WebSocket(chromeDebugger);
+  ws?.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: 'Browser.close' })), { once: true });
+  await Promise.race([stopped, delay(3000)]);
+  ws?.close();
+  if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
+  await stopped;
+}
+
 async function main() {
   const esbuild = require('esbuild');
   const entry = path.join(fixture, 'entry.ts');
@@ -370,6 +438,7 @@ async function main() {
       ['BackgroundBrowserHost', 'src/main/browser/backgroundBrowserHost.ts'],
       ['BrowserAgentBridge', 'src/main/browser/browserAgentBridge.ts'],
       ['EmbeddedBrowserGatewayBridge', 'src/main/browser/embeddedBrowserGatewayBridge.ts'],
+      ['DailyChromeBrowser', 'src/main/chrome/dailyChromeBrowser.ts'],
       ['mapGatewayJob', 'src/main/scheduler/cronJobService.ts'],
       ['applyBrowserProxyPreference', 'src/main/core/network/systemProxyPreference.ts'],
     ]
@@ -415,6 +484,17 @@ async function main() {
   report.pluginBundleSha256 = sha256(path.join(pluginRoot, 'index.js'));
   const sitePort = await listen(site);
   report.pageUrl = `http://127.0.0.1:${sitePort}/native-cron`;
+  if (scenario.chrome) {
+    const endpoint = await startIsolatedChrome();
+    const entry = pathToFileURL(path.join(runtime, 'node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js')).href;
+    const profile = path.join(fixture, 'chrome-profile');
+    fs.writeFileSync(path.join(fixture, 'chrome-mcp.mjs'),
+      `process.argv.push('--userDataDir', ${JSON.stringify(profile)});\nawait import(${JSON.stringify(entry)});\n`);
+    await until(async () => {
+      const pages = await (await fetch(endpoint + '/json/list')).json();
+      return pages.some(page => page.url === new URL('/unrelated', report.pageUrl).href);
+    }, 'unrelated fixture tab ready');
+  }
   const providerPort = await listen(provider);
   const reservation = net.createServer();
   const gatewayPort = await listen(reservation);
@@ -581,7 +661,8 @@ async function main() {
   const electronPath = require('electron');
   electron = spawn(
     electronPath,
-    [path.join(root, 'tests/browser/background/native-cron.cjs'), fixture, artifactRoot],
+    [path.join(root, 'tests/browser/background/native-cron.cjs'), fixture, artifactRoot,
+      JSON.stringify({ ...scenario, nodePath: executable })],
     {
       cwd: root,
       env: { ...env, NODE_PATH: path.join(root, 'node_modules') },
@@ -621,7 +702,7 @@ async function main() {
     if (!childFinished) failure = new Error(`Electron exited before completion: ${code}`);
   });
   await until(() => childReady, 'real Main/Electron ready');
-  const at = new Date(Date.now() + 3000).toISOString();
+  const at = new Date(Date.now() + (scenario.manual ? 3_600_000 : 3000)).toISOString();
   const job = await rpc('cron.add', {
     name: 'Synthetic native browser cron',
     schedule: { kind: 'at', at },
@@ -641,8 +722,13 @@ async function main() {
   });
   report.job = { id: job.id, schedule: job.schedule, createdAt: Date.now() };
   assert.ok(job.id);
-  console.log('[NativeBrowserCronProbe] Native cron.add accepted; waiting for its actual at timer');
-  await until(() => childReleased, 'actual timer, browser calls, final settled release', 90000);
+  const startedWaitingAt = Date.now();
+  if (scenario.manual) {
+    const run = await rpc('cron.run', { id: job.id, mode: 'force' });
+    assert.equal(run.ok, true, 'Native manual run accepted');
+  }
+  console.log('[NativeBrowserCronProbe] Awaiting native execution and browser release:', scenarioName);
+  await until(() => childReleased, 'native trigger, browser calls, final settled release', 90000);
   assert.equal(modelStep, 4);
   assert.ok(report.siteVisits.some(visit => visit.path === '/native-cron'));
   assert.deepEqual(
@@ -661,8 +747,9 @@ async function main() {
   for (const event of report.browserEvents.filter(event => event.run))
     assert.deepEqual(event.run, identity);
   assert.ok(
-    report.siteVisits.find(visit => visit.path === '/native-cron').at >= Date.parse(at),
-    'The site was visited before the real at timer',
+    report.siteVisits.find(visit => visit.path === '/native-cron').at >=
+      (scenario.manual ? startedWaitingAt : Date.parse(at)),
+    'The site was visited before the selected native trigger',
   );
   await until(
     () =>
@@ -710,7 +797,7 @@ async function main() {
     runIdContract:
       'Native timer receipts may omit runId; no ID is invented or inferred. Plugin events and the whole-run terminal must match the complete run identity.',
   };
-  assert.equal(report.rpcMethods.includes('cron.run'), false);
+  assert.equal(report.rpcMethods.includes('cron.run'), scenario.manual);
   assert.equal(report.rpcMethods.includes('agent'), false);
   electron.send({ type: 'finish' });
   await until(() => childFinished, 'Electron owned-resource cleanup');
@@ -743,7 +830,7 @@ main()
       report.ok = false;
       process.exitCode = 1;
     }
-    const closing = [];
+    const closing = [closeIsolatedChrome()];
     if (socket) closing.push(socket.stopAndWait());
     if (gateway?.exitCode === null && gateway?.signalCode === null)
       closing.push(

@@ -41,7 +41,7 @@ test('opens a different website in an authorized new desktop Chrome tab and dire
     method: BROWSER_ACTION_REQUEST, params: { threadId: 'thread', grant, command },
   }, signal);
 
-  const opened = await action({ action: 'open', url: created.url });
+  const opened = await action({ action: 'open', targetUrl: created.url });
   expect(opened).toMatchObject({ ok: true, result: { url: created.url, targetId: expect.any(String) } });
   expect(createTab).toHaveBeenCalledExactlyOnceWith({ url: created.url }, expect.objectContaining({ attachDebugger: attach }));
   expect(reserve).toHaveBeenCalledExactlyOnceWith(

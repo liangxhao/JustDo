@@ -5,7 +5,7 @@
 本文保留统一同页宿主和后续 Chrome 能力的候选设计。
 
 内置前后台执行已有实现，当前契约和验证限制见[浏览器设置](../features/browser/browser-settings-design.md#内置浏览器的前台与后台执行)
-与[定时任务](../architecture/08-scheduled-tasks.md#内置浏览器后台执行)。前台 webview 与后台离屏
+与[定时任务](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)。前台 webview 与后台离屏
 BrowserWindow 继续承载实际页面，同一 WCV 的前后台迁移仍待实施。
 
 ## 阅读与决策入口
@@ -31,7 +31,7 @@ BrowserWindow 继续承载实际页面，同一 WCV 的前后台迁移仍待实�
 
 由应用浏览器插件统一提供 `browser`。Chrome 扩展的桌面 relay 独立运行。
 
-1. 普通桌面会话可设置默认浏览器，定时任务默认后台内置。用户通过自然语言指定 Chrome 时，宿主优先使用已连接的扩展，未检测到连接时可使用日常 Chrome。扩展侧栏始终按当前轮授权的 Chrome 标签操作。
+1. 普通桌面对话与定时任务使用相同的浏览器选择规则。定时任务选中内置浏览器时使用无头模式。用户通过自然语言指定 Chrome 时，宿主优先使用已连接的扩展，未检测到连接时可使用日常 Chrome。扩展侧栏始终按当前轮授权的 Chrome 标签操作。
 2. 模型使用 `browser`，可在首次用页动作声明 Chrome 意图。宿主结合连接状态和授权选后端。UI 显示「浏览器」，`@Chrome` 显式选页仍是候选。
 3. Gateway 由应用浏览器插件注册工具，沿用现有原生权限。桌面 Chrome 扩展沿用随包独立 relay，侧栏页使用 Chrome 提供的当页访问能力。
 4. 内置分支复用当前 BrowserAgentBridge 和真实页面能力。Chrome 通过扩展授权的标签或随包 Chrome DevTools MCP 执行。用 WCV 统一前后台宿主、以及经公开 `browser.request` 扩展原生操作覆盖仍是候选。
@@ -45,7 +45,7 @@ BrowserWindow 继续承载实际页面，同一 WCV 的前后台迁移仍待实�
 ### 后续完整方案的交付范围
 
 - 桌面聊天的内置浏览器保持真实网页、历史、登录、下载、PDF、查找、标注、录制、人工介入和侧栏分离能力。
-- 符合[定时任务后台执行范围](../architecture/08-scheduled-tasks.md#内置浏览器后台执行)的助手任务默认使用后台内置。已有兼容任务保留当前配置，迁移校验须覆盖原生任务权限与实际 driver。
+- 符合[定时任务后台执行范围](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)的助手任务按普通桌面对话的规则选择浏览器。内置分支使用无头模式，迁移校验须覆盖原生任务权限与实际 driver。
 - 正在运行的后台页面可在侧栏只读查看；需要操作时先停止并取得精确终态，再人工接管。
 - Chrome 扩展会话只操作本轮授权并核验的标签。定时任务使用独立授权。
 
@@ -96,7 +96,7 @@ Electron 的 offscreen 文档描述的是绘制输出方式，不能据此推导
 
 - 后续 Chrome 动作扩展需独立验证调用身份、取消和排空。
 - 前台仍由 `BrowserPanel.tsx` 的 webview 管理，后台为 `backgroundBrowserHost.ts` 的离屏 BrowserWindow；统一 WCV、同实例展示与接管仍待实现。工作区已有 WCV 只承载侧栏壳，不代表真实网页已迁移。
-- exact-run/toolCall、v2 live guard、prepare/commit/取消撤权和[内置 cron 准入](../architecture/08-scheduled-tasks.md#内置浏览器后台执行)已经实现（`browserRunAdmission.ts`、`embeddedBrowserGatewayBridge.ts`）。剩余是迁移后的通道、身份、未知回执与 Chrome 分支证明，不重建旧桥。
+- exact-run/toolCall、v2 live guard、prepare/commit/取消撤权和[定时任务浏览器准入](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)已经实现（`browserRunAdmission.ts`、`embeddedBrowserGatewayBridge.ts`）。剩余是迁移后的通道、身份、未知回执与 Chrome 分支证明，不重建旧桥。
 
 统一页面 registry 和 presentation lease 仍是候选设计。
 全运行终态、ACK、final 与 idle 的边界继续遵循[引擎](../architecture/05-agent-engine.md)；只读任务不因迁移自动获得浏览器权限。

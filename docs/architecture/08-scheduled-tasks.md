@@ -69,19 +69,19 @@ current + none 不显示回复原会话的承诺。会话绑定的助手任务�
 原生审批继续由 Gateway 判定。权限变更会使依赖旧执行版本的请求者身份失效，撤销完全权限时不会恢复这类授权。
 完全权限任务支持通过桌面任务卡片手动运行。
 
-### 内置浏览器后台执行
+### 定时任务的浏览器选择
 
-浏览器模式继续读取“设置 → 浏览器”。选择内置浏览器时，目标为 `isolated` 或 `current` 的非托管 `agentTurn`
-任务可在后台使用同一个 `browser` 工具。`current` 由 OpenClaw 在独立运行会话中执行，浏览器页面归本次运行。
+目标为 `isolated` 或 `current` 的非托管 `agentTurn` 任务使用与普通桌面对话相同的 `browser` 工具和设置。开启内置浏览器控制时，普通浏览请求默认走内置，明确指定 Chrome 时走 Chrome。关闭后只走 Chrome。Chrome 优先使用已连接的扩展，连接不可用时沿用日常 Chrome（CDP）的回退规则。
+`current` 由 OpenClaw 在独立运行会话中执行。自动触发与桌面「立即运行」使用相同的原生任务准入。
 Main 通过原生 job API 核对任务身份和形态，表单的编辑限制以及高级通知等配置不影响浏览器准入。
 `systemEvent`、脚本、命令、系统托管和直接绑定持久会话的 `session:…` 任务不在此范围内。
 原生最终工具权限仍是前提，只读任务不因无人值守获得浏览器权限。任务专用的 `permissionMode` 作用于 `isolated` 和 `current` 的独立运行会话。
 
-公开 prompt/tool hooks 及 V2 invocation guard 提供确切 jobId、runId、sessionKey、物理 sessionId、生命周期 revision 和工作区；模型参数不能建立这些绑定。Main 以完整原生运行身份创建后台 scope，强制 headless=true，不依赖打开详情或 Renderer ready ACK，显式 false 返回冲突。
+公开 prompt/tool hooks 及 V2 invocation guard 提供确切 jobId、runId、sessionKey、物理 sessionId、生命周期 revision 和工作区；模型参数不能建立这些绑定。Main 以完整原生运行身份分配本次任务的浏览器作用域。选中内置浏览器时强制无头。选中 Chrome 时沿用普通 Chrome 的显示行为和授权范围，租约绑定定时任务本轮的原生身份。任务可以独立运行，无需打开详情页。
 
-页面归当前运行，登录存储与侧栏同 profile 共享；用户在侧栏登录后，定时任务按同 profile 新标签的语义使用 Cookie、localStorage、IndexedDB 等站点数据。任务之间共享该账号状态，但不继承侧栏标签控制权或 Chrome 扩展授权。
+内置页面归当前运行，登录存储与侧栏同 profile 共享。用户在侧栏登录后，定时任务按同 profile 新标签的语义使用 Cookie、localStorage、IndexedDB 等站点数据。Chrome 使用已允许的共享页面或本轮创建的任务标签，定时任务不会借用某次侧栏对话的当前标签授权。
 
-确切 whole-run lifecycle terminal 且 executionSettled:true 才产生最终轮末释放；原生工具代次的信号在成功清理时也会失效，单独 revoked 事件立即撤工具权限和 armed 效果、回收定时页，同时保留身份等待真实终态，不把它当作任务取消或完成。断连、停服和退出同样可终止自有页面，但不能代替运行结果证据。清理不清共享 Service Worker 或关闭 profile 连接，不能证明站点派生/已发请求已停止。
+最终释放以确切的 whole-run lifecycle terminal 且 `executionSettled:true` 为准。单独的 `revoked` 事件会立即撤销当前工具代次及已准备的效果，同时保留原生运行身份等待真实终态。清理会关闭任务自有的内置页面。Chrome 沿用桌面对话的资源规则，释放本轮的扩展授权或 CDP 连接，标签页由 Chrome 继续管理。断连、停服和退出也会释放相关资源，运行结果仍以原生终态为准。内置浏览器的共享 Service Worker 和 profile 连接继续服务同一 profile 的其他页面。
 
 能力、限制及真实验证范围见[浏览器设置](../features/browser/browser-settings-design.md#内置浏览器的前台与后台执行)。
 
@@ -253,6 +253,4 @@ skills.workshop.autonomous.mode。该设置属于原生技能自动学习能力�
 
 回归需覆盖 schedule 与时区、原生 owner 保留、默认 delivery、基线不泛滥未读、超过一页的追赶、中断重启、readAt 保留、删除和 reconcile 竞争、tombstone 幂等及原生历史缺失。测试应验证用户看到的结果，不只比对请求对象字段。
 
-内置无头浏览器另由 `scripts/test/browser/verify-browser-cron.cjs` 验证真实 at timer 自动触发：使用隔离 Gateway 和本地合成模型，经认证插件事件、实际 job 查询与 Main/Electron 执行 browser open/text/screenshot，等待精确 whole-run 终态及同 job/session 的原生成功运行记录，检查页面回收和进程正常退出。
-
-已在 Windows 冻结 v2026.10.7 原生产物配合当前 Main/插件源码通过；不调用 cron.run，不证明业务模型/SSO 或当前完整安装包已验收，详见[验证边界](../features/browser/browser-settings-design.md#内置浏览器的前台与后台执行)。
+`scripts/test/browser/verify-browser-cron.cjs` 使用隔离 Gateway 和本地合成模型，覆盖原生 at timer 和 `cron.run` 手动运行。探针通过认证插件事件、实际 job 查询与 Main 执行 browser open/text/screenshot，验证隐藏 Electron 页或独立 Chrome profile 内的 CDP 任务页、精确终态、同 job/session 的原生运行记录和资源清理。覆盖范围见[验证边界](../features/browser/browser-settings-design.md#内置浏览器的前台与后台执行)。

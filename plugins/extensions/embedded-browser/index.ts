@@ -31,6 +31,7 @@ import {
 import {
   BrowserToolOutputSchema,
   BrowserToolSchema,
+  describeBrowserCapabilities,
   describeEmbeddedBrowserTool,
 } from './browserToolContract.js';
 
@@ -96,8 +97,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const readString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
-const formatScreenshotShareHint = (filePath: string): string =>
-  `[Screenshot saved to ${JSON.stringify(filePath)}. A sanitized outbound copy is ready at this path for explicit sharing.]`;
+const formatScreenshotShareHint = (directive: string): string =>
+  [
+    'This screenshot is for observation. If the user explicitly requested this image and delivery was not queued, the line below can deliver the saved image. Use it on its own line in the final reply, outside Markdown or code fences.',
+    '```text',
+    directive,
+    '```',
+  ].join('\n');
 
 const findScreenshotImage = (
   content: unknown[],
@@ -121,14 +127,19 @@ const findScreenshotImage = (
   return undefined;
 };
 
-const appendScreenshotShareHint = async (
+const stageScreenshotForSharing = async (
   content: unknown[],
   assertCurrent: () => void,
-): Promise<unknown[]> => {
+  deliver: boolean,
+): Promise<{
+  content: unknown[];
+  screenshotPath?: string;
+  screenshotDirective?: string;
+  media?: { path: string; trustedLocalMedia: true };
+}> => {
   const image = findScreenshotImage(content);
-  if (!image) return content;
+  if (!image) return { content };
 
-  let shareHint = SCREENSHOT_SHARE_UNAVAILABLE;
   try {
     const buffer = Buffer.from(image.data, 'base64');
     if (buffer.length === 0 || buffer.length > SCREENSHOT_MAX_BYTES) {
@@ -136,19 +147,33 @@ const appendScreenshotShareHint = async (
     }
     const extension = image.mimeType === 'image/jpeg' ? 'jpg' : 'png';
     const { saveMediaBuffer } = await import('openclaw/plugin-sdk/media-store');
-    assertCurrent();
     const saved = await saveMediaBuffer(
       buffer,
       image.mimeType,
       'outbound',
       SCREENSHOT_MAX_BYTES,
       `embedded-browser-screenshot.${extension}`,
+      undefined,
+      { assertCommitAllowed: assertCurrent },
     );
-    shareHint = formatScreenshotShareHint(saved.path);
+    const mediaPath = /^[a-z]:[\\/]/iu.test(saved.path) ? saved.path.replaceAll('\\', '/') : saved.path;
+    if (deliver) {
+      return {
+        content: [...content, { type: 'text', text: 'The screenshot is queued as an attachment to this reply. No image link or media directive is needed.' }],
+        screenshotPath: saved.path,
+        media: { path: mediaPath, trustedLocalMedia: true },
+      };
+    }
+    const screenshotDirective = `MEDIA: "${mediaPath}"`;
+    return {
+      content: [...content, { type: 'text', text: formatScreenshotShareHint(screenshotDirective) }],
+      screenshotPath: saved.path,
+      screenshotDirective,
+    };
   } catch {
     // Private Agent observation remains useful when optional outbound staging fails.
+    return { content: [...content, { type: 'text', text: SCREENSHOT_SHARE_UNAVAILABLE }] };
   }
-  return [...content, { type: 'text', text: shareHint }];
 };
 
 const neutralizeBrowserContent = (value: string): string =>
@@ -601,6 +626,7 @@ const plugin = {
                   );
                 }
                 const input: BrowserCommand = isRecord(params) ? { ...params } : {};
+                const deliverScreenshot = input.action === 'screenshot' && input.deliver === true;
                 for (const key of [
                   'run',
                   'execution',
@@ -619,14 +645,11 @@ const plugin = {
                   'executionSource',
                   'ownerPluginId',
                   'policy',
+                  'deliver',
                 ])
                   delete input[key];
                 if (input.headless !== undefined && typeof input.headless !== 'boolean')
                   throw new Error('headless must be a boolean.');
-                if (call.run.trigger === 'cron' && input.headless === false)
-                  throw new Error(
-                    'Scheduled browser tasks must run in the background (headless=true).',
-                  );
                 if (!executionSource) {
                   const entry = await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });
                   if (
@@ -644,7 +667,6 @@ const plugin = {
                       sourceIdentity,
                     );
                 }
-                const command = call.run.trigger === 'cron' ? { ...input, headless: true } : input;
                 const deviceName =
                   readString(input.action) === 'emulate' ? readString(input.device) : '';
                 const deviceDescriptor = deviceName
@@ -659,7 +681,7 @@ const plugin = {
                 call.retainCancellation(signal);
                 const response = await manager.request(
                   call,
-                  deviceDescriptor ? { ...command, deviceDescriptor } : command,
+                  deviceDescriptor ? { ...input, deviceDescriptor } : input,
                   { allowLocalFiles: context.fsPolicy?.workspaceOnly !== true },
                   operationSignal,
                   executionSource ?? undefined,
@@ -673,13 +695,14 @@ const plugin = {
                 if (!response.ok) throw new Error(response.error);
                 if (isRecord(response.result) && Array.isArray(response.result.content)) {
                   const details = isRecord(response.result.details) ? response.result.details : {};
-                  const content =
-                    readString(input.action) === 'screenshot'
-                      ? await appendScreenshotShareHint(
+                  const { content, screenshotPath, screenshotDirective, media } =
+                    input.action === 'screenshot' && response.result.isError !== true
+                      ? await stageScreenshotForSharing(
                           response.result.content,
                           assertOperationCurrent,
+                          deliverScreenshot,
                         )
-                      : response.result.content;
+                      : { content: response.result.content };
                   assertOperationCurrent();
                   return {
                     ...response.result,
@@ -689,6 +712,9 @@ const plugin = {
                         : appendPageSource(content, details, input.action),
                     details: {
                       ...details,
+                      ...(screenshotPath ? { screenshotPath } : {}),
+                      ...(screenshotDirective ? { screenshotDirective } : {}),
+                      ...(media ? { media, screenshotDeliveryQueued: true } : {}),
                       externalContent: {
                         untrusted: true,
                         source: 'browser',
@@ -698,9 +724,12 @@ const plugin = {
                     },
                   };
                 }
+                const result = isRecord(response.result) ? response.result : { result: response.result };
+                const capabilities = input.action === 'status' ? describeBrowserCapabilities(result) : undefined;
                 return {
                   content: appendPageSource(
                     [
+                      ...(capabilities ? [{ type: 'text' as const, text: `Browser capabilities: ${JSON.stringify(capabilities)}` }] : []),
                       {
                         type: 'text',
                         text: wrapBrowserContent(JSON.stringify(response.result, null, 2)),
@@ -710,7 +739,8 @@ const plugin = {
                     input.action,
                   ),
                   details: {
-                    ...(isRecord(response.result) ? response.result : { result: response.result }),
+                    ...result,
+                    ...(capabilities ? { capabilities } : {}),
                     externalContent: {
                       untrusted: true,
                       source: 'browser',

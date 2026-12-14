@@ -116,6 +116,7 @@ export interface ChromeExtensionChatApi {
   subscribeThreadEvents: (
     sessionId: string,
     listener: (event: ChromeExtensionAppServerStreamEvent) => void,
+    onHistoryChanged?: () => void,
   ) => Promise<() => void>;
   listSessions: (options?: ChromeExtensionThreadListOptions) => Promise<ChromeExtensionThread[]> | ChromeExtensionThread[];
   getThread?: (sessionId: string) => ChromeExtensionThread;

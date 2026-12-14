@@ -312,6 +312,39 @@ exports.run = async function run({
       'Main controller reaches real snapshot and DOM action implementations with synthetic run identity',
     );
 
+    const wholeText = await request(desktopRun, { action: 'text', targetId: desktopTarget });
+    assert.match(wholeText.content[0].text, /Hover/u);
+    const scopedText = await request(desktopRun, {
+      action: 'text', targetId: desktopTarget, selector: '#form',
+    });
+    assert.match(scopedText.content[0].text, /Submit/u);
+    assert.doesNotMatch(scopedText.content[0].text, /Hover/u);
+    const missingSelector = begin(desktopRun, {
+      action: 'text', targetId: desktopTarget, selector: '#fixture-no-such-element',
+    });
+    const missingText = await bounded(missingSelector.response, 'unmatched text selector');
+    assert.equal(missingText.ok, false);
+    assert.match(missingText.error, /selector did not match an element/i);
+    checked('Main text reads the requested scope and rejects an unmatched selector');
+
+    const partialBatch = await request(desktopRun, {
+      action: 'act',
+      request: {
+        kind: 'batch', targetId: desktopTarget,
+        actions: [
+          { kind: 'evaluate', fn: '() => document.title' },
+          { kind: 'click', selector: '#fixture-no-such-element' },
+          { kind: 'type', selector: '#text', text: 'This action was skipped', submit: true },
+        ],
+      },
+    });
+    assert.equal(partialBatch.isError, true);
+    assert.equal(partialBatch.details.ok, false);
+    assert.deepEqual(partialBatch.details.results.map(step => step.ok), [true, false]);
+    assert.equal(typeof partialBatch.details.results[1].error, 'string');
+    assert.deepEqual(await read(desktopGuest, 'fixture.submissions'), ['完整 Main 路径🙂']);
+    checked('Main reports an incomplete batch while retaining completed step results');
+
     integration.viewport = imageResult(
       await request(desktopRun, { action: 'screenshot', targetId: desktopTarget }),
       'main-viewport',

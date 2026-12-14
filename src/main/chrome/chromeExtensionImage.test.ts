@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -61,6 +62,48 @@ describe('conversation image reads', () => {
         { role: 'assistant', text: '![shot](<./截图 1.png>)' },
       ]),
     ).toContain('data:image/png;base64,');
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'reads a Windows screenshot referenced by archived Markdown',
+    async () => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), 'extension-image-'));
+      directories.push(cwd);
+      const screenshot = path.join(cwd, '截图 1.png');
+      const base64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII=';
+      await writeFile(screenshot, Buffer.from(base64, 'base64'));
+      const messages = [
+        {
+          role: 'assistant',
+          text: '',
+          rawMessage: { content: [{ type: 'text', text: `![shot](<${screenshot}>)` }] },
+        },
+      ];
+
+      await expect(readThreadImage(encodeURI(screenshot), '', messages)).resolves.toBe(
+        `data:image/png;base64,${base64}`,
+      );
+      await expect(
+        readThreadImage(encodeURI(path.join(cwd, 'unreferenced.png')), '', messages),
+      ).rejects.toThrow('not referenced');
+    },
+  );
+
+  it('reads a staged screenshot from encoded Markdown and local file URLs', async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), 'extension-image-'));
+    directories.push(cwd);
+    const outbound = path.join(cwd, '账户#QA', 'media', 'outbound');
+    await mkdir(outbound, { recursive: true });
+    const screenshot = path.join(outbound, 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png');
+    await writeFile(screenshot, 'test-image');
+    for (const source of [
+      encodeURI(screenshot).replaceAll('#', '%23'),
+      pathToFileURL(screenshot).href,
+    ]) {
+      const messages = [{ role: 'assistant', text: '这是 100% 原图。\n![shot](<' + source + '>)' }];
+      await expect(readThreadImage(source, '', messages)).resolves.toBe('data:image/png;base64,dGVzdC1pbWFnZQ==');
+    }
   });
 
   it('accepts canonical native media but rejects oversized images and non-image files', async () => {

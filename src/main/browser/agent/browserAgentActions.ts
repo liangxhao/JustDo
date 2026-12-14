@@ -1039,15 +1039,19 @@ export async function executeOnGuest(
   }
   if (command.action === 'text') {
     const maxChars = Math.max(0, Math.min(MAX_TOOL_TEXT_CHARS, command.maxChars ?? 20_000));
-    const result = await this.executeInBrowserWorld<{ text: string; url: string; title: string }>(
+    const result = await this.executeInBrowserWorld<
+      { text: string; url: string; title: string } | { error: string }
+    >(
       guest,
       `(() => {
           const selector = ${JSON.stringify(command.selector?.trim() ?? '')};
           let root = null;
           if (selector) {
-            try { root = document.querySelector(selector); } catch { throw new Error('Invalid selector.'); }
+            try { root = document.querySelector(selector); } catch { return { error: 'Invalid selector.' }; }
+            if (!root) return { error: 'Text selector did not match an element.' };
+          } else {
+            root = document.querySelector('article') || document.querySelector('main') || document.body;
           }
-          root ||= document.querySelector('article') || document.querySelector('main') || document.body;
           return {
             text: (root?.innerText || '').trim().replace(/\\n{3,}/g, '\\n\\n'),
             url: location.href,
@@ -1055,6 +1059,7 @@ export async function executeOnGuest(
           };
         })()`,
     );
+    if ('error' in result) throw new Error(result.error);
     const truncated = result.text.length > maxChars;
     const text = result.text.slice(0, maxChars);
     return {
@@ -1408,6 +1413,8 @@ export async function executeOnGuest(
     const downloadErrors = captureErrors.length ? captureErrors : undefined;
     const failedDownloads = Boolean(downloadErrors) ||
       (downloads?.some(download => download.state !== 'completed') ?? false);
+    const failed = failedDownloads || (Array.isArray(details.results) &&
+      details.results.some(result => asRecord(result)?.ok === false));
     const downloadContent = downloads || downloadErrors ? [{
       type: 'text',
       text: wrapBrowserContent(JSON.stringify({
@@ -1429,36 +1436,35 @@ export async function executeOnGuest(
     const dialogResult = this.blockedDialogResult(tab.webContentsId);
     if (dialogResult) {
       return {
-        ...(failedDownloads ? { isError: true } : {}),
+        ...(failed ? { isError: true } : {}),
         content: [
           { type: 'text', text: wrapBrowserContent(JSON.stringify(dialogResult, null, 2)) },
           ...downloadContent,
         ],
         details: {
-          ok: true,
           targetId: tab.targetId,
+          ...details,
           ...dialogResult,
           ...(downloads ? { downloads } : {}),
           ...(downloadErrors ? { downloadErrors } : {}),
-          ...(failedDownloads ? { ok: false } : {}),
+          ok: !failed,
         },
       };
     }
     if (closedByAct || navigation === 'closed' || guest.isDestroyed()) {
       if (!closedByAct) details = { ...details, closed: true };
       return {
-        ...(failedDownloads ? { isError: true } : {}),
+        ...(failed ? { isError: true } : {}),
         content: [
           { type: 'text', text: wrapBrowserContent(JSON.stringify(details, null, 2)) },
           ...downloadContent,
         ],
         details: {
-          ok: true,
           targetId: tab.targetId,
           ...details,
           ...(downloads ? { downloads } : {}),
           ...(downloadErrors ? { downloadErrors } : {}),
-          ...(failedDownloads ? { ok: false } : {}),
+          ok: !failed,
         },
       };
     }
@@ -1467,7 +1473,7 @@ export async function executeOnGuest(
     if (navigated && !guest.isDestroyed()) {
       const pageState = await this.captureSnapshot(command, tab, guest);
       return {
-        ...(failedDownloads ? { isError: true } : {}),
+        ...(failed ? { isError: true } : {}),
         content: [
           {
             type: 'text',
@@ -1477,31 +1483,29 @@ export async function executeOnGuest(
           ...downloadContent,
         ],
         details: {
-          ok: true,
           targetId: tab.targetId,
           url: sanitizeUrlForModel(guest.getURL()),
           ...details,
           ...(downloads ? { downloads } : {}),
           ...(downloadErrors ? { downloadErrors } : {}),
           pageState: pageState.details,
-          ...(failedDownloads ? { ok: false } : {}),
+          ok: !failed,
         },
       };
     }
     return {
-      ...(failedDownloads ? { isError: true } : {}),
+      ...(failed ? { isError: true } : {}),
       content: [
         { type: 'text', text: wrapBrowserContent(JSON.stringify(details, null, 2)) },
         ...downloadContent,
       ],
       details: {
-        ok: true,
         targetId: tab.targetId,
         url: sanitizeUrlForModel(guest.getURL()),
         ...details,
         ...(downloads ? { downloads } : {}),
         ...(downloadErrors ? { downloadErrors } : {}),
-        ...(failedDownloads ? { ok: false } : {}),
+        ok: !failed,
       },
     };
   }

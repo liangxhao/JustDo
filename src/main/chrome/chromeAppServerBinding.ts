@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import { getChromeAssistantDeliverables } from '../../shared/chrome/chromeExtensionDeliverables';
 import type { CoworkAttachmentPayload } from '../../shared/cowork/attachments';
 import { isMessageFileLinkTarget } from '../../shared/preview/messageFileLink';
 import type { PermissionMode } from '../../shared/security/approvals';
@@ -30,7 +31,13 @@ import type {
   ChromeExtensionThread,
   ChromeExtensionTurnState,
 } from './chromeAppServerTypes';
-import { type ChromeBrowserTarget, ChromeBrowserTurns, requestChromeBrowserAction } from './chromeBrowserTurns';
+import {
+  ChromeBrowserConnectionUnavailableError,
+  type ChromeBrowserTarget,
+  ChromeBrowserTurns,
+  isChromeBrowserConnectionUnavailable,
+  requestChromeBrowserAction,
+} from './chromeBrowserTurns';
 import { ChromeDeliveryOpenError } from './chromeExtensionDelivery';
 import { readThreadImage } from './chromeExtensionImage';
 import type { ChromeWebLaunchService } from './chromeWebLaunchService';
@@ -57,7 +64,16 @@ const hasFinalAssistantAfterLastUser = (messages: ChromeExtensionMessage[]): boo
   );
   return messages
     .slice(lastUserIndex + 1)
-    .some(message => message.role === 'assistant' && Boolean(message.text));
+    .some(message => {
+      if (
+        message.role !== 'assistant' ||
+        message.display?.phase === 'commentary' ||
+        message.display?.sourceSegmentId ||
+        message.display?.nativeFailure ||
+        message.display?.stopReason
+      ) return false;
+      return Boolean(message.text.trim()) || getChromeAssistantDeliverables(message.rawMessage).length > 0;
+    });
 };
 
 interface ChromePeer {
@@ -128,13 +144,18 @@ export class ChromeAppServerHub {
     return false;
   }
 
-  async claimDesktopBrowser(threadId: string, signal: AbortSignal): Promise<ChromeBrowserTarget | undefined> {
+  async claimDesktopBrowser(
+    threadId: string,
+    signal: AbortSignal,
+    createDailyTarget: () => ChromeBrowserTarget,
+  ): Promise<ChromeBrowserTarget | undefined> {
     signal.throwIfAborted();
     const peers = [...this.peers].filter(peer => peer.browserRelay === true && !peer.context.isClosed());
     if (!peers.length) return undefined;
     if (peers.length > 1) throw new Error('More than one Chrome profile is connected. Leave one profile connected.');
     const [peer] = peers;
     const request = peer.context.request;
+    const disconnected = () => peer.context.isClosed() || peer.browserRelay !== true;
     const assertCurrent = () => {
       this.assertPeerActive(peer);
       if (peer.browserRelay !== true) throw new Error('The Chrome extension connection changed.');
@@ -149,12 +170,12 @@ export class ChromeAppServerHub {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (peer.context.isClosed() || peer.browserRelay !== true) return undefined;
+      if (disconnected()) return undefined;
       throw error;
     }
     if (!isRecord(response) || response.ok !== true || typeof response.grant !== 'string') {
       signal.throwIfAborted();
-      if (isRecord(response) && response.ok === false && response.code === 'connection-unavailable')
+      if (isChromeBrowserConnectionUnavailable(response))
         return undefined;
       throw new Error(isRecord(response) && typeof response.error === 'string'
         ? response.error
@@ -165,14 +186,52 @@ export class ChromeAppServerHub {
       if (!peer.context.isClosed())
         await request(ChromeAppServerMethod.BrowserRelease, { threadId, grant }, { timeoutMs: 5_000 });
     };
-    if (signal.aborted || peer.browserRelay !== true) {
+    if (signal.aborted || disconnected()) {
       await close().catch(() => {});
-      throw new Error('The Chrome browser action was cancelled.');
+      signal.throwIfAborted();
+      return undefined;
     }
+    let pageRequestSent = false;
+    let pageRequestsInFlight = 0;
+    let dailyTarget: ChromeBrowserTarget | undefined;
     return {
-      execute: (command, operationSignal) =>
-        requestChromeBrowserAction(request, { threadId, grant, command }, operationSignal, assertCurrent),
-      close,
+      execute: async (command, operationSignal) => {
+        const executeDaily = () => {
+          operationSignal.throwIfAborted();
+          dailyTarget ??= createDailyTarget();
+          return dailyTarget.execute(command, operationSignal);
+        };
+        if (dailyTarget || (!pageRequestSent && !pageRequestsInFlight && disconnected())) {
+          return executeDaily();
+        }
+        let dispatchedPage = false;
+        try {
+          const result = await requestChromeBrowserAction(
+            request, { threadId, grant, command }, operationSignal, assertCurrent,
+            () => {
+              if (command.action === 'status') return;
+              dispatchedPage = true;
+              pageRequestsInFlight += 1;
+            },
+          );
+          pageRequestSent ||= dispatchedPage;
+          return result;
+        } catch (error) {
+          if (!(error instanceof ChromeBrowserConnectionUnavailableError)) {
+            pageRequestSent ||= dispatchedPage;
+            throw error;
+          }
+          // The extension explicitly rejected this request before touching the page.
+          // A previous or concurrent page request may still have used the grant.
+          if (pageRequestSent || pageRequestsInFlight > Number(dispatchedPage)) throw error;
+          return executeDaily();
+        } finally {
+          if (dispatchedPage) pageRequestsInFlight -= 1;
+        }
+      },
+      close: async () => {
+        await Promise.all([close(), dailyTarget?.close?.()]);
+      },
     };
   }
 
@@ -529,6 +588,12 @@ export class ChromeAppServerHub {
               peer.generation,
             );
             this.projection(threadId).accept(event);
+          }
+        }, () => {
+          if (epoch === this.observationEpoch && stream && this.streamSubscriptions.get(threadId) === stream) {
+            this.broadcast(
+              ChromeAppServerNotificationMethod.ThreadUpdated, { threadId, historyChanged: true }, threadId, peer.generation,
+            );
           }
         });
         try {

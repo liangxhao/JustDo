@@ -9,7 +9,7 @@ const ICON_SIZES = [16, 32, 48, 128];
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PRODUCT_NAME_TOKEN = '__PRODUCT_NAME__';
 const DESKTOP_VERSION_TOKEN = '__BUNDLED_DESKTOP_VERSION__';
-const CHROME_EXTENSION_VERSION = '2.5.3';
+const CHROME_EXTENSION_VERSION = '2.5.10';
 const CHROME_EXTENSION_ID = 'jboajogplelmaahjbomgflnfngpolgcb';
 const CHROME_EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAskQFUZFtJ36I7FXfGPJj+twgXrJgQDKju1ZFrXBQo+UgapYI3c+kcVgBbq+nNbivgYHHV30B/5iI7AxJcJSa1xxa5h34AzKrmg5CoFjdykj3qWZUyDLtueEiJVIKSKLZTdpphy6yqE8IIu7b5l5ZhRwFBio17S+Fo+M/oRzearW+qxYWioIrdF4qRu7KSdKYSHE1grVLI1PCl0g04rY22ITyuBLup13NlJM8w2I20O+Alk4Pe/uO2nxBnaKwB+LrDgQ7U8P6/AO5D/hN+xNVQLgS/gMhEf+W7WpQXjpCadi8xOdpb5YlKXfQtcg9jvDzbSvqNaWIqKlPup54R8hR0wIDAQAB';
@@ -169,7 +169,7 @@ function applyBackgroundOverlay(value) {
       'import { initializeTabSidePanel } from "./modules/tab-side-panel.js";\n' +
       'import { createBrowserActionBroker, registerSidePanelBrowser } from "./modules/sidepanel-browser-background.js";\n' +
       'import { createDesktopBrowserAuthority } from "./modules/desktop-browser-authority.js";\n' +
-      'import { createDesktopBrowserDocumentTransport } from "./modules/desktop-browser-document.js";\n' +
+      'import { coordinateBrowserDebugger, createDesktopBrowserDocumentTransport } from "./modules/desktop-browser-document.js";\n' +
       'import { BROWSER_REGISTER_METHOD } from "./modules/sidepanel-browser-client.js";\n' +
       'import { createWebLaunchBackground } from "./modules/web-launch-background.js";\n' +
       'import { trustedExtensionPage } from "./modules/web-launch-security.js";\n' +
@@ -245,6 +245,14 @@ function applyBackgroundOverlay(value) {
     'getNativeBootstrapStatus: async () => {\n    await tabAccessReady;\n    return await nativeBootstrap.status();\n  },',
     'passive product bootstrap status',
   );
+  result = replaceIntegrationAnchor(
+    result,
+    'const relayDebugger = createRelayDebugger({ policy: tabAccessPolicy, requireAutomationAllowed });',
+    'const relayDebugger = coordinateBrowserDebugger(\n' +
+      '  createRelayDebugger({ policy: tabAccessPolicy, requireAutomationAllowed }), tabAccessPolicy,\n' +
+      ');',
+    'coordinate relay and side-panel debugger acquisitions',
+  );
   return replaceIntegrationAnchor(
     result,
     'chrome.runtime.onMessage.addListener((msg, _sender, reply) => handlePopupMessage(msg, reply));',
@@ -259,7 +267,7 @@ function applyBackgroundOverlay(value) {
       ');\n' +
       'const browserActionBroker = createBrowserActionBroker({\n' +
       '  accessReady: tabAccessReady, policy: tabAccessPolicy, requireAutomationAllowed,\n' +
-      '  desktopDocuments: createDesktopBrowserDocumentTransport({ getRelayOwner: () => relaySocketOwner }),\n' +
+      '  desktopDocuments: createDesktopBrowserDocumentTransport({ getRelayOwner: () => relaySocketOwner, relayDebugger }),\n' +
       '});\n' +
       'const getDesktopRelayGeneration = () => relayState === "on" && relaySocketOwner?.isCurrent()\n' +
       '  ? relayAuthenticatedSocket : null;\n' +

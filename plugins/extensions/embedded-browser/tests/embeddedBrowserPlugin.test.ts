@@ -133,6 +133,22 @@ function fixture(
 }
 
 describe('embedded browser trusted execution integration', () => {
+  it.each([
+    [{ chosenBrowser: 'electron' }, 'evaluate', 'upload', undefined],
+    [{ connection: 'extension' }, 'fill', 'text', 'screenshot'],
+    [{ connection: 'cdp' }, 'hover', 'screenshot', 'upload'],
+  ])('reports capabilities of the actual browser status %j', async (status, kind, action, unavailable) => {
+    const f = fixture();
+    f.setResponse({ enabled: true, ...status });
+    await f.prompt();
+    f.prepare();
+
+    const result = await f.tool.execute('call', { action: 'status' });
+    expect(result.details.capabilities.act).toContain(kind);
+    expect(result.details.capabilities.actions).toContain(action);
+    if (unavailable) expect(result.details.capabilities.actions).not.toContain(unavailable);
+  });
+
   it('delivers host capacity guidance as a tool error without retrying or closing pages', async () => {
     const f = fixture();
     f.autoRespond(false);
@@ -257,16 +273,20 @@ describe('embedded browser trusted execution integration', () => {
     expect(f.requested()[0].command).toEqual({ action: 'open', headless: true });
   });
 
-  it('forces cron background mode and rejects explicit foreground without issuing a request', async () => {
+  it.each([
+    { action: 'open' },
+    { action: 'open', browser: 'embedded', headless: false },
+    { action: 'open', browser: 'chrome', headless: true },
+    { action: 'launch', browser: 'chrome' },
+  ])('passes the scheduled browser request to Main for routing: %j', async command => {
     const f = fixture('cron');
     await f.prompt();
-    f.prepare('automatic');
-    await f.tool.execute('automatic', { action: 'open' });
-    expect(f.requested()[0].command).toEqual({ action: 'open', headless: true });
-    f.prepare('foreground');
-    const result = await f.tool.execute('foreground', { action: 'open', headless: false });
-    expect(result.isError).toBe(true);
-    expect(f.requested()).toHaveLength(1);
+    f.prepare();
+
+    const result = await f.tool.execute('call', command);
+
+    expect(result.isError).toBeUndefined();
+    expect(f.requested()).toEqual([expect.objectContaining({ run: f.run, command })]);
   });
 
   it('rejects mismatched event identity and a retained native invocation', async () => {
@@ -364,8 +384,9 @@ describe('embedded browser trusted execution integration', () => {
     );
   });
 
-  it('keeps screenshots visible to the model and preserves explicit outbound sharing and untrusted metadata', async () => {
+  it('keeps screenshots visible to the model and returns a literal Windows attachment directive', async () => {
     const f = fixture();
+    sdk.saveMedia.mockResolvedValueOnce({ path: 'E:\\media\\验收 工作区\\outbound.png' });
     await f.prompt();
     f.prepare();
     const image = { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' };
@@ -377,13 +398,83 @@ describe('embedded browser trusted execution integration', () => {
     const result = await f.tool.execute('call', { action: 'screenshot' });
     expect(result.content).toContainEqual(image);
     expect(result.media).toEqual({ outbound: false });
-    expect(result.details.externalContent).toMatchObject({ untrusted: true, source: 'browser' });
-    expect(sdk.saveMedia).toHaveBeenCalled();
-    expect(
-      result.content.some(
-        (block: any) => block.type === 'text' && block.text.includes('sanitized outbound copy'),
-      ),
-    ).toBe(true);
+    expect(result.details).toMatchObject({
+      ok: true,
+      targetId: 'target',
+      url: 'https://example.test/',
+      screenshotPath: 'E:\\media\\验收 工作区\\outbound.png',
+      screenshotDirective: 'MEDIA: "E:/media/验收 工作区/outbound.png"',
+      externalContent: { untrusted: true, source: 'browser' },
+    });
+    expect(result.content).toContainEqual({
+      type: 'text',
+      text: expect.stringContaining(`\`\`\`text\n${result.details.screenshotDirective}\n\`\`\``),
+    });
+    expect(f.tool.outputSchema.properties.screenshotDirective).toMatchObject({
+      type: 'string',
+      description: expect.stringContaining('MEDIA:'),
+    });
+    expect(f.tool.description).toContain('call screenshot with deliver=true');
+    expect(result.details.media).toBeUndefined();
+    expect(sdk.saveMedia).toHaveBeenLastCalledWith(
+      Buffer.from(image.data, 'base64'), image.mimeType, 'outbound', expect.any(Number),
+      'embedded-browser-screenshot.png', undefined, { assertCommitAllowed: expect.any(Function) },
+    );
+  });
+
+  it('queues only requested screenshots for native reply delivery', async () => {
+    const f = fixture();
+    sdk.saveMedia.mockResolvedValueOnce({ path: 'E:\\media\\outbound\\screenshot.png' });
+    await f.prompt();
+    f.prepare();
+    const image = { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' };
+    f.setResponse({ content: [image], details: { ok: true, media: { outbound: false } } });
+
+    const result = await f.tool.execute('call', { action: 'screenshot', deliver: true });
+
+    expect(result.content).toContainEqual(image);
+    expect(result.details).toMatchObject({
+      screenshotDeliveryQueued: true,
+      media: { path: 'E:/media/outbound/screenshot.png', trustedLocalMedia: true },
+    });
+    expect(result.details).not.toHaveProperty('screenshotDirective');
+  });
+
+  it('honors cancellation at the outbound screenshot commit boundary', async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    await f.prompt();
+    f.prepare('call', controller.signal);
+    f.setResponse({ content: [{ type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' }] });
+    const commit = vi.fn(() => ({ path: 'screenshot.png' }));
+    sdk.saveMedia.mockImplementationOnce(async (...args) => {
+      controller.abort();
+      args[6]?.assertCommitAllowed();
+      return commit();
+    });
+
+    expect((await f.tool.execute('call', { action: 'screenshot' })).isError).toBe(true);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('keeps the screenshot available for observation when its outbound copy cannot be saved', async () => {
+    const f = fixture();
+    await f.prompt();
+    f.prepare();
+    sdk.saveMedia.mockRejectedValueOnce(new Error('Media store unavailable.'));
+    const image = { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' };
+    f.setResponse({ content: [image], details: { ok: true, targetId: 'target' } });
+
+    const result = await f.tool.execute('call', { action: 'screenshot' });
+
+    expect(result.content).toContainEqual(image);
+    expect(result.content).toContainEqual({
+      type: 'text',
+      text: expect.stringContaining('Screenshot sharing is unavailable'),
+    });
+    expect(result.details).toMatchObject({ ok: true, targetId: 'target' });
+    expect(result.details).not.toHaveProperty('screenshotPath');
+    expect(result.details).not.toHaveProperty('screenshotDirective');
   });
 
   it('connects a prepared registry tool to the separate live Gateway service', async () => {

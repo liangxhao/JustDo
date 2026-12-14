@@ -77,6 +77,25 @@ describe('authenticated browser history display metadata', () => {
       }),
     ).toEqual({ display: { sourceId: 'owner-1', sourceSegmentId: 'segment-1' } });
   });
+
+  it('recognizes the native stopped buffer even when its replay stop reason is stop', () => {
+    const stopped = {
+      role: 'assistant', stopReason: 'stop', content: 'Progress',
+      openclawAbort: { aborted: true, origin: 'rpc', runId: 'run-1' },
+    };
+    expect(readChromeExtensionHistoryDisplay(stopped).display).toEqual({
+      sourceRunId: 'run-1', stoppedPartial: true, stopReason: 'aborted',
+    });
+    expect(readChromeExtensionHistoryDisplay({
+      ...stopped, __openclaw: { runId: 'another-run' },
+    }).display).toEqual({ sourceRunId: null });
+    expect(readChromeExtensionHistoryDisplay({
+      role: 'assistant', stopReason: 'toolUse', __openclaw: { runId: 'run-1' },
+    }).display).toEqual({ sourceRunId: 'run-1', phase: 'commentary' });
+    expect(readChromeExtensionHistoryDisplay({
+      role: 'assistant', stopReason: 'toolUse', runId: 'run-1', __openclaw: { runId: 'another-run' },
+    }).display).toEqual({ sourceRunId: null, phase: 'commentary' });
+  });
   it('keeps native reply errors separate from tool failures and unrelated run timing', () => {
     expect(
       readChromeExtensionHistoryDisplay({ role: 'assistant', stop_reason: 'aborted' }),

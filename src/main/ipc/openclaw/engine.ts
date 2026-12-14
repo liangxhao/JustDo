@@ -8,6 +8,7 @@ import {
   OpenClawAssistantMediaIpc,
   type OpenClawAssistantMediaRequest,
   type OpenClawAssistantMediaResult,
+  parseStagedBrowserScreenshotSource,
 } from '../../../shared/openclaw/assistantMedia';
 import { type EngineCommandResult, EngineIpc } from '../../../shared/openclaw/engineStatus';
 import {
@@ -131,6 +132,26 @@ const isCanonicalManagedOutgoingMediaSource = (source: string, sessionKey: strin
   }
 };
 
+async function resolveStagedBrowserScreenshot(
+  manager: OpenClawEngineManager,
+  source: string,
+): Promise<string | null> {
+  const candidate = parseStagedBrowserScreenshotSource(source);
+  if (!candidate || !path.isAbsolute(candidate)) return null;
+  const outbound = path.join(manager.getStateDir(), 'media', 'outbound');
+  const name = path.basename(candidate);
+  if (path.relative(outbound, candidate) !== name) return null;
+  try {
+    const [realOutbound, realFile] = await Promise.all([
+      fs.promises.realpath(outbound),
+      fs.promises.realpath(candidate),
+    ]);
+    return path.relative(realOutbound, realFile) === name ? realFile : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readOpenClawAssistantMedia(
   manager: OpenClawEngineManager,
   request: OpenClawAssistantMediaRequest,
@@ -148,7 +169,9 @@ export async function readOpenClawAssistantMedia(
   }
   const isManagedInbound = isCanonicalManagedInboundMediaSource(source);
   const isManagedOutgoing = isCanonicalManagedOutgoingMediaSource(source, sessionKey);
-  if (!isManagedInbound && !isManagedOutgoing) {
+  const stagedScreenshot = isManagedInbound || isManagedOutgoing
+    ? null : await resolveStagedBrowserScreenshot(manager, source);
+  if (!isManagedInbound && !isManagedOutgoing && !stagedScreenshot) {
     return { success: false, error: 'Invalid Gateway image request' };
   }
   const controller = new AbortController();
@@ -178,7 +201,7 @@ export async function readOpenClawAssistantMedia(
       gatewayPath = source;
       headers['x-openclaw-requester-session-key'] = sessionKey;
     } else {
-      const query = new URLSearchParams({ source, sessionKey });
+      const query = new URLSearchParams({ source: stagedScreenshot ?? source, sessionKey });
       const agentId = resolveQualifiedSessionAgentId(sessionKey);
       if (agentId) query.set('agentId', agentId);
       gatewayPath = `/__openclaw__/assistant-media?${query.toString()}`;
@@ -194,7 +217,9 @@ export async function readOpenClawAssistantMedia(
     }
     const mimeType =
       response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (!mimeType.startsWith('image/')) {
+    const expectedScreenshotType = stagedScreenshot
+      ? (/\.png$/iu.test(stagedScreenshot) ? 'image/png' : 'image/jpeg') : null;
+    if (!mimeType.startsWith('image/') || (expectedScreenshotType && mimeType !== expectedScreenshotType)) {
       await cancelResponseBody(response);
       return { success: false, error: 'Gateway response is not an image' };
     }

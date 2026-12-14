@@ -789,6 +789,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
   async subscribeThreadEvents(
     sessionId: string,
     listener: (event: ChromeExtensionAppServerStreamEvent) => void,
+    onHistoryChanged?: () => void,
   ): Promise<() => void> {
     this.requireChromeSession(sessionId);
     await this.deps.ensureEngineRunning();
@@ -803,6 +804,20 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     let streamGeneration = runtime.getGatewayClientGeneration?.();
     const handle = (frame: GatewayEventFrame) => {
       if (!this.findChromeSession(sessionId)) return;
+      if (frame.event === 'session.message') {
+        const payload = isRecord(frame.payload) ? frame.payload : undefined;
+        if (
+          onHistoryChanged &&
+          typeof payload?.sessionKey === 'string' &&
+          identities.has(normalizeMessageSessionKey(payload.sessionKey)) &&
+          this.deps.getRuntime() === runtime && streamClient &&
+          runtime.getGatewayClient() === streamClient &&
+          runtime.getGatewayClientGeneration() === streamGeneration &&
+          !isHiddenNativeMessage(payload.message) &&
+          getChromeAssistantDeliverables(payload.message).length > 0
+        ) onHistoryChanged();
+        return;
+      }
       let value: ChromeExtensionStreamEvent;
       if (frame.event === 'agent' || frame.event === 'session.tool') {
         const event = normalizeAgentEvent({
@@ -882,10 +897,12 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         await runtime.requestGateway('sessions.messages.subscribe', { key });
         this.requireChromeSession(sessionId);
       }
-      if (this.deps.getRuntime() === runtime && runtime.getGatewayClient?.() === client &&
+      if (!disposed && this.deps.getRuntime() === runtime && runtime.getGatewayClient?.() === client &&
         runtime.getGatewayClientGeneration?.() === generation) {
+        const reconnected = client !== streamClient || generation !== streamGeneration;
         streamClient = client;
         streamGeneration = generation;
+        if (reconnected) onHistoryChanged?.();
       }
     };
     const reconnect = () => {

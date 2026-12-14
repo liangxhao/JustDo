@@ -84,6 +84,7 @@ const sameScope = (left: BrowserExecutionScope, right: BrowserExecutionScope): b
 
 type ChromeTargetLease = {
   threadId: string;
+  bound: boolean;
   admissionRevision: number;
   controller: AbortController;
   target: Promise<ChromeBrowserTarget>;
@@ -439,8 +440,8 @@ export class EmbeddedBrowserGatewayBridge {
       if (entry && !sameRun(entry.run, event.run)) throw new Error('Browser run identity changed.');
       const capturedEntry = entry;
       const ownershipRevision = this.ownershipRevision;
-      const desktop =
-        event.run.trigger === 'user' ? this.options.getDesktopSession(event.run.sessionKey) : null;
+      const scheduled = event.run.trigger === 'cron';
+      const desktop = scheduled ? null : this.options.getDesktopSession(event.run.sessionKey);
       const pending = this.pending.get(event.requestId);
       if (pending && desktop) pending.desktopSessionId = desktop.id;
       const { scope, source, nativeOnlyOwnerId } = await this.prepareScope(
@@ -457,9 +458,7 @@ export class EmbeddedBrowserGatewayBridge {
         const verificationRevision = this.ownershipRevision;
         const current = await this.prepareScope(
           event.run,
-          event.run.trigger === 'user'
-            ? this.options.getDesktopSession(event.run.sessionKey)
-            : null,
+          scheduled ? null : this.options.getDesktopSession(event.run.sessionKey),
           event.command,
           event.executionSource,
         );
@@ -480,15 +479,20 @@ export class EmbeddedBrowserGatewayBridge {
         if (intent === CHROME_BROWSER_INTENT || intent === BrowserLinkTarget.Embedded)
           command = { ...command, browser: intent };
       }
+      if (scheduled && command.headless !== undefined) {
+        // Scheduled display mode belongs to the selected backend, including for old saved prompts.
+        const { headless: _headless, ...routingCommand } = command;
+        command = routingCommand;
+      }
       const { browser } = command;
-      const sidePanel = this.options.getSidePanelExecution?.(event.run);
+      const sidePanel = scheduled ? undefined : this.options.getSidePanelExecution?.(event.run);
       if (sidePanel) {
         const result = await sidePanel(command, controller.signal);
         assertCurrent();
         await this.options.resolve(event.requestId, { ok: true, result });
         return;
       }
-      const desktopDevice = this.options.getDesktopGatewayDeviceId?.();
+      const desktopDevice = desktop && this.options.getDesktopGatewayDeviceId?.();
       const hasDesktopAuthority = Boolean(desktopDevice && event.requesterDeviceId === desktopDevice);
       if (desktop?.source === CoworkSessionSource.ChromeExtension && !hasDesktopAuthority)
         throw new Error('Share the current tab in Chrome and send the browser task again from the side panel.');
@@ -497,15 +501,17 @@ export class EmbeddedBrowserGatewayBridge {
         if (browser !== CHROME_BROWSER_INTENT)
           throw new Error('Launching Chrome requires browser=chrome.');
         const launchChrome = this.options.launchChrome;
-        if (!launchChrome || !desktopChat || command.headless === true) {
-          throw new Error('Launching Chrome is available in foreground desktop chats only.');
+        if (!launchChrome || (!scheduled && !desktopChat) || command.headless === true) {
+          throw new Error('Launching Chrome is available in desktop chats and scheduled assistant tasks.');
         }
         const url = command.url ?? command.targetUrl;
         const destination =
           url === undefined ? undefined : await normalizeNavigationUrl(url, { webOnly: true });
         assertCurrent();
-        if (!event.requesterDeviceId || this.options.getDesktopGatewayDeviceId?.() !== event.requesterDeviceId)
+        if (!scheduled && (!event.requesterDeviceId ||
+          this.options.getDesktopGatewayDeviceId?.() !== event.requesterDeviceId)) {
           throw new Error('Launching Chrome requires an authenticated desktop chat connection.');
+        }
         const launched = await launchChrome(destination);
         assertCurrent();
         if (!launched.success) throw new Error(launched.error || 'Chrome could not be launched.');
@@ -521,25 +527,33 @@ export class EmbeddedBrowserGatewayBridge {
         return;
       }
       const claimChrome = this.options.claimDesktopChrome;
-      // Losing the sender identity cannot re-enable built-in control or grant Chrome access.
-      const chromeOnly = desktopChat && !desktopChat.external &&
-        this.options.isDesktopEmbeddedBrowserEnabled?.() === false;
+      // Desktop chat and verified scheduled runs read the same preference. The
+      // scheduled scope supplies its own grant identity without a live renderer.
+      const usesBrowserPreference = scheduled || Boolean(desktopChat && !desktopChat.external);
+      const chromeOnly = usesBrowserPreference && this.options.isDesktopEmbeddedBrowserEnabled?.() === false;
       if (chromeOnly && (
         action === 'importprofile' || command.headless === true ||
         (browser !== undefined && browser !== CHROME_BROWSER_INTENT)
       )) {
         throw new Error(
-          'The built-in browser is turned off for desktop chats. Use Chrome or turn on built-in browser control in Settings.',
+          'The built-in browser is turned off. Use Chrome or turn on built-in browser control in Settings.',
         );
       }
       const wantsChrome = action !== 'importprofile' &&
         (browser === CHROME_BROWSER_INTENT || chromeOnly);
+      const mayChooseBrowser = usesBrowserPreference && (scheduled || hasDesktopAuthority);
+      const chromeThreadId = scheduled ? scope.sessionId : hasDesktopAuthority ? desktopChat?.id : undefined;
       let chromeTarget = this.chromeTargets.get(key);
-      if (chromeTarget && browser === BrowserLinkTarget.Embedded)
+      const keepChrome = chromeTarget && (chromeTarget.bound || !mayChooseBrowser);
+      const unboundStatus = action === 'status' && mayChooseBrowser && !keepChrome && !this.runs.has(key);
+      if (keepChrome && browser === BrowserLinkTarget.Embedded)
         throw new Error('This browser task already owns a Chrome tab.');
-      if (wantsChrome || chromeTarget) {
-        if (!claimChrome || !desktopChat || !hasDesktopAuthority || command.headless === true) {
-          throw new Error('Chrome tab control requires an authenticated desktop chat or Chrome side panel.');
+      if (wantsChrome || keepChrome) {
+        if (
+          !claimChrome || !chromeThreadId || command.headless === true ||
+          (chromeTarget && !chromeTarget.bound && !mayChooseBrowser)
+        ) {
+          throw new Error('Chrome tab control requires an authenticated desktop chat, Chrome side panel, or scheduled assistant task.');
         }
         if (this.runs.has(key)) {
           throw new Error('This browser task already owns a built-in browser scope. Start a new turn to use Chrome.');
@@ -547,12 +561,16 @@ export class EmbeddedBrowserGatewayBridge {
         if (!chromeTarget) {
           const lifetime = new AbortController();
           chromeTarget = {
-            threadId: desktopChat.id,
+            threadId: chromeThreadId,
+            bound: !unboundStatus,
             admissionRevision: event.admissionRevision,
             controller: lifetime,
-            target: claimChrome(desktopChat.id, JSON.stringify([key, event.admissionRevision]), lifetime.signal),
+            target: claimChrome(chromeThreadId, JSON.stringify([key, event.admissionRevision]), lifetime.signal),
           };
           this.chromeTargets.set(key, chromeTarget);
+        } else if (!unboundStatus) {
+          // Reuse the status connection for a Chrome page action, including its CDP authorization.
+          chromeTarget.bound = true;
         }
         let target: ChromeBrowserTarget;
         try {
@@ -577,6 +595,20 @@ export class EmbeddedBrowserGatewayBridge {
         await this.options.resolve(event.requestId, { ok: true, result });
         return;
       }
+      if (scheduled) command = { ...command, headless: true };
+      if (unboundStatus) {
+        const result = await this.options.execute(event.sessionKey, command, controller.signal, {
+          ...scope,
+          allowLocalFiles: event.policy.allowLocalFiles,
+        });
+        scope.assertCurrent?.();
+        assertCurrent();
+        await this.options.resolve(event.requestId, { ok: true, result });
+        return;
+      }
+      // A page action has now selected the built-in browser instead of the Chrome probe.
+      if (action !== 'status' && chromeTarget && !chromeTarget.bound && mayChooseBrowser)
+        this.releaseChromeTarget(key);
       // Source preparation yields. Another call may already have admitted this
       // run; a conflicting late read must not borrow or retire its resources.
       entry = this.runs.get(runKey(event.run));
@@ -803,7 +835,7 @@ export class EmbeddedBrowserGatewayBridge {
       throw new Error('The scheduled task for this browser run could not be verified.');
     }
     if (job.management === 'managed') {
-      throw new Error('System-managed scheduled tasks cannot use the embedded browser.');
+      throw new Error('System-managed scheduled tasks cannot use browser control.');
     }
     // OpenClaw runs both targets in detached sessions. Form editability is unrelated.
     if (

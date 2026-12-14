@@ -1,6 +1,8 @@
 import type { BrowserRecordingDraft } from '@shared/browser/browserRecording';
 import { readRecordingFileReference } from '@shared/browser/browserRecordingFiles';
+import { parseStagedBrowserScreenshotSource } from '@shared/openclaw/assistantMedia';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
+import MarkdownIt from 'markdown-it';
 
 import { getTranscriptMedia, isTranscriptImage } from '@/libs/openclaw-chat/attachments';
 import {
@@ -842,6 +844,39 @@ export async function rewindToUserMessage(
   }
 }
 
+const screenshotMarkdown = new MarkdownIt();
+const validateScreenshotMarkdownLink = screenshotMarkdown.validateLink.bind(screenshotMarkdown);
+screenshotMarkdown.validateLink = source =>
+  parseStagedBrowserScreenshotSource(source) !== null || validateScreenshotMarkdownLink(source);
+
+function stagedScreenshotsInAssistantMarkdown(
+  content: unknown[],
+  existingSources: readonly string[],
+): Array<{ path: string; fileName: string; kind: 'image' }> {
+  const text = content.flatMap(block => {
+    const value = asRecord(block);
+    return value?.type === 'text' && typeof value.text === 'string' ? [value.text] : [];
+  }).join('\n');
+  if (!text.includes('embedded-browser-screenshot---')) return [];
+  const existing = new Set(existingSources.map(parseStagedBrowserScreenshotSource));
+  const screenshots = [];
+  for (const block of screenshotMarkdown.parse(text, {})) {
+    for (const token of block.children ?? []) {
+      if (token.type !== 'image') continue;
+      const path = token.attrGet('src');
+      const decoded = parseStagedBrowserScreenshotSource(path);
+      if (!path || !decoded || existing.has(decoded)) continue;
+      existing.add(decoded);
+      screenshots.push({
+        path,
+        fileName: token.content.trim() || decoded.slice(decoded.lastIndexOf('/') + 1),
+        kind: 'image' as const,
+      });
+    }
+  }
+  return screenshots;
+}
+
 export async function resolveTranscriptImageUrl(
   this: ChatControllerHistoryContext,
   mediaPath: string,
@@ -850,8 +885,9 @@ export async function resolveTranscriptImageUrl(
   const trimmedPath = mediaPath.trim();
   if (/^(?:data|blob|https?):/iu.test(trimmedPath)) return trimmedPath;
 
-  const managedInbound = /^media:\/\/inbound\/[^/?#]+$/iu.test(trimmedPath);
-  const cacheKey = managedInbound ? `${sessionKey}\0${trimmedPath}` : trimmedPath;
+  const gatewayImage = /^media:\/\/inbound\/[^/?#]+$/iu.test(trimmedPath) ||
+    parseStagedBrowserScreenshotSource(trimmedPath) !== null;
+  const cacheKey = gatewayImage ? `${sessionKey}\0${trimmedPath}` : trimmedPath;
   const cached = this.transcriptImageCache.get(cacheKey);
   if (cached) return cached;
 
@@ -861,7 +897,7 @@ export async function resolveTranscriptImageUrl(
     }
     this.transcriptImageReadsActive += 1;
     try {
-      if (managedInbound) {
+      if (gatewayImage) {
         const result = await window.electron.openclaw.engine.readAssistantMediaDataUrl({
           source: trimmedPath,
           sessionKey,
@@ -943,8 +979,14 @@ export async function resolveManagedHistoryImages(
           }
         }),
       );
+      const media = getTranscriptMedia(record);
+      if (record.role === 'assistant') {
+        media.push(...stagedScreenshotsInAssistantMarkdown(
+          originalContent, [...assistantMediaUrls(record), ...media.map(item => item.path)],
+        ));
+      }
       const transcriptImages = await Promise.all(
-        getTranscriptMedia(record).map(async media => {
+        media.map(async media => {
           if (!isTranscriptImage(media)) return null;
           try {
             const imageUrl = await this.resolveTranscriptImageUrl(media.path, sessionKey);
