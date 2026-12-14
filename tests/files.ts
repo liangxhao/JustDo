@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { BrowserWindow, WebContentsView } from 'electron';
 import { WindowsFileClipboard } from '../src/main/windows-file-clipboard.js';
 import { verifyFileTreeControls } from './file-tree-ui.js';
+import { showLauncher } from './panel.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -104,7 +105,7 @@ export async function verifyFiles({ run, click, check, capture, directory }: Har
   }
   await verifyFileTreeControls({ run, click, check, directory });
   await click('#panel-close');
-  await check('return to launcher', "q('#tool-review')");
+  await showLauncher({ run, click, check });
   assert.equal(await run("!!q('[data-recent-file=\"资料/示例.txt\"], [data-recent-file=\"资料/改名.txt\"]')"), false);
   await click('#tool-review');
   await check('added files', "q('[data-change=\"核对结果.txt\"][data-status=added]') && q('[data-change=\"资料/示例.txt\"]')");
@@ -121,7 +122,7 @@ export async function verifyFiles({ run, click, check, capture, directory }: Har
   await click('#review-refresh');
   await check('refresh disk changes', "!q('[data-change=\"资料/示例.txt\"]') && q('[data-change=\"项目记录.txt\"]')");
   await click('#panel-close');
-  await check('back to workspace tools', "q('#tool-files')");
+  await showLauncher({ run, click, check });
 }
 
 function editingControls(check: Harness['check']) {

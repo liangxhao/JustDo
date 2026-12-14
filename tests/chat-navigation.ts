@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { showLauncher } from './panel.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -79,7 +80,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await click('.chat-markdown [data-file-path="项目记录.txt"]');
   await check('preview linked file', "q('#file-editor .view-lines')?.textContent.includes('四件') && q('#file-editor').checkVisibility()");
   await click('#panel-close');
-  await check('back to launcher', "q('#tool-terminal')?.checkVisibility()");
+  await showLauncher({ run, click, check });
   await send('排队测试中断');
   await check('can queue while streaming', "q('#queue-next') && q('#stop button:enabled')");
   await run("input('#prompt', '退回草稿')");

@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from 'electron';
 
 import { createDrawioHost } from '../drawio/main.js';
 import { drawingControl } from '../drawio/control.js';
@@ -12,6 +12,8 @@ import { CommandMode, CommandSandboxChannel, isCommandMode } from '../command-sa
 import { loadCommandSandbox } from './command-sandbox.js';
 import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
+import { resolveAppearanceTheme } from '../shared/appearance-themes.js';
+import type { PreferenceState } from '../preferences.js';
 import { isLoopback, ModelProfile } from './profile.js';
 import { loadWorkspaceHistory } from './workspace-history.js';
 import { Attachments } from './attachments.js';
@@ -34,6 +36,7 @@ import { appPermission } from './app-permission.js';
 import { connectSpeech } from './speech.js';
 import { connectApplication } from './application-settings.js';
 import { PreferenceStore } from './preferences.js';
+import { connectWindowControls } from './window-controls.js';
 import { loadProxySettings, ProxyLoadError } from './proxy.js';
 import { loadOutboundHeaders, OutboundHeaderLoadError } from './outbound-headers.js';
 import { createOutboundHeaderPolicy, loadExtensionHeaderPolicies } from './outbound-header-policy.js';
@@ -283,7 +286,22 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 async function connectRenderer() {
   proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
-  listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
+  if (process.platform === 'win32') {
+    connectWindowControls(win, listen, () => preferences.language());
+    const updateBackground = () => {
+      void preferences.read().then(state => {
+        if (!win.isDestroyed()) win.setBackgroundColor(windowBackground(state));
+      });
+    };
+    nativeTheme.on('updated', updateBackground);
+    win.once('closed', () => nativeTheme.removeListener('updated', updateBackground));
+  }
+  listen(Channel.Preferences, async patch => {
+    if (patch === undefined) return preferences.read();
+    const state = await preferences.update(patch);
+    if (process.platform === 'win32' && !win.isDestroyed()) win.setBackgroundColor(windowBackground(state));
+    return state;
+  });
   listen(CommandSandboxChannel, async request => {
     if (request === undefined || request === 'refresh') return commandSandbox.inspect(request === 'refresh');
     if (!isCommandMode(request)) throw new Error('Invalid command execution mode');
@@ -661,6 +679,11 @@ function prepareDefaultWorkspace(home: string): string | undefined {
   }
 }
 
+function windowBackground(state: PreferenceState) {
+  const theme = resolveAppearanceTheme(state.theme, state.themeId, nativeTheme.shouldUseDarkColors);
+  return theme.id === 'classic-dark' ? '#1c2028' : theme.tokens['surface-raised'];
+}
+
 async function start(test?: DesktopTest) {
   app.setName(PRODUCT_NAME);
   if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
@@ -714,7 +737,11 @@ async function start(test?: DesktopTest) {
   }
   if (test?.live && (!models.info().model || !isLoopback(models.info().baseURL)))
     throw new Error('Live tests require a configured local model');
+  const windowsChrome = process.platform === 'win32' ? {
+    frame: false, titleBarStyle: 'hidden' as const, backgroundColor: windowBackground(await preferences.read()),
+  } : {};
   win = new BrowserWindow({
+    ...windowsChrome,
     icon: resolve(__dirname, '../resources/icons/logo.png'),
     title: PRODUCT_NAME, width: 1440, height: 900, minWidth: 900, minHeight: 520,
     show: false, autoHideMenuBar: true,

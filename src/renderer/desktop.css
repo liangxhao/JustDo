@@ -142,7 +142,6 @@
 }
 .workspace { flex: none; border-left: 1px solid var(--border); }
 .workspace > header { border-bottom: 1px solid var(--border); }
-.workspace[data-drawing=true] { flex-basis: clamp(360px, 60%, calc(100% - 320px)); overflow: hidden; }
 .diagrams button {
   display: inline-flex;
   align-items: center;

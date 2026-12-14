@@ -18,6 +18,7 @@ import { WorktreeSettings } from './worktrees';
 import { SpeechSettings } from './speech';
 import { ComputerSettings } from './computer-settings';
 import { SandboxSettings } from './sandbox-settings';
+import { WindowTitleBar } from './window-chrome';
 import './settings.css';
 
 const pages = [
@@ -103,6 +104,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
+    if (window.harness.windowControls) node.querySelector<HTMLButtonElement>('#close-settings')?.focus();
     return () => node.close();
   }, []);
   useEffect(() => { content.current?.scrollTo(0, 0); }, [page]);
@@ -112,6 +114,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const title = pages.find(row => row[0] === page)?.[label];
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
     onCancel={event => { if (event.target === event.currentTarget && !event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
+    <WindowTitleBar settings />
     <nav className="settings-nav" aria-label={t.settings}>
       <div className="settings-heading">
         <button type="button" id="close-settings" disabled={saving} aria-label={t.back} title={t.back}

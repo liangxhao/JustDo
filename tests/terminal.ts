@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { showLauncher } from './panel.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -73,5 +74,6 @@ export async function verifyTerminal({ run, click, check, capture, directory }: 
   await click('#terminal-send');
   await check('drain final output on shell exit', "q('#terminal-start:enabled') && q('#terminal-output .xterm-rows')?.textContent.includes('final-line')", 30000);
   await click('#panel-close');
-  await check('workspace tools restored', "q('#tool-terminal') && !q('#terminal-start')");
+  await check('terminal tab and shell released', "!q('#terminal-start, [data-panel-tab=terminal]')");
+  await showLauncher({ run, click, check });
 }

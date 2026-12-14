@@ -11,6 +11,7 @@ import { terminal } from './terminal.js';
 import { mcpUi } from './mcp-ui.js';
 import { application } from './application-settings.js';
 import { worktrees } from './worktrees.js';
+import { windowControls } from './window-controls.js';
 
 const api: Window['harness'] = {
   speech: {
@@ -24,6 +25,7 @@ const api: Window['harness'] = {
   mcpUi,
   application,
   worktrees,
+  windowControls,
   computer: enabled => ipcRenderer.invoke(Channel.Computer, enabled),
   commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),

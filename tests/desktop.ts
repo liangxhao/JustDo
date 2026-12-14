@@ -771,6 +771,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       // A valid directory only becomes a recent selection after an explicit pick.
       await assert.rejects(run(`window.harness.workspace({recent: ${JSON.stringify(folderPath)}})`));
       assert.equal((await state()).sessionId, original.sessionId);
+      if (await run<boolean>("!!q('[data-testid=right-workspace]')")) await click('#panel-hide');
       await check('main chat directory action without a Draw.io toolbar button',
         `q('.room > header #chat-workspace:enabled')?.checkVisibility() && !q('.room > header #draw-new') &&
           q('[data-testid=toggle-workspace][aria-expanded=false]')`);

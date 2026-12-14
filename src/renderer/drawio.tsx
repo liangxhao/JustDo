@@ -40,9 +40,10 @@ interface CanvasProps {
   active: boolean;
   onClose(): void;
   onDirtyChange(dirty: boolean): void;
+  onBusyChange(busy: boolean): void;
 }
 
-export function DrawioCanvas({ diagram, sessionId, runId, active, onClose, onDirtyChange }: CanvasProps) {
+export function DrawioCanvas({ diagram, sessionId, runId, active, onClose, onDirtyChange, onBusyChange }: CanvasProps) {
   // Switching language must not reload the iframe and discard unsaved edits.
   const [lang] = useState(i18nService.getLanguage);
   const t = copy[i18nService.getLanguage()];
@@ -61,6 +62,7 @@ export function DrawioCanvas({ diagram, sessionId, runId, active, onClose, onDir
   const operation = useRef<CanvasOperation>();
   const [dirty, setDirty] = useState(false);
   useLayoutEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
+  useLayoutEffect(() => { onBusyChange(busy || applying); }, [busy, applying, onBusyChange]);
 
   function post(message: object) {
     // This frame has an opaque origin. Only its own WindowProxy can reply.
@@ -281,7 +283,7 @@ export function DrawioCanvas({ diagram, sessionId, runId, active, onClose, onDir
           </button>
         ))}
         <button id="drawio-close" disabled={busy || applying} aria-label={t.close} title={t.close}
-          onClick={() => { if (confirmDiscard()) onClose(); }}>×</button>
+          onClick={onClose}>×</button>
       </header>
       {unavailable ? <div role="alert">
         {notice || t.unavailable}

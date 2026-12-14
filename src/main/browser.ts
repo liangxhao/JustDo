@@ -408,11 +408,14 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (!background) select(tab);
     navigate(tab, url, fromAddressBar);
     publish();
-    return true;
+    return tab;
   }
 
   listen(BrowserChannel.State, snapshot);
-  listen(BrowserChannel.Open, url => open(url, false, true));
+  listen(BrowserChannel.Open, url => {
+    const tab = open(url, false, true);
+    return tab ? tab.id : undefined;
+  });
   listen(BrowserChannel.Navigate, (url, id) => !!active && active.id === id && navigate(active, url, true));
   listen(BrowserChannel.Layout, (id, value) => {
     if (!active || id !== active.id) return;

@@ -7,7 +7,19 @@ interface Harness {
   capture(name: string): Promise<void>;
 }
 
+export async function showLauncher({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>) {
+  if (!await run<boolean>("!!q('[data-testid=right-workspace]')")) await click('[data-testid=toggle-workspace]');
+  if (!await run<boolean>("q('#launch-url')?.checkVisibility() === true")) await click('#panel-home');
+  await check('workspace launcher available', "q('#launch-url')?.checkVisibility()");
+}
+
 export async function verifyPanel({ run, click, check, capture }: Harness) {
+  const tabs = (step: string, tools: string[], selected: number) => check(step, `(() => {
+    const buttons = [...document.querySelectorAll('.panel-tabs [role=tab]')];
+    return buttons.map(button => button.dataset.panelTab).join(' ') === ${JSON.stringify(tools.join(' '))} &&
+      buttons.every((button, index) => button.getAttribute('aria-selected') === String(index === ${selected}));
+  })()`);
+  await tabs('workspace opens with a single selected launcher', ['home'], 0);
   const keys = await run<string[]>("Array.from(document.querySelectorAll('.panel-tools button'), button => button.id)");
   assert.deepEqual(keys, ['tool-review', 'tool-terminal', 'tool-files', 'tool-chat']);
   const apps = await run<string[]>("Array.from(document.querySelectorAll('.panel-apps > button'), button => button.id)");
@@ -48,4 +60,42 @@ export async function verifyPanel({ run, click, check, capture }: Harness) {
     changes--;
     await check('restore initial width', `Number(q('.panel-grip').getAttribute('aria-valuenow')) === ${width - changes * 24}`);
   }
+
+  await run("input('#launch-url', '未提交的查询')");
+  await click('#panel-home');
+  await tabs('plus adds a separate launcher', ['home', 'home'], 1);
+  await check('new tab has a fresh address field', "q('#launch-url')?.value === ''");
+  await click('#tool-review');
+  await tabs('review replaces only its launcher', ['home', 'review'], 1);
+  await click('[data-panel-tab=home]');
+  await check('original launcher is still available', "q('#tool-review')?.checkVisibility()");
+  await click('#tool-review');
+  await tabs('selecting review again reuses its tab', ['home', 'review'], 1);
+  await click('#panel-home');
+  await click('#tool-files');
+  await click('#panel-home');
+  await click('#tool-chat');
+  await tabs('tools share the tab strip in creation order', ['home', 'review', 'files', 'chat'], 3);
+  await check('side chat is ready', "q('#side-prompt:enabled')?.checkVisibility()");
+  await click('[data-panel-tab=review]');
+  await click('#panel-close');
+  await tabs('closing the active tab selects its right neighbor', ['home', 'files', 'chat'], 1);
+
+  await click('#panel-home');
+  await tabs('a fresh launcher follows the open tools', ['home', 'files', 'chat', 'home'], 3);
+  await run(`q('[data-panel-tab=files]').dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true, cancelable: true, button: 2
+  }))`);
+  await check('file tab context menu', "q('.panel-tab-context [data-tab-action=close-right]:enabled')?.checkVisibility()");
+  await capture('desktop-tab-menu.png');
+  await click('.panel-tab-context [data-tab-action=close-right]');
+  await tabs('close right removes both later tabs and activates the survivor', ['home', 'files'], 1);
+  await check('closed side chat was released', "!q('#side-prompt, .panel-tab-context')");
+  await click('#panel-close');
+  await tabs('closing the rightmost tab selects its left neighbor', ['home'], 0);
+  await click('#panel-close');
+  await check('closing the last tab hides the workspace', "!q('[data-testid=right-workspace]')");
+  await click('[data-testid=toggle-workspace]');
+  await tabs('reopening starts with one fresh tab', ['home'], 0);
+  await check('launcher restored for browsing', "q('#launch-url')?.checkVisibility() && q('#launch-url').value === ''");
 }

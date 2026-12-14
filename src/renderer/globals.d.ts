@@ -2,6 +2,11 @@ type Snapshot = import('../protocol.js').SessionView & { productName: string };
 
 interface Window {
   harness: {
+    windowControls?: {
+      state(): Promise<import('../protocol.js').MainWindowState>;
+      act(action: import('../protocol.js').WindowAction): Promise<void>;
+      watch(listener: (state: import('../protocol.js').MainWindowState) => void): () => void;
+    };
     speech: import('../speech.js').SpeechBridge;
     mcpUi: import('../mcp-ui.js').McpUiBridge;
     application: import('../application-settings.js').ApplicationBridge;

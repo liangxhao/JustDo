@@ -137,10 +137,22 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
+  // The OS may assign a port that Fetch reserves for a different protocol.
+  let address;
+  for (;;) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    try {
+      const response = await fetch('http://127.0.0.1:' + address.port + '/mcp');
+      await response.body?.cancel();
+      break;
+    } catch (error) {
+      await new Promise<void>(done => server.close(() => done()));
+      if (!(error instanceof Error && error.cause instanceof Error && error.cause.message === 'bad port')) throw error;
+    }
+  }
   try {
     const plugin = (version: number) => writeFileSync(resolve(directory, 'sample.mjs'), [
       "import { defineTool } from '@deepseek-ai/dsh-tools';",

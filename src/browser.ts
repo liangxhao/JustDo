@@ -80,7 +80,7 @@ export interface BrowserState {
 export interface BrowserBridge {
   state(): Promise<BrowserState>;
   subscribe(listener: (state: BrowserState) => void): () => void;
-  open(url: string): Promise<boolean>;
+  open(url: string): Promise<string | undefined>;
   navigate(url: string, id: string): Promise<boolean>;
   action(action: BrowserAction, id?: string): Promise<void>;
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;

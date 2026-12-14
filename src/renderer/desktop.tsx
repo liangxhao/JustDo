@@ -130,6 +130,7 @@ export function Desktop() {
   const [workspaceAnchor, anchorWorkspace] = useState<HTMLButtonElement>();
   const dismissWorkspace = useCallback(() => anchorWorkspace(undefined), []);
   const dirty = useRef(false);
+  const drawingBusy = useRef(false);
   const fileDirty = useRef(false);
   const leaveFile = useRef<() => boolean>();
   const setFileDirty = useCallback((value: boolean) => { fileDirty.current = value; }, []);
@@ -365,19 +366,22 @@ export function Desktop() {
     });
   }
 
-  const canLeaveDrawing = () => !dirty.current || window.confirm(t.discard);
+  const canLeaveDrawing = () => !drawingBusy.current && (!dirty.current || window.confirm(t.discard));
   const canLeave = () => canLeaveDrawing() && leaveFile.current?.() !== false;
   const canOpenScheduledSession = (id: string) => id === sessionId ||
     (!locked && (sessions.some(item => item.id === id) || state.draftSessionIds?.includes(id) === true));
   function closeDrawing() {
     dirty.current = false;
+    drawingBusy.current = false;
     draw(undefined);
   }
   function openDrawing(xml?: string, title?: string) {
-    if (pending.current || !canLeaveDrawing()) return;
+    if (pending.current || !canLeaveDrawing()) return false;
     dirty.current = false;
     setPage('chat');
+    showWorkspace(true);
     draw({ key: ++sequence.current, diagram: xml ? { xml, title: title?.trim() || t.diagram } : undefined });
+    return true;
   }
   function changeSession(action: () => Promise<void>) {
     if (pending.current || !canLeave()) return;
@@ -473,7 +477,7 @@ export function Desktop() {
       folder={model.workspace} onDelete={removeChats}
       rail={{
         scheduleBadge: { unread: scheduleController.unread, failed: scheduleController.failed },
-        onWorkspace: () => { if (canLeaveDrawing()) { closeDrawing(); setPage('chat'); showWorkspace(true); } },
+        onWorkspace: () => { setPage('chat'); showWorkspace(true); },
         onDraw: model.drawEnabled ? () => openDrawing() : undefined,
       }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
@@ -534,7 +538,7 @@ export function Desktop() {
           {messages.length > 0 && model.workspace && <span id="workspace-badge" title={model.workspace}>
             <FolderIcon /><bdi dir="ltr">{model.workspace.split(/[\\/]/).filter(Boolean).at(-1) || model.workspace}</bdi>
           </span>}
-          {messages.length > 0 && !canvas && <button type="button" id="chat-workspace" title={folderAction}
+          {messages.length > 0 && <button type="button" id="chat-workspace" title={folderAction}
             aria-label={folderAction} aria-haspopup="dialog" aria-expanded={!!workspacePicker && workspaceAnchor.id === 'chat-workspace'}
             disabled={locked} onClick={event => selectWorkspace(event.currentTarget)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -544,10 +548,10 @@ export function Desktop() {
             </svg>
           </button>}
           {messages.length > 0 && <div id="chat-actions" />}
-          {!canvas && <button ref={workspaceToggle} data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
+          <button ref={workspaceToggle} data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
             title={t.workspace} onClick={() => showWorkspace(!workspace)}>
             {!workspace ? <NewPanelIcon /> : <WorkspaceSidebarIcon />}
-          </button>}
+          </button>
         </header>
         <div className="thread" data-empty={!messages.length}>
           {!messages.length ? <div className="welcome">
@@ -556,8 +560,7 @@ export function Desktop() {
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={event => {
             const path = (event.target as Element).closest<HTMLElement>('button[data-file-path]')?.dataset.filePath;
-            if (!path || !model.workspace || !canLeaveDrawing()) return;
-            closeDrawing();
+            if (!path || !model.workspace) return;
             showWorkspace(true);
             openFile({ sessionId, path });
           }}><FileScope.Provider value={model.workspace}>
@@ -637,7 +640,7 @@ export function Desktop() {
                   <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
                     disabled={!ready || !composerVisible}
                     choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
-                  {ready && composerVisible && !canvas && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
+                  {ready && composerVisible && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
                   {status === Status.Starting && <span>{t.starting}</span>}
                   {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                   {status === Status.Stopping && <span>{t.stopping}</span>}
@@ -666,10 +669,22 @@ export function Desktop() {
         model={model} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
-        visible={showingChat && !canvas && !settings && !restarting} hidden={!workspace || !!canvas || restarting} onReveal={() => showWorkspace(true)}
+        visible={showingChat && !settings && !restarting} hidden={!workspace || restarting} onReveal={() => showWorkspace(true)}
         onHide={() => { showWorkspace(false); requestAnimationFrame(() => workspaceToggle.current?.focus()); }}
         onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}
         onDraw={() => openDrawing()} onOpenDiagram={({ xml, title }) => openDrawing(xml, title)}
+        drawing={canvas && {
+          key: canvas.key,
+          close: () => {
+            if (!canLeaveDrawing()) return false;
+            closeDrawing();
+            return true;
+          },
+          render: (visible, close) => <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
+            sessionId={sessionId} runId={runId} active={visible && status === Status.Running}
+            onDirtyChange={value => { dirty.current = value; }} onBusyChange={value => { drawingBusy.current = value; }}
+            onClose={close} />,
+        }}
         onPlugins={() => setPage('plugins')}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
@@ -677,11 +692,6 @@ export function Desktop() {
           requestAnimationFrame(() => prompt.current?.focus());
         }}
         onWorkspace={selectWorkspace} />
-      {canvas && <aside className="workspace" data-testid="right-workspace" data-drawing="true" aria-label={t.workspace}>
-        <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
-          sessionId={sessionId} runId={runId} active={showingChat && !settings && status === Status.Running}
-          onDirtyChange={value => { dirty.current = value; }} onClose={closeDrawing} />
-      </aside>}
     </main>
     {settings && <Settings initial={settings} model={model} state={state} plugins={plugins}
       onWorktree={async request => {

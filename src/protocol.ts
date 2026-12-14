@@ -227,7 +227,24 @@ export interface ChatGroup {
   members: string[];
 }
 
+export const WindowAction = {
+  Minimize: 'minimize',
+  ToggleMaximize: 'toggle-maximize',
+  Close: 'close',
+  Menu: 'menu',
+} as const;
+export type WindowAction = typeof WindowAction[keyof typeof WindowAction];
+
+export interface MainWindowState {
+  maximized: boolean;
+  fullscreen: boolean;
+  focused: boolean;
+}
+
 export const Channel = {
+  WindowState: 'window:state',
+  WindowUpdate: 'window:update',
+  WindowAction: 'window:action',
   SpeechSettings: 'speech:settings',
   Microphone: 'speech:microphone',
   Transcribe: 'speech:transcribe',

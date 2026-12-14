@@ -10,6 +10,7 @@ import { app, BaseWindow, BrowserWindow, dialog, session, shell, WebContentsView
 
 import type { BrowserState } from '../src/browser.js';
 import type { ProxyConfig } from '../src/proxy.js';
+import { showLauncher } from './panel.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -178,7 +179,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.equal(siteChallenges, 1);
     assert.ok(!leaked);
     await click('#panel-close');
-    await check('back to launcher after site challenge', "q('#launch-url')");
+    await check('closing the only browser tab hides the workspace', "!q('[data-testid=right-workspace]')");
+    await showLauncher({ run, click, check });
     await run("input('#launch-url','" + target + "')");
     await click('#launch-go');
     await check('web page through local proxy', "(await window.harness.browser.state()).title === '项目资料 " + target + "'");
@@ -203,7 +205,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.deepEqual(await run('(await window.harness.proxy()).application'), application);
     await click('#close-settings');
     await click('#panel-close');
-    await check('launcher restored after proxy', "q('#launch-url')");
+    await showLauncher({ run, click, check });
     await run("input('#launch-url','" + base + "1')");
     await check('valid launcher address', "q('#launch-go:enabled')");
     await click('#launch-go');
@@ -227,6 +229,17 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#close-settings');
     };
     await waitFor('browser has a viewport', () => view.getVisible() && view.getBounds().width > 0 && view.getBounds().height > 0);
+    await run(`(() => {
+      const tab = q(${JSON.stringify(firstTab)});
+      const bounds = tab.getBoundingClientRect();
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
+        clientX: bounds.left + 8, clientY: bounds.bottom - 4, button: 2 }));
+    })()`);
+    await check('browser tab menu opens', "q('.panel-tab-context [data-tab-action=close]')?.checkVisibility()");
+    await waitFor('native page does not overlay its tab menu', () => !view.getVisible());
+    await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    await check('escape closes the browser tab menu', "!q('.panel-tab-context')");
+    await waitFor('same native page restored after dismissing tab menu', () => view.getVisible() && view.webContents === page);
     assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
     const owner = windows.find(item => item.contentView.children.includes(view));
     assert.ok(owner);
@@ -361,9 +374,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('[data-browser-tab][data-selected=false] button:last-child');
     await waitFor('background page closed', () => popupPage.isDestroyed() && view.getVisible());
     await click('#panel-home');
-    await run("input('#launch-url','" + base + "2')");
-    await click('#launch-go');
-    await check('no extra tab over capacity', "q('#browser-capacity') && q('#launch-url') && (await window.harness.browser.state()).tabs.length === 1");
+    await check('no extra blank or browser tab over capacity', "q('#browser-capacity')?.checkVisibility() && !q('#launch-url') && " +
+      "q('[data-browser-tab][data-selected=true]') && (await window.harness.browser.state()).tabs.length === 1");
     await changeLimit(20);
     await click(firstTab);
     await waitFor('return to original tab', () => view.getVisible());
@@ -480,7 +492,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await waitFor('restore background browser', () => view.getVisible());
     await click('#panel-close');
     await waitFor('destroy closed browser', () => page.isDestroyed());
-    await check('launcher restored after browser', "q('#launch-url')");
+    await showLauncher({ run, click, check });
     const chooseSearch = (provider: string) => run("(() => { const select = q('#browser-search-engine'); select.value = " +
       JSON.stringify(provider) + "; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
     const presetRequests: URL[] = [];
@@ -522,7 +534,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       assert.equal(presetRequests[1].href, 'https://www.google.com/search?q=26');
       assert.equal((await state()).activeId, presetTab);
       await click('#panel-close');
-      await check('launcher restored after preset search', "q('#launch-url') && !q('[data-panel-tab=browser]')");
+      await check('preset search tab closed', "!q('[data-panel-tab=browser]')");
+      await showLauncher({ run, click, check });
     } finally {
       network.protocol.unhandle('https');
     }
@@ -568,7 +581,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       "(await window.harness.preferences()).browserSearchTemplate === ''");
     await click('#close-settings');
     await click('#panel-close');
-    await check('close the search tab', "q('#launch-url') && !q('[data-panel-tab=browser]')");
+    await check('close the search tab', "!q('[data-panel-tab=browser]')");
+    await showLauncher({ run, click, check });
     await run("input('#launch-url','暂停 搜索')");
     await click('#launch-go');
     await check('disabled search keeps only address navigation', "q('#launch-url[aria-invalid=true]') && !q('#launch-search-choices')");
@@ -652,7 +666,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     await check('stale approval cannot revive a first navigation', emptyBrowser);
     assert.equal(requestedPaths.has('/superseded-first'), false);
 
-    await click('#panel-hide');
+    if (await run<boolean>('!!' + sidebar)) await click('#panel-hide');
     await propose('browser_navigate', { url: site + '/first' }, '/first', true);
     await check('first allowed navigation still waits for user consent', '!' + sidebar + ' && ' + emptyBrowser);
     assert.equal(requestedPaths.has('/first'), false);
@@ -766,7 +780,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       "(await window.harness.browser.state()).tabs.length === 1");
     await waitFor('previous conversation page destroyed', () => page.isDestroyed());
     await click('#panel-close');
-    await check('new browser closed', "q('#launch-url') && !(await window.harness.browser.state()).tabs.length");
+    await check('new browser closed', "!(await window.harness.browser.state()).tabs.length && !q('[data-testid=right-workspace]')");
   } finally {
     server.close();
     server.closeAllConnections();
