@@ -64,6 +64,7 @@ export type DemonstrationAction = 'stop' | 'clear' | 'capture' |
 export interface BrowserState {
   tabs: { id: string; title: string; url: string }[];
   activeId?: string;
+  approvedTab?: { sessionId: string; tabId: string };
   capacity: boolean;
   url: string;
   title: string;

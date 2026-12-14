@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
@@ -101,16 +102,23 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   let recent = readVisits(file);
   const tabs = new Map<string, Tab>();
   let active: Tab | undefined;
+  let approvedTab: BrowserState['approvedTab'];
   let bounds: BrowserBounds | undefined;
   let capacity = false;
   const downloadIntents = new WeakMap<Electron.WebContents, { until: number; target?: string }>();
   const grantDownload = (page: Electron.WebContents, target?: string) => {
     downloadIntents.set(page, { until: performance.now() + (target ? 15000 : 3500), target });
   };
+  const windowVisible = () => !win.isDestroyed() && !win.isMinimized() && (testing || win.isVisible());
   function visiblePage() {
     const view = active?.view;
-    if (!view?.getVisible() || win.isDestroyed() || win.isMinimized() || (!testing && !win.isVisible())) return;
+    if (!view?.getVisible() || !windowVisible()) return;
     if (!view.webContents.isDestroyed()) return view.webContents;
+  }
+  function readyPage() {
+    const page = visiblePage();
+    if (page && active && bounds && !active.error && !demonstration.isRecording() &&
+        !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
   }
   let sessionId = '';
   const demonstration = browserDemonstration({
@@ -126,12 +134,25 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     onExecute: page => downloadIntents.delete(page),
     testing, get zh() { return language() === 'zh'; },
     navigate: address => !!active && navigate(active, address),
-    address: value => visit(value, '', false)?.url,
-    current() {
-      const page = visiblePage();
-      if (page && active && bounds && !active.error && !demonstration.isRecording() &&
-          !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
+    canOpenFirst: () => !!sessionId && tabs.size === 0 && windowVisible() && !demonstration.isRecording(),
+    async openFirst(address) {
+      if (!open(address) || !active) throw new Error('Could not open the browser tab');
+      const tab = active;
+      const owner = sessionId;
+      approvedTab = { sessionId: owner, tabId: tab.id };
+      publish();
+      // Give the native page and its renderer viewport time to become ready
+      // before a model can request a snapshot in the same turn.
+      const deadline = performance.now() + 5000;
+      while (active === tab && sessionId === owner && windowVisible() && performance.now() < deadline) {
+        if (tab.error) return 'Opened the first browser tab, but the page failed to load.';
+        if (readyPage()) return 'The first browser tab is ready. Request a separate snapshot to read it.';
+        await delay(50);
+      }
+      return 'The first browser tab was opened. Ask the user to confirm the page is visible and loaded before requesting a snapshot.';
     },
+    address: value => visit(value, '', false)?.url,
+    current: readyPage,
   });
   const location = browserDownloadLocation(win, language);
   const downloads = browserDownloads(isolated, (page, initialURL) => {
@@ -166,7 +187,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     const history = page?.navigationHistory;
     return {
       tabs: [...tabs.values()].map(({ id, url, title }) => ({ id, url, title })),
-      activeId: active?.id, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
+      activeId: active?.id, approvedTab, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
       url: active?.url ?? '', title: active?.title ?? '', error: active?.error,
       loading: !!page?.isLoadingMainFrame(),
       canBack: !!history?.canGoBack(), canForward: !!history?.canGoForward(),
@@ -228,6 +249,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   function select(tab?: Tab) {
     capacity = false;
     if (tab === active) return;
+    approvedTab = undefined;
     bounds = undefined;
     tools.invalidate();
     position();
@@ -244,6 +266,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   }
   function dispose() {
     demonstration.clear();
+    tools.invalidate();
     select(undefined);
     for (const tab of tabs.values()) release(tab);
     tabs.clear();
@@ -456,6 +479,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   function sync(id: string) {
     if (sessionId === id) return;
     sessionId = id;
+    approvedTab = undefined;
+    tools.invalidate();
     demonstration.clear();
     publish();
   }

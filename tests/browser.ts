@@ -585,7 +585,10 @@ interface ToolHarness extends Harness {
 }
 
 export async function verifyBrowserTools({ run, click, check, send, reply, capture }: ToolHarness) {
-  const server = createServer((_req, res) => {
+  const requestedPaths = new Set<string>();
+  const server = createServer(async (req, res) => {
+    if (req.url) requestedPaths.add(req.url);
+    if (req.url === '/first') await delay(1000);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     res.end('<!doctype html><title>工具验收</title><p>核对库存</p><p hidden>hidden-marker</p>' +
       '<label for="q">检索词</label><input id="q" value="unshared-marker">' +
@@ -611,8 +614,8 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     const pageReady = (path: string) => check('browser at ' + path,
       "(await window.harness.browser.state()).url === '" + site + path +
       "' && (await window.harness.browser.state()).title === '工具验收' && !(await window.harness.browser.state()).loading");
-    async function propose(name: string, args: object, expected = '') {
-      await send('browser-test ' + JSON.stringify({ name, args }));
+    async function propose(name: string, args: object, expected = '', thenSnapshot = false) {
+      await send('browser-test ' + JSON.stringify({ name, args, thenSnapshot }));
       await check('approval for ' + name, "q('#allow-once:enabled') && q('#approval-path').textContent.startsWith('" +
         site + "/') && q('#approval-content').textContent.includes(" + JSON.stringify(expected) + ')');
     }
@@ -625,17 +628,56 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       return result.text;
     }
 
-    await run("input('#launch-url','" + site + "/first')");
-    await check('browser tool launcher', "q('#launch-go:enabled')");
+    const sidebar = "q('[data-testid=toggle-workspace][aria-expanded=true]')";
+    const emptyBrowser = '(await window.harness.browser.state()).tabs.length === 0';
+    if (await run<boolean>('!!' + sidebar)) await click('#panel-hide');
+    await check('browser is closed before first use', '!' + sidebar + ' && ' + emptyBrowser);
+    await propose('browser_navigate', { url: site + '/denied-first' }, '/denied-first');
+    await check('pending first navigation has no open tab', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/denied-first'), false);
+    await finish(false);
+    await check('denial leaves browser closed', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/denied-first'), false);
+
+    await propose('browser_navigate', { url: site + '/superseded-first' }, '/superseded-first');
+    await click('[data-testid=toggle-workspace]');
+    await check('manual launcher remains available during approval', "q('#launch-url')?.checkVisibility()");
+    await run(`input('#launch-url', ${JSON.stringify(site + '/manual')})`);
     await click('#launch-go');
-    await pageReady('/first');
-    await check('browser tools enabled', "q('#browser-tools[data-enabled=true]')?.checkVisibility()");
+    await pageReady('/manual');
+    await check('manual browser tab is selected', "q('#panel-close')?.checkVisibility()");
+    await click('#panel-close');
+    await check('manual tab closed before resolving stale approval', emptyBrowser);
+    await finish(true, false);
+    await check('stale approval cannot revive a first navigation', emptyBrowser);
+    assert.equal(requestedPaths.has('/superseded-first'), false);
+
+    await click('#panel-hide');
+    await propose('browser_navigate', { url: site + '/first' }, '/first', true);
+    await check('first allowed navigation still waits for user consent', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/first'), false);
+    const navigation = await run<Snapshot>('window.harness.state()');
+    assert.ok(navigation.runId && navigation.approval);
+    await click('#allow-once');
+    await check('model requests a separate snapshot approval in the same turn', `await (async () => {
+      const next = await window.harness.state();
+      return next.runId === ${JSON.stringify(navigation.runId)} && next.approval?.kind === 'browser' &&
+        next.approval.id !== ${JSON.stringify(navigation.approval.id)} && next.approval.path === ${JSON.stringify(site + '/first')} &&
+        q('#approval-content')?.textContent.includes('可见文字') && q('#allow-once:enabled');
+    })()`);
+    const pending = (await run<Snapshot>('window.harness.state()')).messages;
+    const opened = pending.findLast(row => row.role === 'tool' && row.toolName === 'browser_navigate');
+    assert.ok(opened && !opened.isError);
+    assert.doesNotMatch(opened.text, /核对库存|执行查询/);
+    assert.equal(requestedPaths.has('/first'), true);
+    await check('approved first navigation reveals the browser', sidebar +
+      " && q('#browser-tools[data-enabled=true]')?.checkVisibility()");
     const view = BrowserWindow.getAllWindows().flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
       child instanceof WebContentsView && child.webContents.getURL() === site + '/first');
     assert.ok(view);
+    await waitFor('native browser view revealed after first navigation', () => view.getVisible());
     const page = view.webContents;
     const value = () => page.executeJavaScript("document.querySelector('#q').value");
-    await propose('browser_snapshot', {});
     const snapshot = await finish(true);
     assert.ok(snapshot.includes('核对库存'));
     assert.doesNotMatch(snapshot, /(?:hidden|private|restricted|unshared|disabled|opaque|offscreen)-marker|下方区域/);

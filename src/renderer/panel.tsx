@@ -120,6 +120,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   const t = labels[i18nService.getLanguage()];
   const { shortcuts, browserTabLimit } = usePreferences();
   const browser = useBrowser();
+  const revealedBrowserTab = useRef<string>(undefined);
   const [active, setActive] = useState<Tab | 'home' | 'file'>('home');
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [file, selectFile] = useState<{ path: string }>();
@@ -186,6 +187,15 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     if (tab === 'files') setBrowseRevision(revision => revision + 1);
     setActive(tab);
   };
+  useLayoutEffect(() => {
+    const tab = browser?.approvedTab;
+    if (!visible || !tab || tab.sessionId !== sessionId || tab.tabId !== browser.activeId ||
+        tab.tabId === revealedBrowserTab.current) return;
+    revealedBrowserTab.current = tab.tabId;
+    setTabs(current => current.includes('browser') ? current : [...current, 'browser']);
+    setActive('browser');
+    onReveal();
+  }, [browser, onReveal, sessionId, visible]);
   useEffect(() => {
     if (locked || !visible || state.status !== Status.Ready || !state.apps?.length) return;
     function launch(event: Event) {

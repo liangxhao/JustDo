@@ -71,7 +71,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 
 Main 持有浏览器原生视图、本地 shell 和文件读写权限。PDF、静态网页与音视频预览使用绑定会话及文件身份的本地协议。音视频从文件流读取，PDF 和网页在独立的 Chromium 视图中加载。文件树与审阅只访问已选目录，用户手动保存、重命名和回收文件需核对当前目录及预览版本。机制详见[浏览器](../features/browser.md)、[文件与审阅](../features/files.md)和[终端](../features/terminal.md)。应用区显示已启用的 Draw.io 和连接成功的 MCP 应用。选择 MCP 工具会向输入框追加工具名。插件管理由左侧导航进入。支持 [MCP Apps](../features/mcp-ui.md) 的服务可提供独立沙箱中的 HTML 界面。声明同源静态资源的应用可由用户单次授权加载，沙箱不能自行联网。调用本服务工具前由主窗口审批。
 
-[浏览器操作](../plugins/extensions/embedded-browser/README.md)按模型启用。Host 发起请求，Main 绑定会话、执行和页面目标，用户批准后复核，再执行一次。
+[浏览器操作](../plugins/extensions/embedded-browser/README.md)按模型启用。Host 发起请求，Main 绑定会话、执行和页面目标，用户批准后复核，再执行一次。空浏览器支持先批准打开指定网址，随后通过独立审批读取页面。
 
 侧边聊天通过独立的 Harness 子进程使用当前模型，工作目录、插件、绘图和问答均关闭。主会话历史、未发送文字和附件不会传入。子进程在用户数据目录内使用独立的临时目录，正常关闭后删除；进程异常终止时可能留下临时文件。IPC 按标签实例和子进程核对回复，发起后未确认的请求不会自动重发。
 

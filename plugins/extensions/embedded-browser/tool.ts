@@ -46,7 +46,7 @@ export function installBrowser(ctx: Context, invoke: Invoke) {
   }));
   ctx.tools.register(defineTool({
     name: 'browser_navigate',
-    description: 'Ask to navigate the open, visible browser tab to one HTTP(S) URL. Never include secrets. Navigation does not authorize reading the destination.',
+    description: 'Ask to open a requested HTTP(S) URL in the visible browser tab, or open the first tab when the browser is empty. Never include secrets. Reading the destination requires a separate browser_snapshot.',
     parameters: { url: { type: 'string', required: true, description: 'Absolute HTTP or HTTPS URL.' } },
     output,
     execute: ({ url }, { signal }) => request({ action: 'navigate', url }, signal),

@@ -76,12 +76,17 @@ async function provider() {
   let tools: string[] = [];
   let fileCall = '';
   let canvasCall = '';
+  let firstNavigationCall = '';
   let fileResult = '';
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    tools = (body.tools ?? []).map((item: { function: { name: string } }) => item.function.name);
+    const advertised = (body.tools ?? []) as { type: string; function: {
+      name: string;
+      parameters?: { type?: string; properties?: Record<string, { type?: string }>; required?: string[] };
+    } }[];
+    tools = advertised.map(item => item.function.name);
     const last = body.messages.at(-1);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const id = String(++requests);
@@ -97,6 +102,15 @@ async function provider() {
     };
     emit({ role: 'assistant' });
     const tool = (name: string, args: unknown) => {
+      // Workspace refusal tests deliberately attempt tools absent from the request.
+      if (name.startsWith('browser_') || name === 'computer') {
+        const schema = advertised.find(item => item.type === 'function' && item.function.name === name)?.function.parameters;
+        assert.equal(schema?.type, 'object', 'Expected advertised tool schema for ' + name);
+        if (name === 'browser_navigate') {
+          assert.equal(schema.properties?.url?.type, 'string');
+          assert.ok(schema.required?.includes('url'));
+        }
+      }
       emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
       emit({}, 'tool_calls');
     };
@@ -125,8 +139,13 @@ async function provider() {
       const prompt = typeof last.content === 'string' ? last.content :
         last.content.find((part: {text?: string}) => part.text?.includes('browser-test ')).text;
       const action = JSON.parse(prompt.slice(prompt.indexOf('browser-test ') + 'browser-test '.length));
-      fileCall = 'call_' + id;
+      if (action.thenSnapshot === true) firstNavigationCall = 'call_' + id;
+      else fileCall = 'call_' + id;
       tool(action.name, action.args);
+    } else if (last.role === 'tool' && last.tool_call_id === firstNavigationCall) {
+      firstNavigationCall = '';
+      fileCall = 'call_' + id;
+      tool('browser_snapshot', {});
     } else if (last.role === 'user' && content.includes('精确替换文本')) {
       fileCall = 'call_' + id;
       tool('edit_file', { path: source.path, old_text: '三件', new_text: '四件' });

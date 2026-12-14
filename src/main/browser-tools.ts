@@ -10,6 +10,8 @@ interface Pending {
   task: Omit<PageTask, 'approved' | 'expires'>;
 }
 
+type FirstNavigation = { scope: string; url: string };
+
 const unavailable = 'Open a web page in the visible browser tab and wait for it to finish loading.';
 const stale = 'The visible page or target changed. Do not reuse the reference or retry automatically.';
 const unsafe = 'Unsupported browser operation or sensitive address.';
@@ -63,12 +65,14 @@ export function browserTools(options: {
   current(): WebContents | undefined;
   address(value: unknown): string | undefined;
   navigate(url: string): boolean;
+  canOpenFirst(): boolean;
+  openFirst(url: string): Promise<string>;
   testing: boolean;
   zh: boolean;
 }) {
   let scope = randomUUID();
   let actions = 0;
-  const pending = new Map<string, Pending>();
+  const pending = new Map<string, Pending | FirstNavigation>();
 
   function invalidate() {
     scope = randomUUID();
@@ -108,11 +112,17 @@ export function browserTools(options: {
   }
 
   async function prepare(value: unknown) {
+    const request = parse(value, options.address);
     const page = options.current();
-    if (!page) throw new Error(unavailable);
+    if (!page) {
+      if (request.action !== 'navigate' || !options.canOpenFirst()) throw new Error(unavailable);
+      const id = randomUUID();
+      const { url } = request;
+      pending.set(id, { scope, url });
+      return { id, path: url, content: (options.zh ? '在浏览器中打开首个标签页\n' : 'Open the first browser tab\n') + url };
+    }
     const url = options.address(page.getURL());
     if (!url) throw new Error(unsafe);
-    const request = parse(value, options.address);
     const task = { scope, url, request, id: randomUUID(), testing: options.testing };
     const entry = { page, task };
     const target = await perform(entry, false);
@@ -125,7 +135,12 @@ export function browserTools(options: {
   async function execute(id: string) {
     const entry = pending.get(id);
     pending.delete(id);
-    if (!entry || !valid(entry)) throw new Error(stale);
+    if (!entry) throw new Error(stale);
+    if (!('page' in entry)) {
+      if (entry.scope !== scope || !options.canOpenFirst()) throw new Error(stale);
+      return options.openFirst(entry.url);
+    }
+    if (!valid(entry)) throw new Error(stale);
     options.onExecute?.(entry.page);
     const output = await perform(entry, true);
     const { request } = entry.task;
