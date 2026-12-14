@@ -1,6 +1,6 @@
 # 工作目录
 
-应用启动时在用户主目录下准备 `<productName 小写>/project` 并用于主会话。连接模型后即可请求新建文本文件。Main 将默认目录或自选目录的真实路径交给 Node Host。Host 通过 [workspacePlugin](../../../../plugins/extensions/workspace/tool.ts) 按当前模型「运行设置」注册 DeepSeek Harness 原生工具。仅查看与搜索时提供三个读取工具，允许文件修改时增加新建和编辑，允许命令时再提供命令工具。默认注册全部六个。断开目录时，模型无法再调用这些工具。
+应用启动时在用户主目录下准备 `<productName 小写>/project` 并用于主会话。连接模型后即可请求新建文本文件。Main 将默认目录或自选目录的真实路径交给 Node Host。Host 通过 [workspacePlugin](../../../../plugins/extensions/workspace/tool.ts) 注册 DeepSeek Harness 原生工具。通常注册全部六个工具，已有的模型限制会收窄注册范围。断开目录时，模型无法再调用这些工具。
 
 **选择目录即允许模型列出、读取和搜索其中的可见文本文件。** 文件内容、搜索结果和命令输出可能发送给已配置的模型服务。工具参数和结果会进入本机原生会话记录。断开连接不会删除已有记录，请只选择适合共享的目录。
 

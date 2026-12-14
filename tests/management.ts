@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { dirname, resolve, sep } from 'node:path';
 import { type BaseWindow, BrowserWindow, dialog, type SaveDialogOptions } from 'electron';
 import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
+import type { RuntimeSettings } from '../src/runtime-settings.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -324,6 +325,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   assert.equal(JSON.parse(readFileSync(cursor, 'utf8')).removals, undefined);
 
   let calls = 0;
+  let timedCalls = 0;
   const token = process.platform === 'win32' ? randomUUID() : '';
   const assets: string[] = [];
   const icon = 'data:image/svg+xml;base64,' + Buffer.from(
@@ -350,6 +352,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     if (body.id == null) { res.writeHead(202).end(); return; }
+    if (body.method === 'tools/call' && body.params?.arguments?.word === 'timeout') {
+      timedCalls++;
+      return;
+    }
     const result = body.method === 'initialize' ? {
       protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} },
       serverInfo: { name: 'local', version: '1', icons: [{ src: icon }] },
@@ -394,9 +400,11 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     const plugin = (version: number) => writeFileSync(resolve(directory, 'sample.mjs'), [
       "import { defineTool } from '@deepseek-ai/dsh-tools';",
       "export const name = 'sample'; export const inject = ['tools'];",
-      "export function apply(ctx) {ctx.tools.register(defineTool({ name: 'local_sample', description: 'Echo version',",
-      "parameters: {}, output: {schema: {type: 'string'}, render: (_, text) => [{type:'text', text}]},",
-      "async execute(){ return 'version-" + version + "'; } }));}",
+      "export function apply(ctx) {let active = 0; ctx.tools.register(defineTool({ name: 'local_sample', description: 'Echo version',",
+      "parameters: {parallel: {type: 'boolean'}}, output: {schema: {type: 'string'}, render: (_, text) => [{type:'text', text}]},",
+      "isConcurrencySafe: args => args.parallel === true,",
+      "async execute({parallel}) { if (!parallel) return 'version-" + version + "';",
+      "const count = ++active; await new Promise(resolve => setTimeout(resolve, 100)); active--; return String(count); } }));}",
     ].join('\n'));
     plugin(1);
     writeFileSync(resolve(directory, 'SKILL.md'), '---\nname: invoice\ndescription: Test skill\n---\nUse reference ABC963.');
@@ -516,6 +524,30 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     writeFileSync(resolve(directory, 'workspace', '多个处理器.csv'), 'a,b\n1,2');
     await verifyMcpFile({ run, click, check }, verifyAppIcon);
     assert.equal(calls, 1);
+    const defaults = await run<RuntimeSettings>('window.harness.runtimeSettings()');
+    const selectRuntime = async (runtime: RuntimeSettings) => {
+      await run(`window.harness.runtimeSettings(${JSON.stringify(runtime)})`);
+      await check('runtime reconnect keeps the current conversation', `q('#prompt:enabled') &&
+        (await window.harness.state()).sessionId === ${JSON.stringify(selected)}`);
+    };
+    for (const [index, limit] of [1, 2].entries()) {
+      await selectRuntime({ ...defaults, maxParallelToolCalls: limit, mcpToolTimeoutSeconds: 1 });
+      const offset = (await state()).messages.length;
+      await send('Parallel tool test');
+      await reply(6 + index);
+      const toolResults = (await state()).messages.slice(offset).filter(message => message.toolName === 'local_sample');
+      assert.equal(toolResults.length, 3);
+      assert.equal(Math.max(...toolResults.map(message => Number(message.text))), limit);
+    }
+    await send('MCP timeout test');
+    await check('approval precedes MCP timeout', "q('#allow-once:enabled') && q('#approval-content').textContent.includes('timeout')");
+    assert.equal(timedCalls, 0);
+    await assert.rejects(run(`window.harness.runtimeSettings(${JSON.stringify(defaults)})`));
+    await click('#allow-once');
+    await reply(8);
+    assert.equal(timedCalls, 1);
+    assert.ok((await state()).messages.at(-2)?.isError);
+    await selectRuntime(defaults);
     await click('#nav-plugins');
     const folder = resolve(directory, 'plugin-package');
     mkdirSync(folder, { recursive: true });
@@ -563,7 +595,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('#duplicate-chat');
     await check('duplicate opens', "q('#prompt:enabled') && (await window.harness.state()).sessionId !== " + JSON.stringify(selected));
     const copy = await state();
-    assert.equal(copy.messages.filter(m => m.role === 'user').length, 5);
+    assert.equal(copy.messages.filter(m => m.role === 'user').length, 8);
     const copyCursor = cursorFor(copy.sessionId);
     const copyFiles = nativeDirectory(copyCursor, copy.sessionId);
     mkdirSync(copyCursor + '.tmp');

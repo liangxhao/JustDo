@@ -13,6 +13,7 @@ import { OutboundHeaderSettings } from './outbound-header-settings';
 import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
 import { UsageSettings, StorageSettings, HelpSettings } from './application-settings';
 import { ModelSettings } from './model-settings';
+import { RuntimeSettings } from './runtime-settings';
 import { AssistantSettings } from './assistants';
 import { WorktreeSettings } from './worktrees';
 import { GitBranchIcon } from './git-branch-icon';
@@ -29,7 +30,7 @@ const pages = [
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CubeIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
   ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
-  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 工作目录 文件 命令 prompt instructions context timeout workspace tools command'],
+  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 工具 MCP stream idle timeout output parallel tools'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 Git branch checkout folder storage'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
@@ -69,13 +70,14 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [generalTitleClicks, setGeneralTitleClicks] = useState(0);
   const [dirty, edit] = useState(false);
   const [editingRole, setEditingRole] = useState(false);
+  const [editingRuntime, setEditingRuntime] = useState(false);
   const [editingSpeech, setEditingSpeech] = useState(false);
   const [appProxy, editAppProxy] = useState(false);
   const [browserProxy, editBrowserProxy] = useState(false);
   const [editingHeaders, editHeaders] = useState(false);
   const [editingAppearance, editAppearance] = useState(false);
   const editingProxy = appProxy || browserProxy;
-  const unsaved = dirty || editingRole || editingSpeech || editingProxy || editingHeaders;
+  const unsaved = dirty || editingRole || editingSpeech || editingProxy || editingHeaders || editingRuntime;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -88,9 +90,10 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)) ||
     (row[0] === 'general' && developerSearch));
   const selectPage = (next: Page) => {
-    if (page === 'agents' && next !== 'agents' && editingRole) {
+    if (next !== page && ((page === 'agents' && editingRole) || (page === 'runtime' && editingRuntime))) {
       if (!window.confirm(t.discard)) return;
       setEditingRole(false);
+      setEditingRuntime(false);
     }
     if (next !== 'general') setGeneralTitleClicks(0);
     select(next);
@@ -174,8 +177,9 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           </div>
           {page === 'agents' && <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders}
             editing={setEditingRole} lock={lock} apply={saveModel} />}
-          <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={saveModel} onSaving={lock}
-            dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={footer} />
+          <ModelSettings active={page === 'model'} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders}
+            onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} />
+          {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
             busy={busy || saving || editingHeaders} lock={lock} />

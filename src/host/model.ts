@@ -5,6 +5,7 @@ import * as PiAI from '@deepseek-ai/dsh-llm-pi-ai';
 
 import type { SessionView } from '../protocol.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
+import type { RuntimeSettings } from '../runtime-settings.js';
 
 export const COMPLETIONS_PROVIDER = 'desktop-internal';
 
@@ -100,7 +101,7 @@ function installRequestHeaders(ctx: Context, url: URL, rules: readonly OutboundH
 }
 
 export async function installModel(ctx: Context, options: import('../model-probe.js').ExecutionOptions,
-  rules: readonly OutboundHeaderRule[]) {
+  runtime: RuntimeSettings, rules: readonly OutboundHeaderRule[]) {
   const { HARNESS_BASE_URL: base, HARNESS_API_KEY: key, HARNESS_MODEL: modelId } = process.env;
   const model = modelId?.trim();
   const url = base && URL.parse(base);
@@ -120,13 +121,14 @@ export async function installModel(ctx: Context, options: import('../model-probe
         headers,
         models: [{ id: model, input: ['text', 'image'], contextWindow: options.contextWindow }],
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
+        streamIdleTimeoutMs: runtime.streamIdleSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },
       },
     },
   });
   const info = await ctx.llm.resolveModelInfo(provider, model);
   return {
-    agentOptions: { provider, model },
+    agentOptions: { provider, model, maxTokens: runtime.maxOutputTokens ?? undefined },
     contextModel: {
       provider, model, contextWindow: info.context?.contextWindow,
       estimatedWindow: options.contextWindow === undefined,

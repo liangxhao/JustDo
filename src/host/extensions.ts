@@ -18,6 +18,7 @@ import { oauthFetch } from './mcp-access.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
 import type { PanelApp, SessionView } from '../protocol.js';
 import { readMcpAppIcons } from '../mcp-app-icons.js';
+import { runtimeSettingsDefaults } from '../runtime-settings.js';
 
 export type Approve = (path: string, content: string, signal: AbortSignal,
   kind?: NonNullable<SessionView['approval']>['kind'], before?: string) => Promise<boolean>;
@@ -82,7 +83,7 @@ async function listMcpTools(client: Client, signal: AbortSignal) {
   throw new Error('MCP pagination limit');
 }
 
-async function connect(ctx: Context, entry: Installed, approve: Approve, credentials: Credentials, rules: readonly OutboundHeaderRule[]) {
+async function connect(ctx: Context, entry: Installed, approve: Approve, timeout: number, credentials: Credentials, rules: readonly OutboundHeaderRule[]) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
     capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
   });
@@ -146,7 +147,7 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
           if (!await approve(entry.name + ' · ' + tool.name + '\n' + entry.source, JSON.stringify(input, null, 2), signal, 'mcp'))
             throw new Error('MCP call declined');
           signal.throwIfAborted();
-          const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal, timeout: 30000 });
+          const result = await client.callTool({ name: tool.name, arguments: input }, undefined, { signal, timeout });
           if (result.isError) throw new Error('MCP tool failed');
           const text = JSON.stringify(result.structuredContent ?? result.content ?? []).slice(0, 65536);
           if (!viewKey) return text;
@@ -183,7 +184,7 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
       },
       async call(tool: string, name: string, args: Record<string, unknown>) {
         if (!views.has(tool) || !callable.has(name)) throw new Error('Tool unavailable to app');
-        const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
+        const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
         if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) throw new Error('App result too large');
         return result;
       },
@@ -197,7 +198,8 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, credent
 }
 
 export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve,
-  credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = []) {
+  credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = [],
+  timeout = runtimeSettingsDefaults.mcpToolTimeoutSeconds * 1000) {
   const errors: string[] = [];
   const skills = entries.filter(row => row.kind === 'skill');
   if (skills.length) ctx.tools.register(defineTool({
@@ -260,7 +262,7 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
   }
   const apps = await Promise.all(entries.filter(entry => entry.kind === 'mcp').map(async entry => {
     try {
-      return await connect(ctx, entry, approve, credentials, rules);
+      return await connect(ctx, entry, approve, timeout, credentials, rules);
     } catch {
       errors.push(entry.id);
     }

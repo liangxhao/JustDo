@@ -1,0 +1,18 @@
+#runtime-settings section + section { margin-top: 30px; }
+#runtime-settings h2 { margin-bottom: 2px; }
+#runtime-settings .settings-row label { font-weight: 500; }
+#runtime-settings .settings-row p { margin-top: 3px; }
+.runtime-number {
+  display: flex; align-items: center; flex: 0 0 136px; gap: 7px;
+  height: 36px; padding: 0 10px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--background);
+}
+.runtime-number:focus-within { border-color: var(--primary); }
+#runtime-settings .runtime-number input {
+  min-width: 0; flex: 1; padding: 0; border: 0; outline: none;
+  background: transparent; text-align: right; font-variant-numeric: tabular-nums;
+}
+.runtime-number span { color: var(--text-secondary); font-size: 12px; }
+.runtime-number:has(input:disabled) span { opacity: .55; }
+.runtime-settings-footer .runtime-defaults { margin-right: auto; }
+.runtime-settings-state { padding-block: 14px; }

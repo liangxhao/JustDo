@@ -7,7 +7,7 @@ import { type Command, type Reply, type SessionView, Status } from '../protocol.
 
 export class SideChat {
   private owner?: string;
-  private current?: { id: string; child: ChildProcess; state?: SessionView };
+  private current?: { id: string; child: ChildProcess; state?: SessionView; sending: boolean };
   private cleanup = Promise.resolve();
 
   sync(sessionId: string) {
@@ -19,11 +19,15 @@ export class SideChat {
     return this.current?.child === child;
   }
 
+  get busy() {
+    return !!(this.current?.sending || this.current?.state?.runId);
+  }
+
   open(id: string, root: string, spawn: (path: string) => ChildProcess, update: (state: SessionView) => void) {
     void this.close();
     const path = mkdtempSync(resolve(root, 'side-'));
     const child = spawn(path);
-    this.current = { id, child };
+    this.current = { id, child, sending: false };
     const timer = setTimeout(() => { if (this.owns(child)) child.kill(); }, 25000);
     child.on('message', (state: SessionView | Reply) => {
       if ('requestId' in state || 'proxyLookup' in state || this.current?.child !== child) return;
@@ -50,10 +54,18 @@ export class SideChat {
   async dispatch(id: string, action: 'send' | 'stop', value: string,
     request: (child: ChildProcess, command: Command) => Promise<unknown>) {
     const current = this.current;
-    if (!current?.state || id !== current.id || !current.child.connected) return false;
+    if (!current?.state || id !== current.id || !current.child.connected || (action === 'send' && current.sending)) return false;
     const command: Command = action === 'send' ? { type: 'send', sessionId: current.state.sessionId, text: value }
       : { type: 'stop', runId: value };
-    return request(current.child, command).then(() => true, () => false);
+    if (action === 'send') current.sending = true;
+    try {
+      await request(current.child, command);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (action === 'send') current.sending = false;
+    }
   }
 
   dismiss(id: string) {

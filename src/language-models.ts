@@ -1,5 +1,3 @@
-import type { ExecutionOptions } from './model-probe.js';
-
 export interface LanguageModelEntry {
   id: string;
   model: string;
@@ -26,13 +24,6 @@ export interface LanguageCatalogChange {
   type: 'languageCatalog';
   providers: LanguageProviderDraft[];
   activeId?: string;
-  settings?: Array<{
-    id: string;
-    execution: ExecutionOptions;
-    askEnabled: boolean;
-    drawEnabled: boolean;
-    browserEnabled: boolean;
-  }>;
 }
 
 export const MAX_LANGUAGE_PROVIDERS = 100;

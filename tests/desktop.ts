@@ -164,6 +164,17 @@ async function provider(win: BrowserWindow) {
     } else if (last.role === 'user' && content.includes('调用外部服务')) {
       fileCall = 'call_' + id;
       tool('mcp_local_echo', { arguments: { word: 'sample' } });
+    } else if (last.role === 'user' && content.includes('MCP timeout test')) {
+      fileCall = 'call_' + id;
+      tool('mcp_local_echo', { arguments: { word: 'timeout' } });
+    } else if (last.role === 'user' && content.includes('Parallel tool test')) {
+      const calls = Array.from({ length: 3 }, (_, index) => ({
+        index, id: 'parallel_' + id + '_' + index, type: 'function',
+        function: { name: 'local_sample', arguments: JSON.stringify({ parallel: true }) },
+      }));
+      fileCall = calls.at(-1)!.id;
+      emit({ tool_calls: calls });
+      emit({}, 'tool_calls');
     } else if (last.role === 'user' && content.includes('验证已装插件')) {
       fileCall = 'call_' + id;
       tool('local_sample', {});
@@ -541,10 +552,16 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyPreferences({ run, click, check, capture, restart });
       await click('#nav-settings');
       await check('general settings open', "q('#settings-general[aria-current=page]')");
-      await run("input('#settings-search', '上下文')");
+      await run("input('#settings-search', '流式')");
       await check('find runtime', "q('#settings-runtime') && !q('#settings-shortcuts')");
       await click('#settings-runtime');
-      await check('runtime page', "q('#context-window')?.checkVisibility()");
+      await check('standalone runtime settings', `q('#stream-idle-timeout:enabled')?.value === '300' &&
+        q('#max-output-tokens:enabled')?.value === '' && q('#max-parallel-tools:enabled')?.value === '10' &&
+        q('#mcp-tool-timeout:enabled')?.value === '30' &&
+        !q('#context-window, #request-timeout, #instructions, #workspace-access, #save-model')`);
+      await run("input('#settings-search', '')");
+      await check('runtime settings and full navigation visible', "q('#settings-shortcuts')?.checkVisibility() && q('#save-runtime-settings:disabled')");
+      await capture('desktop-settings-runtime.png');
       await click('#close-settings');
       await click('#nav-plugins');
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");

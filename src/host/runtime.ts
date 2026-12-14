@@ -27,6 +27,7 @@ import { sessionStorageRoot } from './session-files.js';
 import { type Approve, type Credentials, registerExtensions } from './extensions.js';
 import { readExtensions } from '../extensions/store.js';
 import type { OutboundHeaderRule } from '../outbound-headers.js';
+import { runtimeSettingsDefaults, validateRuntimeSettings } from '../runtime-settings.js';
 
 interface Bootstrap {
   credentials: Credentials;
@@ -42,6 +43,8 @@ export async function createRuntime(approve: Approve, approveWorkspace: Paramete
     ? await json(process.stdin) as Bootstrap : { credentials: {}, outboundHeaders: [] };
   const folder = process.env.HARNESS_WORKSPACE;
   const options: import('../model-probe.js').ExecutionOptions = JSON.parse(process.env.HARNESS_EXECUTION ?? '{}');
+  const runtime = process.env.HARNESS_RUNTIME
+    ? validateRuntimeSettings(JSON.parse(process.env.HARNESS_RUNTIME)) : runtimeSettingsDefaults;
   const workspaceAccess = options.workspaceAccess ?? 'command';
   const workspaceMutationTools = folder && workspaceAccess !== 'read'
     ? [WorkspaceTool.Write, WorkspaceTool.Edit, ...(workspaceAccess === 'command' ? [WorkspaceTool.Command] : [])] : [];
@@ -76,7 +79,7 @@ export async function createRuntime(approve: Approve, approveWorkspace: Paramete
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
   await ctx.plugin(AgentRegistry);
-  await ctx.plugin(AgentLoop);
+  await ctx.plugin(AgentLoop, { maxParallelToolCalls: runtime.maxParallelToolCalls });
   if (process.env.HARNESS_TODO === '1') await ctx.plugin(Todo, { allowParallelInProgress: false, reminder: { enabled: false } });
   if (enableAsk) {
     await ctx.plugin(UserQuestions);
@@ -91,7 +94,7 @@ export async function createRuntime(approve: Approve, approveWorkspace: Paramete
     const sandbox = process.env.HARNESS_COMMAND_SANDBOX === '1' ? commandSandbox(ctx) : undefined;
     await ctx.plugin(workspacePlugin(folder, approveWorkspace, workspaceAccess, sandbox));
   }
-  const { agentOptions, contextModel } = await installModel(ctx, options, outboundHeaders);
-  const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders);
+  const { agentOptions, contextModel } = await installModel(ctx, options, runtime, outboundHeaders);
+  const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders, runtime.mcpToolTimeoutSeconds * 1000);
   return { ctx, agentOptions, contextModel, workspaceMutationTools, ...extensionsView };
 }

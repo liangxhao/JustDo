@@ -13,6 +13,7 @@ interface Window {
     worktrees: import('../worktrees.js').WorktreeBridge;
     computer(change?: { enabled: boolean; share: boolean }): Promise<{ enabled: boolean; share: boolean }>;
     commandSandbox(request?: import('../command-sandbox.js').CommandMode | 'refresh'): Promise<import('../command-sandbox.js').CommandSandboxSettings>;
+    runtimeSettings(input?: import('../runtime-settings.js').RuntimeSettings): Promise<import('../runtime-settings.js').RuntimeSettings>;
     preferences(patch?: Partial<import('../preferences.js').Preferences>): Promise<import('../preferences.js').PreferenceState>;
     proxy(scope?: import('../proxy.js').ProxyScope, config?: import('../proxy.js').ProxyConfig): Promise<import('../proxy.js').ProxySettings>;
     outboundHeaders(update?: import('../outbound-headers.js').OutboundHeaderUpdate): Promise<import('../outbound-headers.js').OutboundHeaderSettings>;

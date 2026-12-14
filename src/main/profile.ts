@@ -304,14 +304,7 @@ export class ModelProfile {
   }
 
   private async saveCatalog(input: LanguageCatalogChange) {
-    if (!Array.isArray(input.providers) || input.providers.length > MAX_LANGUAGE_PROVIDERS ||
-        (input.settings !== undefined && !Array.isArray(input.settings))) throw new Error('Invalid model catalog');
-    const settings = new Map(input.settings?.map(row => {
-      if (typeof row?.askEnabled !== 'boolean' || typeof row.drawEnabled !== 'boolean' ||
-          typeof row.browserEnabled !== 'boolean' || row.execution === undefined) throw new Error('Invalid model settings');
-      return [checkedId(row.id), validateSettings(row)] as const;
-    }));
-    if (settings.size !== (input.settings?.length ?? 0)) throw new Error('Duplicate model settings');
+    if (!Array.isArray(input.providers) || input.providers.length > MAX_LANGUAGE_PROVIDERS) throw new Error('Invalid model catalog');
     const providers: StoredProvider[] = input.providers.map(row => {
       const provider = validateProvider(row);
       const previous = this.providers.find(item => item.id === provider.id);
@@ -326,14 +319,11 @@ export class ModelProfile {
         const model = validateEntry(entry);
         const old = previous?.models.find(item => item.id === model.id);
         const assistantId = matched && old?.model === model.model ? old.assistantId : undefined;
-        const policy = settings.get(model.id) ?? (old ? validateSettings(old)
-          : validateSettings({ browserEnabled: true }));
-        settings.delete(model.id);
+        const policy = validateSettings(old ?? { browserEnabled: true });
         return { ...model, ...policy, todoEnabled: !!old?.todoEnabled, assistantId };
       });
       return { ...provider, encryptedKey, encryptedHeaders, headerNames, models };
     });
-    if (settings.size) throw new Error('Unknown model settings');
     validateCatalog(providers);
     return this.commit(providers, input.activeId);
   }

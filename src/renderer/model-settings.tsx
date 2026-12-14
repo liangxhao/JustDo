@@ -5,7 +5,7 @@ import {
   type LanguageModelEntry, type LanguageProvider, type LanguageProviderDraft,
   MAX_LANGUAGE_MODELS, MAX_LANGUAGE_PROVIDERS,
 } from '../language-models.js';
-import type { ExecutionOptions, ProbeResult } from '../model-probe.js';
+import type { ProbeResult } from '../model-probe.js';
 import type { ModelChange, ModelInfo } from '../protocol.js';
 import { i18nService } from './i18n';
 import { LanguageModelView, type LanguageModelViewProps } from './language-model-view';
@@ -22,12 +22,7 @@ const labels = {
     ok: '已收到模型流式回复', found: '已识别模型', invalid: '请检查地址、密钥和模型 ID。',
     network: '连接失败或超时，请检查服务地址和网络。', auth: '鉴权失败，请检查密钥。',
     unsupported: '服务未返回兼容的结果。请核对接口和模型 ID。', limit: '服务请求受限，请稍后再试。',
-    current: '正在编辑', setup: '请先配置模型', edit: '编辑模型',
-    context: '上下文窗口（Token）', automatic: '使用服务适配器默认值', timeout: '请求超时（秒）',
-    instructions: '自定义指令', instructionsNote: '应用于此模型的新请求，随模型配置保存在本机。请勿填写密钥等敏感信息。',
-    access: '工作目录工具', read: '仅查看与搜索', files: '允许文件修改', command: '允许文件修改和命令执行',
-    accessNote: '此处设置模型可用的内置文件和命令工具。审批方式由输入框底部的会话权限模式决定。',
-    reset: '恢复运行默认值', cancel: '取消', save: '保存', saving: '正在保存…',
+    cancel: '取消', save: '保存', saving: '正在保存…',
     failed: '无法保存，请检查地址、模型 ID 和密钥。', busy: '回复结束后才能更改连接。',
     duplicate: '该提供商已包含这个模型 ID。', required: '请输入模型 ID。',
     importInvalid: '无法导入语言模型配置，请检查文件格式和大小。',
@@ -40,12 +35,7 @@ const labels = {
     ok: 'Received a streamed model response', found: 'Models detected', invalid: 'Check the URL, key and model ID.',
     network: 'Connection failed or timed out. Check the endpoint and network.', auth: 'Authentication failed. Check the key.',
     unsupported: 'Incompatible result. Check the endpoint and model ID.', limit: 'Request limited. Try later.',
-    current: 'Editing', setup: 'Set up a model first', edit: 'Edit model',
-    context: 'Context window (tokens)', automatic: 'Adapter default', timeout: 'Request timeout (seconds)',
-    instructions: 'Custom instructions', instructionsNote: 'Applied to new requests and saved locally with the profile. Do not include secrets.',
-    access: 'Workspace tools', read: 'Read and search only', files: 'Allow file edits', command: 'Allow edits and commands',
-    accessNote: 'This controls which built-in file and command tools the model can use. Set approval behavior in the chat composer.',
-    reset: 'Restore runtime defaults', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
+    cancel: 'Cancel', save: 'Save', saving: 'Saving…',
     failed: 'Cannot save. Check the URL, model ID and credentials.', busy: 'Wait for the current reply before changing the connection.',
     duplicate: 'This provider already has that model ID.', required: 'Enter the model ID.',
     importInvalid: 'Cannot import the language model configuration. Check the file format and size.',
@@ -56,15 +46,6 @@ const labels = {
 };
 
 type ProviderDraft = LanguageProvider & Pick<LanguageProviderDraft, 'apiKey' | 'headers'> & { savedURL?: string };
-type ModelSettingsDraft = {
-  context: string;
-  timeout: string;
-  instructions: string;
-  access?: ExecutionOptions['workspaceAccess'];
-  askEnabled: boolean;
-  drawEnabled: boolean;
-  browserEnabled: boolean;
-};
 type Overlay = { kind: 'headers' | 'results' } | { kind: 'editor'; model?: LanguageModelEntry } | { kind: 'delete'; id: string };
 
 function newProvider(providers: ProviderDraft[]): ProviderDraft {
@@ -127,35 +108,18 @@ function firstEnabled(providers: ProviderDraft[]) {
   }
 }
 
-function initialOptions(model: ModelInfo, id: string): ModelSettingsDraft {
-  const profile = model.profiles.find(item => item.id === id);
-  const options = model.fromEnv ? model : profile;
-  return {
-    context: options?.execution?.contextWindow?.toString() ?? '',
-    timeout: options?.execution?.timeoutSeconds?.toString() ?? '',
-    instructions: options?.execution?.instructions ?? '',
-    access: options?.execution?.workspaceAccess,
-    askEnabled: options?.askEnabled ?? true,
-    drawEnabled: options?.drawEnabled ?? true,
-    browserEnabled: options?.browserEnabled ?? true,
-  };
-}
-
-export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit, onModel, onCancel, footer }: {
-  page: string; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
-  busy: boolean; dirty: boolean; edit(value: boolean): void; onModel(page: 'model' | 'runtime'): void;
+export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer }: {
+  active: boolean; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
+  busy: boolean; dirty: boolean; edit(value: boolean): void;
   onCancel(): void; footer: HTMLElement | null;
 }) {
   const language = i18nService.getLanguage();
   const t = labels[language];
-  const form = useRef<HTMLFormElement>(null);
   const testRun = useRef<AbortController>();
   const [providers, setProviders] = useState(() => providerDrafts(model));
   const [providerId, setProviderId] = useState<string | undefined>(() => providers.find(item => item.models.some(row => row.id === model.activeId))?.id
     ?? providers[0]?.id);
   const [preferredId, setPreferredId] = useState(model.activeId);
-  const [editingId, setEditingId] = useState(model.activeId);
-  const [settings, setSettings] = useState<Record<string, ModelSettingsDraft>>({});
   const [saving, setSaving] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -174,11 +138,6 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
   const preferred = providers.find(item => connectable(item) && item.models.some(row => row.id === preferredId && row.enabled));
   const activeId = preferred ? preferredId : firstEnabled(providers);
   const activeProvider = providers.find(item => item.models.some(row => row.id === activeId));
-  const editingModel = providers.flatMap(item => item.models).find(item => item.id === editingId)
-    ?? provider?.models.find(item => item.enabled) ?? provider?.models[0];
-  const optionsId = editingModel?.id ?? (model.fromEnv ? 'environment' : '');
-  const options = settings[optionsId] ?? initialOptions(model, optionsId);
-  const visible = page === 'model' || page === 'runtime';
   const locked = busy || model.fromEnv || saving || detecting || testing || transferBusy;
 
   const canRepair = preferredId === model.activeId && !!model.activeId && !model.model;
@@ -188,9 +147,7 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
   }) ?? [];
 
   function selectProvider(id: string) {
-    const next = providers.find(item => item.id === id);
     setProviderId(id);
-    setEditingId(next?.models.find(item => item.id === activeId)?.id ?? next?.models.find(item => item.enabled)?.id ?? next?.models[0]?.id);
     setKeyVisible(false);
     setNotice(undefined);
   }
@@ -205,12 +162,6 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
     if (provider) updateProvider(provider.id, row => ({ ...row, models: update(row.models) }));
   }
 
-  function updateOptions(update: Partial<ModelSettingsDraft>) {
-    if (!optionsId) return;
-    setSettings(items => ({ ...items, [optionsId]: { ...options, ...update } }));
-    edit(true);
-  }
-
   async function apply(event: FormEvent) {
     event.preventDefault();
     if (locked) return;
@@ -218,23 +169,8 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
     const invalidProvider = configured.find(row => !row.name.trim() || !canonicalURL(row.baseURL));
     if (invalidProvider) {
       selectProvider(invalidProvider.id);
-      onModel('model');
       setNotice({ kind: 'error', message: t.exportInvalid });
       requestAnimationFrame(() => document.getElementById('model-url')?.focus());
-      return;
-    }
-    const configuredIds = new Set(configured.flatMap(row => row.models.map(item => item.id)));
-    const changedOptions = Object.entries(settings).filter(([id]) => configuredIds.has(id));
-    const invalidOptions = changedOptions.find(([, value]) =>
-      (value.context && (!Number.isInteger(Number(value.context)) || Number(value.context) < 1024 || Number(value.context) > 10_000_000)) ||
-      (value.timeout && (!Number.isInteger(Number(value.timeout)) || Number(value.timeout) < 5 || Number(value.timeout) > 3600)));
-    if (invalidOptions) {
-      const [id] = invalidOptions;
-      const row = providers.find(item => item.models.some(entry => entry.id === id));
-      if (row) selectProvider(row.id);
-      setEditingId(id);
-      onModel('runtime');
-      requestAnimationFrame(() => form.current?.querySelector<HTMLInputElement>(':invalid')?.reportValidity());
       return;
     }
     if (!dirty) {
@@ -250,13 +186,6 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
         providers: configured.map(row => ({
           id: row.id, name: row.name.trim(), baseURL: canonicalURL(row.baseURL), enabled: row.enabled,
           apiKey: row.apiKey?.trim(), headers: row.headers, models: row.models,
-        })),
-        settings: changedOptions.map(([id, value]) => ({
-          id, askEnabled: value.askEnabled, drawEnabled: value.drawEnabled, browserEnabled: value.browserEnabled,
-          execution: {
-            contextWindow: Number(value.context) || undefined, timeoutSeconds: Number(value.timeout) || undefined,
-            instructions: value.instructions, workspaceAccess: value.access,
-          },
         })),
       });
     } catch {
@@ -295,7 +224,6 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
       }));
       if (discovered.length) {
         updateModels(rows => [...rows, ...discovered]);
-        if (!editingId) setEditingId(discovered[0].id);
       }
       setNotice(discovered.length < additions.length
         ? { kind: 'info', message: t.modelLimit }
@@ -346,7 +274,6 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
       if (!imported.length) throw new Error('Empty model catalog');
       setProviders([...existing, ...imported]);
       setProviderId(imported[0].id);
-      setEditingId(imported[0].models[0]?.id);
       setKeyVisible(false);
       edit(true);
       setNotice({ kind: 'info', message: t.imported });
@@ -374,9 +301,9 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
   }
 
   return <>
-    <form id="model-profile-form" ref={form} className={page === 'model' ? 'language-model-form' : 'profile-form'}
-      hidden={!visible} noValidate onSubmit={event => void apply(event)}>
-      {page === 'model' && <>
+    <form id="model-profile-form" className="language-model-form"
+      hidden={!active} noValidate onSubmit={event => void apply(event)}>
+      {active && <>
         <p className="language-model-description">{t.description}</p>
         <LanguageModelView language={language} providers={providers}
           selectedProvider={provider && showProvider(provider)}
@@ -438,44 +365,19 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
               setNotice({ kind: 'error', message: canonicalURL(provider.baseURL) ? t.auth : t.invalid });
               return;
             }
-            setEditingId(id);
             setPreferredId(id);
             edit(true);
           }} />
       </>}
-      {page === 'runtime' && <>
-        <div className="settings-row editing-profile">
-          <strong>{optionsId ? t.current + ' · ' + (editingModel?.name ?? model.model) : t.setup}</strong>
-          <button type="button" onClick={() => onModel('model')}>{t.edit}</button>
-        </div>
-        <fieldset className="settings-card" disabled={locked || !optionsId}>
-          <label>{t.context}<input id="context-window" type="number" min="1024" max="10000000"
-            value={options.context} onChange={event => updateOptions({ context: event.target.value })} placeholder={t.automatic} /></label>
-          <label>{t.timeout}<input id="request-timeout" type="number" min="5" max="3600"
-            value={options.timeout} onChange={event => updateOptions({ timeout: event.target.value })} placeholder={t.automatic} /></label>
-          <label>{t.instructions}<textarea id="instructions" rows={5} maxLength={4000}
-            value={options.instructions} onChange={event => updateOptions({ instructions: event.target.value })} /></label>
-          <p>{t.instructionsNote}</p>
-          <button type="button" onClick={() => updateOptions({ context: '', timeout: '', instructions: '' })}>{t.reset}</button>
-        </fieldset>
-        <fieldset className="settings-card" disabled={locked || !optionsId}>
-          <label>{t.access}<select id="workspace-access" value={options.access ?? 'command'}
-            onChange={event => updateOptions({ access: event.target.value as ExecutionOptions['workspaceAccess'] })}>
-            <option value="read">{t.read}</option><option value="edit">{t.files}</option><option value="command">{t.command}</option>
-          </select></label>
-          <p>{t.accessNote}</p>
-        </fieldset>
-      </>}
-      {visible && busy && <p role="status">{t.busy}</p>}
-      {visible && page !== 'model' && notice?.kind === 'error' && <p role="alert">{notice.message}</p>}
+      {active && busy && <p role="status">{t.busy}</p>}
     </form>
-    {visible && footer && createPortal(<footer className="language-model-footer">
+    {active && footer && createPortal(<footer className="language-model-footer">
       <button type="button" id="cancel-model-settings" disabled={saving} onClick={onCancel}>{t.cancel}</button>
       {!model.fromEnv && <button id="save-model" type="submit" form="model-profile-form" aria-busy={saving} disabled={locked}>
         {saving ? t.saving : t.save}
       </button>}
     </footer>, footer)}
-    {page === 'model' && overlay?.kind === 'editor' && provider &&
+    {active && overlay?.kind === 'editor' && provider &&
       <ModelEditorDialog language={language} model={overlay.model} error={editorError} onClose={() => setOverlay(undefined)}
         onSave={value => {
           const id = overlay.model?.id;
@@ -487,11 +389,10 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
           else {
             const added = { ...entry, id: crypto.randomUUID(), enabled: true };
             updateModels(rows => [...rows, added]);
-            setEditingId(added.id);
           }
           setOverlay(undefined);
         }} />}
-    {page === 'model' && overlay?.kind === 'headers' && provider &&
+    {active && overlay?.kind === 'headers' && provider &&
       <ProviderHeadersDialog language={language} providerName={provider.name}
         headerNames={storedCredentials(provider) ? provider.headerNames : []} pending={provider.headers}
         onClose={() => setOverlay(undefined)} onSave={headers => {
@@ -499,13 +400,13 @@ export function ModelSettings({ page, model, onSave, onSaving, busy, dirty, edit
           setResults({});
           setOverlay(undefined);
         }} />}
-    {page === 'model' && overlay?.kind === 'results' && provider &&
+    {active && overlay?.kind === 'results' && provider &&
       <ModelConnectionDialog language={language} rows={resultRows} providerName={provider.name} baseURL={provider.baseURL}
         onClose={() => {
           testRun.current?.abort();
           setOverlay(undefined);
         }} onRetest={() => void test(testedId)} />}
-    {page === 'model' && overlay?.kind === 'delete' &&
+    {active && overlay?.kind === 'delete' &&
       <DeleteLanguageProviderDialog language={language} onClose={() => setOverlay(undefined)} onConfirm={() => {
         const remaining = providers.filter(row => row.id !== overlay.id);
         setProviders(remaining);

@@ -1,0 +1,26 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+import { runtimeSettingsDefaults, validateRuntimeSettings, type RuntimeSettings } from '../runtime-settings.js';
+import { writeDocument } from './replace-file.js';
+
+export async function loadRuntimeSettings(root: string) {
+  const filename = resolve(root, 'runtime-settings.json');
+  let settings: RuntimeSettings = { ...runtimeSettingsDefaults };
+  try {
+    settings = validateRuntimeSettings(JSON.parse(await readFile(filename, 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[RuntimeSettings] Could not read saved settings');
+  }
+  return {
+    current: () => settings,
+    async save(input: unknown) {
+      const next = validateRuntimeSettings(input);
+      if (Object.keys(next).every(key => next[key as keyof RuntimeSettings] === settings[key as keyof RuntimeSettings]))
+        return false;
+      await writeDocument(filename, JSON.stringify(next));
+      settings = next;
+      return true;
+    },
+  };
+}

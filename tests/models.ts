@@ -6,7 +6,9 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 
 import { ModelProfile } from '../src/main/profile.js';
+import { loadRuntimeSettings } from '../src/main/runtime-settings.js';
 import type { ModelInfo } from '../src/protocol.js';
+import { runtimeSettingsDefaults, type RuntimeSettings } from '../src/runtime-settings.js';
 
 interface Controls {
   run<T = void>(code: string): Promise<T>;
@@ -31,6 +33,9 @@ export async function verifyModels({ run, click, check, capture, restart, direct
   writeFileSync(resolve(files, '3-remove.txt'), 'discarded-content');
 
   let sent = false;
+  let outputLimit: number | undefined;
+  let outputLimitAfterReset: number | null | undefined;
+  let stalled = false;
   let probes = 0;
   let requests = 0;
   const server = createServer(async (req, res) => {
@@ -45,13 +50,21 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const parts = body.messages.at(-1)?.content;
     if (parts === 'Reply OK.' && body.messages.length === 1 && req.headers.authorization === 'Bearer ' + key) probes++;
+    if (body.messages.at(-1)?.role === 'user' && JSON.stringify(parts)?.includes('stall-runtime-test')) {
+      stalled = true;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      return;
+    }
+    if (body.messages.at(-1)?.role === 'user' && JSON.stringify(parts)?.includes('reset-output-test'))
+      outputLimitAfterReset = body.max_completion_tokens ?? body.max_tokens ?? null;
     sent = body.model === 'local-vision' && req.headers.authorization === 'Bearer ' + key &&
       req.headers['x-test-model-account'] === header &&
-      JSON.stringify(body.messages[0]).includes('settings-verification') &&
       Array.isArray(parts) && parts.some(part => part.text?.includes(text)) &&
       parts.some(part => part.text?.includes('拖放的文本附件')) &&
       parts.filter(part => part.image_url?.url?.startsWith('data:image/')).length === 2 &&
       !JSON.stringify(parts).includes('discarded-content') && !JSON.stringify(parts).includes(directory);
+    if (sent) outputLimit = body.max_completion_tokens ?? body.max_tokens;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end('data: ' + JSON.stringify({
       id: 'receipt', object: 'chat.completion.chunk', model: body.model, created: Math.floor(Date.now() / 1000),
@@ -112,15 +125,28 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await capture('desktop-settings-model.png');
     assert.equal(probes, 1);
     await click('#settings-runtime');
-    await run("input('#request-timeout', '1')");
-    await click('#settings-model');
-    await click('#save-model');
-    await check('invalid field visible', "q('#request-timeout:invalid')?.checkVisibility()");
-    await run("input('#context-window', '65536')");
-    await run("input('#request-timeout', '120')");
-    await run("input('#instructions', 'settings-verification')");
-    await check('workspace access is available in runtime settings', "q('#workspace-access:enabled')?.checkVisibility()");
-    await run("(q('#workspace-access').value = 'read', q('#workspace-access').dispatchEvent(new Event('change', { bubbles: true })))");
+    await check('runtime loads independently of the model draft', "q('#stream-idle-timeout:enabled') && !q('#save-model')");
+    const modelFile = resolve(directory, 'model.json');
+    const savedCatalog = readFileSync(modelFile, 'utf8');
+    const getRuntime = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
+    const defaults = await getRuntime();
+    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2 };
+    await run("input('#max-parallel-tools', '0')");
+    await click('#save-runtime-settings');
+    await check('invalid runtime input stays in the form', "q('#max-parallel-tools:invalid')?.checkVisibility()");
+    assert.deepEqual(await getRuntime(), defaults);
+    await assert.rejects(run(`window.harness.runtimeSettings(${JSON.stringify({ ...runtime, maxOutputTokens: 0 })})`));
+    await click('#cancel-runtime-settings');
+    await check('cancel restores the saved runtime values', "q('#max-parallel-tools:valid')?.value === '10'");
+    await run("input('#stream-idle-timeout', '120')");
+    await run("input('#max-output-tokens', '768')");
+    await run("input('#max-parallel-tools', '2')");
+    await click('#save-runtime-settings');
+    await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
+      (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
+    assert.deepEqual(await getRuntime(), runtime);
+    assert.deepEqual((await loadRuntimeSettings(directory)).current(), runtime);
+    assert.equal(readFileSync(modelFile, 'utf8'), savedCatalog);
     await click('#settings-model');
     await check('model draft preserved', "q('#model-key').value.length > 0 && q('#save-model:enabled')");
     await click('#save-model');
@@ -155,11 +181,9 @@ export async function verifyModels({ run, click, check, capture, restart, direct
       (await window.harness.modelInfo()).activeId === ${JSON.stringify(active.activeId)} &&
       q('#composer-model-picker').textContent.includes('local-vision')
     `);
-    assert.equal(active.execution?.contextWindow, 65536);
-    await check('new model context uses its configured capacity without previous-model usage',
-      "q('#composer-context-usage:not([data-context-used]):not([data-context-estimated])')?.dataset.contextLimit === '65536'");
-    assert.equal(active.execution?.timeoutSeconds, 120);
-    assert.equal(active.execution?.workspaceAccess, 'read');
+    await check('new model context has no previous-model usage',
+      "q('#composer-context-usage:not([data-context-used])[data-context-estimated]')?.dataset.contextLimit");
+    assert.deepEqual(await getRuntime(), runtime);
     const probe = await run<{error: string}>(`window.harness.modelProbe({ action: 'list', id: ${JSON.stringify(active.activeId)},
       baseURL: 'http://127.0.0.1:${address.port}/changed', model: 'local-vision' })`);
     assert.equal(probe.error, 'auth');
@@ -210,13 +234,39 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await check('clipboard image attached', "q('[data-attachments=draft]')?.textContent.includes('clipboard.png') && q('#send button:enabled')");
     await click('#send button');
     await check('attachment completion', "q('#prompt:enabled') && chat('[data-attachments=history]') && " +
-      "!q('[data-attachments=draft]') && (await window.harness.state()).outcome === 'completed'");
+      "!q('[data-attachments=draft]') && (await window.harness.state()).outcome === 'completed'", 30000);
     assert.ok(sent);
+    assert.equal(outputLimit, runtime.maxOutputTokens);
+    const fastTimeout = { ...runtime, streamIdleSeconds: 1 };
+    await run(`window.harness.runtimeSettings(${JSON.stringify(fastTimeout)})`);
+    await check('session available with new stream idle timeout', "q('#prompt:enabled') && chat('[data-attachments=history]')");
+    await run("input('#prompt', 'stall-runtime-test')");
+    await click('#send button');
+    await check('stream idle timeout settles the run as a connection failure', `q('#prompt:enabled') &&
+      (await window.harness.state()).outcome === 'error' && (await window.harness.state()).failure === 'connection'`, 7000);
+    assert.ok(stalled);
     await restart();
+    assert.deepEqual(await getRuntime(), fastTimeout);
     await check('restored attachments', "(await window.harness.state()).status === 'ready' && chat('[data-preview=\"1\"]')");
     await click('[data-attachments=history] [data-preview="1"]');
     await check('restored image preview', "q('.attachment-preview img')?.naturalWidth");
     await click('.attachment-preview button');
+    await click('#nav-settings');
+    await click('#settings-runtime');
+    await check('saved runtime settings after restart and model switch', "q('#max-output-tokens:enabled')?.value === '768'");
+    await click('.runtime-settings-footer .runtime-defaults');
+    await click('#save-runtime-settings');
+    await check('restored runtime defaults', `q('#max-output-tokens:enabled')?.value === '' &&
+      (await window.harness.runtimeSettings()).streamIdleSeconds === ${runtimeSettingsDefaults.streamIdleSeconds} &&
+      (await window.harness.state()).status === 'ready'`);
+    assert.deepEqual(await getRuntime(), defaults);
+    await click('#close-settings');
+    await run("input('#prompt', 'reset-output-test')");
+    await click('#send button');
+    await check('existing conversation can send after restoring defaults', `q('#prompt:enabled') &&
+      (await window.harness.state()).messages.at(-2)?.text === 'reset-output-test' &&
+      (await window.harness.state()).outcome === 'completed'`);
+    assert.ok(outputLimitAfterReset === null || (typeof outputLimitAfterReset === 'number' && outputLimitAfterReset > runtime.maxOutputTokens));
     await open();
     await selectProvider(initial.activeId);
     await selectModel(initial.activeId);
@@ -232,7 +282,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await check('configuration removed', "!q('#model-settings') && q('#prompt:enabled')");
     const retained = await run<ModelInfo>('window.harness.modelInfo()');
     assert.deepEqual(retained, initial);
-    assert.equal(requests, 2);
+    assert.equal(requests, 4);
   } finally {
     server.close();
     server.closeAllConnections();

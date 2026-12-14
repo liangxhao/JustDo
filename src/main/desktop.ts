@@ -10,6 +10,8 @@ import { drawingControl } from '../drawio/control.js';
 import { ExtensionStore } from './extensions.js';
 import { CommandMode, CommandSandboxChannel, isCommandMode } from '../command-sandbox.js';
 import { loadCommandSandbox } from './command-sandbox.js';
+import { RuntimeSettingsChannel } from '../runtime-settings.js';
+import { loadRuntimeSettings } from './runtime-settings.js';
 import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/appearance-themes.js';
@@ -81,6 +83,7 @@ let extensions: ExtensionStore;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let commandSandbox: Awaited<ReturnType<typeof loadCommandSandbox>>;
+let runtimeSettings: Awaited<ReturnType<typeof loadRuntimeSettings>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
 let outboundHeaderPolicy: ReturnType<typeof createOutboundHeaderPolicy>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
@@ -177,6 +180,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
     HARNESS_PROXY: proxies.application(),
     HARNESS_BOOTSTRAP: '1',
+    HARNESS_RUNTIME: JSON.stringify(runtimeSettings.current()),
     HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
@@ -286,6 +290,7 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 }
 
 async function connectRenderer() {
+  let activeMcpAppCalls = 0;
   proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
   if (process.platform === 'win32') {
@@ -309,6 +314,13 @@ async function connectRenderer() {
     if (!isCommandMode(request)) throw new Error('Invalid command execution mode');
     await reconfigure(() => commandSandbox.select(request));
     return commandSandbox.inspect();
+  });
+  listen(RuntimeSettingsChannel, async input => {
+    if (input !== undefined) await reconfigure(() => {
+      if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      return runtimeSettings.save(input);
+    });
+    return runtimeSettings.current();
   });
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(OutboundHeaderChannel, async update => {
@@ -353,7 +365,12 @@ async function connectRenderer() {
       if (!child?.connected || !entry || entry.description !== server || closing || switching || uiOwner !== sessionId ||
           !await confirm(server, name, args, signal) || signal.aborted ||
           closing || switching || child !== host || uiOwner !== sessionId) throw new Error('App call declined');
-      return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
+      activeMcpAppCalls++;
+      try {
+        return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
+      } finally {
+        activeMcpAppCalls--;
+      }
     },
   });
 
@@ -727,6 +744,7 @@ async function start(test?: DesktopTest) {
   trustSystemCertificates();
   proxies = await loadProxySettings(workspace);
   commandSandbox = await loadCommandSandbox(workspace, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
+  runtimeSettings = await loadRuntimeSettings(workspace);
   outboundHeaders = await loadOutboundHeaders(workspace);
   executor = test ? test.executor : createComputerExecutor();
   try {

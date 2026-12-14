@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 import { Channel, SendReceipt, SteerReceipt } from '../../protocol.js';
 import { CommandSandboxChannel } from '../../command-sandbox.js';
+import { RuntimeSettingsChannel } from '../../runtime-settings.js';
 import { ProxyChannel } from '../../proxy.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../outbound-headers.js';
 import { browser } from './browser.js';
@@ -28,6 +29,7 @@ const api: Window['harness'] = {
   windowControls,
   computer: enabled => ipcRenderer.invoke(Channel.Computer, enabled),
   commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
+  runtimeSettings: input => ipcRenderer.invoke(RuntimeSettingsChannel, input),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
   proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   outboundHeaders: update => ipcRenderer.invoke(OutboundHeaderChannel, update),
