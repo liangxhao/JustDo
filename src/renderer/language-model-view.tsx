@@ -2,14 +2,14 @@ import {
   ArrowPathIcon, CheckIcon, CubeIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon,
   PencilIcon, PlusCircleIcon, PlusIcon, SignalIcon, Squares2X2Icon, TrashIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 
 import { MAX_LANGUAGE_PROVIDER_NAME, type LanguageModelEntry, type LanguageProvider } from '../language-models.js';
 import './language-model-view.css';
 
 const labels = {
   zh: {
-    language: '语言模型', import: '导入', export: '导出', providers: '模型提供商', custom: '自定义',
+    import: '导入', export: '导出', providers: '模型提供商', custom: '自定义',
     addProvider: '添加自定义', deleteProvider: '删除', providerName: '供应商名称', enable: '启用供应商',
     credentials: '访问凭证', credentialsHint: '接口需兼容 OpenAI Chat Completions API', headers: '自定义请求头',
     baseURL: 'API Base URL', baseURLPlaceholder: '输入 API 基础 URL', apiKey: 'API Key',
@@ -22,7 +22,7 @@ const labels = {
     activeModel: '当前模型', activateModel: '切换到此模型', environment: '当前使用启动环境指定的模型。',
   },
   en: {
-    language: 'Language models', import: 'Import', export: 'Export', providers: 'Model Providers', custom: 'Custom',
+    import: 'Import', export: 'Export', providers: 'Model Providers', custom: 'Custom',
     addProvider: 'Add Custom', deleteProvider: 'Delete', providerName: 'Provider Name', enable: 'Enable provider',
     credentials: 'Credentials', credentialsHint: 'Requires an OpenAI Chat Completions-compatible API', headers: 'Custom headers',
     baseURL: 'API Base URL', baseURLPlaceholder: 'Enter API Base URL', apiKey: 'API Key',
@@ -38,6 +38,7 @@ const labels = {
 
 export interface LanguageModelViewProps {
   language: 'zh' | 'en';
+  tabs: ReactNode;
   providers: LanguageProvider[];
   selectedProvider?: LanguageProvider;
   draft: { name: string; baseURL: string; apiKey: string };
@@ -74,7 +75,7 @@ export interface LanguageModelViewProps {
 }
 
 export function LanguageModelView({
-  language, providers, selectedProvider, draft, activeModel, environment, result, rowStatuses,
+  language, tabs, providers, selectedProvider, draft, activeModel, environment, result, rowStatuses,
   locked, detecting, testing, transferBusy, canDetect, canTest, keyRequired, keyVisible,
   onSelectProvider, onDraftChange, onToggleProvider, onAddProvider, onDeleteProvider, onImport,
   onExport, onHeaders, onRevealKey, onClearKey, onDetect, onAddModel, onEditModel, onDeleteModel, onToggleModel,
@@ -101,11 +102,7 @@ export function LanguageModelView({
           event.currentTarget.value = '';
           if (file) onImport(file);
         }} />
-        <div className="language-model-tabs" role="tablist" aria-label={t.language}>
-          <button type="button" id="language-model-tab" role="tab" aria-selected="true" aria-controls="language-model-panel">
-            {t.language}
-          </button>
-        </div>
+        {tabs}
         <button type="button" className="language-model-action language-model-transfer" disabled={editingLocked}
           onClick={() => importInput.current?.click()}>{t.import}</button>
         <button type="button" className="language-model-action language-model-transfer" disabled={editingLocked}

@@ -300,7 +300,7 @@ export const Channel = {
   WindowState: 'window:state',
   WindowUpdate: 'window:update',
   WindowAction: 'window:action',
-  SpeechSettings: 'speech:settings',
+  SpeechCatalog: 'speech:catalog',
   Microphone: 'speech:microphone',
   Transcribe: 'speech:transcribe',
   Synthesize: 'speech:synthesize',

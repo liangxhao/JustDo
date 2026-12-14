@@ -41,7 +41,7 @@ Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品�
 | `runtime-settings.json` | [应用级运行参数](../features/settings.md#运行设置)。Main 校验后原子写入，在空闲时重启 Host，并通过启动环境传入。参数不参与会话分区计算 |
 | `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
 | `sandbox.json` | [命令执行方式](../features/settings.md#沙箱与隔离)。全局默认本机执行，沙盒选择由 Main 传给 Host |
-| `speech.json` | [语音](../features/speech.md)服务的独立配置，密钥由系统安全存储加密 |
+| `speech.json` | [语音](../features/speech.md)供应商、模型、音色和录音/朗读偏好，密钥由系统安全存储加密 |
 | `outbound-headers.json` | [出站请求头规则](../features/outbound-headers.md)。Main 验证目标、按序原子写入，请求头值经系统安全存储加密并绑定规则身份、目标和字段名称 |
 | `plugin-<ID>/outbound-header-policy.json` 和可选的 `user_info.json` | [扩展出站策略和本机字段](../features/outbound-headers.md#扩展声明)。Main 在安装和重新启用时校验声明，加载时核对摘要，向设置页提供掩码视图 |
 | `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |

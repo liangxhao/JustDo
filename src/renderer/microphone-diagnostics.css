@@ -1,0 +1,38 @@
+.microphone-diagnostics {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--surface-raised) 50%, var(--surface));
+}
+.microphone-diagnostics-header, .microphone-level-label, .microphone-playback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+}
+.microphone-diagnostics-header strong { font-weight: 500; }
+.settings-body .microphone-diagnostics p { margin-top: 3px; font-size: 12px; }
+.microphone-diagnostics button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+}
+.microphone-diagnostics button svg { width: 16px; height: 16px; flex: none; }
+.microphone-level {
+  height: 8px;
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 28%, transparent);
+}
+.microphone-level > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #22a064;
+  transition: width 100ms linear;
+}
+.microphone-level-label, .microphone-elapsed { margin-top: 4px; color: var(--text-secondary); font-size: 11px; }
+.microphone-playback { justify-content: flex-start; margin-top: 10px; }

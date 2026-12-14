@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { app } from 'electron';
 import type { OutboundHeaderSettings } from '../src/outbound-headers.js';
 import type { ProxySettings } from '../src/proxy.js';
+import type { SpeechCatalog, SpeechCatalogAction } from '../src/speech.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -333,13 +334,23 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     assert.equal(paths.at(-1), '/v10/models');
     assert.deepEqual(authenticated, [true, true, true, false, false]);
     assert.deepEqual(outboundValues, [outboundValue, outboundValue, outboundValue, outboundValue, undefined]);
-    const speech = { baseURL: url + '/v1', model: 'local', voice: 'local', apiKey: randomUUID() };
-    await run('window.harness.speech.settings(' + JSON.stringify({ output: speech }) + ')');
+    const speechCatalog = (action?: SpeechCatalogAction) =>
+      run<SpeechCatalog>('window.harness.speech.catalog(' + (action ? JSON.stringify(action) : '') + ')');
+    const { routing } = await speechCatalog();
+    const providerId = randomUUID();
+    const modelId = randomUUID();
+    const speechKey = randomUUID();
+    await speechCatalog({ type: 'save-provider', kind: 'output', provider: {
+      id: providerId, baseURL: url + '/v1', name: 'Proxy test', apiKey: speechKey,
+      models: [{ id: modelId, name: 'local', model: 'local', voices: [{ id: 'local', name: 'local' }] }],
+    } });
+    await speechCatalog({ type: 'route', routing: { ...routing, output: { enabled: true, providerId, modelId, voice: 'local' } } });
     const output = await run("Array.from(await window.harness.speech.synthesize('测试语音'))");
     assert.deepEqual(output, [1, 2, 3, 4]);
-    assert.equal(speechAuthorization, 'Bearer ' + speech.apiKey);
+    assert.equal(speechAuthorization, 'Bearer ' + speechKey);
     assert.equal(outboundValues.at(-1), outboundValue);
-    await run('window.harness.speech.settings({ output: null })');
+    await speechCatalog({ type: 'route', routing });
+    await speechCatalog({ type: 'remove-provider', kind: 'output', id: providerId });
     await openRules();
     await check('stored header values stay masked', "q('[data-field=header-value]')?.value === ''");
     await capture('desktop-outbound-headers.png');

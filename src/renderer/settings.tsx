@@ -5,6 +5,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '../protocol.js';
+import type { SpeechKind } from '../speech.js';
 import { i18nService } from './i18n';
 import { GeneralSettings } from './preferences';
 import { AppearanceSettings } from './appearance-settings';
@@ -21,7 +22,8 @@ import { RuntimeSettings } from './runtime-settings';
 import { AssistantSettings } from './assistants';
 import { WorktreeSettings } from './worktrees';
 import { GitBranchIcon } from './git-branch-icon';
-import { SpeechSettings } from './speech';
+import { SpeechSettings } from './speech-settings';
+import { SpeechModelSettings } from './speech-model-settings';
 import { ComputerSettings } from './computer-settings';
 import { SandboxSettings } from './sandbox-settings';
 import { WindowTitleBar } from './window-chrome';
@@ -32,7 +34,7 @@ const pages = [
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题色 外观模式 阅读体验 消息样式 深色 字体 字号 宽度 间距 代码 气泡 theme palette reading font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
-  ['model', 1, CubeIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
+  ['model', 1, CubeIcon, '模型', 'Model', '语言模型 语音识别 语音合成 音色 供应商 地址 密钥 连接 language models speech recognition synthesis voices provider API key endpoint test'],
   ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
   ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 工具 MCP stream idle timeout output parallel tools'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
@@ -46,6 +48,12 @@ const pages = [
 ] as const;
 
 type Page = typeof pages[number][0];
+const modelCategories = [
+  ['language', 'language-model-tab', 'language-model-panel', '语言模型', 'Language models'],
+  ['input', 'speech-input-model-tab', 'speech-input-model-panel', '语音识别', 'Speech recognition'],
+  ['output', 'speech-output-model-tab', 'speech-output-model-panel', '语音合成', 'Speech synthesis'],
+] as const;
+type ModelCategory = typeof modelCategories[number][0];
 export type SettingsTarget = 'general' | 'model' | 'computer' | BrowserSettingsTarget;
 const developerClicks = 10;
 const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
@@ -55,11 +63,11 @@ const copy = {
   zh: { back: '返回', settings: '设置', search: '搜索设置', empty: '没有匹配的设置', plugins: '返回插件管理',
     developer: '开发者模式', developerDescription: '开发与调试相关的高级设置',
     discard: '放弃尚未保存的配置更改？', discardAppearance: '继续后将放弃尚未保存的外观预览。确定继续？',
-    groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
+    modelCategories: '模型类型', groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
   en: { back: 'Back', settings: 'Settings', search: 'Search settings', empty: 'No matching settings', plugins: 'Back to plugins',
     developer: 'Developer mode', developerDescription: 'Advanced settings for development and debugging',
     discard: 'Discard unsaved settings?', discardAppearance: 'Continuing will discard unsaved appearance changes. Continue?',
-    groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
+    modelCategories: 'Model categories', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
 export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree, onBrowserControl, onOpenHistory }: {
@@ -81,12 +89,16 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [editingRole, setEditingRole] = useState(false);
   const [editingRuntime, setEditingRuntime] = useState(false);
   const [editingSpeech, setEditingSpeech] = useState(false);
+  const [editingSpeechModels, setEditingSpeechModels] = useState(false);
+  const [modelCategory, setModelCategory] = useState<ModelCategory>('language');
+  const [speechProvider, setSpeechProvider] = useState<string>();
+  const [languageDraft, resetLanguageDraft] = useState(0);
   const [appProxy, editAppProxy] = useState(false);
   const [browserProxy, editBrowserProxy] = useState(false);
   const [editingHeaders, editHeaders] = useState(false);
   const [editingAppearance, editAppearance] = useState(false);
   const editingProxy = appProxy || browserProxy;
-  const unsaved = dirty || editingRole || editingSpeech || editingProxy || editingHeaders || editingRuntime;
+  const unsaved = dirty || editingRole || editingSpeech || editingSpeechModels || editingProxy || editingHeaders || editingRuntime;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -99,14 +111,35 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)) ||
     (row[0] === 'general' && developerSearch));
   const selectPage = (next: Page) => {
-    if (next !== page && ((page === 'agents' && editingRole) || (page === 'runtime' && editingRuntime))) {
-      if (!window.confirm(t.discard)) return;
+    if (next !== page) {
+      const discard = (page === 'agents' && editingRole) || (page === 'runtime' && editingRuntime) ||
+        (page === 'speech' && editingSpeech) || (page === 'model' && editingSpeechModels);
+      if (discard && !window.confirm(t.discard)) return;
       setEditingRole(false);
       setEditingRuntime(false);
+      setEditingSpeech(false);
+      setEditingSpeechModels(false);
     }
     if (next !== 'general') setGeneralTitleClicks(0);
     if (next === 'browser') setBrowserView('main');
     select(next);
+  };
+  const selectModelCategory = (kind: ModelCategory) => {
+    if (kind === modelCategory) return true;
+    if (saving || ((dirty || editingSpeechModels) && !window.confirm(t.discard))) return false;
+    if (dirty) { edit(false); resetLanguageDraft(value => value + 1); }
+    setEditingSpeechModels(false);
+    setSpeechProvider(undefined);
+    setModelCategory(kind);
+    return true;
+  };
+  const openSpeechModels = (kind: SpeechKind, providerId?: string) => {
+    if (saving || ((editingSpeech || dirty) && !window.confirm(t.discard))) return;
+    if (dirty) { edit(false); resetLanguageDraft(value => value + 1); }
+    setEditingSpeech(false);
+    setSpeechProvider(providerId);
+    setModelCategory(kind);
+    select('model');
   };
   const leave = (action: () => void, discardAppearance = false) => {
     const pending = unsaved || (editingAppearance && !discardAppearance);
@@ -142,6 +175,21 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     requestAnimationFrame(() => content.current?.querySelector<HTMLButtonElement>(id)?.focus({ preventScroll: true }));
   }
   const title = pages.find(row => row[0] === page)?.[label];
+  const categoryTabs = <div className="language-model-tabs" role="tablist" aria-label={t.modelCategories}>
+    {modelCategories.map(([kind, tabId, panelId, zh, en], index) => <button type="button" key={kind} id={tabId} role="tab"
+      aria-selected={modelCategory === kind} aria-controls={panelId} tabIndex={modelCategory === kind ? 0 : -1} disabled={saving}
+      onClick={() => selectModelCategory(kind)} onKeyDown={event => {
+        const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? modelCategories.length - 1
+          : offset ? (index + offset + modelCategories.length) % modelCategories.length : -1;
+        if (next < 0) return;
+        event.preventDefault();
+        if (selectModelCategory(modelCategories[next][0])) {
+          const id = modelCategories[next][1];
+          requestAnimationFrame(() => document.getElementById(id)?.focus());
+        }
+      }}>{lang === 'zh' ? zh : en}</button>)}
+  </div>;
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
     onCancel={event => { if (event.target === event.currentTarget && !event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
     <WindowTitleBar settings />
@@ -195,13 +243,20 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           <AppearanceSettings active={page === 'appearance'} footer={footer}
             onCancel={() => leave(onClose, true)} onDirty={editAppearance} onSaving={lock} />
           {page === 'shortcuts' && <ShortcutSettings />}
-          <div hidden={page !== 'speech'}>
-            <SpeechSettings editing={setEditingSpeech} lock={lock} />
-          </div>
+          {page === 'speech' && <SpeechSettings editing={setEditingSpeech} lock={lock} onManage={openSpeechModels} footer={footer} />}
           {page === 'agents' && <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders}
             editing={setEditingRole} lock={lock} apply={saveModel} />}
-          <ModelSettings active={page === 'model'} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders}
-            onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} />
+          <ModelSettings key={languageDraft} active={page === 'model' && modelCategory === 'language'}
+            model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders}
+            onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} tabs={categoryTabs} />
+          {page === 'model' && modelCategory !== 'language' && <div className="language-model-view">
+            <div className="language-model-bar">{categoryTabs}</div>
+            <div id={modelCategory === 'input' ? 'speech-input-model-panel' : 'speech-output-model-panel'}
+              role="tabpanel" aria-labelledby={modelCategory === 'input' ? 'speech-input-model-tab' : 'speech-output-model-tab'}>
+              <SpeechModelSettings kind={modelCategory} targetProviderId={speechProvider}
+                lock={lock} editing={setEditingSpeechModels} footer={footer} />
+            </div>
+          </div>}
           {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <div className="browser-settings" hidden={!browserMain}>

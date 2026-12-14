@@ -1,53 +1,16 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { safeStorage, type WebContents } from 'electron';
 
 import { Channel } from '../protocol.js';
 import { withJsonFile } from './replace-file.js';
-import { speechTextLimit, type SpeechEndpoint, type SpeechKind, type SpeechUpdate, type SpeechSettings } from '../speech.js';
+import { speechTextLimit, type SpeechKind } from '../speech.js';
+import { speechEndpointPath } from '../speech-url.js';
+import {
+  editSpeechCatalog, readSpeechCatalog, resolveSpeechService, speechCatalogView,
+  speechRouteChanged, type SpeechService,
+} from './speech-catalog.js';
 
-type Stored = SpeechEndpoint & { encrypted?: string };
-type Services = Partial<Record<SpeechKind, Stored>>;
-
-function field(value: unknown) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 256 || /\p{Cc}/u.test(value))
-    throw new Error('Invalid speech field');
-  return value.trim();
-}
-
-function validate(kind: SpeechKind, value: SpeechEndpoint): SpeechEndpoint {
-  const url = typeof value?.baseURL === 'string' && URL.parse(value.baseURL);
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
-      /[?#]/.test(url.href)) throw new Error('Invalid speech URL');
-  return { baseURL: url.href.replace(/\/+$/, ''), model: field(value.model),
-    voice: kind === 'output' ? field(value.voice) : undefined };
-}
-
-function updateServices(previous: Services, update: SpeechUpdate): Services {
-  const next = { ...previous };
-  if (!update || typeof update !== 'object' || Array.isArray(update)) throw new Error('Invalid speech settings');
-  for (const kind of ['input', 'output'] as const) {
-    const value = update[kind];
-    if (value === undefined) continue;
-    if (value === null) { delete next[kind]; continue; }
-    const endpoint = validate(kind, value);
-    const prior = previous[kind];
-    let encrypted = prior?.baseURL === endpoint.baseURL ? prior.encrypted : undefined;
-    if (value.apiKey !== undefined) {
-      if (typeof value.apiKey !== 'string' || /[^\x20-\x7e]/.test(value.apiKey) || value.apiKey.length > 4096)
-        throw new Error('Invalid speech credential');
-      const key = value.apiKey.trim();
-      if (key && (!safeStorage.isEncryptionAvailable() ||
-        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')))
-        throw new Error('Secure storage unavailable');
-      encrypted = key ? safeStorage.encryptString(key).toString('base64') : undefined;
-    }
-    next[kind] = { ...endpoint, encrypted };
-  }
-  return next;
-}
-
-async function request(service: Stored, controller: AbortController, data: unknown, kind: SpeechKind, fetcher: typeof fetch) {
+async function request(service: SpeechService, controller: AbortController, data: unknown, kind: SpeechKind, fetcher: typeof fetch) {
   const headers = new Headers();
   if (service.encrypted)
     headers.set('Authorization', 'Bearer ' + safeStorage.decryptString(Buffer.from(service.encrypted, 'base64')));
@@ -60,12 +23,13 @@ async function request(service: Stored, controller: AbortController, data: unkno
     body = new FormData();
     body.append('file', new Blob([data], { type: 'audio/wav' }), 'recording.wav');
     body.append('model', service.model);
+    if (service.language) body.append('language', service.language);
   } else {
     if (typeof data !== 'string' || !data.trim() || data.length > speechTextLimit) throw new Error('Invalid text');
     body = JSON.stringify({ input: data, model: service.model, voice: service.voice, response_format: 'mp3' });
     headers.set('Content-Type', 'application/json');
   }
-  const response = await fetcher(service.baseURL + (input ? '/audio/transcriptions' : '/audio/speech'),
+  const response = await fetcher(service.baseURL + speechEndpointPath[kind],
     { method: 'POST', headers, body, redirect: 'error', signal: controller.signal });
   if (!response.ok || !response.body) throw new Error('Speech service unavailable');
   const mime = response.headers.get('content-type') ?? '';
@@ -90,16 +54,9 @@ async function request(service: Stored, controller: AbortController, data: unkno
 export function connectSpeech(contents: WebContents, page: string, directory: string,
   listen: (channel: string, handler: (input: unknown) => unknown) => void, fetcher: typeof fetch = fetch) {
   const file = resolve(directory, 'speech.json');
-  let services: Services = {};
-  if (existsSync(file)) {
-    try {
-      const saved: Services = JSON.parse(readFileSync(file, 'utf8'));
-      for (const kind of ['input', 'output'] as const) {
-        const item = saved[kind];
-        if (item) services[kind] = { ...validate(kind, item), encrypted: item.encrypted };
-      }
-    } catch { services = {}; }
-  }
+  let catalog: ReturnType<typeof readSpeechCatalog> | undefined;
+  try { catalog = readSpeechCatalog(file); }
+  catch { /* Keep an unreadable file intact and surface the error in settings. */ }
   const jobs = new Map<SpeechKind, AbortController>();
   let grantUntil = 0;
   function cancel(kind: SpeechKind) {
@@ -111,22 +68,25 @@ export function connectSpeech(contents: WebContents, page: string, directory: st
   contents.on('did-start-loading', reset);
   contents.on('render-process-gone', reset);
   contents.once('destroyed', reset);
-  listen(Channel.SpeechSettings, raw => withJsonFile(file, async save => {
+  listen(Channel.SpeechCatalog, raw => withJsonFile(file, async save => {
+    if (!catalog) {
+      try { catalog = readSpeechCatalog(file); }
+      catch { throw new Error('Speech configuration could not be read'); }
+    }
     if (raw !== undefined) {
-      const next = updateServices(services, raw as SpeechUpdate);
+      const previous = catalog;
+      const next = editSpeechCatalog(previous, raw);
       await save(next);
-      reset();
-      services = next;
+      catalog = next;
+      for (const kind of ['input', 'output'] as const) {
+        if (speechRouteChanged(previous, next, kind)) cancel(kind);
+      }
     }
-    const info: SpeechSettings = {};
-    for (const kind of ['input', 'output'] as const) {
-      const item = services[kind];
-      if (item) info[kind] = { baseURL: item.baseURL, model: item.model, voice: item.voice, hasKey: !!item.encrypted };
-    }
-    return info;
+    return speechCatalogView(catalog);
   }));
-  listen(Channel.Microphone, () => {
-    if (!services.input) throw new Error('Speech input disabled');
+  listen(Channel.Microphone, scope => {
+    if (scope !== undefined && scope !== 'diagnostic') throw new Error('Invalid microphone scope');
+    if (scope !== 'diagnostic' && (!catalog || !resolveSpeechService(catalog, 'input'))) throw new Error('Speech input disabled');
     grantUntil = Date.now() + 5000;
   });
   contents.session.setPermissionCheckHandler((sender, permission, _origin, detail) =>
@@ -139,13 +99,16 @@ export function connectSpeech(contents: WebContents, page: string, directory: st
     respond(ok);
   });
   async function run(kind: SpeechKind, payload: unknown) {
-    const service = services[kind];
+    const service = catalog && resolveSpeechService(catalog, kind);
     if (!service || jobs.has(kind)) throw new Error('Speech not ready');
     const controller = new AbortController();
     jobs.set(kind, controller);
     const timer = setTimeout(() => controller.abort(), 60000);
     try {
-      return await request(service, controller, payload, kind, fetcher);
+      const result = await request(service, controller, payload, kind, fetcher);
+      if (jobs.get(kind) !== controller) return;
+      controller.signal.throwIfAborted();
+      return result;
     } catch {
       if (jobs.get(kind) !== controller) return;
       throw new Error('Speech request failed');

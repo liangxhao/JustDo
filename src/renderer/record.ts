@@ -1,18 +1,48 @@
+import { speechRecordingLimits } from '../speech.js';
+
+interface RecordOptions {
+  deviceId?: string;
+  maxSeconds?: number;
+  onLevel?: (level: number) => void;
+}
+
 // Capture locally until the user explicitly submits. A timeout only stops recording.
-export async function record(signal: AbortSignal, ready: (end: () => void) => void, tick: (seconds: number) => void) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+export async function record(
+  signal: AbortSignal,
+  ready: (end: () => void) => void,
+  tick: (seconds: number) => void,
+  { deviceId, maxSeconds = speechRecordingLimits.initial, onLevel }: RecordOptions = {},
+) {
+  signal.throwIfAborted();
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+    video: false,
+  });
   let confirmed = false;
   const chunks: Blob[] = [];
+  let meter: AudioContext | undefined;
+  let levelTimer: number | undefined;
   try {
     signal.throwIfAborted();
     const recorder = new MediaRecorder(stream);
     const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
+    if (onLevel) {
+      meter = new AudioContext();
+      const analyser = meter.createAnalyser();
+      meter.createMediaStreamSource(stream).connect(analyser);
+      const samples = new Float32Array(analyser.fftSize);
+      levelTimer = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(samples);
+        const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+        onLevel(Math.min(1, rms * 5));
+      }, 80);
+      void meter.resume().catch(() => {});
+    }
     const start = Date.now();
     const timer = window.setInterval(() => {
-      const seconds = Math.floor((Date.now() - start) / 1000);
-      tick(seconds);
-      if (seconds >= 120) stop();
+      tick(Math.min(maxSeconds, Math.floor((Date.now() - start) / 1000)));
     }, 250);
+    const deadline = window.setTimeout(stop, maxSeconds * 1000);
     signal.addEventListener('abort', stop, { once: true });
     try {
       await new Promise<void>((resolve, reject) => {
@@ -24,10 +54,14 @@ export async function record(signal: AbortSignal, ready: (end: () => void) => vo
       });
     } finally {
       clearInterval(timer);
+      clearTimeout(deadline);
       signal.removeEventListener('abort', stop);
+      stop();
     }
   } finally {
+    clearInterval(levelTimer);
     for (const track of stream.getTracks()) track.stop();
+    if (meter && meter.state !== 'closed') void meter.close().catch(() => {});
   }
   signal.throwIfAborted();
   const decoder = new OfflineAudioContext(1, 1, 16000);
@@ -38,6 +72,7 @@ export async function record(signal: AbortSignal, ready: (end: () => void) => vo
   source.connect(audio.destination);
   source.start();
   const samples = (await audio.startRendering()).getChannelData(0);
+  signal.throwIfAborted();
   return { confirmed, bytes: toWave(samples) };
 }
 

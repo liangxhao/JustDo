@@ -1,0 +1,42 @@
+.speech-model-settings .language-key-field input#speech-provider-key { padding-right: 40px; }
+.speech-model-settings .language-key-field[data-clear='true']:is(:hover, :focus-within) input#speech-provider-key { padding-right: 68px; }
+
+.speech-model-settings .speech-model-catalog-name {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.speech-model-settings .speech-model-catalog-name > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speech-model-settings .speech-model-catalog-name small,
+.speech-model-settings .speech-model-voice-count {
+  color: var(--model-muted);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.speech-model-entry-modal .speech-model-voices {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 8px 0 0;
+  border: 0;
+}
+
+.speech-model-entry-modal .speech-model-voices legend {
+  padding: 0;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.speech-model-entry-modal .speech-model-voices p { color: var(--text-secondary); }
+.speech-model-entry-modal .speech-model-voices .language-model-header-add { width: fit-content; margin-top: 0; }
+.speech-model-delete-modal #confirm-remove-speech-provider { color: #fff; background: #ef4444; border-color: transparent; }
+.speech-model-delete-modal #confirm-remove-speech-provider:enabled:hover { background: #dc2626; }

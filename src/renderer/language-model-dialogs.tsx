@@ -43,7 +43,7 @@ const labels = {
 
 const localized = (language: string) => labels[language === 'zh' ? 'zh' : 'en'];
 
-function LanguageModelDialog({ className, title, onClose, children }: {
+export function LanguageModelDialog({ className, title, onClose, children }: {
   className: string; title: string; onClose(): void; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);

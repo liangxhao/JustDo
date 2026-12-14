@@ -32,17 +32,19 @@
 .language-model-view .language-model-tabs button {
   padding: 10px 16px;
   border: 0;
-  border-bottom: 2px solid var(--primary);
+  border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  color: var(--primary);
+  color: var(--text-secondary);
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   white-space: nowrap;
 }
 
-.language-model-view .language-model-tabs button:hover { background: transparent; }
+.language-model-view .language-model-tabs button[aria-selected=true] { border-color: var(--primary); color: var(--primary); }
+.language-model-view .language-model-tabs button:enabled:hover { background: transparent; color: var(--primary); }
+.language-model-view .language-model-tabs button:focus-visible { outline-offset: -3px; }
 
 .language-model-view button.language-model-action {
   display: inline-flex;

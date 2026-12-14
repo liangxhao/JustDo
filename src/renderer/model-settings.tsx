@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import {
@@ -108,10 +108,10 @@ function firstEnabled(providers: ProviderDraft[]) {
   }
 }
 
-export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer }: {
+export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer, tabs }: {
   active: boolean; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
   busy: boolean; dirty: boolean; edit(value: boolean): void;
-  onCancel(): void; footer: HTMLElement | null;
+  onCancel(): void; footer: HTMLElement | null; tabs: ReactNode;
 }) {
   const language = i18nService.getLanguage();
   const t = labels[language];
@@ -305,7 +305,7 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
       hidden={!active} noValidate onSubmit={event => void apply(event)}>
       {active && <>
         <p className="language-model-description">{t.description}</p>
-        <LanguageModelView language={language} providers={providers}
+        <LanguageModelView language={language} tabs={tabs} providers={providers}
           selectedProvider={provider && showProvider(provider)}
           draft={{ name: provider?.name ?? '', baseURL: provider?.baseURL ?? '', apiKey: provider?.apiKey ?? '' }}
           activeModel={activeProvider && activeId ? { providerId: activeProvider.id, modelId: activeId } : undefined}

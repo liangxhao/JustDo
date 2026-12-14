@@ -17,8 +17,8 @@ import { windowControls } from './window-controls.js';
 
 const api: Window['harness'] = {
   speech: {
-    settings: value => ipcRenderer.invoke(Channel.SpeechSettings, value),
-    microphone: () => ipcRenderer.invoke(Channel.Microphone),
+    catalog: action => ipcRenderer.invoke(Channel.SpeechCatalog, action),
+    microphone: scope => ipcRenderer.invoke(Channel.Microphone, scope),
     transcribe: wav => ipcRenderer.invoke(Channel.Transcribe, wav),
     synthesize: text => ipcRenderer.invoke(Channel.Synthesize, text),
     stop: kind => ipcRenderer.invoke(Channel.SpeechStop, kind),
