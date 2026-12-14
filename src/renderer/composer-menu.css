@@ -16,3 +16,27 @@
 
 .composer-menu button:is(:hover, :focus-visible) { background: var(--surface-raised); }
 .composer-menu [aria-checked=true] { background: var(--primary-muted); font-weight: 500; }
+
+#composer-add {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+#composer-add svg, .composer-add-menu svg { flex: none; width: 16px; height: 16px; }
+#composer-add:enabled:hover, #composer-add[aria-expanded=true] { color: var(--foreground); background: var(--surface-raised); }
+#composer-add:disabled, .composer-add-menu button:disabled { opacity: .5; }
+.composer-add-menu { width: min(24rem, calc(100vw - 16px)); padding: 6px; }
+.composer-add-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  text-align: start;
+  font-size: 13px;
+}

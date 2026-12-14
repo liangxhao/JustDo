@@ -85,11 +85,14 @@ async function provider() {
     const last = body.messages.at(-1);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const id = String(++requests);
+    const promptTokens = requests === 2 ? 17 : 11;
     const emit = (delta: object, finish_reason: string | null = null) => {
       res.write('data: ' + JSON.stringify({
         id, object: 'chat.completion.chunk', model: body.model, created: Math.floor(Date.now() / 1000),
         choices: [{ index: 0, delta, finish_reason }],
-        ...(finish_reason && { usage: { prompt_tokens: 11, completion_tokens: 5, total_tokens: 16 } }),
+        ...(finish_reason && { usage: {
+          prompt_tokens: promptTokens, completion_tokens: 5, total_tokens: promptTokens + 5, prompt_tokens_details: { cached_tokens: 4 },
+        } }),
       }) + '\n\n');
     };
     emit({ role: 'assistant' });
@@ -311,6 +314,20 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     return last.text;
   }
 
+  async function checkComposerLayout(step: string) {
+    await check(step, `(() => {
+      const controls = q('.controls');
+      const row = selectors => selectors.map(selector => q(selector)?.getBoundingClientRect());
+      const left = row(['.composer-leading #composer-add', '.composer-leading #composer-permission-picker']);
+      const right = row(['.composer-actions #composer-context-usage', '.composer-actions #composer-model-picker', '.composer-actions #send button']);
+      if (!controls || [...left, ...right].some(rect => !rect?.width || !rect?.height)) return false;
+      const bounds = controls.getBoundingClientRect();
+      const aligned = group => group.every((rect, index) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+        (!index || rect.left >= group[index - 1].right - 1) && Math.abs(rect.top + rect.height / 2 - group[0].top - group[0].height / 2) < 2);
+      return aligned(left) && aligned(right) && Math.abs(right.at(-1).right - bounds.right) <= 16;
+    })()`);
+  }
+
   try {
     if (model) {
       await check('settings', "q('#model-settings[open]')");
@@ -329,6 +346,22 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     assert.equal(initial.messages.length, 0);
     assert.deepEqual(initial.sessions, []);
     assert.equal(await run("document.querySelectorAll('[data-session-id]').length"), 0);
+    if (model) {
+      await checkComposerLayout('new conversation composer groups');
+      await check('fresh context ring has no reported token count',
+        "q('#composer-context-usage[role=img]:not([data-context-used])')");
+      await run("q('#composer-add').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
+      await check('plus opens the menu and focuses its attachment action',
+        "q('#composer-add[aria-expanded=true]') && q('.composer-add-menu') && document.activeElement?.id === 'attach-files'");
+      await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+      await check('plus menu closes on Escape and restores focus',
+        "!q('.composer-add-menu') && document.activeElement?.id === 'composer-add'");
+      await run("q('#composer-add').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))");
+      await check('plus opens from its last action on ArrowUp', "document.activeElement?.id === 'draw-new'");
+      await click('#nav-settings');
+      await check('opening settings closes the plus menu', "q('#model-settings[open]') && !q('.composer-add-menu')");
+      await click('#close-settings');
+    }
     await capture(live ? 'desktop-home.png' : 'desktop-setup.png');
     if (live) {
       await send('你好！请记住茶杯的颜色是蓝色。请用中文简单打个招呼。');
@@ -423,6 +456,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('visible answer form focused', "q('#pending-question')?.checkVisibility() && " +
         "document.activeElement === q('#pending-question input:enabled')");
       await check('DSH question', "q('#pending-question input[type=radio]')");
+      await check('context ring retains the tool-proposal input while awaiting an answer',
+        "q('#composer-context-usage')?.dataset.contextUsed === '11'");
       await check('live tool progress', progress + ".includes('等待') && chat('.process-summary__tool-status--running')");
       const batch = await state();
       assert.ok(batch.runId && batch.question?.id);
@@ -444,6 +479,19 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('stream after tool', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('已选择')");
       model.answering.resume();
       assert.equal(await reply(1), '已选择摘要');
+      await checkComposerLayout('active conversation composer groups');
+      await check('context ring shows one request instead of lifetime or output tokens',
+        "q('#composer-context-usage[data-context-estimated=true]')?.dataset.contextUsed === '17' && (await window.harness.state()).usage?.input === 28");
+      assert.equal((await state()).usage?.cacheRead, 8);
+      await run("q('#composer-context-usage').focus()");
+      await check('context details visible on focus', "q('.composer-context-tooltip')?.checkVisibility()");
+      await capture('desktop-composer-context.png');
+      const [wide, tall] = win.getSize();
+      try {
+        win.setSize(900, tall);
+        await check('desktop resized for composer check', "window.innerWidth <= 910");
+        await checkComposerLayout('narrow conversation composer groups');
+      } finally { win.setSize(wide, tall); }
       await verifyApplicationSettings({ run, click, check, capture });
       await verifyChat({ run, click, check, capture });
       await verifySpeech({ run, click, check, capture });
@@ -481,6 +529,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     assert.equal(restored.sessionId, initial.sessionId);
     assert.equal(restored.status, Status.Ready);
     assert.deepEqual(restored.messages, beforeSwitch);
+    if (model) assert.equal(restored.contextUsage?.usedTokens, 17);
     assert.deepEqual(restored.sessions?.map(row => row.id), [initial.sessionId]);
     if (model) {
       assert.equal(model.requests, 2, 'History must not reissue the request');

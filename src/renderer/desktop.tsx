@@ -9,8 +9,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
 import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
-import { AttachButton, attachmentError, AttachmentList } from './attachments';
+import { attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
+import { ComposerAddMenu } from './composer-add-menu';
+import { ComposerContext } from './composer-context';
 import { ComposerModelPicker } from './composer-model-picker';
 import { ComposerPermissionPicker } from './composer-permission-picker';
 import { Conversation } from './conversation';
@@ -49,7 +51,7 @@ const labels = {
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
     sourceAttachments: '无法读取原消息附件。请检查原消息中的文件能否打开。',
     reattach: '请重新添加原消息附件：',
-    drawing: '打开画布', newDrawing: '新建 Draw.io 画布', diagrams: '对话中的图表', diagram: '图表',
+    drawing: '打开画布', diagrams: '对话中的图表', diagram: '图表',
     discard: '当前图表有未保存的更改，确定放弃吗？',
     unknown: '无法确认这次执行的结果，请勿重复发送。可新建对话继续。', blocked: '本轮请求已被阻止。请调整问题后继续。',
     failure: {
@@ -73,7 +75,7 @@ const labels = {
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
     sourceAttachments: 'Could not read the original attachments. Check whether they open in the source message.',
     reattach: 'Reattach the original files: ',
-    drawing: 'Open diagram', newDrawing: 'New Draw.io diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
+    drawing: 'Open diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
     discard: 'Discard unsaved changes to the drawing?',
     unknown: 'The outcome is unknown. Avoid resending this request. Start a new chat to continue.',
     blocked: 'This request was blocked. Edit your question to continue.',
@@ -102,6 +104,7 @@ export function Desktop() {
   const [page, setPage] = useState<DesktopPage>('chat');
   const plugins = page === 'plugins';
   const showingChat = page === 'chat';
+  const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
   const [fileRequest, openFile] = useState<{ sessionId: string; path: string }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
@@ -594,23 +597,27 @@ export function Desktop() {
                   }
                 }} />
               <div className="controls">
-                <AttachButton count={attachmentCount} disabled={!canAttach} onClick={() => void perform(async () => {
-                  appendAttachments(await api.attach(sessionId));
-                }, attachmentError())} />
-                {!messages.length && model.drawEnabled && !canvas && <button id="draw-new" title={t.newDrawing}
-                  aria-label={t.newDrawing} onClick={() => openDrawing()}><ShareIcon /></button>}
-                {ready && showingChat && !settings && !canvas && <Dictation key={sessionId} append={appendDraft} />}
-                <div className="composer-actions">
-                  <ComposerPermissionPicker key={sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
-                    disabled={!ready || !showingChat || !!settings}
+                <div className="composer-leading">
+                  <ComposerAddMenu key={'add:' + sessionId} canAttach={composerVisible && canAttach} attachmentCount={attachmentCount}
+                    attach={() => void perform(async () => {
+                      appendAttachments(await api.attach(sessionId));
+                    }, attachmentError())}
+                    draw={composerVisible && !messages.length && model.drawEnabled && !canvas && !waiting && !busy
+                      ? () => openDrawing() : undefined} />
+                  <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
+                    disabled={!ready || !composerVisible}
                     choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
-                  <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !showingChat || !!settings}
-                    choose={chooseModel} />
+                  {ready && composerVisible && !canvas && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
                   {status === Status.Starting && <span>{t.starting}</span>}
                   {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                   {status === Status.Stopping && <span>{t.stopping}</span>}
+                </div>
+                <div className="composer-actions">
                   {status === Status.Running && runId && !queued &&
                     <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
+                  <ComposerContext usage={state.contextUsage} />
+                  <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !composerVisible}
+                    choose={chooseModel} />
                   {busy ? <span id="stop">
                     <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
                       onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>

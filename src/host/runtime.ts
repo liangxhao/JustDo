@@ -89,7 +89,7 @@ export async function createRuntime(approve: Approve, approveWorkspace: Paramete
     const sandbox = process.env.HARNESS_COMMAND_SANDBOX === '1' ? commandSandbox(ctx) : undefined;
     await ctx.plugin(workspacePlugin(folder, approveWorkspace, workspaceAccess, sandbox));
   }
-  const agentOptions = await installModel(ctx, options, outboundHeaders);
+  const { agentOptions, contextModel } = await installModel(ctx, options, outboundHeaders);
   const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders);
-  return { ctx, agentOptions, workspaceMutationTools, ...extensionsView };
+  return { ctx, agentOptions, contextModel, workspaceMutationTools, ...extensionsView };
 }

@@ -124,7 +124,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await click('#settings-model');
     await check('model draft preserved', "q('#model-key').value.length > 0 && q('#save-model:enabled')");
     await click('#save-model');
-    await check('connect second model', "!q('#model-settings') && q('#attach-files:enabled') && !root");
+    await check('connect second model', "!q('#model-settings') && q('#composer-add:enabled') && !root");
     const active = await run<ModelInfo>('window.harness.modelInfo()');
     assert.ok(active.activeId && active.hasKey && active.profiles.length === initial.profiles.length + 1);
     const modelOption = (id: string) => '[data-composer-model="' + id + '"]';
@@ -150,11 +150,13 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await picker();
     await click(modelOption(active.activeId));
     await check('activate the second model from the composer', `
-      !q('.composer-model-menu') && q('#attach-files:enabled') &&
+      !q('.composer-model-menu') && q('#composer-add:enabled') &&
       (await window.harness.modelInfo()).activeId === ${JSON.stringify(active.activeId)} &&
       q('#composer-model-picker').textContent.includes('local-vision')
     `);
     assert.equal(active.execution?.contextWindow, 65536);
+    await check('new model context uses its configured capacity without previous-model usage',
+      "q('#composer-context-usage:not([data-context-used]):not([data-context-estimated])')?.dataset.contextLimit === '65536'");
     assert.equal(active.execution?.timeoutSeconds, 120);
     assert.equal(active.execution?.workspaceAccess, 'read');
     const probe = await run<{error: string}>(`window.harness.modelProbe({ action: 'list', id: ${JSON.stringify(active.activeId)},
@@ -176,6 +178,8 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await repair.save({ type: 'activate', id: initial.activeId });
     assert.equal(new ModelProfile(isolated, {}).info().activeId, initial.activeId);
     assert.ok(await run<boolean>("window.harness.send('', (await window.harness.state()).sessionId, ['unissued-token']).then(() => false, () => true)"));
+    await click('#composer-add');
+    await check('plus menu exposes the attachment picker', "q('.composer-add-menu #attach-files:enabled')");
     await click('#attach-files');
     await check('selected image and files', "q('[data-attachments=draft] img')?.naturalWidth && q('[data-remove=\"2\"]:enabled')");
     await click('[data-preview="0"]');

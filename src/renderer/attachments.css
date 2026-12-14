@@ -1,4 +1,4 @@
-#attach-files, .attachment-preview button {
+.attachment-preview button {
   flex: none;
   display: grid;
   place-items: center;
@@ -6,9 +6,8 @@
   height: 28px;
   border-radius: 8px;
 }
-#attach-files svg, .attachment-preview svg, .attachment-list svg { flex: none; width: 17px; height: 17px; }
-#attach-files:hover:enabled, .attachment-preview button:hover { color: var(--primary); background: var(--primary-muted); }
-#attach-files:disabled { opacity: .5; }
+.attachment-preview svg, .attachment-list svg { flex: none; width: 17px; height: 17px; }
+.attachment-preview button:hover { color: var(--primary); background: var(--primary-muted); }
 .attachment-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0; max-width: 100%; }
 .attachment-list[data-attachments=draft] { max-height: 96px; overflow: auto; }
 .attachment-list > div {

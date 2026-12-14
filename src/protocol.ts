@@ -87,8 +87,15 @@ export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' |
 export type Upload = Attachment & { data: string };
 export type SelectedAttachment = Upload & { token: string };
 
+export interface ContextUsage {
+  contextWindow?: number;
+  usedTokens?: number;
+  estimatedWindow?: true;
+}
+
 export interface SessionView {
   usage?: import('./application-settings.js').ReportedUsage;
+  contextUsage?: ContextUsage;
   apps?: PanelApp[];
   sessionId: string;
   status: RunStatus;

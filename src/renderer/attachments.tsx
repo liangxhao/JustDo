@@ -1,19 +1,19 @@
 import './attachments.css';
 
-import { DocumentTextIcon, PaperClipIcon, PhotoIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { DocumentTextIcon, PhotoIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 
-import { type Attachment, MAX_ATTACHMENTS, type SelectedAttachment, type Upload } from '../protocol.js';
+import { type Attachment, type SelectedAttachment, type Upload } from '../protocol.js';
 import { i18nService, useLanguage } from './i18n';
 
 const copy = {
   zh: {
-    add: '添加图片或文本文件', limits: '每条最多 4 份，PNG、JPEG、WebP 每张 4 MiB，UTF-8 文本每份 64 KiB。',
+    limits: '每条最多 4 份，PNG、JPEG、WebP 每张 4 MiB，UTF-8 文本每份 64 KiB。',
     remove: '移除', close: '关闭预览', preview: '预览', failed: '无法打开附件。', sending: '发送后，附件内容将提供给当前模型。',
     invalid: '无法添加附件，请检查文件格式、大小或移除其他草稿中的附件。',
   },
   en: {
-    add: 'Attach images or text files', limits: 'Up to 4 files. PNG, JPEG or WebP up to 4 MiB each. UTF-8 text up to 64 KiB each.',
+    limits: 'Up to 4 files. PNG, JPEG or WebP up to 4 MiB each. UTF-8 text up to 64 KiB each.',
     remove: 'Remove', close: 'Close preview', preview: 'Preview', failed: 'Cannot preview this attachment.',
     sending: 'Attachments will be shared with the current model when you send.',
     invalid: 'Cannot attach files. Check their format and size or remove files from other drafts.',
@@ -25,10 +25,8 @@ export function attachmentError() {
   return t.invalid + ' ' + t.limits;
 }
 
-export function AttachButton({ disabled, count, onClick }: { disabled: boolean; count: number; onClick(): void }) {
-  const t = copy[useLanguage()];
-  return <button id="attach-files" disabled={disabled || count >= MAX_ATTACHMENTS}
-    aria-label={t.add} title={t.add + ' · ' + t.limits} onClick={onClick}><PaperClipIcon /></button>;
+export function attachmentLimits() {
+  return copy[i18nService.getLanguage()].limits;
 }
 
 function Preview({ file, close }: { file: Upload; close(): void }) {

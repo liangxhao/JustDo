@@ -17,10 +17,10 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
   await check('usage for this chat', "q('#usage-prompts')?.checkVisibility()");
   assert.equal(await run("Number(q('#usage-prompts').textContent)"), state.messages.filter(row => row.role === 'user').length);
   assert.equal(await run("Number(q('#usage-tools').textContent)"), state.messages.filter(row => row.role === 'tool').length);
-  // The controlled provider reports 11 input and 5 output tokens on each
-  // side of the question tool. Reasoning and text rows share a model step.
+  // The controlled provider reports 11 and 17 input tokens on either
+  // side of the question tool, plus 5 output tokens for each model step.
   assert.equal(state.usage?.reported, 2);
-  assert.equal(await run("Number(q('#usage-total').dataset.tokens)"), 32);
+  assert.equal(await run("Number(q('#usage-total').dataset.tokens)"), 38);
   await capture('desktop-settings-usage.png');
   await click('#settings-storage');
   await check('real app data directory and sizes', "q('#storage-open:enabled') && q('#application-directory')?.textContent && Number(q('#storage-size')?.dataset.bytes) > 0");

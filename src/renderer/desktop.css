@@ -167,15 +167,53 @@
   max-height: 20vh;
 }
 .controls {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px;
   margin-top: 8px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.composer-actions { display: flex; align-items: center; max-width: 100%; min-width: 0; gap: 4px; margin-left: auto; }
+.composer-leading, .composer-actions { display: flex; align-items: center; max-width: 100%; min-width: 0; gap: 4px; }
+.composer-leading { flex-wrap: wrap; }
+.composer-actions { flex: 1 1 10rem; justify-content: flex-end; margin-inline-start: auto; }
+.composer-context-meter { flex: none; }
+#composer-context-usage {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-secondary);
+  border-radius: 50%;
+}
+#composer-context-usage svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+#composer-context-usage .composer-context-fill { color: var(--primary); }
+#composer-context-usage[data-context-estimated=true] .composer-context-fill { color: var(--text-secondary); }
+.composer-context-tooltip {
+  display: none;
+  position: absolute;
+  z-index: 10;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-end: 0;
+  width: min(224px, 100%);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 14%);
+  pointer-events: none;
+}
+.composer-context-meter:is(:hover, :focus-within) .composer-context-tooltip { display: grid; gap: 8px; }
+.composer-context-tooltip > div:first-child, .composer-context-tooltip dl { display: flex; justify-content: space-between; gap: 8px; }
+.composer-context-tooltip dl { margin: 0; }
+.composer-context-tooltip dl > div:last-child { text-align: end; }
+.composer-context-tooltip :is(strong, dd) { color: var(--foreground); }
+.composer-context-tooltip dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.composer-context-bar { height: 4px; overflow: hidden; border-radius: 3px; background: var(--surface-raised); }
+.composer-context-bar i { display: block; height: 100%; background: var(--primary); }
+.composer-context-meter:has([data-context-estimated=true]) .composer-context-bar i { background: var(--text-secondary); }
 #send, #stop { flex: none; }
 .messages [data-file-path] { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; text-align: left; overflow-wrap: anywhere; }
 #queued-input { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--primary-muted); font-size: 12px; }

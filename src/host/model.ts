@@ -124,6 +124,12 @@ export async function installModel(ctx: Context, options: import('../model-probe
       },
     },
   });
-  await ctx.llm.resolveModelInfo(provider, model);
-  return { provider, model };
+  const info = await ctx.llm.resolveModelInfo(provider, model);
+  return {
+    agentOptions: { provider, model },
+    contextModel: {
+      provider, model, contextWindow: info.context?.contextWindow,
+      estimatedWindow: options.contextWindow === undefined,
+    },
+  };
 }

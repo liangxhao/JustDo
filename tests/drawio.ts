@@ -28,7 +28,9 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
   const diagram = () => readFileSync(resolve(directory, 'diagram.drawio'), 'utf8');
   const original = diagram();
   const state = () => run<Snapshot>('window.harness.state()');
-  await check('new diagram available', "q('#draw-new:enabled') && !root");
+  await check('home composer available', "q('#composer-add:enabled') && !root");
+  await click('#composer-add');
+  await check('new diagram available from plus menu', "q('.composer-add-menu #draw-new:enabled')");
   await click('#draw-new');
   await check('idle drawing editor', "q('#drawio-canvas[data-ready=true]')", 30000);
   const open = async () => {

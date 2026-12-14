@@ -194,8 +194,9 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     await click('#nav-plugins');
     await check('extension folder installation available', "q('#import-plugin-dir:enabled')?.checkVisibility()");
     await click('#import-plugin-dir');
-    await check('policy extension installed', "Array.from(await window.harness.extensions()).some(item => item.name === '" +
-      packageName + "' && item.enabled) && (await window.harness.state()).status === 'ready'");
+    await check('policy extension installed', "(await window.harness.state()).status === 'ready' && " +
+      "Array.from(document.querySelectorAll('[data-extension=plugin]')).some(card => card.textContent.includes('" +
+      packageName + "') && card.querySelector('[role=switch][aria-checked=true]:enabled'))");
     const entry = (await run<Array<{ id: string; name: string }>>('window.harness.extensions()')).find(
       item => item.name === packageName);
     assert.ok(entry);

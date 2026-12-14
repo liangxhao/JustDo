@@ -11,7 +11,7 @@ import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMod
 import { modelFailure } from './model.js';
 import { replaceFileSync } from '../storage/replacement.js';
 import { MessageProjection, project } from './projection.js';
-import { reportedUsage } from './usage.js';
+import { reportedContextUsage, reportedUsage } from './usage.js';
 import { createRuntime } from './runtime.js';
 import { configureProxy } from './proxy.js';
 import { answerDevice, operate } from './device.js';
@@ -145,7 +145,7 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
   }
 }
 
-const { ctx, agentOptions, workspaceMutationTools, extensionErrors, apps, appServices } = await createRuntime(requestApproval,
+const { ctx, agentOptions, contextModel, workspaceMutationTools, extensionErrors, apps, appServices } = await createRuntime(requestApproval,
   requestWorkspaceApproval, (kind, input, signal) => {
     if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
     return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
@@ -197,6 +197,7 @@ async function open(entry?: Entry, trashId?: string) {
     publish({
       sessionId: id, permissionMode, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
       runId: undefined, outcome: undefined, failure: undefined, question: undefined, approval: undefined, messages: [], usage: undefined,
+      contextUsage: reportedContextUsage([], contextModel),
     });
     await previous?.dispose();
     handle = undefined;
@@ -250,7 +251,7 @@ async function recoverPending(id: SessionId, entry?: Entry) {
       }
       if (!recovered.outcome) {
         return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
-          messages: project(id, events), usage: reportedUsage(events) } as const;
+          messages: project(id, events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
       }
     } finally {
       await reader.close();
@@ -271,7 +272,8 @@ async function ready(active: AgentHandle, entry?: Entry, trashId?: string): Prom
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
   const sessions = persist({ id, title, pinned: entry?.pinned, permissionMode, hasMessages: hasNativeMessages(events),
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, trashId);
-  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools, usage: reportedUsage(events) };
+  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools,
+    usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
 async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHistoryAction) {
@@ -341,9 +343,14 @@ ctx.on('session/event', (session, event) => {
   if (state.status !== Status.Running || handle?.agent.session !== session || !projection) return;
   // The root user message is optimistic; steering appears only on native admission.
   const visible = event.type !== 'user/message' || current?.guidance.includes(event.data.id);
-  const update = listChanged ? { sessions: sessionList() } : {};
+  const update: Partial<SessionView> = listChanged ? { sessions: sessionList() } : {};
+  if (event.type === 'assistant/message' || event.type === 'request/context') {
+    update.contextUsage = reportedContextUsage([event], contextModel, state.contextUsage);
+  }
+  const contextChanged = 'contextUsage' in update && (update.contextUsage?.contextWindow !== state.contextUsage?.contextWindow ||
+    update.contextUsage?.usedTokens !== state.contextUsage?.usedTokens);
   if (visible && projection.append(event)) publish({ ...update, messages: projection.snapshot() });
-  else if (availabilityChanged || listChanged) publish(update);
+  else if (availabilityChanged || listChanged || contextChanged) publish(update);
 }, { global: true });
 
 // The blocking user-questions request has no call ID of its own. Scope the
@@ -476,6 +483,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance });
   publish({
     messages: project(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    contextUsage: reportedContextUsage(events, contextModel),
     settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,
     sessions: sessionList(), status: outcome ? Status.Ready : Status.Unknown,
