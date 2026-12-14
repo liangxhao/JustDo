@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { type BrowserWindow, dialog } from 'electron';
+import { type BrowserWindow, dialog, shell } from 'electron';
 
 import { type ModelInfo, PermissionMode, Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
@@ -472,6 +472,20 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
       assert.equal(await run(`(await window.harness.files.preview(${JSON.stringify(defaultWorkspace)}, ${JSON.stringify(proposal.path)}))?.text`),
         proposal.content);
+      const beforeOpenFolder = (await state()).sessionId;
+      const openPath = shell.openPath;
+      let openedFolder: string | undefined;
+      shell.openPath = async path => { openedFolder = path; return ''; };
+      try {
+        await check('current working folder is a button', "q('.room > header button#workspace-badge:enabled')?.checkVisibility()");
+        await click('.room > header #workspace-badge');
+        for (let i = 0; i < 50 && !openedFolder; i++) await delay(20);
+        assert.equal(openedFolder, defaultWorkspace);
+        assert.equal((await state()).sessionId, beforeOpenFolder);
+        assert.equal(await run("!!q('#workspace-picker')"), false);
+      } finally {
+        shell.openPath = openPath;
+      }
       await click('#chat-workspace');
       await check('manage the default workspace', `q('#workspace-picker[role=dialog]')?.checkVisibility() &&
         q('#use-default-workspace[aria-current=true]')?.title === ${JSON.stringify(defaultWorkspace)} &&

@@ -48,7 +48,7 @@ const labels = {
     steerUnavailable: '当前还不能引导新步骤，消息已退回草稿。',
     steerUnknown: '无法确认引导是否已接纳，请先查看本轮记录。',
     newChat: '新对话', workspace: '工作区', plugins: '插件',
-    selectFolder: '选择工作目录', changeFolder: '更改工作目录',
+    selectFolder: '选择工作目录', changeFolder: '更改工作目录', openFolder: '打开文件夹', openFolderFailed: '打开文件夹失败。',
     missingFolder: '该文件夹已不可用，工作目录未切换。',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
@@ -74,6 +74,7 @@ const labels = {
     steerUnknown: 'Could not confirm whether steering was accepted. Check this turn before sending again.',
     newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins',
     selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
+    openFolder: 'Open folder', openFolderFailed: 'Failed to open folder.',
     missingFolder: 'This folder is no longer available. The working directory did not change.',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
@@ -305,7 +306,9 @@ export function Desktop() {
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
   const canQueue = status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const workspacePicker = workspaceAnchor && !locked && !settings;
-  const folderAction = model.workspace ? t.changeFolder : t.selectFolder;
+  const workspacePath = model.workspace;
+  const workspaceName = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) || workspacePath;
+  const folderAction = workspacePath ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? t.failed :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
   const diagrams = model.drawEnabled ? messages.filter(row => row.role === 'tool' && !row.isError && row.diagramXml) : [];
@@ -452,6 +455,10 @@ export function Desktop() {
     anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
 
+  async function openWorkspaceFolder(path: string) {
+    if (!await api.files.open(path, '', 'reveal').catch(() => false)) setNotice(t.openFolderFailed);
+  }
+
   function removeChats(ids: string[]) {
     if (locked || (ids.includes(sessionId) && !canLeave())) return;
     if (ids.includes(sessionId)) closeDrawing();
@@ -533,9 +540,10 @@ export function Desktop() {
       <section ref={room} className="room" data-home={!messages.length}>
         <header>
           {(messages.length > 0 || title !== t.newChat) && <strong title={title}>{title}</strong>}
-          {messages.length > 0 && model.workspace && <span id="workspace-badge" title={model.workspace}>
-            <FolderIcon /><bdi dir="ltr">{model.workspace.split(/[\\/]/).filter(Boolean).at(-1) || model.workspace}</bdi>
-          </span>}
+          {messages.length > 0 && workspacePath && <button type="button" id="workspace-badge" title={workspacePath}
+            aria-label={`${t.openFolder} · ${workspaceName}`} onClick={() => void openWorkspaceFolder(workspacePath)}>
+            <FolderIcon aria-hidden="true" /><bdi dir="ltr">{workspaceName}</bdi>
+          </button>}
           {messages.length > 0 && <button type="button" id="chat-workspace" title={folderAction}
             aria-label={folderAction} aria-haspopup="dialog" aria-expanded={!!workspacePicker && workspaceAnchor.id === 'chat-workspace'}
             disabled={locked} onClick={event => selectWorkspace(event.currentTarget)}>

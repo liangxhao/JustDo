@@ -7,6 +7,9 @@
   font-size: 12px;
 }
 #workspace-badge bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.room > header #workspace-badge { flex: 0 1 auto; min-width: 0; height: 28px; padding: 0 10px; max-width: min(30%, 220px); }
+.room > header #workspace-badge svg { flex: none; width: 16px; height: 16px; }
+.room > header #workspace-badge:hover { color: var(--primary); }
 #pending-approval {
   display: grid;
   gap: 9px;
