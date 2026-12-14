@@ -202,7 +202,8 @@ function useViewport(active: boolean, id?: string) {
     const resize = new ResizeObserver(sync);
     resize.observe(box);
     const modal = new MutationObserver(sync);
-    modal.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'hidden'] });
+    modal.observe(document.body, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds'] });
     window.addEventListener('resize', sync);
     document.addEventListener('transitionend', sync);
     sync();

@@ -1,17 +1,12 @@
 import './workspace.css';
 
-import { CommandLineIcon, ComputerDesktopIcon, DocumentPlusIcon, FolderOpenIcon, PencilSquareIcon, ServerIcon } from '@heroicons/react/24/outline';
+import { CommandLineIcon, ComputerDesktopIcon, DocumentPlusIcon, PencilSquareIcon, ServerIcon } from '@heroicons/react/24/outline';
 
-import type { ModelInfo } from '../protocol.js';
 import { computerAction } from './computer-action';
 import { i18nService } from './i18n';
 
 const labels = {
   zh: {
-    folder: '工作目录', choose: '选择目录', change: '更换目录', disconnect: '断开',
-    setup: '请先连接模型再选择工作目录。',
-    scope: '目录仅在本次运行有效。更换模型、服务地址或密钥会断开目录。',
-    privacy: '读取的文件内容和搜索结果会发送给当前模型服务。',
     create: '允许在工作目录中新建文件吗？', content: '文件内容', empty: '空文件',
     edit: '允许修改这个文件吗？', before: '修改前', after: '修改后',
     command: '允许运行这条命令吗？', cwd: '运行目录', shell: '命令解释器',
@@ -25,10 +20,6 @@ const labels = {
   en: {
     computer: 'Allow this computer action?', deviceWarning: 'Check the window and action. Screenshots are stored locally and sent to the model. Input can submit data and cannot be undone by stopping.',
     drawio: 'Allow this diagram action?', drawingWarning: 'Reading sends all pages to the model and stores them in the conversation. Changes affect the canvas only. Save the file separately.',
-    folder: 'Working folder', choose: 'Choose folder', change: 'Change folder', disconnect: 'Disconnect',
-    setup: 'Connect a model before choosing a folder.',
-    scope: 'The folder disconnects when you quit or change the model, service URL or API key.',
-    privacy: 'File contents read and search results are sent to the current model service.',
     create: 'Allow a new file in the working folder?', content: 'File contents', empty: 'Empty file',
     edit: 'Allow changes to this file?', before: 'Before', after: 'After',
     command: 'Run this command?', cwd: 'Working directory', shell: 'Interpreter',
@@ -38,29 +29,6 @@ const labels = {
     allow: 'Allow once', deny: 'Deny',
   },
 };
-
-export function WorkspaceControls({ model, disabled, onChange }: {
-  model: ModelInfo;
-  disabled: boolean;
-  onChange(enabled: boolean): void;
-}) {
-  const t = labels[i18nService.getLanguage()];
-  return <section className="workspace-folder" aria-labelledby="folder-label">
-    <h3 id="folder-label"><FolderOpenIcon />{t.folder}</h3>
-    {model.workspace && <code id="workspace-path" dir="ltr">{model.workspace}</code>}
-    {model.model ? <>
-      <p>{t.privacy}</p>
-      <p>{t.scope}</p>
-    </> : <p>{t.setup}</p>}
-    <div>
-      <button id="choose-workspace" disabled={disabled} onClick={() => onChange(true)}>
-        {model.workspace ? t.change : t.choose}
-      </button>
-      {model.workspace && <button id="disconnect-workspace" disabled={disabled}
-        onClick={() => onChange(false)}>{t.disconnect}</button>}
-    </div>
-  </section>;
-}
 
 export function FileApproval({ approval, workspace, disabled, onDecide }: {
   approval: NonNullable<Snapshot['approval']>;

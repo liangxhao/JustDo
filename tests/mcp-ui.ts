@@ -81,6 +81,8 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   const known = new Set(views());
   const before = await run<string>('(await window.harness.state()).sessionId');
   await click('#chat-workspace');
+  await check('choose the file app workspace', "q('#workspace-picker #choose-workspace:enabled')");
+  await click('#choose-workspace');
   await check('connect the file app to a workspace', "q('#workspace-badge') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
   if (!await run<boolean>("q('#tool-files')?.checkVisibility() === true")) await click('[data-testid=toggle-workspace]');
   await check('file tree launcher with file app', "q('#tool-files:enabled')");
@@ -99,7 +101,7 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   await click('#panel-close');
   await waitFor('file viewer lease closes with its tab', () => page.isDestroyed());
   await click('#chat-workspace');
-  await check('disconnect file app workspace', "q('#disconnect-workspace:enabled')");
+  await check('disconnect file app workspace', "q('#workspace-picker #disconnect-workspace:enabled')");
   await click('#disconnect-workspace');
   await check('return after file app preview', "(await window.harness.state()).sessionId === " + JSON.stringify(before) + " && q('#prompt:enabled')");
 }

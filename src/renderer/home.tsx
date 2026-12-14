@@ -6,8 +6,8 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { i18nService } from './i18n';
 
 const copy = {
-  zh: { project: '选择项目', picker: '设置工作目录' },
-  en: { project: 'Select project', picker: 'Set working directory' },
+  zh: { project: '选择项目', picker: '设置工作目录', defaultFolder: '默认工作目录', none: '不使用工作目录' },
+  en: { project: 'Select project', picker: 'Set working directory', defaultFolder: 'Default working directory', none: 'Do not use a working directory' },
 };
 
 // Keep the original chat gutters at normal widths. On a wide display the
@@ -31,18 +31,22 @@ export function ComposerColumn({ home, children }: { home: boolean; children: Re
   return home ? <div className="home-column" style={{ width }}>{composer}</div> : composer;
 }
 
-export function ProjectPicker({ path, disabled, onSelect }: {
+export function ProjectPicker({ path, defaultPath, disabled, expanded, onSelect }: {
   path?: string;
+  defaultPath?: string;
   disabled: boolean;
-  onSelect(): void;
+  expanded: boolean;
+  onSelect(anchor: HTMLButtonElement): void;
 }) {
   const t = copy[i18nService.getLanguage()];
+  const name = path ? path === defaultPath ? t.defaultFolder : path.split(/[\\/]/).filter(Boolean).at(-1) || path :
+    disabled && !defaultPath ? t.project : t.none;
   return <div className="project-tools">
-    <button type="button" id="home-project" aria-label={t.picker} disabled={disabled}
-      aria-haspopup="dialog" title={path || t.picker} onClick={onSelect}>
+    <button type="button" id="home-project" aria-label={t.picker + ' · ' + name} disabled={disabled}
+      aria-haspopup="dialog" aria-expanded={expanded} title={path || t.picker} onClick={event => onSelect(event.currentTarget)}>
       <FolderIcon />
-      {path ? <span id="workspace-badge" title={path}><bdi dir="ltr">{path.split(/[\\/]/).filter(Boolean).at(-1) || path}</bdi></span>
-        : <span>{t.project}</span>}
+      {path ? <span id="workspace-badge" title={path}><bdi dir="ltr">{name}</bdi></span>
+        : <span>{name}</span>}
       <ChevronDownIcon />
     </button>
   </div>;

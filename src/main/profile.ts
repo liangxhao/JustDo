@@ -233,8 +233,9 @@ export class ModelProfile {
   private readonly filename: string;
   readonly fromEnv: boolean;
 
-  constructor(private readonly root: string, env: NodeJS.ProcessEnv) {
+  constructor(private readonly root: string, env: NodeJS.ProcessEnv, private readonly defaultWorkspace?: string) {
     this.filename = resolve(root, 'model.json');
+    this.folder = defaultWorkspace;
     this.fromEnv = Object.keys(env).length > 0;
     if (this.fromEnv) {
       this.value = parseConnection({ baseURL: env.HARNESS_BASE_URL ?? '', model: env.HARNESS_MODEL ?? '', apiKey: env.HARNESS_API_KEY });
@@ -265,7 +266,8 @@ export class ModelProfile {
 
   info(): ModelInfo {
     return {
-      workspace: this.folder, assistants: this.assistants, assistantId: this.assistant?.id, activeId: this.activeId,
+      workspace: this.value ? this.folder : undefined, defaultWorkspace: this.defaultWorkspace,
+      assistants: this.assistants, assistantId: this.assistant?.id, activeId: this.activeId,
       providers: this.providers.map(publicProvider),
       profiles: this.providers.flatMap(({ baseURL, encryptedKey, models }) =>
         models.map(({ id, model, askEnabled, drawEnabled, browserEnabled, todoEnabled, execution }) => ({
@@ -402,7 +404,7 @@ export class ModelProfile {
       this.value?.apiKey !== next?.apiKey || JSON.stringify(this.value?.headers) !== JSON.stringify(next?.headers);
     await writeDocument(this.filename, JSON.stringify({ providers, activeId, assistants }));
     this.assistants = assistants;
-    if (partitionChanged) this.folder = undefined;
+    if (partitionChanged && this.folder !== undefined) this.folder = this.defaultWorkspace;
     this.activeId = activeId;
     this.providers = providers;
     this.value = next;

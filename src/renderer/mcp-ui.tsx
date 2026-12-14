@@ -77,7 +77,7 @@ function Resource({ target: { sessionId, appId, tool, seq, file }, active }: Pro
     size.observe(box);
     const overlay = new MutationObserver(sync);
     overlay.observe(document.body, {
-      subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'hidden'],
+      subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds'],
     });
     overlay.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', sync);

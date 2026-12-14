@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { type BrowserWindow, dialog } from 'electron';
 
-import { PermissionMode, Phase, Status } from '../src/protocol.js';
+import { type ModelInfo, PermissionMode, Phase, Status } from '../src/protocol.js';
 import { verifyManagement } from './management.js';
 import { verifyMessageHistory } from './message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
@@ -35,6 +35,8 @@ const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, 
 
 const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
 const proposal = { path: '核对结果.txt', content: '第一行\n<b>仅按纯文本保存</b>' };
+const createRequest = '请在工作目录新建核对结果.txt';
+const workspaceTools = ['edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'];
 const outsideMarker = 'outside-test-marker';
 const fileCases: Array<{
   prompt: string;
@@ -50,7 +52,7 @@ const fileCases: Array<{
   { prompt: '覆盖项目记录', name: 'write_file', args: { path: source.path, content: '替换原文' } },
   { prompt: '停止新建文件', name: 'write_file', args: proposal, approval: 'stop' },
   { prompt: '拒绝新建文件', name: 'write_file', args: proposal, approval: 'deny' },
-  { prompt: '允许新建文件', name: 'write_file', args: proposal, approval: 'allow', result: proposal.path },
+  { prompt: createRequest, name: 'write_file', args: proposal, approval: 'allow', result: proposal.path },
 ];
 
 // Hold one SSE response at each observation point until the window has
@@ -90,7 +92,7 @@ async function provider() {
     const last = body.messages.at(-1);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const id = String(++requests);
-    const promptTokens = requests === 2 ? 17 : 11;
+    const promptTokens = last.role === 'tool' ? 17 : 11;
     const emit = (delta: object, finish_reason: string | null = null) => {
       res.write('data: ' + JSON.stringify({
         id, object: 'chat.completion.chunk', model: body.model, created: Math.floor(Date.now() / 1000),
@@ -166,6 +168,13 @@ async function provider() {
       fileCall = 'call_' + id;
       tool('load_skill', { name: 'invoice' });
     } else if (file) {
+      if (file.name === 'write_file') {
+        const schema = advertised.find(item => item.type === 'function' && item.function.name === file.name)?.function.parameters;
+        assert.equal(schema?.type, 'object');
+        assert.deepEqual(schema.required?.toSorted(), ['content', 'path']);
+        assert.equal(schema.properties?.path?.type, 'string');
+        assert.equal(schema.properties?.content?.type, 'string');
+      }
       fileCall = 'call_' + id;
       fileResult = '';
       tool(file.name, file.args);
@@ -361,9 +370,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
-    const initial = await state();
-    assert.equal(initial.messages.length, 0);
-    assert.deepEqual(initial.sessions, []);
+    const startup = await state();
+    assert.equal(startup.messages.length, 0);
+    assert.deepEqual(startup.sessions, []);
     assert.equal(await run("document.querySelectorAll('[data-session-id]').length"), 0);
     if (model) {
       await checkComposerLayout('new conversation composer groups');
@@ -382,12 +391,56 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#close-settings');
     }
     await capture(live ? 'desktop-home.png' : 'desktop-setup.png');
+    if (model) {
+      // The first prompt must work before the user has ever chosen a directory.
+      const { workspace, defaultWorkspace } = await run<ModelInfo>('window.harness.modelInfo()');
+      assert.ok(defaultWorkspace && defaultWorkspace.startsWith(realpathSync.native(directory) + sep));
+      assert.equal(workspace, defaultWorkspace);
+      assert.equal(await run("q('#home-project #workspace-badge').title"), defaultWorkspace);
+      assert.ok(startup.registeredTools?.includes('write_file'));
+      const target = resolve(defaultWorkspace, proposal.path);
+      await send(createRequest);
+      await check('first write awaits approval in the default workspace',
+        "q('#pending-approval')?.checkVisibility() && q('#allow-once:enabled')");
+      assert.equal(await run("q('#pending-approval .approval-folder').textContent"), defaultWorkspace);
+      assert.equal(await run("q('#approval-path').textContent"), proposal.path);
+      assert.equal(await run("q('#approval-content').textContent"), proposal.content);
+      assert.equal(existsSync(target), false);
+      await click('#allow-once');
+      assert.equal(await reply(1), '已收到工具结果');
+      assert.equal((await state()).messages.find(row => row.toolName === 'write_file')?.phase, Phase.Completed);
+      assert.ok(model.fileResult.includes(proposal.path));
+      assert.equal(readFileSync(target, 'utf8'), proposal.content);
+      assert.equal(await run(`(await window.harness.files.preview(${JSON.stringify(defaultWorkspace)}, ${JSON.stringify(proposal.path)}))?.text`),
+        proposal.content);
+      await click('#chat-workspace');
+      await check('manage the default workspace', `q('#workspace-picker[role=dialog]')?.checkVisibility() &&
+        q('#use-default-workspace[aria-current=true]')?.title === ${JSON.stringify(defaultWorkspace)} &&
+        q('#disconnect-workspace:enabled') && !q('[data-recent-workspace]')`);
+      await click('#disconnect-workspace');
+      await check('disconnect isolates the default chat and removes workspace tools',
+        "q('#prompt:enabled') && !root && !q('#workspace-picker') && !(await window.harness.modelInfo()).workspace");
+      assert.equal(model.requests, 2);
+    }
+    const initial = await state();
     if (live) {
       await send('你好！请记住茶杯的颜色是蓝色。请用中文简单打个招呼。');
       await reply(1);
     } else {
       assert.ok(model);
-      await check('home project and navigation', "q('#home-project') && q('#nav-schedules') && q('#nav-more')");
+      assert.notEqual(initial.sessionId, startup.sessionId);
+      assert.deepEqual(initial.sessions, []);
+      assert.deepEqual(initial.registeredTools?.toSorted(),
+        startup.registeredTools?.filter(name => !workspaceTools.includes(name)).toSorted());
+      await check('home reflects the workspace disconnect',
+        "q('#home-project:enabled')?.textContent.includes('不使用工作目录') && q('#nav-schedules') && q('#nav-more')");
+      await click('#home-project');
+      await check('no workspace is visibly selected on the home picker', `
+        q('#workspace-picker[role=dialog] #disconnect-workspace[aria-current=true]')?.checkVisibility() &&
+        q('#disconnect-workspace').textContent.includes('不使用工作目录') && q('#use-default-workspace:enabled')`);
+      await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))");
+      await check('Escape restores focus to the project button',
+        "!q('#workspace-picker') && document.activeElement?.id === 'home-project'");
       await click('#nav-more');
       await check('pin workspace entry', "q('#pin-workspace')");
       await click('#pin-workspace');
@@ -424,6 +477,16 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
       await check('registered plugins', "document.querySelectorAll('[data-registered=true]').length === 3 && q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=true]')");
       await capture('desktop-plugins.png');
+      await run(`(() => {
+        const opener = q('[data-plugin-id=workspace] .plugin-hub-card-opener');
+        opener.focus();
+        opener.click();
+      })()`);
+      await check('workspace plugin details', "q('.plugin-hub-detail[open] footer button:enabled')");
+      await click('.plugin-hub-detail footer button');
+      await check('workspace picker stays open after closing plugin details',
+        "!q('.plugin-hub-detail') && q('#workspace-picker')?.checkVisibility() && document.activeElement?.id === 'choose-workspace'");
+      await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))");
       await click('[data-plugin-id=browser] [role=switch]');
       await check('manual browser only', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
       await click('#nav-home');
@@ -441,6 +504,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await run("!!chat('.chat-group--streaming-thinking .chat-thinking-toggle')"), false);
       assert.ok(model.tools.includes('ask_user_question'));
       assert.ok(model.tools.includes('create_diagram'));
+      assert.ok(!model.tools.some(name => workspaceTools.includes(name)));
       model.first.resume();
       await check('growing thought', thinking + ".includes('先核对报告格式。')");
       const disclosure = '.chat-group--streaming-thinking .chat-thinking-toggle';
@@ -466,7 +530,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(preparing?.phase, Phase.Preparing);
       assert.equal(preparing.argumentChars, 12);
       const profiles = resolve(directory, 'profiles');
-      const cursor = resolve(profiles, readdirSync(profiles)[0], 'active.json');
+      const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
+        .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === initial.sessionId);
+      assert.ok(cursor);
       const pendingCursor = readFileSync(cursor);
       await click('#nav-plugins');
       model.preparing.resume();
@@ -528,11 +594,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       writeFileSync(cursor, pendingCursor);
       await restart();
       assert.equal((await state()).outcome, 'completed');
-      assert.equal(model.requests, 2);
+      assert.equal(model.requests, requestsBeforeDraft + 2);
       assert.deepEqual((await state()).messages, rows);
       await openProcess();
     }
     const beforeSwitch = (await state()).messages;
+    const beforeSwitchRequests = model?.requests;
     await click('#new-session');
     await check('blank new session keeps only submitted history listed',
       `q('#prompt:enabled') && q('[data-session-id="${initial.sessionId}"]') &&
@@ -551,7 +618,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     if (model) assert.equal(restored.contextUsage?.usedTokens, 17);
     assert.deepEqual(restored.sessions?.map(row => row.id), [initial.sessionId]);
     if (model) {
-      assert.equal(model.requests, 2, 'History must not reissue the request');
+      assert.equal(model.requests, beforeSwitchRequests, 'History must not reissue the request');
       await openProcess();
       await capture('desktop-tool.png');
     }
@@ -682,23 +749,34 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       mkdirSync(folder);
       writeFileSync(resolve(folder, source.path), source.content);
       writeFileSync(resolve(directory, 'outside.txt'), outsideMarker);
+      const folderPath = realpathSync.native(folder);
+      // A valid directory only becomes a recent selection after an explicit pick.
+      await assert.rejects(run(`window.harness.workspace({recent: ${JSON.stringify(folderPath)}})`));
+      assert.equal((await state()).sessionId, original.sessionId);
       await check('main chat directory action without a Draw.io toolbar button',
         `q('.room > header #chat-workspace:enabled')?.checkVisibility() && !q('.room > header #draw-new') &&
           q('[data-testid=toggle-workspace][aria-expanded=false]')`);
       await click('#chat-workspace');
+      await check('choose a custom workspace while disconnected',
+        "q('#workspace-picker #choose-workspace:enabled') && q('#disconnect-workspace[aria-current=true]')");
+      await click('#choose-workspace');
       await check('selected folder session is ready', "q('#workspace-badge') && q('#prompt:enabled') && !root");
       await click('[data-testid=toggle-workspace]');
-      await check('isolated working folder', "q('#workspace-badge') && q('#prompt:enabled') && !root && !q('.panel-launcher .workspace-folder')");
-      assert.equal(await run("q('#workspace-badge').title"), realpathSync.native(folder));
+      await check('isolated working folder', "q('#workspace-badge') && q('#prompt:enabled') && !root && q('#tool-files:enabled')");
+      assert.equal(await run("q('#workspace-badge').title"), folderPath);
+      const recentFolder = `[...document.querySelectorAll('#workspace-picker [data-recent-workspace]')]
+        .find(item => item.title === ${JSON.stringify(folderPath)})`;
       await click('#home-project');
-      await check('home project opens the working folder controls',
-        "q('#chat-workspace-dialog[open] #choose-workspace:enabled') && q('#disconnect-workspace:enabled')");
-      await click('#chat-workspace-dialog footer button');
+      await check('home picker marks the selected recent workspace',
+        `${recentFolder}?.getAttribute('aria-current') === 'true' && q('#use-default-workspace:enabled')`);
+      await capture('desktop-workspace-picker.png');
+      await run("q('#prompt').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))");
+      await check('outside click closes the workspace picker', "!q('#workspace-picker')");
       const connected = await state();
       assert.notEqual(connected.sessionId, original.sessionId);
       assert.deepEqual(connected.messages, []);
       assert.ok(!connected.sessions?.some(row => row.id === original.sessionId));
-      const toolNames = [...diagramTools, 'edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'].toSorted();
+      const toolNames = [...diagramTools, ...workspaceTools].toSorted();
       assert.deepEqual(connected.registeredTools?.toSorted(), toolNames);
 
       for (const [index, test] of fileCases.entries()) {
@@ -819,9 +897,22 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyWorktrees({ run, click, check, capture, directory });
       await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");
       await click('#chat-workspace');
-      await check('disconnect working folder', "q('#chat-workspace-dialog[open] #disconnect-workspace:enabled')");
+      await check('restore the default working folder', "q('#workspace-picker #use-default-workspace:enabled')");
+      await click('#use-default-workspace');
+      await check('default folder restores only its original chat', `q('#prompt:enabled') && q('#chat-workspace:enabled') &&
+        (await window.harness.state()).sessionId === ${JSON.stringify(startup.sessionId)} &&
+        root?.querySelectorAll('.chat-group--user').length === 1`);
+      assert.equal((await state()).permissionMode, PermissionMode.Workspace);
+      await click('#chat-workspace');
+      await check('recent custom folder is available from the default workspace', `${recentFolder}?.checkVisibility()`);
+      await run(`${recentFolder}.click()`);
+      await check('recent folder restores its own conversation', `!q('#workspace-picker') && q('#chat-workspace:enabled') &&
+        q('#workspace-badge')?.title === ${JSON.stringify(folderPath)} &&
+        (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
+      await click('#chat-workspace');
+      await check('disconnect working folder', "q('#workspace-picker #disconnect-workspace:enabled')");
       await click('#disconnect-workspace');
-      await check('original chat', `q('#prompt:enabled') && !q('#workspace-badge') && !q('#workspace-path') &&
+      await check('original chat', `q('#prompt:enabled') && !q('#workspace-picker') && !(await window.harness.modelInfo()).workspace &&
         root?.querySelectorAll('.chat-group--user').length === 10`);
       const disconnected = await state();
       assert.equal(disconnected.sessionId, original.sessionId);

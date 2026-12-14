@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
@@ -13,6 +13,7 @@ import { loadCommandSandbox } from './command-sandbox.js';
 import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, type SessionView, Status, SteerReceipt } from '../protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isLoopback, ModelProfile } from './profile.js';
+import { loadWorkspaceHistory } from './workspace-history.js';
 import { Attachments } from './attachments.js';
 import { saveConversation } from './session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './replace-file.js';
@@ -71,6 +72,7 @@ let syncFilesPreview: (() => void) | undefined;
 let closing = false;
 let switching = false;
 let models: ModelProfile;
+let workspaceHistory: Awaited<ReturnType<typeof loadWorkspaceHistory>>;
 let extensions: ExtensionStore;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
@@ -86,6 +88,10 @@ function refreshOutboundHeaderPolicy() {
 
 function withBrand(state: SessionView): Snapshot {
   return { productName: PRODUCT_NAME, ...state };
+}
+
+function modelInfo() {
+  return { ...models.info(), recentWorkspaces: workspaceHistory.list() };
 }
 
 function offline(): Snapshot {
@@ -274,7 +280,7 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
   });
 }
 
-function connectRenderer() {
+async function connectRenderer() {
   proxies.connect(listen, reconfigure);
   connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
   listen(Channel.Preferences, patch => patch === undefined ? preferences.read() : preferences.update(patch));
@@ -516,7 +522,7 @@ function connectRenderer() {
     });
     return { enabled: computerEnabled, share: shareFeedback };
   });
-  listen(Channel.ModelInfo, () => models.info());
+  listen(Channel.ModelInfo, modelInfo);
   listen(Channel.Extensions, () => extensions.list());
   listen(Channel.ProbeMcp, async (id): Promise<import('../protocol.js').McpProbe> => {
     const child = host;
@@ -561,10 +567,20 @@ function connectRenderer() {
     workspace: () => models.info().workspace, language: () => preferences.language(),
     reconfigure, select: selectFolder,
   });
-  listen(Channel.Workspace, enabled => reconfigure(async () => {
-    if (typeof enabled !== 'boolean' || !models.info().model) throw new Error('Invalid workspace selection');
+  listen(Channel.Workspace, selection => reconfigure(async () => {
+    const model = models.info();
+    if (!model.model) throw new Error('Invalid workspace selection');
+    if (selection === 'default') {
+      if (!model.defaultWorkspace) throw new Error('Default workspace unavailable');
+      return selectFolder(model.defaultWorkspace);
+    }
+    if (selection && typeof selection === 'object' && 'recent' in selection && typeof selection.recent === 'string') {
+      const folder = workspaceHistory.select(selection.recent);
+      return folder ? selectFolder(folder) : false;
+    }
+    if (typeof selection !== 'boolean') throw new Error('Invalid workspace selection');
     let folder: string | undefined;
-    if (enabled) {
+    if (selection) {
       const selected = (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0];
       if (!selected || closing) return false;
       folder = realpathSync.native(selected);
@@ -575,6 +591,7 @@ function connectRenderer() {
   function selectFolder(folder?: string) {
     if (closing || folder === models.info().workspace) return false;
     models.selectFolder(folder);
+    workspaceHistory.remember(folder);
     return true;
   }
   async function reconfigure(change: () => boolean | Promise<boolean>) {
@@ -585,7 +602,7 @@ function connectRenderer() {
         const active = await request(host, { type: 'read' });
         if (active.runId || active.status === Status.Starting) throw new Error('Busy');
       }
-      if (!await change()) return models.info();
+      if (!await change()) return modelInfo();
       await shutdown();
       extensions.cleanup();
       refreshOutboundHeaderPolicy();
@@ -593,7 +610,7 @@ function connectRenderer() {
       if (closing) throw new Error('Closing');
       forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
       launch();
-      return models.info();
+      return modelInfo();
     } finally {
       switching = false;
     }
@@ -605,6 +622,7 @@ function connectRenderer() {
   listen(Channel.DrawURL, () => drawing().url());
   listen(Channel.DrawOpen, () => drawing().open());
   listen(Channel.DrawSave, input => drawing().save(input));
+  await files.sync();
 }
 
 async function quit(code: number) {
@@ -626,6 +644,22 @@ app.on('before-quit', event => {
 });
 app.on('window-all-closed', () => void quit(0));
 
+function prepareDefaultWorkspace(home: string): string | undefined {
+  try {
+    let directory = realpathSync.native(home);
+    for (const name of [PRODUCT_NAME.toLowerCase(), 'project']) {
+      const path = resolve(directory, name);
+      try { mkdirSync(path, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      const checked = realpathSync.native(path);
+      if (!lstatSync(path).isDirectory() || relative(path, checked)) throw new Error('Invalid default workspace');
+      directory = checked;
+    }
+    return directory;
+  } catch {
+    console.warn('[Workspace] Default project directory unavailable');
+  }
+}
 
 async function start(test?: DesktopTest) {
   app.setName(PRODUCT_NAME);
@@ -668,13 +702,15 @@ async function start(test?: DesktopTest) {
   preferences = new PreferenceStore(workspace, testing);
   extensions = new ExtensionStore(workspace, testing, () => preferences.language());
   refreshOutboundHeaderPolicy();
+  const defaultWorkspace = prepareDefaultWorkspace(test ? workspace : app.getPath('home'));
+  workspaceHistory = await loadWorkspaceHistory(workspace, defaultWorkspace);
   try {
-    models = new ModelProfile(test?.live ? appRoot : workspace, config);
+    models = new ModelProfile(test?.live ? appRoot : workspace, config, defaultWorkspace);
   } catch {
     if (test || Object.keys(config).length) throw new Error('Invalid model configuration');
     const file = resolve(workspace, 'model.json');
     await replaceFile(file, file + '.' + Date.now() + '.bak');
-    models = new ModelProfile(workspace, {});
+    models = new ModelProfile(workspace, {}, defaultWorkspace);
   }
   if (test?.live && (!models.info().model || !isLoopback(models.info().baseURL)))
     throw new Error('Live tests require a configured local model');
@@ -706,7 +742,7 @@ async function start(test?: DesktopTest) {
   win.webContents.on('will-navigate', event => event.preventDefault());
   connectSpeech(win.webContents, pathToFileURL(page).href, workspace, listen, serviceFetch);
   editor = createDrawioHost(win, workspace, testing);
-  connectRenderer();
+  await connectRenderer();
   launch();
   await win.loadFile(page);
   if (!test) {

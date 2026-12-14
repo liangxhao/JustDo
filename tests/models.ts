@@ -127,6 +127,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await check('connect second model', "!q('#model-settings') && q('#composer-add:enabled') && !root");
     const active = await run<ModelInfo>('window.harness.modelInfo()');
     assert.ok(active.activeId && active.hasKey && active.profiles.length === initial.profiles.length + 1);
+    assert.equal(active.workspace, undefined, 'A model switch must respect an explicit workspace disconnect');
     const modelOption = (id: string) => '[data-composer-model="' + id + '"]';
     const option = (id: string) => 'q(' + JSON.stringify(modelOption(id)) + ')';
     await picker();
@@ -166,7 +167,12 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     for (const secret of [key, header]) {
       assert.ok(!JSON.stringify(active).includes(secret) && !readFileSync(resolve(directory, 'model.json'), 'utf8').includes(secret));
     }
-    assert.deepEqual(JSON.parse(JSON.stringify(new ModelProfile(directory, {}).info())), JSON.parse(JSON.stringify(active)));
+    const restarted = new ModelProfile(directory, {}, active.defaultWorkspace);
+    assert.equal(restarted.info().workspace, initial.defaultWorkspace, 'A new application starts in its default workspace');
+    restarted.selectFolder(undefined);
+    const { recentWorkspaces, ...activeProfile } = active;
+    assert.deepEqual(recentWorkspaces, initial.recentWorkspaces);
+    assert.deepEqual(JSON.parse(JSON.stringify(restarted.info())), JSON.parse(JSON.stringify(activeProfile)));
     const isolated = resolve(directory, 'unavailable-credential');
     mkdirSync(isolated);
     const broken = JSON.parse(readFileSync(resolve(directory, 'model.json'), 'utf8'));

@@ -206,7 +206,8 @@ function NativeFile({ url, type, encoding, workspace, path, active, onReload }: 
     const resize = new ResizeObserver(sync);
     resize.observe(node);
     const modals = new MutationObserver(sync);
-    modals.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'hidden'] });
+    modals.observe(document.body, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds'] });
     window.addEventListener('resize', sync);
     window.addEventListener('scroll', sync, true);
     document.addEventListener('transitionend', sync);

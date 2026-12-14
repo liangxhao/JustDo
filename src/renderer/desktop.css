@@ -55,7 +55,7 @@
 #new-session:hover:enabled, .sessions button:hover:enabled, .sessions [aria-current=page] {
   background: var(--surface);
 }
-#new-session svg, .room > header svg, .diagrams svg, .workspace-folder svg { width: 16px; height: 16px; flex: none; }
+#new-session svg, .room > header svg, .diagrams svg { width: 16px; height: 16px; flex: none; }
 
 .search, .sessions button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
  .find-chats .search {

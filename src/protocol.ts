@@ -54,11 +54,15 @@ export interface ModelInfo extends ModelSummary {
   assistants: import('./assistants.js').Assistant[];
   assistantId?: string;
   workspace?: string;
+  defaultWorkspace?: string;
+  recentWorkspaces?: string[];
   fromEnv: boolean;
   activeId?: string;
   profiles: Array<ModelSummary & { id: string }>;
   providers: import('./language-models.js').LanguageProvider[];
 }
+
+export type WorkspaceSelection = boolean | 'default' | { recent: string };
 
 export interface ModelInput {
   execution?: import('./model-probe.js').ExecutionOptions;

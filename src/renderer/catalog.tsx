@@ -2,7 +2,7 @@ import {
   ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon, ComputerDesktopIcon, Cog6ToothIcon, FolderOpenIcon,
   GlobeAltIcon, MagnifyingGlassIcon, PlusIcon, PuzzlePieceIcon, ShareIcon, SparklesIcon,
 } from '@heroicons/react/24/outline';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Status, type ModelInfo } from '../protocol.js';
 import { PRODUCT_NAME } from '../shared/productMetadata';
@@ -60,13 +60,22 @@ type Card = {
 
 export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onComputer, onSettings, onWorkspace }: {
   model: ModelInfo; state: Snapshot; waiting: boolean;
-  onReturn(): void; onToggle(key: ToggleKey): void; onDraw(): void; onComputer(): void; onSettings(): void; onWorkspace?(): void;
+  onReturn(): void; onToggle(key: ToggleKey): void; onDraw(): void; onComputer(): void; onSettings(): void;
+  onWorkspace?(anchor: HTMLButtonElement): void;
 }) {
   const t = copy[i18nService.getLanguage()];
+  const workspaceButton = useRef<HTMLButtonElement>(null);
   const [category, setCategory] = useState<Category>('plugin');
   const [query, setQuery] = useState('');
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string>();
+  const [openingWorkspace, openWorkspace] = useState(false);
+  useEffect(() => {
+    if (!openingWorkspace || selectedId) return;
+    openWorkspace(false);
+    // The detail dialog restores focus when it closes.
+    if (workspaceButton.current) onWorkspace?.(workspaceButton.current);
+  }, [openingWorkspace, onWorkspace, selectedId]);
   const applying = waiting || state.status === Status.Starting;
   const active = !!state.runId;
   const runtimeLocked = !model.model || applying || active;
@@ -97,7 +106,8 @@ export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onC
     {
       id: 'workspace', source: 'desktop', names: ['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'run_command'],
       title: t.workspace, description: t.fileTools, Icon: FolderOpenIcon, tone: 'slate',
-      action: onWorkspace ? { label: t.selectFolder, Icon: FolderOpenIcon, disabled: runtimeLocked, invoke: onWorkspace } : undefined,
+      action: onWorkspace ? { label: t.selectFolder, Icon: FolderOpenIcon, disabled: runtimeLocked,
+        invoke: () => openWorkspace(true) } : undefined,
     },
   ];
   const sourceLabel = (card: Card) => card.source === 'harness' ? 'DeepSeek Harness' : PRODUCT_NAME;
@@ -156,6 +166,8 @@ export function Catalog({ model, state, waiting, onReturn, onToggle, onDraw, onC
                     footer={source === 'harness' ? sourceLabel(card) : undefined}
                     actions={<>
                       {action && <button type="button" id={action.id} className="plugin-hub-icon-button"
+                        ref={id === 'workspace' ? workspaceButton : undefined}
+                        aria-haspopup={id === 'workspace' ? 'dialog' : undefined}
                         aria-label={action.label} title={action.label} disabled={action.disabled} onClick={() => runAction(action)}>
                         <action.Icon aria-hidden="true" />
                       </button>}

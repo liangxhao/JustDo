@@ -30,7 +30,7 @@ interface Window {
     search(sessionId: string, query: string): Promise<import('../protocol.js').SessionMatch[]>;
     exportSession(sessionId: string, targetId: string): Promise<boolean>;
     modelInfo(): Promise<import('../protocol.js').ModelInfo>;
-    workspace(enabled: boolean): Promise<import('../protocol.js').ModelInfo>;
+    workspace(selection: import('../protocol.js').WorkspaceSelection): Promise<import('../protocol.js').ModelInfo>;
     permissionMode(sessionId: string, mode: import('../protocol.js').PermissionMode): Promise<void>;
     approve(runId: string, id: string, allow: boolean): Promise<void>;
     configure(input: import('../protocol.js').ModelChange): Promise<import('../protocol.js').ModelInfo>;

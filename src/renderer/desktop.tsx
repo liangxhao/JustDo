@@ -8,7 +8,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
-import { ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt, Status, SteerReceipt } from '../protocol.js';
+import {
+  ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
+  Status, SteerReceipt, type WorkspaceSelection,
+} from '../protocol.js';
 import { attachmentError, AttachmentList } from './attachments';
 import { Catalog } from './catalog';
 import { ComposerAddMenu } from './composer-add-menu';
@@ -30,7 +33,8 @@ import { Sidebar } from './sidebar';
 import type { DesktopPage } from './rail';
 import { SchedulePage } from './schedule-dialog';
 import { useSchedules } from './schedules';
-import { FileApproval, WorkspaceControls } from './workspace';
+import { FileApproval } from './workspace';
+import { WorkspacePicker } from './workspace-picker';
 import { Panel } from './panel';
 import { WorkspaceSidebarIcon } from './panel-tabs';
 import { AppPermissionDialog } from './app-permission';
@@ -43,7 +47,8 @@ const labels = {
     steerUnavailable: '当前还不能引导新步骤，消息已退回草稿。',
     steerUnknown: '无法确认引导是否已接纳，请先查看本轮记录。',
     newChat: '新对话', workspace: '工作区', plugins: '插件',
-    selectFolder: '选择工作目录', changeFolder: '更改工作目录', cancel: '取消',
+    selectFolder: '选择工作目录', changeFolder: '更改工作目录',
+    missingFolder: '该文件夹已不可用，工作目录未切换。',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
@@ -67,7 +72,8 @@ const labels = {
     steerUnavailable: 'Steering is unavailable at this point. The message is back in your draft.',
     steerUnknown: 'Could not confirm whether steering was accepted. Check this turn before sending again.',
     newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins',
-    selectFolder: 'Choose working directory', changeFolder: 'Change working directory', cancel: 'Cancel',
+    selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
+    missingFolder: 'This folder is no longer available. The working directory did not change.',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
@@ -120,7 +126,8 @@ export function Desktop() {
   const [jump, locate] = useState<{ sessionId: string; messageId: string; query: string }>();
   const prompt = useRef<HTMLTextAreaElement>(null);
   const workspaceToggle = useRef<HTMLButtonElement>(null);
-  const workspaceDialog = useRef<HTMLDialogElement>(null);
+  const [workspaceAnchor, anchorWorkspace] = useState<HTMLButtonElement>();
+  const dismissWorkspace = useCallback(() => anchorWorkspace(undefined), []);
   const dirty = useRef(false);
   const fileDirty = useRef(false);
   const leaveFile = useRef<() => boolean>();
@@ -130,6 +137,12 @@ export function Desktop() {
   const pending = useRef(false);
   const configured = !!model?.model;
   const ready = configured && state?.status === Status.Ready && !waiting;
+  const busy = state?.status === Status.Running || state?.status === Status.Stopping;
+  const modelSwitchBlocked = waiting || busy || state?.status === Status.Starting;
+  const locked = !configured || modelSwitchBlocked;
+  useLayoutEffect(() => {
+    if (locked || settings) dismissWorkspace();
+  }, [dismissWorkspace, locked, settings]);
 
   const perform = useCallback(async (action: () => Promise<void>, failure = t.failed) => {
     if (pending.current) return;
@@ -243,7 +256,7 @@ export function Desktop() {
     ready: canRunSchedule,
     onRun: async (text, id) => {
       if (id !== scheduleSessionId || !canRunSchedule || pending.current ||
-          document.querySelector('dialog[open], #cancel-dictation:not([data-phase=error])')) return false;
+          document.querySelector('dialog[open], #workspace-picker, #cancel-dictation:not([data-phase=error])')) return false;
       let accepted = false;
       await perform(async () => { accepted = await api.send(text, id) === SendReceipt.Accepted; });
       if (!accepted) throw new Error('Schedule submission unconfirmed');
@@ -265,9 +278,7 @@ export function Desktop() {
   const canAttach = configured && !waiting && (ready || status === Status.Running);
   const canSubmit = ready && (!!draft.trim() || files.length > 0);
   const canQueue = status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
-  const busy = status === Status.Running || status === Status.Stopping;
-  const modelSwitchBlocked = waiting || busy || status === Status.Starting;
-  const locked = !configured || modelSwitchBlocked;
+  const workspacePicker = workspaceAnchor && !locked && !settings;
   const folderAction = model.workspace ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? t.failed :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
@@ -399,19 +410,19 @@ export function Desktop() {
       }
     }).then(() => requestAnimationFrame(() => prompt.current?.focus({ preventScroll: true })));
   }
-  function changeWorkspace(enabled: boolean) {
+  function changeWorkspace(selection: WorkspaceSelection) {
     if (locked || pending.current || !canLeave()) return;
     const previous = model?.workspace;
     void perform(async () => {
-      const next = await api.workspace(enabled);
+      const next = await api.workspace(selection);
       if (next.workspace !== previous) closeDrawing();
       setModel(next);
+      if (typeof selection === 'object' && next.workspace !== selection.recent) setNotice(t.missingFolder);
     });
   }
-  function selectWorkspace() {
+  function selectWorkspace(anchor: HTMLButtonElement) {
     if (locked || pending.current) return;
-    if (workspaceDialog.current) workspaceDialog.current.showModal();
-    else changeWorkspace(true);
+    anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
 
   function removeChats(ids: string[]) {
@@ -490,14 +501,8 @@ export function Desktop() {
           });
         }
       }} />}
-    {model.workspace && <dialog id="chat-workspace-dialog" ref={workspaceDialog} className="model-settings"
-      aria-labelledby="folder-label">
-      <WorkspaceControls model={model} disabled={locked} onChange={enabled => {
-        workspaceDialog.current?.close();
-        changeWorkspace(enabled);
-      }} />
-      <footer><button type="button" autoFocus onClick={() => workspaceDialog.current?.close()}>{t.cancel}</button></footer>
-    </dialog>}
+    {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={model}
+      onDismiss={dismissWorkspace} onSelect={changeWorkspace} />}
     <main className="workbench" hidden={!showingChat}>
       <section className="room" data-home={!messages.length}>
         <header>
@@ -506,7 +511,8 @@ export function Desktop() {
             <FolderIcon /><bdi dir="ltr">{model.workspace.split(/[\\/]/).filter(Boolean).at(-1) || model.workspace}</bdi>
           </span>}
           {messages.length > 0 && !canvas && <button type="button" id="chat-workspace" title={folderAction}
-            aria-label={folderAction} aria-haspopup="dialog" disabled={locked} onClick={selectWorkspace}>
+            aria-label={folderAction} aria-haspopup="dialog" aria-expanded={!!workspacePicker && workspaceAnchor.id === 'chat-workspace'}
+            disabled={locked} onClick={event => selectWorkspace(event.currentTarget)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 6h-7.2a2 2 0 0 1-1.4-.6L9.6 3.6A2 2 0 0 0 8.2 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z" />
@@ -554,8 +560,8 @@ export function Desktop() {
                 const id = model.activeId;
                 void perform(async () => setModel(await api.configure({ type: 'assistant', action: 'select', id, target })));
               }} />
-              {!messages.length && <ProjectPicker path={model.workspace} disabled={locked || !!canvas}
-                onSelect={selectWorkspace} />}
+              {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || !!canvas}
+                expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'} onSelect={selectWorkspace} />}
             </div>
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
@@ -646,7 +652,7 @@ export function Desktop() {
           if (images) appendAttachments(images);
           requestAnimationFrame(() => prompt.current?.focus());
         }}
-        onWorkspace={changeWorkspace} />
+        onWorkspace={selectWorkspace} />
       {canvas && <aside className="workspace" data-testid="right-workspace" data-drawing="true" aria-label={t.workspace}>
         <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
           sessionId={sessionId} runId={runId} active={showingChat && !settings && status === Status.Running}

@@ -52,7 +52,7 @@ const api: Window['harness'] = {
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
   exportSession: (sessionId, targetId) => ipcRenderer.invoke(Channel.Export, { sessionId, targetId }),
-  workspace: enabled => ipcRenderer.invoke(Channel.Workspace, enabled),
+  workspace: selection => ipcRenderer.invoke(Channel.Workspace, selection),
   permissionMode: (sessionId, mode) => ipcRenderer.invoke(Channel.PermissionMode, mode, sessionId),
   approve: async (runId, id, allow) => {
     if (!await ipcRenderer.invoke(Channel.Approve, { runId, id, allow })) throw new Error('Approval expired');

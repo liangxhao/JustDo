@@ -16,7 +16,6 @@ import { SideChat } from './side-chat';
 import { Terminal } from './terminal';
 import { McpUi } from './mcp-ui';
 import { useRecentFiles } from './recent-files';
-import { WorkspaceControls } from './workspace';
 import './panel.css';
 
 const labels = {
@@ -28,7 +27,7 @@ const labels = {
     launch: '打开应用界面', back: '返回工具列表',
     home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端',
     files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用',
-    resize: '调整右侧栏宽度', folder: '请先选择工作目录', app: '应用工具', draft: '添加到输入框',
+    resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。调用服务前仍需确认。', use: '请调用工具',
   },
   en: {
@@ -39,7 +38,7 @@ const labels = {
     launch: 'Open app view', back: 'Back to tools',
     home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal',
     files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps',
-    resize: 'Resize right panel', folder: 'Choose a working folder first', app: 'App tools', draft: 'Add to prompt',
+    resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send. Calls require confirmation.', use: 'Use tool',
   },
 };
@@ -62,7 +61,7 @@ interface Props {
   onDraw(): void;
   onOpenDiagram(diagram: Diagram): void;
   onPlugins(): void;
-  onWorkspace(enabled: boolean): void;
+  onWorkspace(anchor: HTMLButtonElement): void;
   onDraft(value: string, images?: SelectedAttachment[]): void;
 }
 
@@ -349,7 +348,9 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
         {tabs.filter(tab => tab !== 'files' || !model.workspace).map(tab => <div key={tab}
           hidden={tab !== page} className="panel-page" data-tool={tab}>
           {requiresFolder(tab) && !model.workspace ? page === tab && <div className="panel-prompt">
-            <p>{t.folder}</p><WorkspaceControls model={model} disabled={locked} onChange={onWorkspace} />
+            <p>{t.folder}</p>
+            <button type="button" className="panel-workspace-picker" aria-haspopup="dialog" disabled={locked}
+              onClick={event => onWorkspace(event.currentTarget)}>{t.chooseFolder}</button>
           </div> :
             tab === 'browser' ? <BrowserPanel state={browser} active={visible && !hidden && page === tab}
               enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins} onDraft={(value, images) => {

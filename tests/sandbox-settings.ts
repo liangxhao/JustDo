@@ -57,7 +57,7 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
   const originalPicker = dialog.showOpenDialog;
   async function selectFolder(path: string) {
     await click('#chat-workspace');
-    await check('change project directory', "q('#chat-workspace-dialog[open] #choose-workspace:enabled')");
+    await check('change project directory', "q('#workspace-picker #choose-workspace:enabled')");
     await click('#choose-workspace');
     await check('new project loaded', "q('#prompt:enabled') && (await window.harness.modelInfo()).workspace === " +
       JSON.stringify(realpathSync.native(path)));
