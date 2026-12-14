@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import {
   maxComputerDimension, parseComputerAction, type ComputerAction, type ComputerKey,
-} from '../../plugins/computer/actions.js';
+} from '../../plugins/extensions/computer/actions.js';
 import { windowCommand, windowDriver } from './computer-win32.js';
 
 const keys: Record<ComputerKey, number> = {

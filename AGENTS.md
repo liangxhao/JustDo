@@ -1,6 +1,6 @@
 # Desktop development
 
-Read [the architecture](docs/architecture/desktop.md) before changing process, chat or storage contracts. For plugins, read [Harness plugins](docs/plugins/harness.md) and the owning plugin document. Keep current design and validation limits in these documents. Keep this file focused on development rules.
+Read [the architecture](docs/architecture/desktop.md) before changing process, chat or storage contracts. For plugins, read [Harness plugins](docs/plugins/README.md) and the owning plugin document. Keep current design and validation limits in these documents. Keep this file focused on development rules.
 
 ## Commands and review
 
@@ -13,7 +13,8 @@ Read [the architecture](docs/architecture/desktop.md) before changing process, c
 
 - Electron Main owns process lifetime, validated IPC, profile storage and file dialogs. Keep preload capabilities explicit and typed. Renderer uses browser APIs and the preload bridge only. Keep shared code free of runtime state.
 - The Node Host owns DeepSeek Harness, model calls, tools and native session persistence. Derive history from session events. Preserve session, run, tool and question identities. Require matching terminal events before settling a run. Never replay uncertain work.
-- Use the Harness plugin APIs. Pin trusted packages and register them in the Host. Keep optional tools independent. Plugins must not import application source. Keep detailed documentation under docs/plugins/.
+- Use the Harness plugin APIs. Pin trusted packages and register them in the Host. Keep optional tools independent. Plugins must not import application source.
+- Organize bundled plugins by category and plugin ID. Put local Harness extensions under `plugins/extensions/<plugin-id>/`, and keep each plugin's source, assets, scripts and unit tests together. App integration tests stay in `tests/`. Add other plugin categories when the repository ships them. Keep detailed docs under the corresponding `docs/plugins/<category>/<plugin-id>/`.
 - Keep sandboxing, context isolation, CSP, navigation checks and resource integrity checks. Use explicit model endpoints and local assets. Avoid runtime downloads, public service defaults and telemetry. Never log secrets, prompts or transcripts.
 - Treat model output and diagram files as untrusted. Keep file access behind explicit Main capabilities. Do not put credentials, generated data, dependencies or downloaded archives into Git.
 

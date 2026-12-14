@@ -17,10 +17,10 @@ import * as Todo from '@deepseek-ai/dsh-tool-todo';
 import Tools from '@deepseek-ai/dsh-tools';
 import UserQuestions from '@deepseek-ai/dsh-user-questions';
 
-import * as Drawio from '../../plugins/drawio/tool.js';
-import { installComputer } from '../../plugins/computer/tool.js';
-import { installBrowser } from '../../plugins/browser/tool.js';
-import { WorkspaceTool, workspacePlugin } from '../../plugins/workspace/tool.js';
+import { installComputer } from '../../plugins/extensions/computer/tool.js';
+import * as Drawio from '../../plugins/extensions/drawio/tool.js';
+import { installBrowser } from '../../plugins/extensions/embedded-browser/tool.js';
+import { WorkspaceTool, workspacePlugin } from '../../plugins/extensions/workspace/tool.js';
 import { installModel } from './model.js';
 import { commandSandbox } from './command-sandbox.js';
 import { type Approve, type Credentials, registerExtensions } from './extensions.js';

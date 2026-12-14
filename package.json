@@ -16,11 +16,11 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs tests/outbound-headers.mjs tests/file-tree.mjs",
+    "test:workspace": "node --test plugins/extensions/workspace/tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs tests/outbound-headers.mjs tests/file-tree.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "start": "node scripts/start.mjs",
     "dev": "npm run build && npm start",
-    "build": "npm run check && node scripts/build.mjs && node plugins/drawio/prepare.mjs",
+    "build": "npm run check && node scripts/build.mjs && node plugins/extensions/drawio/scripts/prepare.mjs",
     "check": "tsc --noEmit",
     "lint": "eslint src plugins scripts tests",
     "test": "npm run build && node scripts/start.mjs --verify",

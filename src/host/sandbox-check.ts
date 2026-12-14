@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 
-import { executeCommand } from '../../plugins/workspace/command.js';
+import { executeCommand } from '../../plugins/extensions/workspace/command.js';
 import { commandSandbox } from './command-sandbox.js';
 
 async function checkSandbox() {

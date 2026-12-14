@@ -27,15 +27,15 @@ npm run dev
 5. 需要操作文件时，打开右上角工作区，选择一个允许当前模型读取的目录。可以试试“搜索所有包含采购的文本行，把结论整理为新的 summary.md”。读取内容和搜索结果会传给模型服务。输入框下方可切换[会话权限模式](docs/features/chat.md#会话权限)，默认对新建文件、精确编辑和命令逐次审批。命令默认使用当前用户权限，Windows 可在[沙箱与隔离](docs/features/settings.md#沙箱与隔离)中开启写入隔离。
 6. 在首页用 Ctrl+N 新建对话，用 Ctrl+K 搜索标题和历史内容。点“对话分组”右侧的加号新建分组，拖动对话即可归组。最近对话可以按时间或当前工作区查看。
 7. 右键对话或点击悬停时的省略号，可重命名、置顶、移动、复制、导出 Markdown、查看会话详情、复制 ID 或批量删除。删除后可在“最近删除”恢复，原生记录仍会保留。
-8. 左侧时钟管理当前对话的[定时任务](docs/features/schedules.md)，只有原会话打开且空闲时才能发送。更多菜单可固定工作区和绘图入口。插件页支持安装和更新本地 Harness 插件、导入技能以及连接 MCP 服务。
+8. 左侧时钟管理当前对话的[定时任务](docs/features/schedules.md)，只有原会话打开且空闲时才能发送。更多菜单可固定工作区和绘图入口。插件页支持安装本地 Harness 插件、导入和更新技能以及连接 MCP 服务。
 
-工作目录仅在本次运行中有效。断开后会回到无目录的会话列表。重新选择相同目录可恢复对应会话。已读取的内容可能保留在本机会话历史和模型服务中。详见[文件工具](docs/plugins/workspace.md)。
+工作目录仅在本次运行中有效。断开后会回到无目录的会话列表。重新选择相同目录可恢复对应会话。已读取的内容可能保留在本机会话历史和模型服务中。详见[文件工具](docs/plugins/extensions/workspace/README.md)。
 
 模型由服务端提供，实际支持的推理和工具能力取决于服务。更换服务地址、模型或密钥会切换对应的会话列表。
 
 ## 设置
 
-左下角齿轮或默认快捷键 Ctrl+, 打开[设置中心](docs/features/settings.md)。在搜索框输入“字号”“上下文”或“MCP”可快速定位。通用、外观和快捷键选项自动保存在本机。模型、运行设置、权限与安全共用一份草稿，点击「保存」一起生效。助手管理可以创建独立的角色和会话列表。
+左下角齿轮或默认快捷键 Ctrl+, 打开[设置中心](docs/features/settings.md)。在搜索框输入“字号”“上下文”或“MCP”可快速定位。通用、外观和快捷键选项自动保存在本机。模型和运行设置共用一份草稿，点击「保存」一起生效。助手管理可以创建独立的角色和会话列表。
 
 可以通过进程环境指定 `HARNESS_BASE_URL`、`HARNESS_MODEL` 以及需要时的 `HARNESS_API_KEY`。配置环境变量后启动的窗口使用只读连接配置。请勿将密钥写入脚本、源码或测试数据。
 
@@ -69,6 +69,6 @@ npm run dev
 - [功能入口、服务依赖和验收范围](docs/features/capabilities.md)
 - [架构、会话数据和运行状态](docs/architecture/desktop.md)
 - [管理多个模型、发送图片和文本附件](docs/features/models-and-attachments.md)
-- [安装和接入 DeepSeek Harness 插件](docs/plugins/harness.md)
-- [Draw.io 资源与文件边界](docs/plugins/drawio/editor.md)
+- [安装和接入 DeepSeek Harness 插件](docs/plugins/README.md)
+- [Draw.io 资源与文件边界](docs/plugins/extensions/drawio/offline-editor.md)
 - [开发约定](AGENTS.md)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { WebContents } from 'electron';
 
-import type { BrowserRequest } from '../../plugins/browser/tool.js';
+import type { BrowserRequest } from '../../plugins/extensions/embedded-browser/tool.js';
 import { pageTask, type PageTask } from './browser-page.js';
 
 interface Pending {

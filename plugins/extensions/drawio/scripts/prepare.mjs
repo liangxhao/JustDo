@@ -4,9 +4,10 @@ import { join, resolve } from 'node:path';
 
 import { list } from 'tar';
 
-import upstream from './upstream.json' with { type: 'json' };
+import upstream from '../upstream.json' with { type: 'json' };
 
-const root = resolve(import.meta.dirname, '../..');
+const plugin = resolve(import.meta.dirname, '..');
+const root = resolve(plugin, '../../..');
 const source = `drawio-${upstream.commit}`;
 const webapp = `${source}/src/main/webapp/`;
 const archive = process.env.DRAWIO_ARCHIVE || join(root, 'cache', 'drawio', source + '.tar.gz');
@@ -17,7 +18,7 @@ if (sha256(bytes) !== upstream.archiveSha256) throw new Error('Draw.io archive S
 
 function customize(path, data) {
   if (path === 'js/app.min.js') {
-    return Buffer.concat([data, Buffer.from('\n'), readFileSync(join(import.meta.dirname, 'editor-bridge.js'))]);
+    return Buffer.concat([data, Buffer.from('\n'), readFileSync(join(plugin, 'editor-bridge.js'))]);
   }
   if (path === 'index.html') {
     const links = '<!-- Local editor: hide external links. -->' +
@@ -77,4 +78,4 @@ try {
 renameSync(temporary, join(output, 'public.pack'));
 writeFileSync(join(output, 'integrity.json'), JSON.stringify(index));
 writeFileSync(join(output, 'LICENSE'), license);
-cpSync(join(import.meta.dirname, 'licenses'), join(output, 'licenses'), { recursive: true });
+cpSync(join(plugin, 'licenses'), join(output, 'licenses'), { recursive: true });

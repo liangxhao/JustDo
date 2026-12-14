@@ -204,7 +204,7 @@ export async function verifyFilePreviews({ click, check, capture, directory }: H
     'DgkHBhKAAAwYAAAcPn/+TYM8vl//+EAywYYo5OBAMgAhgBAkpwAUAAAAyAAAENAHFO7a5G7j7OBALeK94EB8YIBq/CBAw==',
   ].join(''), 'base64'));
   writeFileSync(resolve(folder, '没有处理器.docx'), Buffer.from([0x50, 0x4b, 0x01, 0x02, 0x00]));
-  writeFileSync(resolve(folder, '流程.drawio'), readFileSync(resolve(__dirname, '../plugins/drawio/sample.xml')));
+  writeFileSync(resolve(folder, '流程.drawio'), readFileSync(resolve(__dirname, '../plugins/extensions/drawio/tests/fixture.xml')));
 
   const openFile = async (path: string) => {
     const selector = '[data-file="' + path + '"]';

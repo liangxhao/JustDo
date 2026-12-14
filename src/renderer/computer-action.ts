@@ -1,4 +1,4 @@
-import type { ComputerAction } from '../../plugins/computer/actions.js';
+import type { ComputerAction } from '../../plugins/extensions/computer/actions.js';
 
 const actions: Record<ComputerAction['action'], [string, string]> = {
   screenshot: ['截取窗口并发送给模型', 'Capture window and share with model'],

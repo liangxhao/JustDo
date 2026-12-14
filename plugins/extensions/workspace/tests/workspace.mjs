@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -15,8 +15,7 @@ import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
 import Tools from '@deepseek-ai/dsh-tools';
 import { build } from 'esbuild';
 
-const repo = dirname(import.meta.dirname);
-const tests = join(repo, 'build', 'tests');
+const tests = resolve(import.meta.dirname, '../../../../build/tests');
 mkdirSync(tests, { recursive: true });
 const scratch = mkdtempDisposableSync(join(realpathSync.native(tests), 'workspace-'));
 const root = join(scratch.path, 'work folder');
@@ -28,7 +27,7 @@ after(async () => {
 mkdirSync(root);
 const bundle = join(scratch.path, 'workspace.mjs');
 await build({
-  entryPoints: [join(repo, 'plugins/workspace/tool.ts')], outfile: bundle,
+  entryPoints: [resolve(import.meta.dirname, '../tool.ts')], outfile: bundle,
   platform: 'node', bundle: true, packages: 'external', format: 'esm',
 });
 const { workspacePlugin } = await import(pathToFileURL(bundle).href);

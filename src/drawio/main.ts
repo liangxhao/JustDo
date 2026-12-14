@@ -5,8 +5,8 @@ import { basename, extname, join } from 'node:path';
 import { type BrowserWindow, dialog } from 'electron';
 import { SaxesParser } from 'saxes';
 
-import { startAssets, validateDiagram } from '../../plugins/drawio/editor-resource.mjs';
-import { DRAWIO_FILE_MAX_BYTES, DRAWIO_XML_MAX_BYTES } from '../../plugins/drawio/file-contracts.mjs';
+import { startAssets, validateDiagram } from '../../plugins/extensions/drawio/editor-resource.mjs';
+import { DRAWIO_FILE_MAX_BYTES, DRAWIO_XML_MAX_BYTES } from '../../plugins/extensions/drawio/file-contracts.mjs';
 import type { Diagram, DrawioBridge, SaveInput } from './contracts.js';
 import { writeDocument } from '../main/replace-file.js';
 

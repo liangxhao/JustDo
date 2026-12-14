@@ -3,7 +3,7 @@ import { BlockAssembler, type ContentBlock, type StreamChunk } from '@deepseek-a
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
 import { Phase, type SessionView } from '../protocol.js';
-import { diagramXml } from '../../plugins/drawio/tool.js';
+import { diagramXml } from '../../plugins/extensions/drawio/tool.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from './model.js';
 import { userContent } from './attachments.js';
 import { viewKey } from './mcp-history.js';

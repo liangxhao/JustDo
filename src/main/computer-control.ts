@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrowserWindow } from 'electron';
 
-import { parseComputerAction, type ComputerAction } from '../../plugins/computer/actions.js';
+import { parseComputerAction, type ComputerAction } from '../../plugins/extensions/computer/actions.js';
 import { showComputerFeedback } from './computer-feedback.js';
 import type { createComputerExecutor } from './computer-executor.js';
 

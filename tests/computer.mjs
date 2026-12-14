@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 const output = await build({
   stdin: {
     contents: `
-      export * from './plugins/computer/actions.ts';
+      export * from './plugins/extensions/computer/actions.ts';
       export * from './src/main/computer-executor.ts';
       export * from './src/main/computer-win32.ts';
       export * from './src/main/device-jobs.ts';

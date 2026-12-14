@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 
-import { validateDiagram } from '../../plugins/drawio/editor-resource.mjs';
-import { type CanvasAction, checkUpdate } from '../../plugins/drawio/updates.js';
+import { validateDiagram } from '../../plugins/extensions/drawio/editor-resource.mjs';
+import { type CanvasAction, checkUpdate } from '../../plugins/extensions/drawio/updates.js';
 import { CanvasChannel, type CanvasReply, type CanvasRequest, type CanvasView } from './contracts.js';
 
 type Owner = { sessionId: string; runId: string };

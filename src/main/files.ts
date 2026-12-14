@@ -5,8 +5,8 @@ import { basename, dirname, join, relative } from 'node:path';
 
 import { type BrowserWindow, shell } from 'electron';
 
-import { validateDiagram } from '../../plugins/drawio/editor-resource.mjs';
-import { DRAWIO_XML_MAX_BYTES } from '../../plugins/drawio/file-contracts.mjs';
+import { validateDiagram } from '../../plugins/extensions/drawio/editor-resource.mjs';
+import { DRAWIO_XML_MAX_BYTES } from '../../plugins/extensions/drawio/file-contracts.mjs';
 import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../files.js';
 import { connectFilePreviewAssets, type PreviewFileLease, sameFileVersion } from './file-preview-assets.js';

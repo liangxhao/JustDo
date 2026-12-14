@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import { SandboxPreparationError } from '@deepseek-ai/dsh-sandbox';
 
-import { type CommandSandbox, sandboxUnavailable } from '../../plugins/workspace/command.js';
+import { type CommandSandbox, sandboxUnavailable } from '../../plugins/extensions/workspace/command.js';
 
 export function commandSandbox(ctx: Context): CommandSandbox {
   let mount: Promise<void> | undefined;

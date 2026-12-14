@@ -1,15 +1,17 @@
 # DeepSeek Harness 插件
 
+本仓库维护的扩展按插件名称归档，见[扩展插件索引](extensions/README.md)。
+
 ## 系统内置
 
 | 插件页 | 来源与 Host 注册 | 行为 |
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
 | 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
-| [浏览器操作](browser.md) | [本地工具](../../plugins/browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
-| [电脑操控](computer.md) | [本地工具](../../plugins/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
-| [Draw.io](drawio/editor.md) | [本地工具](../../plugins/drawio/tool.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
-| [工作目录](workspace.md) | [本地工具](../../plugins/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
+| [浏览器操作](extensions/embedded-browser/README.md) | [本地工具](../../plugins/extensions/embedded-browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
+| [电脑操控](extensions/computer/integration.md) | [本地工具](../../plugins/extensions/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
+| [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/tool.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
+| [工作目录](extensions/workspace/README.md) | [本地工具](../../plugins/extensions/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
 
 `@deepseek-ai/dsh-tools` 提供工具服务，`@deepseek-ai/dsh-tool-registry-native` 负责原生工具注册。模型服务需支持流式工具调用。发送答案时校验当前执行、问题批次、选项和单选或多选约束。插件页收到问答时提供返回对话入口。每道题可以回答或显式跳过，未处理的题目会阻止提交。主动跳过按 Harness 空选项约定返回。停止执行会取消待回答的问题。
 
@@ -83,8 +85,8 @@ Main 在本机系统安全存储保护下管理令牌。刷新令牌可用时，
 
 1. 核对目标包的 Harness 和 Cordis 对等依赖、所需服务、文件与网络权限。执行 `npm install --save-exact <包名>@<版本>`，保存根目录的 package.json 和 package-lock.json。仅在开发环境准备依赖。
 2. 在 [runtime.ts](../../src/host/runtime.ts) 中按包的实际导出方式导入，在依赖的服务注册后执行 `await ctx.plugin(plugin, options)`。必要时把配置通过 Main 的配置和 Host 启动边界传入。可选能力关闭时同步移除注册与相关系统提示。
-3. 本地工具按 [Draw.io 示例](../../plugins/drawio/tool.ts) 的方式声明 `inject` 和 `apply`，用 `ctx.tools.register(defineTool(...))` 注册。响应取消信号。插件内部保持独立，避免直接访问桌面组件。
+3. 本地工具按 [Draw.io 示例](../../plugins/extensions/drawio/tool.ts) 的方式声明 `inject` 和 `apply`，用 `ctx.tools.register(defineTool(...))` 注册。响应取消信号。插件内部保持独立，避免直接访问桌面组件。
 4. 普通工具沿用统一的 Tool 展示。需要专用交互时，明确从事件中提取可公开的数据，在 `src/protocol.ts` 和 Renderer 增加对应契约与中英文界面。需要插件卡片时更新 [catalog.tsx](../../src/renderer/catalog.tsx)。系统服务无需添加卡片。
 5. 执行 `npm run lint` 和 `npm test`，验证启用、禁用、停止、恢复和默认对话。新增工具需检查模型能看到正确的工具集合，界面不会泄露私有参数。
 
-[Draw.io 编辑器与文件处理](drawio/editor.md)
+[Draw.io 编辑器与文件处理](extensions/drawio/offline-editor.md)

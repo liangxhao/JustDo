@@ -62,7 +62,7 @@ function pause() {
 }
 
 async function provider() {
-  const xml = readFileSync(resolve(__dirname, '../plugins/drawio/sample.xml'), 'utf8');
+  const xml = readFileSync(resolve(__dirname, '../plugins/extensions/drawio/tests/fixture.xml'), 'utf8');
   const first = pause();
   const second = pause();
   const preparing = pause();

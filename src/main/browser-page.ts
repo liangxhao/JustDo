@@ -1,4 +1,4 @@
-import type { BrowserRequest } from '../../plugins/browser/tool.js';
+import type { BrowserRequest } from '../../plugins/extensions/embedded-browser/tool.js';
 
 export interface PageTask {
   scope: string;
