@@ -192,6 +192,8 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     const install = (change: object) => run<{ id: string; name: string; enabled: boolean }[]>(
       'window.harness.install(' + JSON.stringify(change) + ')');
     await click('#nav-plugins');
+    await check('open extension import picker', "q('#import-plugin:enabled')?.checkVisibility()");
+    await click('#import-plugin');
     await check('extension folder installation available', "q('#import-plugin-dir:enabled')?.checkVisibility()");
     await click('#import-plugin-dir');
     await check('policy extension installed', "(await window.harness.state()).status === 'ready' && " +

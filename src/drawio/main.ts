@@ -13,10 +13,11 @@ import { writeDocument } from '../main/replace-file.js';
 type Assets = Awaited<ReturnType<typeof startAssets>>;
 type Entry = { offset: number; size: number; sha256: string };
 
+export const drawioAssetDirectory = join(__dirname, 'drawio');
+
 async function startEditor(): Promise<Assets> {
-  const directory = join(__dirname, 'drawio');
-  const index: Record<string, Entry> = JSON.parse(await readFile(join(directory, 'integrity.json'), 'utf8'));
-  const file = join(directory, 'public.pack');
+  const index: Record<string, Entry> = JSON.parse(await readFile(join(drawioAssetDirectory, 'integrity.json'), 'utf8'));
+  const file = join(drawioAssetDirectory, 'public.pack');
   return startAssets(async name => {
     if (!Object.hasOwn(index, name)) return;
     const { offset, size, sha256 } = index[name];

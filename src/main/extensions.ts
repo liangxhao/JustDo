@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { type BrowserWindow, dialog, safeStorage, shell } from 'electron';
-import type { ExtensionChange, ExtensionInfo } from '../protocol.js';
+import { BundledExtensionFolder, type ExtensionChange, type ExtensionInfo } from '../protocol.js';
+import { drawioAssetDirectory } from '../drawio/main.js';
 
 import { readExtensions, type Installed } from '../extensions/store.js';
 import { bundlePath, installBundle, readBundle } from '../extensions/bundle.js';
@@ -12,6 +13,12 @@ import { writeDocument } from './replace-file.js';
 import type { OAuthRequest } from '../extensions/oauth.js';
 import { McpTokens } from './mcp-tokens.js';
 import { readInstalledOutboundHeaderManifest } from './outbound-header-policy.js';
+
+const bundledFolders = new Map<string, string>([
+  [BundledExtensionFolder.AskUserQuestion, resolve(__dirname, '../node_modules/@deepseek-ai/dsh-tool-ask-user')],
+  [BundledExtensionFolder.TaskChecklist, resolve(__dirname, '../node_modules/@deepseek-ai/dsh-tool-todo')],
+  [BundledExtensionFolder.Drawio, drawioAssetDirectory],
+]);
 
 function checkStorage() {
   if (!safeStorage.isEncryptionAvailable() ||
@@ -49,9 +56,28 @@ export class ExtensionStore {
 
   list(): ExtensionInfo[] {
     return readExtensions(this.filename).map(({ id, name, description, source, enabled, kind, stdio,
-      auth, directory, oauth, grant, revocable }) =>
-      ({ id, name, description: kind === 'mcp' ? source : description, enabled, kind, stdio, auth,
-        directory, oauth, authorized: !!grant, revocable }));
+      auth, directory, bundle, oauth, grant, revocable }) => {
+      // Older installs stored the trust prompt fingerprint as the description.
+      const pluginFingerprint = kind === 'plugin' && /^SHA-256 [0-9a-f]{16}$/.test(description);
+      return { id, name, description: kind === 'mcp' ? source : pluginFingerprint ? '' : description,
+        enabled, kind, stdio, auth, directory, canOpenFolder: kind === 'plugin' && !!bundle,
+        oauth, authorized: !!grant, revocable };
+    });
+  }
+
+  async openFolder(id: unknown): Promise<boolean> {
+    if (typeof id !== 'string') return false;
+    try {
+      let folder = bundledFolders.get(id);
+      if (!folder) {
+        const entry = readExtensions(this.filename).find(item => item.id === id && item.kind === 'plugin');
+        if (!entry?.bundle) return false;
+        folder = bundlePath(realpathSync(this.root), entry.bundle);
+      }
+      return lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true && await shell.openPath(folder) === '';
+    } catch {
+      return false;
+    }
   }
 
   enabledHttpEndpoints() {
@@ -164,7 +190,7 @@ export class ExtensionStore {
             materials: pack.materials };
         } else {
           const hash = policyDigest(pack.files.get(extensionOutboundHeaderManifest));
-          if (!await this.trust(win, [folder, pack.name, pack.source, pack.description].join('\n'))) return false;
+          if (!await this.trust(win, [folder, pack.name, pack.source, pack.fingerprint].join('\n'))) return false;
           const bundle = 'plugin-' + id;
           incoming = { name: bundle, files: pack.files };
           item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle,
@@ -181,9 +207,11 @@ export class ExtensionStore {
         const source = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
         if (!source.trim()) throw new Error('Empty file');
         const name = plugin ? basename(file, '.mjs') : field(source, 'name') || basename(dirname(file));
-        const description = plugin ? 'SHA-256 ' + createHash('sha256').update(source).digest('hex').slice(0, 16)
-          : (field(source, 'description') || name).slice(0, 300);
-        if (plugin && !await this.trust(win, [file, description].join('\n'))) return false;
+        const description = plugin ? '' : (field(source, 'description') || name).slice(0, 300);
+        if (plugin) {
+          const fingerprint = 'SHA-256 ' + createHash('sha256').update(source).digest('hex').slice(0, 16);
+          if (!await this.trust(win, [file, fingerprint].join('\n'))) return false;
+        }
         item = { id, kind: change.kind, name, description, source, enabled: true };
       } else throw new Error('Invalid action');
       const replacing = change.id;

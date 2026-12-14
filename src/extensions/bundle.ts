@@ -60,7 +60,8 @@ export function readBundle(path: string, skill: boolean) {
   if (!files.has(source) || !['.mjs', '.js', '.cjs'].includes(extname(source))) throw new Error('Invalid entry');
   const hash = createHash('sha256');
   for (const [key, bytes] of files) hash.update(JSON.stringify([key, bytes.length])).update(bytes);
-  return { kind: 'plugin' as const, source, name, files, description: 'SHA-256 ' + hash.digest('hex').slice(0, 16) };
+  const description = typeof manifest.description === 'string' ? manifest.description.trim().slice(0, 300) : '';
+  return { kind: 'plugin' as const, source, name, files, description, fingerprint: 'SHA-256 ' + hash.digest('hex').slice(0, 16) };
 }
 
 export function bundlePath(root: string, bundle: string, source = '') {

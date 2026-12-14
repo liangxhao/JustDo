@@ -14,7 +14,7 @@ import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
 import { verifyBrowser, verifyBrowserTools } from './browser.js';
 import { verifyProxy } from './proxy.js';
 import { verifyMcpOAuth } from './mcp-oauth.js';
-import { verifyPanel } from './panel.js';
+import { showLauncher, verifyPanel } from './panel.js';
 import { verifyToolSettings } from './tool-settings.js';
 import { verifyCodeWrap, verifyPreferences } from './preferences.js';
 import { verifyApplicationSettings } from './application-settings.js';
@@ -319,6 +319,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     throw new Error('Timeout during ' + step);
   }
   const click = (s: string) => run(`q('${s}').click()`);
+  async function openBuiltinPlugins() {
+    await click('#nav-plugins');
+    const groupToggle = '.plugin-hub-group-header button[aria-expanded=false]';
+    await check('system plugin group starts collapsed', `q('${groupToggle}')?.checkVisibility()`);
+    await click(groupToggle);
+  }
   async function checkQuestionWindow(width: number) {
     await check('centered nonmodal question window (' + width + 'rem)', `(() => {
       const form = q('#pending-question[role=dialog]:not([aria-modal=true])');
@@ -563,20 +569,51 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('runtime settings and full navigation visible', "q('#settings-shortcuts')?.checkVisibility() && q('#save-runtime-settings:disabled')");
       await capture('desktop-settings-runtime.png');
       await click('#close-settings');
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
       await check('registered plugins', "document.querySelectorAll('[data-registered=true]').length === 3 && q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=true]')");
       await capture('desktop-plugins.png');
-      await run(`(() => {
-        const opener = q('[data-plugin-id=workspace] .plugin-hub-card-opener');
-        opener.focus();
-        opener.click();
-      })()`);
-      await check('workspace plugin details', "q('.plugin-hub-detail[open] footer button:enabled')");
-      await click('.plugin-hub-detail footer button');
-      await check('workspace picker stays open after closing plugin details',
-        "!q('.plugin-hub-detail') && q('#workspace-picker')?.checkVisibility() && document.activeElement?.id === 'choose-workspace'");
-      await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))");
+      await check('Draw.io card has only its enable switch',
+        "q('[data-plugin-id=drawio] .plugin-hub-card-actions').children.length === 1 && q('[data-plugin-id=drawio] [role=switch]')");
+      await check('computer and workspace extension cards show only their status beside the title', `
+        ['computer', 'workspace'].every(id => {
+          const row = q('[data-plugin-id=' + id + '] .plugin-hub-card-actions');
+          return row?.children.length === 1 && row.firstElementChild.matches('.plugin-hub-state[role=img]');
+        })`);
+      const detail = '.plugin-hub-detail[open]';
+      for (const id of ['drawio', 'workspace', 'browser', 'computer', 'ask-user-question', 'task-checklist']) {
+        const card = `[data-plugin-id=${id}]`;
+        const opener = card + ' .plugin-hub-card-opener';
+        const hasFolder = ['drawio', 'ask-user-question', 'task-checklist'].includes(id);
+        await run(`q('${opener}').focus()`);
+        await click(opener);
+        await check(id + ' plugin shows its name and description', `
+          q('${detail} h2')?.textContent === q('${card} h3').textContent &&
+          q('${detail} .plugin-hub-detail-description')?.textContent === q('${card} .plugin-hub-description').textContent &&
+          q('${detail} .plugin-hub-detail-body').children.length === 1 &&
+          (q('${detail} footer')?.children.length ?? 0) === ${hasFolder ? 1 : 0} &&
+          document.querySelectorAll('${detail} button[aria-label="关闭"]').length === 1 &&
+          !!q('${detail} footer .plugin-hub-detail-management .open-extension-folder') === ${hasFolder}`);
+        if (id === 'drawio') {
+          const openPath = shell.openPath;
+          let openedFolder: string | undefined;
+          shell.openPath = async path => { openedFolder = path; return ''; };
+          try {
+            assert.equal(await run("window.harness.openExtensionFolder('..')"), false);
+            assert.equal(openedFolder, undefined);
+            await click(detail + ' .open-extension-folder');
+            for (let i = 0; i < 50 && !openedFolder; i++) await delay(20);
+            assert.equal(openedFolder, resolve(__dirname, 'drawio'));
+            await check('opening the Draw.io folder leaves its details open',
+              `q('${detail} .open-extension-folder:enabled') && !q('#drawio-canvas')`);
+          } finally {
+            shell.openPath = openPath;
+          }
+          await capture('desktop-plugins-drawio-detail.png');
+        }
+        await click(detail + ' header button');
+        await check(id + ' plugin returns focus to its card', `!q('${detail}') && document.activeElement === q('${opener}')`);
+      }
       await click('[data-plugin-id=browser] [role=switch]');
       await check('manual browser only', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
       await click('#nav-home');
@@ -624,7 +661,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === initial.sessionId);
       assert.ok(cursor);
       const pendingCursor = readFileSync(cursor);
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       model.preparing.resume();
       await check('waiting while browsing plugins', "!q('#pending-question')?.checkVisibility() && " +
         "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] [role=switch]:disabled')");
@@ -765,9 +802,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       }
       await click('#drawio-close');
       await check('close canvas', "!q('#drawio-canvas')");
-      await click('#nav-plugins');
-      await check('plugin entry', "q('#draw-plugin')");
-      await click('#draw-plugin');
+      await showLauncher({ run, click, check });
+      await click('#open-drawio');
       await check('blank editor', "q('#drawio-canvas[data-ready=true]')", 30000);
       await click('#drawio-open');
       await check('open saved file', "q('#drawio-canvas[data-ready=true]')?.textContent.includes('diagram')");
@@ -775,11 +811,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('resave diagram', "q('[data-drawio-saved=drawio]')");
       assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
       await click('#drawio-close');
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       const drawSwitch = '[data-plugin-id=drawio] [role=switch]:enabled';
       await check('drawing plugin is enabled', `q('${drawSwitch}[aria-checked=true]')?.checkVisibility()`);
       await click(drawSwitch);
-      await check('drawing plugin is disabled', `q('${drawSwitch}[aria-checked=false]') && !q('#draw-plugin') &&
+      await check('drawing plugin is disabled', `q('${drawSwitch}[aria-checked=false]') &&
         !(await window.harness.state()).registeredTools?.includes('create_diagram')`);
       await click('#nav-home');
       await check('return to chat after disabling drawing', "q('#prompt:enabled')");
@@ -873,7 +909,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.deepEqual(recovered.map(row => row.role), ['user', 'thinking', 'assistant', 'thinking', 'assistant']);
       assert.equal(recovered.at(-1)?.phase, Phase.Interrupted);
       assert.deepEqual(recovered.slice(1).map(row => row.text), expected);
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       const ask = '[data-plugin-id=ask-user-question] [role=switch]';
       await check('manage questions', "q('" + ask + ":enabled')");
       await click(ask);
@@ -884,7 +920,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await send('关闭所有工具后对话');
       assert.equal(await reply(9), report);
       assert.deepEqual(model.tools, []);
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       await click('[data-plugin-id=drawio] [role=switch]');
       await check('restore drawing only', "q('[data-plugin-id=drawio][data-registered=true] [role=switch]:enabled')");
       await click('#nav-home');
@@ -1157,7 +1193,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.deepEqual(model.tools.toSorted(), diagramTools);
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
       await verifyModels({ run, click, check, directory, restart, capture });
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       await check('browser preference persisted', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]')");
       await click('[data-plugin-id=browser] [role=switch]');
       await check('register browser plugin', "q('[data-plugin-id=browser][data-registered=true] [role=switch]:enabled[aria-checked=true]')");
@@ -1210,7 +1246,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply, restart });
       await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests });
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       const checklist = '[data-plugin-id=task-checklist] [role=switch]';
       await check('official checklist is available but not enabled', "q('" + checklist + "[aria-checked=false]:enabled')");
       const beforeChecklist = (await state()).sessionId;
@@ -1222,7 +1258,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await send('验证官方任务清单');
       await check('official checklist result', "q('#prompt:enabled') && (await window.harness.state()).outcome === 'completed' && " +
         "(await window.harness.state()).messages.some(row => row.toolName === 'todo_write' && !row.isError && row.text.includes('1 in progress'))");
-      await click('#nav-plugins');
+      await openBuiltinPlugins();
       await click(checklist);
       await check('official checklist removed', "q('" + checklist + "[aria-checked=false]:enabled') && " +
         "!(await window.harness.state()).registeredTools?.includes('todo_write')");

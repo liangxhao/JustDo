@@ -29,6 +29,7 @@ interface Window {
     watchSide(listener: (id: string, state: Snapshot) => void): () => void;
     groups(sessionId: string, groups?: import('../protocol.js').ChatGroup[]): Promise<import('../protocol.js').ChatGroup[]>;
     extensions(): Promise<import('../protocol.js').ExtensionInfo[]>;
+    openExtensionFolder(id: string): Promise<boolean>;
     probeMcp(id: string): Promise<import('../protocol.js').McpProbe>;
     install(change: import('../protocol.js').ExtensionChange): Promise<import('../protocol.js').ExtensionInfo[]>;
     manage(sessionId: string, targetId: string, action: import('../protocol.js').MessageHistoryAction): Promise<string>;

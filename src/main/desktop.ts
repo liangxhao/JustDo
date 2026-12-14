@@ -584,6 +584,7 @@ async function connectRenderer() {
   });
   listen(Channel.ModelInfo, modelInfo);
   listen(Channel.Extensions, () => extensions.list());
+  listen(Channel.OpenExtensionFolder, id => extensions.openFolder(id));
   listen(Channel.ProbeMcp, async (id): Promise<import('../protocol.js').McpProbe> => {
     const child = host;
     const unavailable: import('../protocol.js').McpProbe = { status: 'unavailable', tools: [] };

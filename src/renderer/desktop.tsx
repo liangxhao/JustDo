@@ -110,6 +110,7 @@ export function Desktop() {
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | 'general' | 'model' | 'computer'>(false);
   const [page, setPage] = useState<DesktopPage>('chat');
+  const [showBuiltinPlugins, revealBuiltinPlugins] = useState(false);
   const plugins = page === 'plugins';
   const showingChat = page === 'chat';
   const composerVisible = showingChat && !settings;
@@ -497,6 +498,7 @@ export function Desktop() {
       page={page} minContent={canvas ? 680 : workspace ? 720 : 320}
       onPage={next => {
         if (plugins && waiting) return;
+        revealBuiltinPlugins(false);
         setPage(next);
         setNotice('');
       }}
@@ -508,7 +510,7 @@ export function Desktop() {
         else changeSession(async () => { await api.select(sessionId, id); locate(target); });
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
-    {plugins && <Catalog model={model} state={state} waiting={waiting} onReturn={returnToChat}
+    {plugins && <Catalog model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
         if (disablingDraw && !canLeaveDrawing()) return;
@@ -518,7 +520,7 @@ export function Desktop() {
           if (disablingDraw) closeDrawing();
           setModel(next);
         });
-      }} onWorkspace={selectWorkspace} onDraw={() => openDrawing()} onComputer={() => showSettings('computer')} onSettings={() => showSettings('model')} />}
+      }} onSettings={() => showSettings('model')} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId} sessionTitle={title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
       canRun={canRunSchedule} awaitingUser={!!(question || approval)}
@@ -700,7 +702,7 @@ export function Desktop() {
             onDirtyChange={value => { dirty.current = value; }} onBusyChange={value => { drawingBusy.current = value; }}
             onClose={close} />,
         }}
-        onPlugins={() => setPage('plugins')}
+        onPlugins={() => { revealBuiltinPlugins(true); setPage('plugins'); }}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
           if (images) appendAttachments(images);
@@ -720,7 +722,7 @@ export function Desktop() {
         showSettings(false);
         setPage('chat');
       }}
-      onPlugins={() => { showSettings(false); setPage('plugins'); }}
+      onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {
         const keepSession = 'type' in input && (

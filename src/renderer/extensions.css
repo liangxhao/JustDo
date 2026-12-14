@@ -1,17 +1,98 @@
 .extension-manager { min-width: 0; }
 .tool-settings .extension-manager { margin-top: 14px; padding-bottom: 14px; }
-.extension-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.extension-buttons { display: flex; justify-content: flex-end; align-items: center; gap: 4px; flex-wrap: wrap; }
+.tool-settings .extension-buttons { justify-content: flex-start; }
+.plugin-hub-group-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transition: background-color .15s, color .15s;
+}
+.plugin-hub-group-action:enabled:hover { color: var(--foreground); background: var(--surface-raised); }
+.plugin-hub-group-action[data-accent] { color: var(--primary); font-weight: 500; }
+.plugin-hub-group-action[data-accent]:enabled:hover {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.plugin-hub-group-action[id^=import-] { gap: 6px; padding-inline: 10px; }
+.plugin-hub-group-action:disabled { opacity: .55; }
+.plugin-hub-group-action svg { width: 16px; height: 16px; }
 .extension-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
 .extension-filters input { flex: 1 1 190px; min-width: 0; }
 .extension-filters select { flex: 0 0 auto; }
-.extension-empty { margin: 8px 0 12px; color: var(--text-secondary); font-size: 13px; }
+.extension-empty { margin: 0; padding: 12px 8px; color: var(--text-secondary); font-size: 12px; }
 .extension-manager [role=alert], .plugin-hub-detail [role=alert] { color: var(--destructive); font-size: 13px; }
 
 .extension-warning { width: 14px; height: 14px; color: var(--destructive); flex: none; }
+.extension-app-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  color: var(--primary);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+}
 .extension-manager .probe-mcp, .extension-manager .reconnect-mcp { color: var(--primary); }
 .extension-manager .probe-mcp[data-probe=unavailable], .extension-connection-status[data-probe-result=unavailable] { color: var(--destructive); }
 .probe-mcp[data-probe=pending] svg, .probe-mcp-detail[data-probe=pending] svg { animation: extension-refresh .8s linear infinite; }
 @keyframes extension-refresh { to { transform: rotate(360deg); } }
+
+.extension-import { width: min(calc(100% - 32px), 448px); }
+.extension-import .plugin-hub-detail-body { padding-bottom: 24px; }
+.extension-import-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+  gap: 12px;
+}
+.extension-import-sources button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  text-align: start;
+}
+.extension-import-sources button:enabled:hover { background: var(--surface-raised); }
+.extension-import-sources button:disabled { opacity: .55; }
+.extension-import-sources button svg { width: 20px; height: 20px; margin-bottom: 4px; color: var(--primary); }
+.extension-import-sources button strong { font-size: 13px; font-weight: 500; }
+.extension-import-sources button span { color: var(--text-secondary); font-size: 12px; }
+
+.mcp-bulk-probe { width: min(calc(100% - 32px), 672px); }
+.mcp-bulk-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style-type: none; }
+.mcp-bulk-results li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.mcp-bulk-results strong { font-weight: 500; }
+.mcp-transport-badge, .mcp-test-status {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mcp-test-status { margin-inline-start: auto; }
+.mcp-test-status[data-result=pending] { color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.mcp-test-status[data-result=ok] { color: #047857; background: rgb(16 185 129 / 10%); }
+.dark .mcp-test-status[data-result=ok] { color: #34d399; }
+.mcp-test-status[data-result=unavailable] { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 10%, transparent); }
 
 .extension-connection-form fieldset {
   display: grid;
@@ -73,11 +154,6 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.extension-description { margin: 0 0 16px; overflow-wrap: anywhere; font-size: 13px; }
-.extension-detail-meta { display: grid; gap: 8px; margin: 0; font-size: 13px; }
-.extension-detail-meta div { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: 8px; }
-.extension-detail-meta dt { color: var(--text-secondary); }
-.extension-detail-meta dd { margin: 0; overflow-wrap: anywhere; }
 .mcp-auth-status {
   display: flex;
   gap: 10px;
@@ -90,11 +166,17 @@
 }
 .mcp-auth-status button { margin-left: auto; color: var(--primary); white-space: nowrap; padding: 7px; }
 
+.mcp-transfer { width: min(calc(100% - 32px), 576px); }
+.mcp-transfer > header { padding: 16px 24px; background: var(--surface-raised); }
 .extension-transfer-tabs, .extension-transfer-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.extension-transfer-tabs { margin-bottom: 12px; }
-.extension-transfer-tabs button[aria-pressed=true] { color: var(--primary); border-color: currentColor; }
-.extension-transfer-controls { margin-top: 8px; }
-.transfer-json-label { margin-top: 10px; }
+.extension-transfer-tabs { border-bottom: 1px solid var(--border); }
+.extension-transfer-tabs button {
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.extension-transfer-tabs button[aria-pressed=true] { color: var(--primary); border-color: currentColor; font-weight: 500; }
 .transfer-json-label textarea { resize: vertical; min-height: 90px; font-family: monospace; }
 .extension-transfer-entries { list-style: none; margin: 12px 0 0; padding: 0; }
 .extension-transfer-entries li {

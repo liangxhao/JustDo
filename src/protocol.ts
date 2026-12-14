@@ -182,12 +182,19 @@ export interface ExtensionInfo {
   enabled: boolean;
   description: string;
   directory?: boolean;
+  canOpenFolder?: boolean;
   stdio?: { command: string; args: string[]; cwd?: string };
   auth?: string;
   oauth?: McpOAuthConfig;
   authorized?: boolean;
   revocable?: boolean;
 }
+
+export const BundledExtensionFolder = {
+  AskUserQuestion: 'ask-user-question',
+  TaskChecklist: 'task-checklist',
+  Drawio: 'drawio',
+} as const;
 
 export type ExtensionChange =
   | { type: 'import'; kind: 'plugin' | 'skill'; id?: string; directory?: boolean }
@@ -290,6 +297,7 @@ export const Channel = {
   Diagnostics: 'harness:session-diagnostics',
   Export: 'harness:export',
   Extensions: 'harness:extensions',
+  OpenExtensionFolder: 'extensions:open-folder',
   Install: 'harness:install',
   ProbeMcp: 'mcp:probe',
   Answer: 'harness:answer',

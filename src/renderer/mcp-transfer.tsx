@@ -6,8 +6,8 @@ import { PluginDetail } from './plugin-hub';
 
 const copy = {
   zh: {
-    title: '导入 / 导出 MCP', import: '导入', export: '导出', close: '关闭', choose: '选择 JSON 文件',
-    preview: '预览', open: '检查并添加', download: '下载 JSON', input: 'MCP 配置 JSON',
+    title: 'MCP 导入 / 导出', import: '导入', export: '导出', choose: '选择 JSON 文件',
+    preview: '预览配置', open: '检查并添加', download: '下载 JSON', input: '或粘贴配置 JSON',
     hint: '粘贴配置或选择 JSON 文件。选择连接后可核对地址并补充凭据，保存时才会连接。',
     exported: '导出包含 HTTP 连接名称和地址。',
     none: '没有可导入的 HTTP 连接。检查地址、传输方式和是否重名。',
@@ -15,8 +15,8 @@ const copy = {
     omitted: (count: number) => '已略过 ' + count + ' 项（重复、格式无效或非 HTTP 连接）。',
   },
   en: {
-    title: 'Import / Export MCP', import: 'Import', export: 'Export', close: 'Close', choose: 'Choose JSON file',
-    preview: 'Preview', open: 'Review and Add', download: 'Download JSON', input: 'MCP configuration JSON',
+    title: 'MCP Import / Export', import: 'Import', export: 'Export', choose: 'Choose JSON file',
+    preview: 'Preview configuration', open: 'Review and Add', download: 'Download JSON', input: 'Or paste configuration JSON',
     hint: 'Paste configuration or choose a JSON file. Select an endpoint to review its address and enter credentials. Saving starts the connection.',
     exported: 'The export contains HTTP connection names and addresses.',
     none: 'No HTTP connections can be imported. Check the addresses, transports and duplicate names.',
@@ -91,22 +91,15 @@ export function TransferDialog({ items, onClose, onImport }: {
     window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   }
 
-  return <PluginDetail title={t.title} icon={<ArrowsRightLeftIcon />} tone="sky" onClose={onClose}
-    actions={<>
-      <button type="button" className="plugin-hub-action" onClick={onClose}>{t.close}</button>
-      {mode === 'export' && <button type="button" id="export-mcp" className="plugin-hub-action" data-primary="true"
-        disabled={!exported.length} onClick={download}><ArrowDownTrayIcon />{t.download}</button>}
-    </>}>
+  return <PluginDetail className="mcp-transfer" title={t.title} icon={<ArrowsRightLeftIcon aria-hidden="true" />} tone="sky" onClose={onClose}
+    actions={mode === 'export' && <button type="button" id="export-mcp" className="plugin-hub-action" data-primary="true"
+      disabled={!exported.length} onClick={download}><ArrowDownTrayIcon aria-hidden="true" />{t.download}</button>}>
     <div className="extension-transfer-tabs" role="group" aria-label={t.title}>
-      {(['import', 'export'] as const).map(tab => <button type="button" className="plugin-hub-action" key={tab}
+      {(['import', 'export'] as const).map(tab => <button type="button" key={tab}
         aria-pressed={mode === tab} onClick={() => select(tab)}>{t[tab]}</button>)}
     </div>
     {mode === 'import' ? <>
       <p>{t.hint}</p>
-      <label className="transfer-json-label">{t.input}<textarea id="mcp-import-input" rows={6} value={text}
-        maxLength={MAX_BYTES} spellCheck={false} onChange={event => {
-          setText(event.currentTarget.value); setEntries(undefined); setInvalid(false);
-        }} /></label>
       <input ref={input} type="file" accept=".json,application/json" hidden onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
@@ -115,7 +108,15 @@ export function TransferDialog({ items, onClose, onImport }: {
         void file.text().then(value => { setText(value); inspect(value); }, () => setInvalid(true));
       }} />
       <div className="extension-transfer-controls">
-        <button type="button" className="plugin-hub-action" onClick={() => input.current?.click()}><ArrowUpTrayIcon />{t.choose}</button>
+        <button type="button" className="plugin-hub-action" onClick={() => input.current?.click()}>
+          <ArrowUpTrayIcon aria-hidden="true" />{t.choose}
+        </button>
+      </div>
+      <label className="transfer-json-label">{t.input}<textarea id="mcp-import-input" rows={6} value={text}
+        maxLength={MAX_BYTES} spellCheck={false} onChange={event => {
+          setText(event.currentTarget.value); setEntries(undefined); setInvalid(false);
+        }} /></label>
+      <div className="extension-transfer-controls">
         <button type="button" className="plugin-hub-action" data-primary="true" id="preview-mcp-import"
           disabled={!text.trim()} onClick={() => inspect(text)}>{t.preview}</button>
       </div>
