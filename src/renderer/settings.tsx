@@ -1,7 +1,7 @@
 import {
-  ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, CodeBracketIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon,
+  ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, CodeBracketIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon, CubeIcon,
   GlobeAltIcon, MagnifyingGlassIcon, PaintBrushIcon, PuzzlePieceIcon, QuestionMarkCircleIcon,
-  MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon, UserCircleIcon,
+  MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '../protocol.js';
@@ -27,8 +27,8 @@ const pages = [
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题色 外观模式 阅读体验 消息样式 深色 字体 字号 宽度 间距 代码 气泡 theme palette reading font dark bubble width density wrap'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
-  ['model', 1, CpuChipIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
-  ['agents', 1, UserCircleIcon, '助手管理', 'Assistants', '角色 归档 指令 role archive agent'],
+  ['model', 1, CubeIcon, '模型', 'Model', '语言模型 供应商 地址 密钥 连接 language models provider API key endpoint test'],
+  ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
   ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '指令 上下文 超时 提示词 工作目录 文件 命令 prompt instructions context timeout workspace tools command'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 Git branch checkout folder storage'],
@@ -88,6 +88,10 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const filtered = pages.filter(row => terms.every(term => row.slice(3).join(' ').toLowerCase().includes(term)) ||
     (row[0] === 'general' && developerSearch));
   const selectPage = (next: Page) => {
+    if (page === 'agents' && next !== 'agents' && editingRole) {
+      if (!window.confirm(t.discard)) return;
+      setEditingRole(false);
+    }
     if (next !== 'general') setGeneralTitleClicks(0);
     select(next);
   };
@@ -168,10 +172,8 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           <div hidden={page !== 'speech'}>
             <SpeechSettings editing={setEditingSpeech} lock={lock} />
           </div>
-          <div hidden={page !== 'agents'}>
-            <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders} editing={setEditingRole}
-              lock={lock} apply={saveModel} />
-          </div>
+          {page === 'agents' && <AssistantSettings model={model} locked={busy || saving} dirty={dirty || editingSpeech || editingProxy || editingHeaders}
+            editing={setEditingRole} lock={lock} apply={saveModel} />}
           <ModelSettings page={page} model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders} onSave={saveModel} onSaving={lock}
             dirty={dirty} edit={edit} onModel={selectPage} onCancel={() => leave(onClose)} footer={footer} />
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}

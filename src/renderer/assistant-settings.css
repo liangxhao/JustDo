@@ -1,0 +1,494 @@
+.assistant-manager {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  container: assistant-manager / inline-size;
+}
+
+.assistant-manager .assistant-manager-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px 16px;
+}
+
+.assistant-manager .assistant-manager-summary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.assistant-manager .assistant-manager-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  place-items: center;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+
+.assistant-manager .assistant-manager-icon svg { width: 20px; height: 20px; }
+
+.settings-body .assistant-manager .assistant-manager-heading h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.settings-body .assistant-manager .assistant-manager-summary p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.settings-body .assistant-manager .assistant-intro {
+  grid-column: 1 / -1;
+  max-width: 42rem;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.625;
+}
+
+.assistant-manager :is(#new-assistant, .assistant-profile-actions button, .assistant-footer-actions button) {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.settings-body .assistant-manager #new-assistant {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  transition: opacity 150ms;
+}
+
+.settings-body .assistant-manager #new-assistant:enabled:hover { opacity: .9; background: var(--primary); }
+.assistant-manager button svg { width: 16px; height: 16px; flex: none; }
+
+.assistant-manager .assistant-manager-layout {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.assistant-manager .assistant-roster-controls { display: grid; gap: 12px; min-width: 0; }
+.assistant-manager .assistant-search { position: relative; display: block; min-width: 0; }
+.assistant-manager .assistant-search > svg {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 12px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-secondary);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.settings-body .assistant-manager .assistant-search > input {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  padding-inline-start: 36px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.settings-body .assistant-manager .assistant-search > input:focus {
+  border-color: var(--primary);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--primary-muted);
+}
+
+.assistant-manager .assistant-filters {
+  display: flex;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+
+.settings-body .assistant-manager .assistant-filters button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  transition: color 150ms, background-color 150ms;
+}
+
+.settings-body .assistant-manager .assistant-filters button:enabled:hover:not([aria-pressed=true]) {
+  background: transparent;
+  color: var(--foreground);
+}
+.settings-body .assistant-manager .assistant-filters button[aria-pressed=true] {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.assistant-manager .assistant-roster {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  max-height: 240px;
+  min-width: 0;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.settings-body .assistant-manager .assistant-entry {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  text-align: start;
+  transition: background-color 150ms, border-color 150ms, box-shadow 150ms;
+}
+
+.settings-body .assistant-manager .assistant-entry:enabled:hover:not([aria-pressed=true]) {
+  border-color: var(--border);
+  background: var(--surface-raised);
+}
+
+.settings-body .assistant-manager .assistant-entry[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--primary) 25%, transparent);
+  background: color-mix(in srgb, var(--primary) 5%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.assistant-manager .assistant-avatar {
+  display: flex;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 12px;
+  font-size: 16px;
+  line-height: 24px;
+}
+.assistant-manager .assistant-avatar[data-color="0"] { background: rgb(99 102 241 / 10%); color: #4f46e5; }
+.assistant-manager .assistant-avatar[data-color="1"] { background: rgb(20 184 166 / 10%); color: #0d9488; }
+.assistant-manager .assistant-avatar[data-color="2"] { background: rgb(245 158 11 / 10%); color: #b45309; }
+.assistant-manager .assistant-avatar[data-color="3"] { background: rgb(244 63 94 / 10%); color: #e11d48; }
+:root.dark .assistant-manager .assistant-avatar[data-color="0"] { color: #a5b4fc; }
+:root.dark .assistant-manager .assistant-avatar[data-color="1"] { color: #5eead4; }
+:root.dark .assistant-manager .assistant-avatar[data-color="2"] { color: #fcd34d; }
+:root.dark .assistant-manager .assistant-avatar[data-color="3"] { color: #fda4af; }
+
+.assistant-manager .assistant-avatar > span {
+  max-width: 100%;
+  overflow: hidden;
+  padding-inline: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-manager .assistant-entry-body { flex: 1; min-width: 0; }
+.assistant-manager .assistant-entry-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.assistant-manager :is(.assistant-entry-title bdi, .assistant-entry-note, .assistant-profile-title h3) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-manager .assistant-entry-note {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.assistant-manager .assistant-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: #10b981;
+}
+.assistant-manager .assistant-status-dot[data-archived=true] { background: #94a3b8; }
+
+.settings-body .assistant-manager .assistant-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 24px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.assistant-manager .assistant-profile-form {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 16px;
+}
+
+.assistant-manager :is(.assistant-profile-card, .assistant-role-card) {
+  overflow: hidden;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+
+.assistant-manager .assistant-profile-card {
+  border-radius: 16px;
+  container: assistant-profile / inline-size;
+}
+
+.assistant-manager .assistant-profile-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-raised) 40%, var(--background));
+}
+
+.assistant-manager .assistant-profile-title { flex: 1; min-width: 0; }
+.settings-body .assistant-manager .assistant-profile-title h3 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.settings-body .assistant-manager .assistant-profile-title p { margin: 4px 0 0; font-size: 12px; line-height: 16px; }
+
+.assistant-manager .assistant-profile-actions {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.assistant-manager .assistant-active-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-muted);
+  color: var(--primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-body .assistant-manager .assistant-profile-actions button {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-body .assistant-manager .assistant-profile-actions .assistant-icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 8px;
+}
+
+.settings-body .assistant-manager .assistant-profile-actions button:enabled:hover {
+  background: var(--surface-raised);
+  color: var(--foreground);
+}
+
+.settings-body .assistant-manager .assistant-profile-actions button[data-archive]:enabled:hover {
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+
+.assistant-manager .assistant-profile-fields {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.assistant-manager .assistant-name-field {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.settings-body .assistant-manager .assistant-name-field > input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.assistant-manager .assistant-role-heading { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.settings-body .assistant-manager .assistant-role-heading h3 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.settings-body .assistant-manager .assistant-role-heading p { margin: 4px 0 0; font-size: 12px; line-height: 20px; }
+
+.settings-body .assistant-manager #assistant-role {
+  display: block;
+  width: 100%;
+  min-height: 320px;
+  padding: 12px 16px 20px;
+  resize: vertical;
+  border: 0;
+  border-radius: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.85;
+  tab-size: 2;
+}
+
+.settings-body .assistant-manager #assistant-role:focus-visible { outline-offset: -2px; }
+.assistant-manager .assistant-profile-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-body .assistant-manager .assistant-profile-footer p { margin: 0; font-size: 12px; line-height: 16px; }
+.assistant-manager .assistant-footer-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.settings-body .assistant-manager .assistant-footer-actions button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.settings-body .assistant-manager .assistant-footer-actions button:enabled:hover { background: var(--surface-raised); }
+.settings-body .assistant-manager .assistant-footer-actions button.primary-action {
+  padding-inline: 16px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 500;
+}
+
+.settings-body .assistant-manager .assistant-footer-actions button.primary-action:enabled:hover { background: var(--primary-hover); }
+.settings-body .assistant-manager :is(.assistant-notice, .assistant-error) {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.settings-body .assistant-manager .assistant-notice { background: var(--surface-raised); color: var(--text-secondary); }
+.settings-body .assistant-manager .assistant-error {
+  border: 1px solid color-mix(in srgb, var(--destructive) 20%, transparent);
+  background: color-mix(in srgb, var(--destructive) 5%, transparent);
+  color: var(--destructive);
+}
+.assistant-confirmation.model-settings {
+  width: min(384px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+  border-radius: 16px;
+}
+
+.assistant-confirmation.model-settings footer { gap: 8px; flex-wrap: wrap; }
+.assistant-confirmation.model-settings footer button { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+#assistant-archive-dialog.model-settings .assistant-archive-confirm {
+  border-color: transparent;
+  background: #dc2626;
+  color: #fff;
+}
+#assistant-archive-dialog.model-settings .assistant-archive-confirm:enabled:hover { background: #b91c1c; }
+
+@container assistant-manager (min-width: 390px) {
+  .assistant-manager .assistant-roster { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container assistant-manager (min-width: 720px) {
+  .assistant-manager .assistant-manager-layout { grid-template-columns: 220px minmax(0, 1fr); }
+  .assistant-manager .assistant-roster { grid-template-columns: minmax(0, 1fr); max-height: 65vh; }
+}
+
+@container assistant-profile (max-width: 460px) {
+  .assistant-manager .assistant-name-field { grid-template-columns: 60px minmax(0, 1fr); gap: 8px; }
+}
+
+@container assistant-profile (max-width: 340px) {
+  .assistant-manager .assistant-profile-header { flex-wrap: wrap; gap: 8px; }
+  .assistant-manager .assistant-profile-title { flex-basis: calc(100% - 48px); }
+  .assistant-manager .assistant-profile-actions { margin-inline-start: auto; }
+}
+
+@container assistant-manager (max-width: 300px) {
+  .assistant-manager .assistant-manager-heading { grid-template-columns: minmax(0, 1fr); }
+  .settings-body .assistant-manager #new-assistant { grid-column: 1; grid-row: auto; justify-self: start; }
+}
