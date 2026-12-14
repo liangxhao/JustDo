@@ -33,7 +33,12 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   await click('#nav-settings');
   await check('worktree category', "q('#settings-worktrees')");
   await click('#settings-worktrees');
-  await check('non-repository guidance', "q('#worktree-current') && !q('#create-worktree')");
+  await check('worktree settings shows storage and inventory with an empty state', `
+    q('#settings-title')?.textContent === '工作树' && q('.worktree-policy #worktree-root') && q('#reset-worktree-root:disabled') &&
+    q('.worktree-inventory #refresh-worktrees:enabled') && q('.worktree-empty svg') &&
+    q('#worktree-current')?.textContent === ${JSON.stringify(folder)} && !q('#create-worktree')
+  `);
+  await capture('desktop-settings-worktrees-empty.png');
   git(folder, 'init', '--quiet', '-b', 'main');
   writeFileSync(resolve(folder, file), 'committed', { flag: 'wx' });
   git(folder, 'add', '--', file);
@@ -42,7 +47,10 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   const root = resolve(directory, 'worktree tests');
   mkdirSync(root);
   await click('#refresh-worktrees');
-  await check('Git root detected', "q('#worktree-name:enabled') && q('[data-worktree]')");
+  await check('worktree record shows branch, status, and actual checkout details', `
+    q('#worktree-name:enabled') && q('.worktree-record-icon svg') && q('.worktree-status[data-tone=current]') &&
+    q('.worktree-branch')?.textContent === 'main' && q('.worktree-record-details dd')?.textContent === ${JSON.stringify(folder)}
+  `);
   await click('#choose-worktree-root');
   await check('custom worktree root', "q('#reset-worktree-root:enabled') && q('#worktree-root').textContent === " + JSON.stringify(root));
   await run("input('#worktree-name', '../escape')");
@@ -72,10 +80,21 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   assert.equal(readFileSync(resolve(target, file), 'utf8'), 'committed');
   assert.equal(readFileSync(resolve(folder, file), 'utf8'), 'local edits');
   await open();
-  assert.equal(await run("document.querySelectorAll('[data-worktree]').length"), 2);
+  await check('inventory distinguishes the active worktree from the available checkout', `
+    document.querySelectorAll('li[data-worktree]').length === 2 &&
+    q('[data-worktree]:has(.worktree-status[data-tone=current])')?.dataset.worktree === ${JSON.stringify(target)} &&
+    q('li[data-worktree]:has(.tree-switch:enabled)')?.dataset.worktree === ${JSON.stringify(folder)}
+  `);
+  await check('worktree paths and buttons fit a narrow settings panel', `(() => {
+    const page = q('.worktree-settings');
+    try {
+      page.style.maxWidth = '380px';
+      return [...page.querySelectorAll('.worktree-panel, .worktree-record')].every(card => card.scrollWidth <= card.clientWidth + 1);
+    } finally { page.style.maxWidth = ''; }
+  })()`);
   await capture('desktop-settings-worktrees.png');
   await click('#reset-worktree-root');
-  await check('restore default root', "!q('#reset-worktree-root') && q('.tree-switch:enabled')");
+  await check('restore default root', "q('#reset-worktree-root:disabled') && q('.tree-switch:enabled')");
   await click('.tree-switch');
   await check('original workspace and history', "!q('#model-settings') && q('#prompt:enabled') && " +
     "q('#workspace-badge')?.title === " + JSON.stringify(folder));

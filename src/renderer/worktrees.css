@@ -1,14 +1,286 @@
-.worktree-settings .settings-row { flex-wrap: wrap; }
-.worktree-settings .settings-row > div:first-child { flex: 1 1 270px; }
-.worktree-settings button, .tree-actions { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.worktree-settings svg { width: 16px; height: 16px; }
-.worktree-settings code {
-  margin-inline-start: 10px;
-  padding: 3px 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--surface-raised);
-  border-radius: 5px;
+.worktree-settings {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  container: worktree-settings / inline-size;
+  --worktree-inset: var(--background);
+  --worktree-button-hover: var(--surface-raised);
 }
-.worktree-settings .tree-name input { width: min(100%, 420px); }
-.worktree-settings small { font-weight: 500; color: var(--primary); }
+
+.worktree-settings .worktree-panel {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.worktree-settings .worktree-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.worktree-settings .worktree-heading > div:first-child { flex: 1 1 12rem; min-width: 0; }
+.worktree-settings .worktree-inventory .worktree-heading { align-items: center; padding-block: 12px; gap: 12px; }
+
+.settings-body .worktree-settings :is(h2, h3) {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.settings-body .worktree-settings :is(.worktree-heading, .worktree-field, .worktree-create) p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.worktree-settings .worktree-policy-body {
+  display: grid;
+  gap: 20px;
+  padding: 20px;
+}
+
+.worktree-settings :is(.worktree-field, .worktree-create) :is(label, strong) {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.worktree-settings .worktree-create {
+  min-width: 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.worktree-settings :is(.worktree-controls, .tree-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.worktree-settings .worktree-controls { align-items: stretch; margin-top: 8px; }
+.worktree-settings .worktree-controls > .tree-actions { align-items: stretch; }
+.worktree-settings .worktree-controls > :is(input, .worktree-root-value) { flex: 1 1 12rem; min-width: 0; }
+
+.settings-body .worktree-settings :is(.worktree-controls > input, .worktree-root-value) {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--worktree-inset);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.settings-body .worktree-settings .worktree-root-value {
+  display: grid;
+  align-items: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.settings-body .worktree-settings .worktree-preview { overflow-wrap: anywhere; }
+.settings-body .worktree-settings .worktree-create:has(input[aria-invalid=true]) .worktree-preview { color: var(--destructive); }
+
+.settings-body .worktree-settings button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: start;
+  transition: color 150ms, border-color 150ms, background-color 150ms;
+}
+
+.settings-body .worktree-settings button:enabled:hover { background: var(--worktree-button-hover); }
+.settings-body .worktree-settings button.primary-action {
+  padding-inline: 16px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.settings-body .worktree-settings button.primary-action:enabled:hover { background: var(--primary-hover); }
+.settings-body .worktree-settings button:focus-visible { outline-offset: 2px; }
+
+.settings-body .worktree-settings .worktree-inventory button {
+  padding-block: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.worktree-settings button svg { width: 16px; height: 16px; flex: none; }
+.worktree-settings .worktree-inventory button svg { width: 14px; height: 14px; }
+.worktree-settings #refresh-worktrees[aria-busy=true] svg { animation: worktree-refresh 1s linear infinite; }
+@keyframes worktree-refresh { to { transform: rotate(360deg); } }
+
+.worktree-settings .worktree-inventory-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 0 0 11px 11px;
+  background: color-mix(in srgb, var(--worktree-inset) 40%, var(--surface));
+}
+
+.settings-body .worktree-settings .worktree-message {
+  margin: 0;
+  padding: 12px 4px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.settings-body .worktree-settings .worktree-message[data-tone=danger] {
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 20%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--destructive) 5%, var(--surface));
+  color: var(--destructive);
+}
+
+.worktree-settings .worktree-empty {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.worktree-settings .worktree-empty svg { width: 20px; height: 20px; }
+.settings-body .worktree-settings .worktree-empty p { margin: 0; font-size: 14px; line-height: 20px; }
+
+.worktree-settings .worktree-records {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.worktree-settings .worktree-record {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.worktree-settings :is(.worktree-record-heading, .worktree-record-info, .worktree-record-title) {
+  display: flex;
+  min-width: 0;
+  gap: 12px;
+}
+
+.worktree-settings .worktree-record-heading { align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.worktree-settings .worktree-record-info { flex: 1 1 12rem; align-items: flex-start; }
+.worktree-settings .worktree-record-summary { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.worktree-settings .worktree-record-title { flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+
+.worktree-settings .worktree-record-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+
+.worktree-settings .worktree-record-icon svg { width: 16px; height: 16px; }
+
+.worktree-settings .worktree-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--worktree-status-color) 10%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.worktree-settings .worktree-status[data-tone=current] { --worktree-status-color: #2f9b6c; }
+.worktree-settings .worktree-status[data-tone=unavailable] { --worktree-status-color: #e58a00; }
+:root.dark .worktree-settings .worktree-status[data-tone=current] { --worktree-status-color: #22c55e; }
+:root.dark .worktree-settings .worktree-status[data-tone=unavailable] { --worktree-status-color: #f59e0b; }
+
+.worktree-settings .worktree-status::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--worktree-status-color);
+}
+
+.worktree-settings .worktree-branch {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--worktree-inset);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.settings-body .worktree-settings .tree-switch { color: var(--text-secondary); }
+.settings-body .worktree-settings .tree-switch:enabled:hover { color: var(--foreground); }
+
+.worktree-settings .worktree-record-details {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--worktree-inset);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.worktree-settings .worktree-record-details > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 8px 12px;
+}
+
+.worktree-settings .worktree-record-details > div + div { border-top: 1px solid var(--border); }
+.worktree-settings .worktree-record-details dt { color: var(--text-secondary); font-weight: 500; }
+.worktree-settings .worktree-record-details dd {
+  min-width: 0;
+  margin: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+@container worktree-settings (max-width: 420px) {
+  .worktree-settings .worktree-inventory .worktree-heading { padding-inline: 16px; }
+  .worktree-settings .worktree-inventory-body { padding: 12px; }
+  .worktree-settings .worktree-record-details > div { grid-template-columns: minmax(0, 1fr); }
+}
