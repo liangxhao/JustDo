@@ -1,98 +1,64 @@
-import { XMarkIcon } from '@heroicons/react/24/outline';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import type { BrowserDownload, DownloadAction, DownloadLocation, DownloadLocationAction } from '../browser.js';
-import { i18nService } from './i18n';
+import type { DownloadLocation, DownloadLocationAction } from '../browser.js';
+import { BrowserSettingsSwitch } from './browser-settings-controls';
+import { useLanguage } from './i18n';
 
-export const downloadCopy = {
+const labels = {
   zh: {
-    title: '下载', empty: '暂无下载记录', loading: '正在读取下载记录…', close: '关闭', manage: '管理下载',
-    paused: '已暂停', completed: '已完成', cancelled: '已取消', progressing: '下载中', interrupted: '已中断',
-    pause: '暂停', resume: '继续', cancel: '取消', reveal: '显示所在文件夹', failed: '无法处理该下载，请检查文件或下载状态。',
-    folder: '默认下载位置', choose: '更改位置', reset: '恢复系统位置', system: '系统下载文件夹',
-    folderNote: '每次下载仍会确认保存位置。',
-    unavailable: '此文件夹已不可用，下载时会从系统下载文件夹开始。',
-    locationFailed: '无法读取或保存下载位置，请重新选择。',
+    folder: '下载位置', choose: '更改', reset: '恢复系统位置', system: '系统下载文件夹',
+    unavailable: '所选文件夹已不可用，下载时会使用系统下载文件夹。',
+    failure: '无法读取或保存下载设置，请重试。',
+    ask: '下载前询问保存位置', askHelp: '对在内置浏览器中发起的下载显示保存对话框。',
   },
   en: {
-    title: 'Downloads', empty: 'No downloads yet', loading: 'Loading downloads…', close: 'Close', manage: 'Manage downloads',
-    paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled', progressing: 'Downloading', interrupted: 'Interrupted',
-    pause: 'Pause', resume: 'Resume', cancel: 'Cancel', reveal: 'Show in folder', failed: 'Could not perform this action. Check the file or download status.',
-    folder: 'Default download location', choose: 'Change location', reset: 'Use system location', system: 'System downloads folder',
-    folderNote: 'Confirm where to save each download.',
-    unavailable: 'This folder is unavailable. The save dialog will start in the system downloads folder.',
-    locationFailed: 'Could not read or save the download location. Choose a folder again.',
+    folder: 'Download location', choose: 'Change', reset: 'Use system location', system: 'System downloads folder',
+    unavailable: 'The selected folder is unavailable. Downloads use the system downloads folder.',
+    failure: 'Could not read or save the download settings. Try again.',
+    ask: 'Ask where to save each file before downloading', askHelp: 'Show the save dialog for downloads from the built-in browser.',
   },
 };
 
-export function BrowserDownloadList({ items }: { items?: BrowserDownload[] }) {
-  const t = downloadCopy[i18nService.getLanguage()];
-  const [failed, report] = useState(false);
-  async function act(id: string, action: DownloadAction) {
-    report(!await window.harness.browser.download(id, action).catch(() => false));
-  }
-  return <>
-    <div className="browser-download-list">
-      {!items?.length && <p role="status">{items ? t.empty : t.loading}</p>}
-      {items?.map(item => <article key={item.id} data-download-status={item.status}>
-        <strong title={item.filename}>{item.filename}</strong>
-        <p>{t[item.status]}{item.total > 0 && item.status === 'progressing' &&
-          ' · ' + Math.min(100, Math.floor(100 * item.received / item.total)) + '%'}</p>
-        <div>
-          {item.status === 'progressing' && <button type="button" onClick={() => void act(item.id, 'pause')}>{t.pause}</button>}
-          {item.pending && item.resumable && ['paused', 'interrupted'].includes(item.status) &&
-            <button type="button" onClick={() => void act(item.id, 'resume')}>{t.resume}</button>}
-          {item.pending && <button type="button" onClick={() => void act(item.id, 'cancel')}>{t.cancel}</button>}
-          {item.status === 'completed' && <button type="button" onClick={() => void act(item.id, 'reveal')}>{t.reveal}</button>}
-        </div>
-      </article>)}
-    </div>
-    {failed && <p className="browser-download-error" role="alert">{t.failed}</p>}
-  </>;
-}
-
-export function BrowserDownloadsDialog({ items, close }: { items: BrowserDownload[]; close(): void }) {
-  const t = downloadCopy[i18nService.getLanguage()];
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} id="browser-downloads" aria-label={t.title} onClose={close}>
-    <header>
-      <h2>{t.title}</h2>
-      <button type="button" aria-label={t.close} onClick={() => dialog.current?.close()}><XMarkIcon /></button>
-    </header>
-    <BrowserDownloadList items={items} />
-  </dialog>;
-}
-
 export function BrowserDownloadLocationSettings() {
-  const t = downloadCopy[i18nService.getLanguage()];
+  const t = labels[useLanguage()];
   const [location, setLocation] = useState<DownloadLocation>();
-  const [busy, setBusy] = useState(true);
+  const [busy, lock] = useState(false);
   const [failed, report] = useState(false);
-  async function update(action?: DownloadLocationAction) {
-    setBusy(true);
+  useEffect(() => {
+    let current = true;
+    void window.harness.browser.downloadLocation()
+      .then(value => { if (current) setLocation(value); }, () => { if (current) report(true); });
+    return () => { current = false; };
+  }, []);
+
+  async function update(action: DownloadLocationAction) {
+    if (busy) return;
+    lock(true);
     report(false);
-    try {
-      setLocation(await window.harness.browser.downloadLocation(action));
-    } catch {
-      report(true);
-    } finally {
-      setBusy(false);
-    }
+    try { setLocation(await window.harness.browser.downloadLocation(action)); }
+    catch { report(true); }
+    finally { lock(false); }
   }
-  useEffect(() => { void update(); }, []);
-  return <div className="settings-row">
-    <div>
-      <strong>{t.folder}</strong>
-      <p id="browser-download-location"><bdi>{location?.custom ? location.directory : t.system}</bdi></p>
-      <p>{t.folderNote}</p>
-      {location?.custom && !location.available && <p id="browser-download-location-unavailable" role="status">{t.unavailable}</p>}
-      {failed && <p role="alert">{t.locationFailed}</p>}
+  const directory = location?.custom ? location.directory : t.system;
+  return <>
+    <div className="browser-settings-row" id="browser-download-settings">
+      <div>
+        <span>{t.folder}</span>
+        <p className="browser-download-directory" id="browser-download-location" title={directory}><bdi>{directory}</bdi></p>
+        {location?.custom && !location.available && <p id="browser-download-location-unavailable" role="status">{t.unavailable}</p>}
+      </div>
+      <div className="browser-settings-actions">
+        <button id="choose-download-location" type="button" disabled={busy} onClick={() => void update('choose')}>{t.choose}</button>
+        {location?.custom && <button id="reset-download-location" type="button" disabled={busy}
+          onClick={() => void update('reset')}>{t.reset}</button>}
+      </div>
     </div>
-    <div className="tool-settings-buttons">
-      <button id="choose-download-location" type="button" disabled={busy} onClick={() => void update('choose')}>{t.choose}</button>
-      {location?.custom && <button id="reset-download-location" type="button" disabled={busy}
-        onClick={() => void update('reset')}>{t.reset}</button>}
+    <div className="browser-settings-row">
+      <span id="browser-ask-download-label" title={t.askHelp}>{t.ask}</span>
+      <BrowserSettingsSwitch id="browser-ask-download" aria-labelledby="browser-ask-download-label"
+        aria-checked={location?.askEveryTime ?? true} disabled={busy || !location}
+        onClick={() => { if (location) void update({ askEveryTime: !location.askEveryTime }); }} />
     </div>
-  </div>;
+    {failed && <p className="browser-settings-feedback" role="alert">{t.failure}</p>}
+  </>;
 }

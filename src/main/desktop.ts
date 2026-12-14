@@ -23,7 +23,9 @@ import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './sessio
 import { isSessionExportFormat, SessionExportFormat } from '../session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './replace-file.js';
 import { sessionGroups } from './groups.js';
+import { BrowserLinkChannel } from '../browser-link.js';
 import { connectBrowser } from './browser.js';
+import { openSystemBrowserLink } from './browser-link.js';
 import { connectTerminal } from './terminal.js';
 import { connectFiles } from './files.js';
 import { registerFilePreviewScheme } from './file-preview-assets.js';
@@ -347,6 +349,7 @@ async function connectRenderer() {
       return entries ? attachments.admit(key, entries) : undefined;
     });
   syncBrowser = browser.sync;
+  listen(BrowserLinkChannel, openSystemBrowserLink);
   jobs = deviceJobs(browser,
     computerControl(win, executor, testing, () => ({ zh: preferences.language() === 'zh', share: shareFeedback })),
     drawingControl(win, listen, () => preferences.language()));

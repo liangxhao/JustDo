@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { basename } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { shell } from 'electron';
+
 import { showLauncher } from './panel.js';
 
 interface Harness {
@@ -13,10 +17,12 @@ interface Harness {
   resumeGuide(): void;
   resumeGuided(): void;
   requestCount(): number;
+  messageLink: string;
+  messageLinkRequests(): number;
 }
 
 export async function verifyChatNavigation({ run, click, check, capture, send, reply, resume, resumeBad,
-  resumeGuide, resumeGuided, requestCount }: Harness) {
+  resumeGuide, resumeGuided, requestCount, messageLink, messageLinkRequests }: Harness) {
   const state = () => run<Snapshot>('window.harness.state()');
   const drop = (name: string, data: string | number[], mediaType: string) => run(`(() => {
     const transfer = new DataTransfer();
@@ -80,6 +86,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await click('.chat-markdown [data-file-path="项目记录.txt"]');
   await check('preview linked file', "q('#file-editor .view-lines')?.textContent.includes('四件') && q('#file-editor').checkVisibility()");
   await click('#panel-close');
+  await verifyMessageLinks({ run, click, check, messageLink, messageLinkRequests });
   await showLauncher({ run, click, check });
   await send('排队测试中断');
   await check('can queue while streaming', "q('#queue-next') && q('#stop button:enabled')");
@@ -162,4 +169,67 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     "q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted' && " +
     "!(await window.harness.state()).messages.some(message => message.text === '停止时不该送达的提示')");
   assert.equal(requestCount(), beforeRequests + 3);
+}
+
+async function verifyMessageLinks({ run, click, check, messageLink, messageLinkRequests }:
+Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>) {
+  const link = 'button[data-web-url="' + messageLink + '"]';
+  const html = 'button[data-file-path="浏览.html"]';
+  const htmlTab = '[data-file-tab="浏览.html"]';
+  await check('message links expose only safe addresses',
+    `chat(${JSON.stringify(link)}) && chat(${JSON.stringify(html)}) &&
+      !chat('button[data-web-url*="example.invalid"]') && !!chat('.chat-link[title*="example.invalid"]')`);
+  assert.equal(messageLinkRequests(), 0, 'rendering a link must not contact its server');
+  await click(link);
+  await check('message URL opens in the embedded browser by default',
+    `q('#browser-url')?.value === ${JSON.stringify(messageLink)} && (await window.harness.browser.state()).title === 'Linked page from chat'`);
+  assert.equal(messageLinkRequests(), 1);
+  await click('#panel-close');
+  await check('linked web tab closed',
+    `!(await window.harness.browser.state()).tabs.some(tab => tab.url === ${JSON.stringify(messageLink)})`);
+  await run(`window.harness.browser.history(${JSON.stringify(messageLink)}, 'delete')`);
+
+  await click(html);
+  await check('local message HTML uses the embedded preview by default', `q('${htmlTab}[data-selected=true]')`);
+  await click('#panel-close');
+  await check('linked HTML tab closed', `!q('${htmlTab}')`);
+
+  async function chooseTarget(target: 'embedded' | 'system') {
+    await click('#nav-settings');
+    await click('#settings-browser');
+    for (const id of ['browserWebLinkTarget', 'browserHtmlLinkTarget']) {
+      await check('message link setting is available', `q('#${id}:enabled')`);
+      await run(`(() => {
+        const field = q('#${id}');
+        field.value = '${target}';
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await check('message link setting is saved', `q('#${id}:enabled')?.value === '${target}' &&
+        (await window.harness.preferences()).${id} === '${target}'`);
+    }
+    await click('#close-settings');
+    await check('return to message links', "!q('#model-settings[open]')");
+  }
+
+  await chooseTarget('system');
+  const originalOpenExternal = shell.openExternal;
+  const originalOpenPath = shell.openPath;
+  const urls: string[] = [];
+  const paths: string[] = [];
+  try {
+    shell.openExternal = async url => { urls.push(url); };
+    shell.openPath = async path => { paths.push(path); return ''; };
+    assert.equal(await run("window.harness.openSystemBrowserLink('file:///C:/Windows/test.html')"), false);
+    assert.equal(await run("window.harness.openSystemBrowserLink('https://name:secret@example.invalid/hello')"), false);
+    await click(link);
+    await click(html);
+    for (let attempt = 0; attempt < 80 && (!urls.length || !paths.length); attempt++) await delay(25);
+    assert.deepEqual(urls, [messageLink]);
+    assert.deepEqual(paths.map(path => basename(path)), ['浏览.html']);
+    assert.equal(messageLinkRequests(), 1, 'the system destination must not make an embedded request');
+  } finally {
+    shell.openExternal = originalOpenExternal;
+    shell.openPath = originalOpenPath;
+  }
+  await chooseTarget('embedded');
 }

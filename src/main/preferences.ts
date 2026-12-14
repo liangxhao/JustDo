@@ -4,7 +4,7 @@ import { writeDocument } from './replace-file.js';
 
 import { app, powerSaveBlocker } from 'electron';
 
-import { type Language, type Preferences, type PreferenceState, preferenceDefaults } from '../preferences.js';
+import { BrowserLinkTarget, type Language, type Preferences, type PreferenceState, preferenceDefaults } from '../preferences.js';
 import { browserTabLimit, validBrowserSearchTemplate } from '../browser.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { isAppearanceThemeId } from '../shared/appearance-themes.js';
@@ -35,6 +35,8 @@ const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   browserTabLimit: value => typeof value === 'number' && Number.isInteger(value) &&
     value >= browserTabLimit.min && value <= browserTabLimit.max,
   browserSearchTemplate: value => value === null || validBrowserSearchTemplate(value),
+  browserWebLinkTarget: oneOf(...Object.values(BrowserLinkTarget)),
+  browserHtmlLinkTarget: oneOf(...Object.values(BrowserLinkTarget)),
   language: oneOf('system', 'zh', 'en'),
   theme: oneOf('system', 'light', 'dark'),
   themeId: value => value === null || isAppearanceThemeId(value),

@@ -23,6 +23,7 @@ interface Window {
     watchPermission(listener: (action: import('../protocol.js').AppPermission | null) => void): () => void;
     decideApp(id: string, allow: boolean): Promise<void>;
     browser: import('../browser.js').BrowserBridge;
+    openSystemBrowserLink(url: string): Promise<boolean>;
     files: import('../files.js').FilesBridge;
     terminal: import('../terminal.js').TerminalBridge;
     side(id: string, action: 'open' | 'close' | 'send' | 'stop', value?: string): Promise<boolean>;

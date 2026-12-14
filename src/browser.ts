@@ -1,4 +1,7 @@
 import type { SelectedAttachment } from './protocol.js';
+import type { BrowserOptionsBridge } from './browser-options.js';
+import type { BrowserAnnotationBridge } from './browser-annotation.js';
+import type { BrowserImportBridge } from './browser-import.js';
 
 export const BrowserChannel = {
   State: 'browser:state',
@@ -8,8 +11,11 @@ export const BrowserChannel = {
   Action: 'browser:action',
   Layout: 'browser:layout',
   History: 'browser:history',
+  HistoryList: 'browser:history-list',
+  HistoryRemove: 'browser:history-remove',
   HistoryFavicon: 'browser:history-favicon',
   Download: 'browser:download',
+  DownloadClear: 'browser:download-clear',
   DownloadLocation: 'browser:download-location',
   Demonstration: 'browser:demonstration',
   Picture: 'browser:picture',
@@ -17,7 +23,7 @@ export const BrowserChannel = {
 } as const;
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
-export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string };
+export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string; lastVisitAt?: number };
 export const browserFaviconBytes = 256 * 1024;
 export function isBrowserFaviconDataUrl(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 4 * Math.ceil(browserFaviconBytes / 3) + 64 &&
@@ -26,12 +32,13 @@ export function isBrowserFaviconDataUrl(value: unknown): value is string {
 export const browserTabLimit = { min: 1, max: 50, initial: 20 } as const;
 export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose';
 export type HistoryAction = 'pin' | 'unpin' | 'delete';
-export type DownloadAction = 'cancel' | 'pause' | 'resume' | 'reveal';
-export type DownloadLocationAction = 'choose' | 'reset';
+export type DownloadAction = 'cancel' | 'pause' | 'resume' | 'reveal' | 'open' | 'delete';
+export type DownloadLocationAction = 'choose' | 'reset' | { askEveryTime: boolean };
 export interface DownloadLocation {
   directory: string;
   custom: boolean;
   available: boolean;
+  askEveryTime: boolean;
 }
 export interface BrowserDownload {
   id: string;
@@ -40,6 +47,9 @@ export interface BrowserDownload {
   total: number;
   resumable?: boolean;
   pending?: boolean;
+  host?: string;
+  updatedAt?: number;
+  fileAvailable?: true;
   status: 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
 }
 export interface BrowserStep {
@@ -59,17 +69,19 @@ export interface BrowserExchange {
 }
 export interface BrowserRecording {
   recording: boolean;
+  paused?: boolean;
   pictures: boolean;
   network: boolean;
   steps: BrowserStep[];
   requests: BrowserExchange[];
 }
-export type DemonstrationAction = 'stop' | 'clear' | 'capture' |
+export type DemonstrationAction = 'stop' | 'pause' | 'resume' | 'clear' | 'capture' |
   { type: 'start'; pictures: boolean; network: boolean } | { type: 'remove'; id: number };
 
 export interface BrowserState {
   tabs: { id: string; title: string; url: string; faviconUrl?: string }[];
   activeId?: string;
+  documentRevision: number;
   approvedTab?: { sessionId: string; tabId: string };
   capacity: boolean;
   url: string;
@@ -84,6 +96,9 @@ export interface BrowserState {
 }
 
 export interface BrowserBridge {
+  options: BrowserOptionsBridge;
+  annotation: BrowserAnnotationBridge;
+  imports: BrowserImportBridge;
   state(): Promise<BrowserState>;
   subscribe(listener: (state: BrowserState) => void): () => void;
   open(url: string): Promise<string | undefined>;
@@ -91,8 +106,11 @@ export interface BrowserBridge {
   action(action: BrowserAction, id?: string): Promise<void>;
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;
   history(url: string, action: HistoryAction): Promise<void>;
+  listHistory(): Promise<BrowserVisit[]>;
+  removeHistory(urls?: string[]): Promise<void>;
   historyFavicon(url: string): Promise<void>;
   download(id: string, action: DownloadAction): Promise<boolean>;
+  clearDownloads(): Promise<void>;
   downloadLocation(action?: DownloadLocationAction): Promise<DownloadLocation>;
   demonstration(id: string, action: DemonstrationAction): Promise<boolean>;
   picture(id: string, step: number): Promise<string | undefined>;

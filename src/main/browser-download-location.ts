@@ -14,23 +14,29 @@ export function browserDownloadLocation(win: BrowserWindow, language: () => stri
   const filename = resolve(app.getPath('userData'), 'browser-download-location.json');
   const fallback = () => app.getPath('downloads');
   let configured: string | undefined;
+  let askEveryTime = true;
   try {
-    const { directory } = JSON.parse(readFileSync(filename, 'utf8'));
+    const { directory, askEveryTime: ask } = JSON.parse(readFileSync(filename, 'utf8'));
     if (typeof directory === 'string' && isAbsolute(directory) && !directory.includes('\0')) configured = directory;
+    if (typeof ask === 'boolean') askEveryTime = ask;
   } catch { /* Missing or invalid settings use the system download folder. */ }
 
   function state(): DownloadLocation {
     const directory = configured ?? fallback();
-    return { directory, custom: configured !== undefined, available: isDirectory(directory) };
+    return { directory, custom: configured !== undefined, available: isDirectory(directory), askEveryTime };
   }
 
   return {
     defaultPath: (downloadName: string) => resolve(configured && isDirectory(configured) ? configured : fallback(), downloadName),
+    askEveryTime: () => askEveryTime,
     change(action: unknown) {
       if (action === undefined) return state();
-      if (action !== 'choose' && action !== 'reset') throw new Error('Invalid download location action');
+      const ask = typeof action === 'object' && action && !Array.isArray(action)
+        ? (action as { askEveryTime?: unknown }).askEveryTime : undefined;
+      if (action !== 'choose' && action !== 'reset' && typeof ask !== 'boolean')
+        throw new Error('Invalid download location action');
       return withJsonFile(filename, async save => {
-        let directory: string | undefined;
+        let directory = action === 'reset' ? undefined : configured;
         if (action === 'choose') {
           const picked = await dialog.showOpenDialog(win, {
             title: language() === 'zh' ? '选择下载文件夹' : 'Select a download folder',
@@ -43,9 +49,11 @@ export function browserDownloadLocation(win: BrowserWindow, language: () => stri
           directory = realpathSync(selected);
           if (!isDirectory(directory)) throw new Error('Invalid download folder');
         }
-        if (directory !== configured) {
-          await save(directory ? { directory } : {});
+        const nextAsk = typeof ask === 'boolean' ? ask : askEveryTime;
+        if (directory !== configured || nextAsk !== askEveryTime) {
+          await save({ directory, askEveryTime: nextAsk });
           configured = directory;
+          askEveryTime = nextAsk;
         }
         return state();
       });

@@ -1,0 +1,49 @@
+.browser-annotation-tools { position: relative; flex: none; padding: 2px; border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--surface-raised) 60%, transparent); }
+#browser-annotation-button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--text-secondary); }
+#browser-annotation-button:enabled:hover { background: var(--surface-raised); color: var(--foreground); }
+#browser-annotation-button[aria-pressed=true] { color: var(--primary); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent) inset; }
+#browser-annotation-button:disabled, #browser-annotation-switch:disabled { opacity: .45; }
+#browser-annotation-switch { position: absolute; display: flex; align-items: flex-end; justify-content: flex-end; bottom: 2px; right: 2px; width: 16px; height: 16px; padding: 2px; color: var(--text-secondary); }
+#browser-annotation-switch svg { width: 10px; height: 10px; stroke-width: 2; }
+#browser-annotation-switch:enabled:hover { color: var(--foreground); }
+
+.browser-annotation-dismiss { position: fixed; z-index: 109; inset: 0; cursor: default; }
+.browser-annotation-menu { position: fixed; z-index: 110; width: 176px; padding: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--background); color: var(--foreground); box-shadow: 0 12px 28px #0003; }
+.browser-annotation-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 6px; text-align: left; font-size: 14px; }
+.browser-annotation-menu button:is(:hover, :focus-visible) { background: var(--surface-raised); }
+.browser-annotation-menu button > span { flex: 1; }
+.browser-annotation-menu svg { flex: none; width: 16px; height: 16px; color: var(--text-secondary); }
+.browser-annotation-menu svg:nth-last-child(1) { color: var(--primary); }
+.browser-annotation-feedback { position: absolute; z-index: 12; bottom: 100%; right: -24px; width: max-content; max-width: 230px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); box-shadow: 0 3px 15px #0002; color: var(--foreground); font-size: 12px; }
+.browser-annotation-feedback[role=alert] { color: var(--destructive); }
+
+#browser-viewport:has(.browser-annotation-stage) { position: relative; }
+.browser-annotation-stage { position: absolute; inset: 0; overflow: hidden; isolation: isolate; }
+.browser-annotation-stage > img, .browser-annotation-surface { position: absolute; inset: 0; width: 100%; height: 100%; }
+.browser-annotation-stage > img { pointer-events: none; }
+.browser-annotation-surface { cursor: crosshair; touch-action: none; }
+.browser-annotation-stage[data-mode=inspect] .browser-annotation-surface { cursor: cell; }
+.browser-annotation-surface :is(polyline, rect) { fill: #e0442d20; stroke: #e0442d; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.browser-annotation-surface polyline { fill: none; }
+.browser-annotation-surface [data-highlight=hovered] { stroke: #38bdf8; fill: #38bdf81e; stroke-dasharray: 5 3; }
+.browser-annotation-surface [data-highlight=selected] { stroke: #34d399; fill: #34d3991e; }
+.browser-annotation-editor { position: absolute; z-index: 2; color: white; }
+.browser-annotation-arrow { position: absolute; z-index: -1; width: 12px; height: 12px; background: #171717f5; transform: rotate(45deg); pointer-events: none; }
+.browser-annotation-editor[data-placement=below] .browser-annotation-arrow { top: -6px; border-top: 1px solid #fff2; border-left: 1px solid #fff2; }
+.browser-annotation-editor[data-placement=above] .browser-annotation-arrow { bottom: -6px; border-bottom: 1px solid #fff2; border-right: 1px solid #fff2; }
+.browser-annotation-editor-row { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 5px; background: rgb(23 23 23 / .96); border: 1px solid #ffffff20; border-radius: 16px; box-shadow: 0 10px 24px #0005; }
+.browser-annotation-editor-row input { min-width: 0; flex: 1; padding: 4px; background: transparent; outline: none; color: white; font-size: 13px; }
+.browser-annotation-editor-row input::placeholder { color: #ffffff75; }
+.browser-annotation-editor-row button { display: grid; place-items: center; flex: none; min-width: 28px; height: 28px; padding: 3px; border-radius: 50%; color: #ffffffa5; }
+.browser-annotation-editor-row button:enabled:hover { color: white; background: #ffffff18; }
+.browser-annotation-editor-row button:disabled { opacity: .35; }
+.browser-annotation-editor-row svg { width: 16px; height: 16px; }
+.browser-annotation-editor-row .browser-annotation-apply { background: white; color: #171717; }
+.browser-annotation-editor-row .browser-annotation-apply:enabled:hover { background: #e0e0e0; color: #171717; }
+.browser-annotation-stage-error { position: absolute; bottom: 12px; left: 10px; right: 10px; z-index: 3; padding: 8px; border-radius: 6px; background: var(--surface-raised); color: var(--destructive); font-size: 12px; }
+.browser-annotation-details { position: absolute; left: 0; right: 0; bottom: 100%; max-height: 180px; overflow: auto; padding: 8px; border-radius: 10px; margin-bottom: 5px; background: #171717f5; color: #eee; box-shadow: 0 3px 15px #0004; font-size: 12px; }
+.browser-annotation-details[data-position=below] { top: 100%; bottom: auto; margin: 5px 0 0; }
+.browser-annotation-details > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 4px; padding: 5px 0; }
+.browser-annotation-details > div + div { border-top: 1px solid #fff2; }
+.browser-annotation-details dt { color: #fff9; }
+.browser-annotation-details dd { margin: 0; overflow-wrap: anywhere; user-select: text; }

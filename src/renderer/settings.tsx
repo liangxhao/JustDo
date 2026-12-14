@@ -10,7 +10,10 @@ import { GeneralSettings } from './preferences';
 import { AppearanceSettings } from './appearance-settings';
 import { ProxySettings } from './proxy-settings';
 import { OutboundHeaderSettings } from './outbound-header-settings';
-import { ShortcutSettings, BrowserSettings, IntegrationSettings } from './tool-settings';
+import { ShortcutSettings, IntegrationSettings } from './tool-settings';
+import { BrowserSettings } from './browser-settings';
+import { BrowserDownloadsPage, BrowserHistoryPage } from './browser-records';
+import type { BrowserSettingsTarget } from './browser-menu';
 import { StorageSettings, HelpSettings } from './application-settings';
 import { UsageSettings } from './usage-settings';
 import { ModelSettings } from './model-settings';
@@ -43,6 +46,7 @@ const pages = [
 ] as const;
 
 type Page = typeof pages[number][0];
+export type SettingsTarget = 'general' | 'model' | 'computer' | BrowserSettingsTarget;
 const developerClicks = 10;
 const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
 const proxySearchTerms = /代理|\bproxy\b/i;
@@ -58,15 +62,19 @@ const copy = {
     groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
-export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree }: {
+export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree, onBrowserControl, onOpenHistory }: {
   onWorktree(request: import('../worktrees.js').WorktreeAction): Promise<void>;
-  initial: 'general' | 'model' | 'computer'; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
+  initial: SettingsTarget; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
   onSave(change: ModelChange): Promise<void>; onClose(): void; onPlugins(): void;
+  onBrowserControl(enabled: boolean): Promise<void>; onOpenHistory(url: string): void;
 }) {
   const lang = i18nService.getLanguage();
   const t = copy[lang];
   const label = lang === 'zh' ? 3 : 4;
-  const [page, select] = useState<Page>(initial);
+  const [page, select] = useState<Page>(initial === 'browser-history' || initial === 'browser-downloads' ? 'browser' : initial);
+  const [browserView, setBrowserView] = useState<'main' | 'history' | 'downloads'>(
+    initial === 'browser-history' ? 'history' : initial === 'browser-downloads' ? 'downloads' : 'main');
+  const browserMain = page === 'browser' && browserView === 'main';
   const [query, search] = useState('');
   const [generalTitleClicks, setGeneralTitleClicks] = useState(0);
   const [dirty, edit] = useState(false);
@@ -97,6 +105,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
       setEditingRuntime(false);
     }
     if (next !== 'general') setGeneralTitleClicks(0);
+    if (next === 'browser') setBrowserView('main');
     select(next);
   };
   const leave = (action: () => void, discardAppearance = false) => {
@@ -116,10 +125,22 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     if (window.harness.windowControls) node.querySelector<HTMLButtonElement>('#close-settings')?.focus();
     return () => node.close();
   }, []);
-  useEffect(() => { content.current?.scrollTo(0, 0); }, [page]);
+  useEffect(() => {
+    const section = content.current;
+    if (!section) return;
+    section.scrollTo(0, 0);
+    if (page === 'browser' && browserView !== 'main')
+      section.querySelector<HTMLInputElement>(browserView === 'history' ? '#history-search' : '#download-search')
+        ?.focus({ preventScroll: true });
+  }, [browserView, page]);
   useEffect(() => {
     if (developerVisible) developerSection.current?.scrollIntoView({ block: 'start' });
   }, [developerVisible]);
+  function backToBrowser() {
+    const id = browserView === 'history' ? '#manage-browser-history' : '#manage-browser-downloads';
+    setBrowserView('main');
+    requestAnimationFrame(() => content.current?.querySelector<HTMLButtonElement>(id)?.focus({ preventScroll: true }));
+  }
   const title = pages.find(row => row[0] === page)?.[label];
   return <dialog ref={dialog} id="model-settings" aria-label={t.settings}
     onCancel={event => { if (event.target === event.currentTarget && !event.defaultPrevented) { event.preventDefault(); leave(onClose); } }}>
@@ -152,10 +173,11 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
       </div>
     </nav>
     <div className="settings-main">
-      <div className="settings-scroll" data-page={page} ref={content} role="region" aria-labelledby="settings-title">
+      <div className="settings-scroll" data-page={page} ref={content} role="region"
+        aria-labelledby={page === 'browser' && !browserMain ? 'browser-record-title' : 'settings-title'}>
         <div className="settings-body">
-          <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
-            onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>
+          {(page !== 'browser' || browserMain) && <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
+            onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>}
           {page === 'general' && <GeneralSettings />}
           <section ref={developerSection} hidden={!developerVisible} id="developer-settings" className="settings-card settings-developer"
             aria-labelledby="settings-developer-heading">
@@ -182,9 +204,20 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
             onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} />
           {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
-          <ProxySettings active={page === 'browser'} scope="browser" edit={editBrowserProxy}
-            busy={busy || saving || editingHeaders} lock={lock} />
-          {page === 'browser' && <BrowserSettings />}
+          <div className="browser-settings" hidden={!browserMain}>
+            {browserMain && <BrowserSettings enabled={model.browserEnabled}
+              disabled={busy || saving || unsaved || !model.model || !!model.fromEnv}
+              onControl={async enabled => {
+                lock(true);
+                try { await onBrowserControl(enabled); }
+                finally { lock(false); }
+              }} onManage={setBrowserView} />}
+            <ProxySettings active={browserMain} scope="browser" edit={editBrowserProxy}
+              busy={busy || saving || editingHeaders} lock={lock} />
+          </div>
+          {page === 'browser' && browserView === 'history' &&
+            <BrowserHistoryPage onBack={backToBrowser} onOpen={url => leave(() => { onOpenHistory(url); onClose(); })} />}
+          {page === 'browser' && browserView === 'downloads' && <BrowserDownloadsPage onBack={backToBrowser} />}
           {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock} />}
           {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
             lock={lock} apply={applyWorktree} />}

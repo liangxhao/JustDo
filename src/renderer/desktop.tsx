@@ -8,6 +8,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import logo from '../../resources/icons/logo.png';
 import type { Diagram } from '../drawio/contracts.js';
+import { browserLinkAddress } from '../browser-link.js';
+import { webAddress } from '../browser.js';
+import { BrowserLinkTarget } from '../preferences.js';
 import {
   ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
   Status, SteerReceipt, type WorkspaceSelection,
@@ -20,13 +23,14 @@ import { ComposerModelPicker } from './composer-model-picker';
 import { ComposerPermissionPicker } from './composer-permission-picker';
 import { Conversation } from './conversation';
 import { FileScope } from './chat/file-links';
+import { WebLinkScope } from './chat/markdown';
 import { Dictation } from './speech';
 import { DrawioCanvas } from './drawio';
 import { DrawioIcon } from './drawio-icon';
 import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker } from './home';
 import { i18nService } from './i18n';
 import { Questions } from './questions';
-import { Settings } from './settings';
+import { Settings, type SettingsTarget } from './settings';
 import { AssistantPicker } from './assistants';
 import { meetsSendShortcut } from '../shortcuts.js';
 import { usePreferences } from './preferences-store';
@@ -103,12 +107,12 @@ function greetingIndex() {
 }
 
 export function Desktop() {
-  const { shortcuts } = usePreferences();
+  const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget } = usePreferences();
   const api = window.harness;
   const t = labels[i18nService.getLanguage()];
   const [state, update] = useState<Snapshot>();
   const [model, setModel] = useState<ModelInfo>();
-  const [settings, showSettings] = useState<false | 'general' | 'model' | 'computer'>(false);
+  const [settings, showSettings] = useState<false | SettingsTarget>(false);
   const [page, setPage] = useState<DesktopPage>('chat');
   const [showBuiltinPlugins, revealBuiltinPlugins] = useState(false);
   const plugins = page === 'plugins';
@@ -116,6 +120,7 @@ export function Desktop() {
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
   const [fileRequest, openFile] = useState<{ sessionId: string; path: string; review?: true }>();
+  const [browserRequest, openBrowserPage] = useState<{ sessionId: string; url: string }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
@@ -456,6 +461,14 @@ export function Desktop() {
     anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
 
+  function openEmbeddedPage(input: string) {
+    const url = webAddress(input);
+    if (!url || url.length > 4096 || !sessionId) return;
+    setPage('chat');
+    showWorkspace(true);
+    openBrowserPage({ sessionId, url });
+  }
+
   async function openWorkspaceFolder(path: string) {
     if (!await api.files.open(path, '', 'reveal').catch(() => false)) setNotice(t.openFolderFailed);
   }
@@ -567,16 +580,26 @@ export function Desktop() {
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={event => {
-            const action = (event.target as Element).closest<HTMLElement>('button[data-file-path], button[data-review-path]');
+            const action = (event.target as Element).closest<HTMLElement>('button[data-file-path], button[data-review-path], button[data-web-url]');
+            const web = browserLinkAddress(action?.dataset.webUrl);
+            if (web) {
+              if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
+              else void api.openSystemBrowserLink(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+              return;
+            }
             const review = action?.dataset.reviewPath;
             const path = review ?? action?.dataset.filePath;
             if (!path || !model.workspace) return;
+            if (!review && /\.html?$/i.test(path) && browserHtmlLinkTarget === BrowserLinkTarget.System) {
+              void api.files.open(model.workspace, path, 'default').catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+              return;
+            }
             showWorkspace(true);
             openFile({ sessionId, path, review: review ? true : undefined });
-          }}><FileScope.Provider value={model.workspace}>
+          }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}>
             <Conversation key={sessionId} state={state} onQuote={appendDraft} onHistory={ready && !queued ? useMessageHistory : undefined}
               jump={jump?.sessionId === sessionId ? jump : undefined} />
-          </FileScope.Provider></div>}
+          </WebLinkScope.Provider></FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
             {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
               {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
@@ -676,6 +699,8 @@ export function Desktop() {
         model={model} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
+        browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
+        onBrowserOpened={source => openBrowserPage(current => current === source ? undefined : current)}
         visible={showingChat && !settings && !restarting} hidden={!workspace || restarting} onReveal={() => showWorkspace(true)}
         onHide={() => {
           showWorkspace(false);
@@ -703,6 +728,7 @@ export function Desktop() {
             onClose={close} />,
         }}
         onPlugins={() => { revealBuiltinPlugins(true); setPage('plugins'); }}
+        onBrowserSettings={showSettings}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
           if (images) appendAttachments(images);
@@ -723,6 +749,11 @@ export function Desktop() {
         setPage('chat');
       }}
       onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
+      onOpenHistory={openEmbeddedPage}
+      onBrowserControl={async browserEnabled => {
+        const { activeId, model: id, baseURL, askEnabled, drawEnabled } = model;
+        setModel(await api.configure({ id: activeId, model: id, baseURL, askEnabled, drawEnabled, browserEnabled }));
+      }}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {
         const keepSession = 'type' in input && (

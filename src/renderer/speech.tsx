@@ -164,7 +164,7 @@ export function SpeakButton({ text, preview }: { text: string; preview?: boolean
 
 type Phase = 'pending' | 'recording' | 'confirm' | 'wait' | 'error';
 
-export function Dictation({ append }: { append(text: string): void }) {
+export function Dictation({ append, id = 'dictate' }: { append(text: string): void; id?: string }) {
   const { input } = useServices();
   const [phase, setPhase] = useState<Phase>();
   const [seconds, count] = useState(0);
@@ -215,13 +215,13 @@ export function Dictation({ append }: { append(text: string): void }) {
   const action = phase === 'recording' ? t.submit : phase === 'confirm' ? t.confirm : t.start;
   return <>
     {(!phase || phase === 'recording' || phase === 'confirm') &&
-      <button id="dictate" type="button" title={action} aria-label={action} data-phase={phase ?? 'idle'}
+      <button id={id} type="button" title={action} aria-label={action} data-phase={phase ?? 'idle'}
         onClick={() => phase ? finish.current?.() : void start()}>
         {phase ? <>{phase === 'recording' && seconds + 's · '}{action}</> : <MicrophoneIcon />}
       </button>}
     {phase && <>
       {phase !== 'recording' && phase !== 'confirm' && <span role={phase === 'error' ? 'alert' : 'status'}>{t[phase]}</span>}
-      <button id="cancel-dictation" type="button" data-phase={phase} title={t.cancel} aria-label={t.cancel} onClick={cancel}><XMarkIcon /></button>
+      <button id={id === 'dictate' ? 'cancel-dictation' : id + '-cancel'} type="button" data-phase={phase} title={t.cancel} aria-label={t.cancel} onClick={cancel}><XMarkIcon /></button>
     </>}
   </>;
 }

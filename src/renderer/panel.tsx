@@ -9,6 +9,7 @@ import { defaultShortcuts, keyBinding } from '../shortcuts.js';
 import type { Diagram } from '../drawio/contracts.js';
 import { usePreferences } from './preferences-store';
 import { AddressBar, BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from './browser';
+import type { BrowserSettingsTarget } from './browser-menu';
 import { Files, Review, type WorkspaceFileTab } from './files';
 import { i18nService } from './i18n';
 import { WorkspaceTabs, type WorkspaceTab } from './panel-tabs';
@@ -65,6 +66,8 @@ function replaceInOrder(order: string[], previous: string, next: string) {
 interface Props {
   fileRequest?: { path: string; review?: true };
   onFileOpened(): void;
+  browserRequest?: { url: string };
+  onBrowserOpened(request: { url: string }): void;
   state: Snapshot;
   sessionId: string;
   model: ModelInfo;
@@ -79,6 +82,7 @@ interface Props {
   onOpenDiagram(diagram: Diagram): void;
   drawing?: { key: number; close(): boolean; render(active: boolean, close: () => void): ReactNode };
   onPlugins(): void;
+  onBrowserSettings(section: BrowserSettingsTarget): void;
   onWorkspace(anchor: HTMLButtonElement): void;
   onDraft(value: string, images?: SelectedAttachment[]): void;
 }
@@ -134,7 +138,8 @@ let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
 export function Panel({ state, sessionId, model, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
-  drawing, onWorkspace, onDraft, fileRequest, onFileOpened, onFileNavigationCheck, onFileDirtyChange }: Props) {
+  drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, browserRequest, onBrowserOpened,
+  onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
   const { shortcuts, browserTabLimit } = usePreferences();
   const browser = useBrowser();
@@ -282,7 +287,7 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [visible, hidden, model.model, onReveal, shortcuts, open, openHome]);
-  const navigate = async (url: string) => {
+  const navigate = useCallback(async (url: string) => {
     const source = activePage.current;
     if (navigation.current.has(source)) return;
     if (!isHome(source) && !canAddHome) { showCapacityWarning(true); return; }
@@ -304,7 +309,13 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     } finally {
       navigation.current.delete(source);
     }
-  };
+  }, [canAddHome, replaceHome]);
+  useEffect(() => {
+    if (!browserRequest || !visible || hidden) return;
+    onBrowserOpened(browserRequest);
+    void navigate(browserRequest.url);
+  }, [browserRequest, visible, hidden, navigate, onBrowserOpened]);
+
   const close = (tab: Tab) => {
     if (isApp(tab)) setAppView(current => current?.tab === tab ? undefined : current);
     if (tab === 'review') selectReviewFile(undefined);
@@ -492,7 +503,8 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
         </div>}
         {!!browser?.tabs.length && <div className="panel-page" data-tool="browser" hidden={page !== 'browser'}>
           <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'}
-            enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins} onDraft={(value, images) => {
+            enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins}
+            onSettings={onBrowserSettings} onDraft={(value, images) => {
               maximize(false);
               onDraft(value, images);
             }} />

@@ -4,6 +4,9 @@ import type { Shortcuts } from './shortcuts.js';
 
 export type Language = 'zh' | 'en';
 
+export const BrowserLinkTarget = { Embedded: 'embedded', System: 'system' } as const;
+export type BrowserLinkTarget = typeof BrowserLinkTarget[keyof typeof BrowserLinkTarget];
+
 export interface Appearance {
   theme: AppearanceMode;
   themeId?: AppearanceThemeId | null;
@@ -19,6 +22,8 @@ export interface Appearance {
 export interface Preferences extends Appearance {
   browserTabLimit: number;
   browserSearchTemplate: string | null;
+  browserWebLinkTarget: BrowserLinkTarget;
+  browserHtmlLinkTarget: BrowserLinkTarget;
   language: Language | 'system';
   preventSleep: boolean;
   shortcuts: Shortcuts;
@@ -38,5 +43,7 @@ export const appearanceDefaults: Appearance = {
 export const preferenceDefaults: Preferences = {
   browserTabLimit: browserTabLimit.initial,
   browserSearchTemplate: null,
+  browserWebLinkTarget: BrowserLinkTarget.Embedded,
+  browserHtmlLinkTarget: BrowserLinkTarget.Embedded,
   ...appearanceDefaults, language: 'system', preventSleep: false, shortcuts: {},
 };

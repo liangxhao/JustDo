@@ -20,6 +20,7 @@ export function browserDemonstration(options: {
   zh(): boolean;
 }) {
   let recording = false;
+  let paused = false;
   let steps: BrowserStep[] = [];
   let generation = 0;
   let lastScroll = 0;
@@ -43,7 +44,7 @@ export function browserDemonstration(options: {
       requests.onCompleted(null);
       requests.onErrorOccurred(null);
     }
-    recording = pictures = network = false;
+    recording = paused = pictures = network = false;
   }
   function clear() {
     stop();
@@ -70,7 +71,7 @@ export function browserDemonstration(options: {
   }
   async function capture() {
     const web = current();
-    if (!web || !recording || !pictures || capturing || images.size >= demoLimit.pictures || steps.length >= demoLimit.steps) return false;
+    if (!web || !recording || paused || !pictures || capturing || images.size >= demoLimit.pictures || steps.length >= demoLimit.steps) return false;
     const url = web.getURL();
     if (!address(url) || web.isLoadingMainFrame()) return false;
     const revision = generation;
@@ -87,13 +88,13 @@ export function browserDemonstration(options: {
     finally { if (revision === generation) capturing = false; }
   }
   function page(web: WebContents) {
-    if (recording && current() === web) append('page', web.getURL(), web.getTitle());
+    if (recording && !paused && current() === web) append('page', web.getURL(), web.getTitle());
   }
   function bind(web: WebContents) {
     web.on('context-menu', (_event, params) => {
       const text = params.selectionText.trim();
       const url = web.getURL();
-      if (params.isEditable || !text || !address(url) || current() !== web) return;
+      if (!recording || paused || params.isEditable || !text || !address(url) || current() !== web) return;
       const revision = generation;
       Menu.buildFromTemplate([{
         label: zh() ? '将所选文字添加到演示笔记' : 'Add selection to demonstration notes',
@@ -104,7 +105,7 @@ export function browserDemonstration(options: {
       }]).popup({ window: win });
     });
     web.on('before-mouse-event', (_event, input) => {
-      if (!recording || current() !== web) return;
+      if (!recording || paused || current() !== web) return;
       const url = web.getURL();
       if (!address(url)) return;
       if (input.type === 'mouseWheel' && performance.now() - lastScroll >= 500) {
@@ -126,9 +127,9 @@ export function browserDemonstration(options: {
   return {
     bind, page, invalidate, capture, clear,
     isRecording: () => recording,
-    state: () => ({ recording, steps, pictures, network, requests: measured.rows }),
+    state: () => ({ recording, paused, steps, pictures, network, requests: measured.rows }),
     begin(details: Electron.OnBeforeRequestListenerDetails) {
-      if (network && details.resourceType === 'xhr') measured.begin(details, lastStep);
+      if (network && !paused && details.resourceType === 'xhr') measured.begin(details, lastStep);
     },
     preview(id: unknown) {
       const image = !recording && typeof id === 'number' && images.get(id);
@@ -154,6 +155,13 @@ export function browserDemonstration(options: {
         if (web) page(web);
       } else if (action === 'stop' && recording) {
         stop();
+      } else if (action === 'pause' && recording && !paused) {
+        invalidate();
+        paused = true;
+      } else if (action === 'resume' && recording && paused) {
+        paused = false;
+        const web = current();
+        if (web) page(web);
       } else if (action === 'clear' && !recording) {
         clear();
       } else if (item?.type === 'remove' && !recording && typeof item.id === 'number') {

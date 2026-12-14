@@ -4,6 +4,7 @@ import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../pro
 import { CommandSandboxChannel } from '../../command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../runtime-settings.js';
 import { ProxyChannel } from '../../proxy.js';
+import { BrowserLinkChannel } from '../../browser-link.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../outbound-headers.js';
 import { browser } from './browser.js';
 import { watch, commit } from './drawio.js';
@@ -23,6 +24,7 @@ const api: Window['harness'] = {
     stop: kind => ipcRenderer.invoke(Channel.SpeechStop, kind),
   },
   browser, files, terminal,
+  openSystemBrowserLink: url => ipcRenderer.invoke(BrowserLinkChannel, url),
   mcpUi,
   application,
   worktrees,

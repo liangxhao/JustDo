@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
 import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, webAddress } from '../browser.js';
+import { AnnotationChannel } from '../browser-annotation.js';
 import type { ProxyConfig } from '../proxy.js';
 import type { SelectedAttachment } from '../protocol.js';
 import { browserTools } from './browser-tools.js';
+import { browserAnnotation } from './browser-annotation.js';
+import { connectBrowserOptions } from './browser-options.js';
+import { connectBrowserImport } from './browser-import.js';
 import { browserPopup } from './browser-popup.js';
 import { browserDownloads } from './browser-downloads.js';
 import { browserDownloadLocation } from './browser-download-location.js';
@@ -17,7 +21,9 @@ import { loadBrowserFavicon, normalizeBrowserFavicon } from './browser-favicon.j
 import { withJsonFile } from './replace-file.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
-const limit = 8;
+const recentLimit = 8;
+const historyLimit = 500;
+const historyFileLimit = 16 * 1024 * 1024;
 const partition = 'embedded-browser';
 let proxyLogin: { id: symbol; host: string; port: number; username: string; password: string } | undefined;
 
@@ -55,26 +61,47 @@ function visit(url: unknown, title: unknown, pinned: unknown): BrowserVisit | un
 }
 
 function recentSites(entries: BrowserVisit[]) {
-  return entries.toSorted((a, b) => Number(b.pinned) - Number(a.pinned)).slice(0, limit);
+  return entries.toSorted((a, b) => Number(b.pinned) - Number(a.pinned)).slice(0, recentLimit);
+}
+
+function retainedVisits(entries: BrowserVisit[]) {
+  const retained = new Set(entries.filter(entry => entry.pinned).map(entry => entry.url));
+  const icons = new Set(recentSites(entries).map(entry => entry.url));
+  for (const entry of entries) {
+    if (retained.size === historyLimit) break;
+    retained.add(entry.url);
+  }
+  return entries.filter(entry => retained.has(entry.url)).map(entry => {
+    if (!entry.faviconUrl || icons.has(entry.url)) return entry;
+    const { url, title, pinned, lastVisitAt } = entry;
+    return { url, title, pinned, ...(lastVisitAt ? { lastVisitAt } : {}) };
+  });
 }
 
 function readVisits(file: string) {
   const items = new Map<string, BrowserVisit>();
   try {
-    if (existsSync(file)) {
-      const records = JSON.parse(readFileSync(file, 'utf8'));
-      if (Array.isArray(records)) for (const item of records) {
-        const valid = visit(item?.url, item?.title, item?.pinned);
-        if (valid && !items.has(valid.url)) {
-          const faviconUrl = normalizeBrowserFavicon(item?.faviconUrl);
-          items.set(valid.url, faviconUrl ? { ...valid, faviconUrl } : valid);
-        }
+    if (statSync(file).size > historyFileLimit) return [];
+    const records = JSON.parse(readFileSync(file, 'utf8'));
+    if (Array.isArray(records)) {
+      let pinned = 0;
+      for (const item of records) {
+        const valid = visit(item?.url, item?.title, item?.pinned === true && pinned < recentLimit);
+        if (!valid || items.has(valid.url)) continue;
+        if (valid.pinned) pinned++;
+        const faviconUrl = normalizeBrowserFavicon(item?.faviconUrl);
+        const lastVisitAt: unknown = item?.lastVisitAt;
+        items.set(valid.url, {
+          ...valid, ...(faviconUrl ? { faviconUrl } : {}),
+          ...(typeof lastVisitAt === 'number' && Number.isSafeInteger(lastVisitAt) &&
+            lastVisitAt > 0 && lastVisitAt <= 8.64e15 ? { lastVisitAt } : {}),
+        });
       }
     }
   } catch {
-    // A damaged optional history must not block the desktop.
+    // Missing or invalid optional history does not block the desktop.
   }
-  return recentSites([...items.values()]);
+  return retainedVisits([...items.values()]);
 }
 
 function viewport(input: unknown): BrowserBounds | undefined {
@@ -104,11 +131,13 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   isolated.setPermissionCheckHandler(() => false);
   isolated.setDevicePermissionHandler(() => false);
 
-  let recent = readVisits(file);
+  let visits = readVisits(file);
+  let recent = recentSites(visits);
   const historyFaviconRequests = new Map<string, Promise<string | undefined>>();
   const historyFaviconLifetime = new AbortController();
   const tabs = new Map<string, Tab>();
   let active: Tab | undefined;
+  let documentRevision = 0;
   let approvedTab: BrowserState['approvedTab'];
   let bounds: BrowserBounds | undefined;
   let capacity = false;
@@ -124,7 +153,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   }
   function readyPage() {
     const page = visiblePage();
-    if (page && active && bounds && !active.error && !demonstration.isRecording() &&
+    if (page && active && bounds && !active.error && !demonstration.isRecording() && !annotation.active() &&
         !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
   }
   let sessionId = '';
@@ -169,11 +198,50 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     return !!intent && intent.until > performance.now() && view?.webContents === page &&
       (intent.target ? webAddress(initialURL) === intent.target : view.getVisible()) &&
       !win.isDestroyed() && !win.isMinimized() && (testing || win.isFocused()) && !tools.automating();
-  }, publish, location.defaultPath, testing ? app.getPath('userData') : undefined);
+  }, publish, location, testing ? app.getPath('userData') : undefined);
+  function optionTarget() {
+    const web = active?.view?.webContents;
+    if (!active || !web || web.isDestroyed() || active.error || web.isLoadingMainFrame() ||
+        web.getURL() !== active.url || !windowVisible() || tools.automating()) return;
+    return { id: active.id, web, document: sessionId + ':' + documentRevision, revision: documentRevision,
+      visible: active.view?.getVisible() === true };
+  }
+
+  const annotation = browserAnnotation((id, requireVisible) => {
+    const target = optionTarget();
+    if (target?.id !== id || demonstration.isRecording() || (requireVisible && target.web !== visiblePage())) return;
+    return { web: target.web, scope: JSON.stringify([target.document, active?.view?.getBounds(), target.web.getZoomFactor()]) };
+  });
+  listen(AnnotationChannel.Start, async (id, revision) => {
+    if (revision !== documentRevision) return;
+    const frame = await annotation.start(id);
+    if (frame) tools.invalidate();
+    return frame;
+  });
+  listen(AnnotationChannel.Inspect, annotation.inspect);
+  listen(AnnotationChannel.End, annotation.end);
+
+  const currentBrowserOption = () => annotation.active() ? undefined : optionTarget();
+  const imports = connectBrowserImport({
+    win, listen, browserSession: isolated, current: () => demonstration.isRecording() ? undefined : currentBrowserOption(), language,
+  });
+  const options = connectBrowserOptions({
+    win, listen, browserSession: isolated, current: currentBrowserOption,
+    clearHistory: () => removeVisits(undefined), clearDownloads: downloads.clear, clearPasswords: imports.clearPasswords,
+    language, downloadPath: location.defaultPath,
+  });
+  function changeDocument() {
+    documentRevision++;
+    options.invalidate();
+    annotation.clear();
+    tools.invalidate();
+  }
+
   listen(BrowserChannel.Download, (id, action) => downloads.act(id, action));
+  listen(BrowserChannel.DownloadClear, downloads.clear);
   listen(BrowserChannel.DownloadLocation, location.change);
   listen(BrowserChannel.Demonstration, (id, action) => {
-    if (!active || id !== active.id || tools.automating()) return false;
+    if (!active || id !== active.id || tools.automating() || annotation.active()) return false;
     if (action === 'capture') return demonstration.capture();
     if (!demonstration.act(action)) return false;
     if (demonstration.isRecording()) tools.invalidate();
@@ -196,7 +264,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
       tabs: [...tabs.values()].map(({ id, url, title, faviconUrl }) => ({
         id, url, title, ...(faviconUrl ? { faviconUrl } : {}),
       })),
-      activeId: active?.id, approvedTab, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
+      activeId: active?.id, documentRevision, approvedTab, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
       url: active?.url ?? '', title: active?.title ?? '', error: active?.error,
       loading: !!page?.isLoadingMainFrame(),
       canBack: !!history?.canGoBack(), canForward: !!history?.canGoForward(),
@@ -207,22 +275,38 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   }
   function save(change: (items: BrowserVisit[]) => BrowserVisit[] | undefined) {
     return withJsonFile(file, async commit => {
-      const items = change(recent);
+      const items = change(visits);
       if (!items) return;
-      const next = recentSites(items);
+      const next = retainedVisits(items);
       await commit(next);
-      recent = next;
+      visits = next;
+      recent = recentSites(next);
       publish();
+    });
+  }
+  function removeVisits(urls: unknown) {
+    if (urls === undefined) return save(items => items.length ? [] : undefined);
+    if (!Array.isArray(urls) || urls.length > historyLimit)
+      throw new Error('Invalid visit selection');
+    const selected = new Set<string>();
+    for (const url of urls) {
+      const address = visit(url, '', false)?.url;
+      if (!address) throw new Error('Invalid visit selection');
+      selected.add(address);
+    }
+    return save(items => {
+      const remaining = items.filter(item => !selected.has(item.url));
+      if (remaining.length !== items.length) return remaining;
     });
   }
   function remember({ url, title, faviconUrl }: Tab) {
     const current = visit(url, title, false);
     if (!current) return;
+    const lastVisitAt = Date.now();
     void save(items => {
       const existing = items.find(item => item.url === current.url);
       const icon = faviconUrl ?? existing?.faviconUrl;
-      const entry = { ...current, pinned: existing?.pinned ?? false, ...(icon ? { faviconUrl: icon } : {}) };
-      if (existing && existing === items[0] && existing.title === entry.title && existing.faviconUrl === entry.faviconUrl) return;
+      const entry = { ...current, pinned: existing?.pinned ?? false, lastVisitAt, ...(icon ? { faviconUrl: icon } : {}) };
       return [entry, ...items.filter(item => item.url !== current.url)];
     }).catch(() => console.warn('[Browser] Could not save recent visit'));
   }
@@ -235,7 +319,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   function rememberFavicon(url: string, faviconUrl: string, onlyMissing = false) {
     return save(items => {
       const entry = items.find(item => item.url === url);
-      if (!entry || entry.faviconUrl === faviconUrl || (onlyMissing && entry.faviconUrl)) return;
+      if (!entry || entry.faviconUrl === faviconUrl || (onlyMissing && entry.faviconUrl) || !recent.includes(entry)) return;
       return items.map(item => item === entry ? { ...item, faviconUrl } : item);
     }).catch(() => console.warn('[Browser] Could not save site icon'));
   }
@@ -278,7 +362,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (tab === active) return;
     approvedTab = undefined;
     bounds = undefined;
-    tools.invalidate();
+    changeDocument();
     position();
     active = tab;
   }
@@ -370,7 +454,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     page.on('destroyed', () => {
       cancelIcon();
       if (tab.view !== current) return;
-      if (tab === active) tools.invalidate();
+      if (tab === active) changeDocument();
       tab.view = undefined;
       if (!win.isDestroyed()) win.contentView.removeChildView(current);
       tab.error = 'crash';
@@ -391,7 +475,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     page.on('did-start-navigation', event => {
       if (tab.view !== current || !event.isMainFrame) return;
       if (tab === active) {
-        tools.invalidate();
+        changeDocument();
         demonstration.invalidate();
       }
       const address = webAddress(event.url);
@@ -428,7 +512,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     page.on('page-favicon-updated', (_event, candidates) => requestIcon(candidates));
     page.on('did-navigate-in-page', (_event, _url, main) => {
       if (!main || tab.view !== current) return;
-      if (tab === active) tools.invalidate();
+      if (tab === active) changeDocument();
       committed();
     });
     page.on('did-stop-loading', () => {
@@ -443,13 +527,13 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     page.on('did-fail-load', (_event, code, _description, _url, main) => {
       if (tab.view !== current || !main || code === -3) return;
       tab.error = 'load';
-      if (tab === active) position();
+      if (tab === active) { changeDocument(); position(); }
       publish();
     });
     page.on('render-process-gone', () => {
       if (tab.view !== current) return;
       tab.error = 'crash';
-      if (tab === active) position();
+      if (tab === active) { changeDocument(); position(); }
       publish();
     });
     return current;
@@ -457,7 +541,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
   function navigate(tab: Tab, value: unknown, fromAddressBar = false) {
     const address = webAddress(value);
     if (!address) return false;
-    if (tab === active) tools.invalidate();
+    if (tab === active) changeDocument();
     const view = tab.view ?? createPage(tab);
     applyNavigationAddress(tab, address);
     tab.error = undefined;
@@ -531,14 +615,20 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (action === 'stop') page.stop();
     if (action === 'reload') page.reload();
   });
+  listen(BrowserChannel.HistoryList, () => visits);
+  listen(BrowserChannel.HistoryRemove, removeVisits);
   listen(BrowserChannel.History, (url, action) => {
-    if (typeof url !== 'string' || (action !== 'delete' && action !== 'pin' && action !== 'unpin'))
+    const address = visit(url, '', false)?.url;
+    if (!address || (action !== 'delete' && action !== 'pin' && action !== 'unpin'))
       throw new Error('Invalid visit');
+    if (action === 'delete') return removeVisits([address]);
+    const pinned = action === 'pin';
     return save(items => {
-      const entry = items.find(item => item.url === url);
-      if (!entry) return;
-      const others = items.filter(item => item !== entry);
-      return action === 'delete' ? others : [{ ...entry, pinned: action === 'pin' }, ...others];
+      const entry = items.find(item => item.url === address);
+      if (!entry || entry.pinned === pinned) return;
+      if (pinned && items.filter(item => item.pinned).length >= recentLimit)
+        throw new Error('Recent visit pin limit reached');
+      return items.map(item => item === entry ? { ...item, pinned } : item);
     });
   });
   listen(BrowserChannel.HistoryFavicon, async url => {
@@ -547,7 +637,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     const { origin } = new URL(entry.url);
     let operation = historyFaviconRequests.get(origin);
     if (!operation) {
-      if (historyFaviconRequests.size >= limit) return;
+      if (historyFaviconRequests.size >= recentLimit) return;
       operation = loadBrowserFavicon(isolated, origin, [], historyFaviconLifetime.signal, proxyCredentials)
         .finally(() => historyFaviconRequests.delete(origin));
       historyFaviconRequests.set(origin, operation);
@@ -572,7 +662,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     if (sessionId === id) return;
     sessionId = id;
     approvedTab = undefined;
-    tools.invalidate();
+    changeDocument();
     demonstration.clear();
     publish();
   }

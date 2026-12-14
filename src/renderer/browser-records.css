@@ -1,0 +1,61 @@
+.browser-record-page { display: flex; flex-direction: column; gap: 24px; width: 100%; min-width: 0; padding-bottom: 32px; }
+.browser-record-page [hidden] { display: none; }
+.browser-record-page #browser-record-title { margin: 0; font-size: 24px; line-height: 32px; font-weight: 600; text-align: center; }
+.browser-record-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 14px; }
+.browser-record-breadcrumb b { font-weight: 400; }
+.browser-record-breadcrumb [aria-current] { color: var(--foreground); }
+.settings-body .browser-record-breadcrumb button { padding: 2px; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: inherit; }
+.settings-body .browser-record-breadcrumb button:hover { color: var(--foreground); }
+.settings-body .browser-record-breadcrumb #browser-record-back { display: grid; place-items: center; width: 28px; height: 28px; }
+.settings-body .browser-record-breadcrumb #browser-record-back:hover { background: var(--surface-raised); }
+.browser-record-breadcrumb svg { width: 16px; height: 16px; }
+.browser-record-search { position: relative; display: block; }
+.browser-record-search svg { position: absolute; top: 10px; left: 12px; width: 16px; height: 16px; color: var(--text-secondary); pointer-events: none; }
+.settings-body .browser-record-search input { display: block; width: 100%; height: 36px; padding: 0 16px 0 36px; border-radius: 999px; background: var(--surface-raised); font-size: 14px; }
+.settings-body .browser-record-search input:focus { border-color: var(--primary); outline: none; }
+.browser-record-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-body .browser-record-heading h3 { margin: 0; font-size: 14px; }
+.browser-record-heading > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-body .browser-record-heading button { border: 0; border-radius: 8px; padding: 6px 12px; background: var(--surface-raised); font-size: 12px; }
+.settings-body .browser-record-heading button:hover { color: var(--primary); }
+.settings-body .browser-record-heading button[data-armed=true] { background: var(--destructive); color: white; }
+.settings-body .browser-record-error { margin: 0; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--destructive) 10%, transparent); }
+.settings-body .browser-record-loading, .settings-body .browser-record-empty { margin: 0; padding: 58px 16px; text-align: center; }
+.browser-record-empty, .browser-record-group { border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--surface-raised) 25%, var(--background)); }
+.browser-downloads-empty { display: grid; justify-items: center; gap: 6px; border-radius: 16px; }
+.browser-downloads-empty svg { width: 32px; height: 32px; margin-bottom: 6px; color: var(--text-secondary); }
+.browser-downloads-empty strong { font-size: 16px; font-weight: 600; }
+.settings-body .browser-downloads-empty p { margin: 0; }
+.browser-record-group + .browser-record-group { margin-top: -16px; }
+.settings-body button.browser-record-group-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 12px 16px; border: 0; background: transparent; font-size: 14px; font-weight: 600; }
+.settings-body button.browser-record-group-toggle:hover { background: var(--surface-raised); }
+.browser-record-group-toggle svg { width: 16px; height: 16px; color: var(--text-secondary); }
+.browser-record-items { padding: 0 16px; }
+.browser-record-group-toggle + .browser-record-items { border-top: 1px solid var(--border); }
+.browser-record-entry { display: flex; min-height: 64px; align-items: center; gap: 12px; padding: 12px 0; font-size: 14px; }
+.browser-record-entry + .browser-record-entry { border-top: 1px solid var(--border); }
+.browser-record-entry input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+.browser-history-icon { width: 20px; height: 20px; flex: none; object-fit: contain; color: var(--text-secondary); }
+.browser-record-file, .settings-body button.browser-record-site { display: block; flex: 1; min-width: 0; color: var(--foreground); }
+.settings-body button.browser-record-site { padding: 0; border: 0; background: transparent; text-align: left; font-size: 14px; }
+.settings-body button.browser-record-site:hover { background: transparent; color: var(--primary); }
+.browser-record-site > *, .browser-record-file > :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-body .browser-record-site small, .settings-body .browser-record-file small, .browser-record-entry time { font-size: 12px; color: var(--text-secondary); }
+.browser-record-entry time { flex: none; font-variant-numeric: tabular-nums; }
+.browser-record-row-actions { display: flex; flex: none; align-items: center; gap: 4px; }
+.settings-body .browser-record-icon-button { display: grid; place-items: center; width: 28px; height: 28px; padding: 4px; border: 0; border-radius: 6px; color: var(--text-secondary); background: transparent; }
+.browser-record-icon-button svg { width: 16px; height: 16px; }
+.settings-body .browser-record-icon-button[aria-pressed=true], .settings-body .browser-record-icon-button:hover { color: var(--primary); }
+.settings-body .browser-record-icon-button[data-record-action=delete]:hover { color: var(--destructive); }
+@media (hover: hover) {
+  .browser-record-icon-button[data-quiet=true] { opacity: 0; }
+  .browser-record-entry:is(:hover,:focus-within) .browser-record-icon-button[data-quiet=true] { opacity: 1; }
+}
+.browser-download-document { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 12px; background: var(--primary-muted); color: var(--primary); }
+.browser-download-document svg { width: 20px; height: 20px; }
+.browser-record-file strong { font-weight: 600; }
+.browser-record-file progress { display: block; width: 100%; height: 4px; margin-top: 8px; accent-color: var(--primary); }
+@media (max-width: 800px) {
+  .browser-record-entry { gap: 8px; }
+  .browser-record-entry time { display: none; }
+}

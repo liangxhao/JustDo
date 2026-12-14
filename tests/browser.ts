@@ -11,6 +11,8 @@ import { app, BaseWindow, BrowserWindow, dialog, session, shell, WebContentsView
 import type { BrowserState } from '../src/browser.js';
 import type { ProxyConfig } from '../src/proxy.js';
 import { dragPanel, showLauncher } from './panel.js';
+import { verifyBrowserAnnotation } from './browser-annotation.js';
+import { verifyBrowserImport } from './browser-import.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -225,7 +227,25 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await check('valid launcher address', "q('#launch-go:enabled')");
     await click('#launch-go');
     await loaded(1);
-    await check('new connection browser tools enabled', "q('#browser-tools[data-enabled=true]')?.checkVisibility()");
+    const openOptions = async () => {
+      await click('#browser-more');
+      await check('browser options open', "q('#browser-options-menu')?.checkVisibility()");
+    };
+    const closeOptions = () => run("q('#browser-options-menu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await check('browser toolbar restores the three groups in order', `
+      q('#browser-demo-button[aria-label=录制操作]') && q('#browser-annotation-switch[aria-label=切换标注方式]') &&
+      q('#browser-more[aria-label=更多浏览器选项]') &&
+      q('.web-toolbar .web-location').nextElementSibling === q('.browser-record-tools') &&
+      q('.browser-record-tools').nextElementSibling === q('.browser-annotation-tools') &&
+      q('.browser-annotation-tools').nextElementSibling === q('#browser-more')
+    `);
+    await openOptions();
+    await check('browser plugin entry remains available', "q('#browser-options-menu #browser-tools[data-enabled=true]')");
+    assert.deepEqual(await run(`[...q('#browser-options-menu').querySelectorAll('[role=menuitem]')].slice(0,9).map(item=>item.id)`), [
+      'browser-option-find', 'browser-option-print', 'browser-option-devtools', 'browser-option-screenshot',
+      'browser-import-data', 'browser-download-button', 'browser-option-history', 'browser-option-clear', 'browser-option-settings',
+    ]);
+    await closeOptions();
     const view = windows.flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
       child instanceof WebContentsView && child.webContents.getURL() === base + '1');
     assert.ok(view);
@@ -239,8 +259,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#nav-settings');
       await check('browser settings navigation', "q('#settings-browser')");
       await click('#settings-browser');
-      await run("(() => {const select = q('#browser-tab-limit'); select.value = '" + limit +
-        "'; select.dispatchEvent(new Event('change', {bubbles:true}));})()");
+      await run("(() => {q('#browser-tab-limit').focus(); input('#browser-tab-limit', '" + limit + "'); q('#browser-tab-limit').blur();})()");
       await check('saved browser tab limit', "q('#browser-tab-limit:enabled')?.value === '" + limit +
         "' && (await window.harness.preferences()).browserTabLimit === " + limit);
       await click('#close-settings');
@@ -267,8 +286,29 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       view.getVisible() && view.getBounds().width === originalBounds.width && page.getURL() === base + '1'));
     const downloadDirectory = mkdtempSync(resolve(app.getPath('userData'), '下载 位置-'));
     await openProxy();
-    await check('system download location by default',
-      "q('#choose-download-location:enabled') && !q('#reset-download-location')");
+    await check('browser settings restores the card order and default download prompt', `
+      q('#choose-download-location:enabled') && !q('#reset-download-location') &&
+      q('#browser-ask-download[aria-checked=true]') &&
+      [...document.querySelectorAll('.browser-settings > .browser-settings-card')].map(card => card.id).join(',') ===
+        'browser-assistant-control,browser-link-settings,browser-embedded-settings,browser-proxy'
+    `);
+    const otherTools = (await run<import('../src/protocol.js').ModelInfo>('window.harness.modelInfo()'));
+    for (const enabled of [false, true]) {
+      await check('browser control setting available', "q('#browser-control-toggle:enabled')");
+      await click('#browser-control-toggle');
+      await check('settings switch changes browser tool registration',
+        `q('#browser-control-toggle[aria-checked=${enabled}]:enabled') &&
+        !!(await window.harness.state()).registeredTools?.includes('browser_navigate') === ${enabled}`);
+      const current = await run<import('../src/protocol.js').ModelInfo>('window.harness.modelInfo()');
+      assert.equal(current.askEnabled, otherTools.askEnabled);
+      assert.equal(current.drawEnabled, otherTools.drawEnabled);
+    }
+    await click('#browser-ask-download');
+    await check('download prompt setting saved off', `q('#browser-ask-download[aria-checked=false]') &&
+      !(await window.harness.browser.downloadLocation()).askEveryTime`);
+    await click('#browser-ask-download');
+    await check('download prompt setting saved on', `q('#browser-ask-download[aria-checked=true]') &&
+      (await window.harness.browser.downloadLocation()).askEveryTime`);
     const openDialog = dialog.showOpenDialog;
     let cancelFolder = true;
     let pickerCalled = false;
@@ -307,18 +347,16 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await page.executeJavaScript(download, true);
     await check('file downloaded to isolated profile', "(await window.harness.browser.state()).downloads.some(item => item.filename === 'fixture.txt' && item.status === 'completed' && item.received === 24)");
     assert.equal((await saveOptions).defaultPath, resolve(downloadDirectory, 'fixture.txt'));
+    await openOptions();
     await click('#browser-download-button');
-    await check('downloads show the completed file', "q('#browser-downloads[open] [data-download-status=completed]')?.textContent.includes('fixture.txt')");
-    await waitFor('download overlay hides the webpage', () => !view.getVisible());
-    await click('#browser-downloads header button');
-    await waitFor('webpage restored after closing downloads', () => view.getVisible());
+    await check('downloads opens the dedicated browser settings page', "q('#model-settings[open] #browser-downloads-page') && !q('#browser-embedded-settings') && document.activeElement === q('#download-search')");
+    await waitFor('download settings hide the webpage', () => !view.getVisible());
     rmdirSync(downloadDirectory);
-    await openProxy();
+    await click('#browser-record-back');
     await check('unavailable download folder can be reset', "q('#browser-download-location-unavailable') && q('#reset-download-location:enabled')");
     await click('#reset-download-location');
     await check('system download folder restored',
       "q('#choose-download-location:enabled') && !q('#reset-download-location') && !q('#browser-download-location-unavailable')");
-    await check('download settings entry', "q('#manage-browser-downloads[aria-expanded=false]')");
     await click('#manage-browser-downloads');
     const savedDownload = '#browser-download-settings-list [data-download-status=completed]';
     await check('settings show the same completed file',
@@ -327,9 +365,12 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     let revealed = '';
     shell.showItemInFolder = path => { revealed = path; };
     try {
-      await click(savedDownload + ' button');
+      await click(savedDownload + ' [data-record-action=reveal]');
       await waitFor('settings reveal the completed file', () => !!revealed);
       assert.match(revealed, /-fixture\.txt$/);
+      assert.equal(readFileSync(revealed).length, 24);
+      await click(savedDownload + ' [data-record-action=delete]');
+      await check('deleting a download record removes it from the list', "!q('" + savedDownload + "') && !(await window.harness.browser.state()).downloads.length");
       assert.equal(readFileSync(revealed).length, 24);
     } finally {
       shell.showItemInFolder = showItemInFolder;
@@ -337,9 +378,13 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#close-settings');
     await waitFor('webpage restored after closing download settings', () => view.getVisible());
     await click('#browser-demo-button');
-    await check('start recording', "q('#browser-start-demonstration:enabled')");
-    await click('#browser-start-demonstration');
-    await waitFor('recording restores the visible webpage', () => view.getVisible());
+    await check('direct recording starts with the three groups visible',
+      "q('#browser-record-pause[aria-pressed=false]') && q('#browser-annotation-button:disabled') && q('#browser-more')");
+    await click('#browser-record-pause');
+    await check('recording can pause', "q('#browser-record-pause[aria-pressed=true]')");
+    await click('#browser-record-pause');
+    await check('recording can resume', "q('#browser-record-pause[aria-pressed=false]')");
+    await waitFor('recording leaves the webpage visible', () => view.getVisible());
     await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
     assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
     await page.executeJavaScript("const sample=document.createElement('button');sample.textContent='演示按钮';sample.style='position:fixed;top:0;left:0;width:140px;height:40px';document.body.append(sample);void 0");
@@ -354,6 +399,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await check('recorded steps added to the draft', "q('#prompt').value.includes('演示按钮')");
     await run("input('#prompt','')");
     await waitFor('webpage restored after recording', () => view.getVisible());
+    await page.executeJavaScript('sample.remove()');
     const popupClosed = await verifyLoginPopup(page, owner, new URL(base).origin);
     for (const address of ['file:///local', 'javascript:void(0)', 'https://user:pass@localhost/']) {
       assert.equal(await run('window.harness.browser.navigate(' + JSON.stringify(address) + ', "' + firstId + '")'), false);
@@ -391,6 +437,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await loaded(1);
     await waitFor('original page retained', () => view.getVisible() && !popup.getVisible() && popupPage.isAudioMuted());
     assert.equal(await page.executeJavaScript('document.body.dataset.marker'), 'original');
+    await verifyBrowserAnnotation({ run, click, check }, owner, view);
+    await verifyBrowserImport({ run }, owner, view, 'window.harness.browser.imports');
+    await verifyBrowserOptions({ run, click, check }, view, openOptions, closeOptions);
     await page.executeJavaScript("document.querySelector('#next').click()", true);
     await check('no popup over capacity', "q('#browser-capacity')?.checkVisibility() && document.querySelectorAll('[data-browser-tab]').length === 2");
     await click('[data-browser-tab][data-selected=false] button:last-child');
@@ -409,9 +458,12 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#browser-forward');
     await loaded(2);
     const before = visits;
+    const beforeReload = await state();
     await click('#browser-reload');
     await waitFor('browser refresh', () => visits > before);
     await loaded(2);
+    assert.equal(await run(`window.harness.browser.options.command(${JSON.stringify({ tabId: firstId,
+      url: beforeReload.url, revision: beforeReload.documentRevision, type: 'zoom', factor: 1.4 })}).then(result => result.ok)`), false);
     await check('committed browser history follows navigation order', `
       JSON.stringify((await window.harness.browser.state()).recent.filter(item =>
         item.url.startsWith(${JSON.stringify(base)}) && item.url !== ${JSON.stringify(base + 'site-login')}).map(item => item.url)) ===
@@ -446,13 +498,13 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     for (const [plugin, enabled] of [
       ['ask-user-question', false], ['ask-user-question', true], ['browser', false], ['browser', true],
     ] as const) {
+      await openOptions();
       await click('#browser-tools');
       const toggle = '[data-plugin-id=' + plugin + '] [role=switch]';
       await check('browser settings accessible', "q('" + toggle + ":enabled')?.checkVisibility()");
       await click(toggle);
       await check('plugin registration changed: ' + plugin, "q('" + toggle + ":enabled')?.getAttribute('aria-checked') === '" + enabled + "'" +
-        " && q('[data-plugin-id=" + plugin + "]')?.dataset.registered === '" + enabled + "'" +
-        " && q('#browser-tools')?.dataset.enabled === '" + (plugin !== 'browser' || enabled) + "'");
+        " && q('[data-plugin-id=" + plugin + "]')?.dataset.registered === '" + enabled + "'");
       await click('#nav-home');
       await check('host tools removed and draft retained',
         "!q('[data-panel-tab=chat], [data-panel-tab=terminal]') && q('#prompt:enabled')?.value === '保留未发送的内容'");
@@ -460,6 +512,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await waitFor('same browser page after plugin change', () => !page.isDestroyed() &&
         view.getVisible() && page.getURL() === base + '2');
       assert.equal(await page.executeJavaScript('document.body.dataset.marker'), 'keep-page');
+      await openOptions();
+      await check('plugin state in browser menu', "q('#browser-tools')?.dataset.enabled === '" + (plugin !== 'browser' || enabled) + "'");
+      await closeOptions();
     }
     await run("input('#prompt','')");
     await click('#nav-settings');
@@ -467,7 +522,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#settings-model');
     await click('#save-model');
     await check('model settings retain the browser plugin selection',
-      "!q('#model-settings') && q('#prompt:enabled') && q('#browser-tools[data-enabled=true]')");
+      "!q('#model-settings') && q('#prompt:enabled')");
+    await openOptions();
+    await check('browser menu keeps the enabled state', "q('#browser-tools[data-enabled=true]')");
+    await closeOptions();
     await waitFor('page survives same connection', () => !page.isDestroyed() && view.getVisible());
     await click('[data-testid=toggle-workspace]');
     await waitFor('hide collapsed browser', () => !view.getVisible() && page.isAudioMuted());
@@ -509,11 +567,15 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     const recent = (await state()).recent;
     assert.deepEqual(recent.map(item => item.url), [1, 10, 9, 8, 7, 6, 5, 4].map(id => base + id));
     const persisted = () => JSON.parse(readFileSync(resolve(app.getPath('userData'), 'browser-visits.json'), 'utf8'));
-    assert.deepEqual(persisted(), recent);
+    const savedVisits = await run<BrowserState['recent']>('window.harness.browser.listHistory()');
+    assert.deepEqual(persisted(), savedVisits);
+    assert.ok(savedVisits.length > recent.length);
+    assert.ok(savedVisits.some(item => item.url === base + '3' && item.lastVisitAt));
     await capture('desktop-browser-recent.png');
     await click(first + ' .recent-delete');
-    await check('delete recent site', "!q('" + first + "')");
-    assert.deepEqual(persisted(), recent.slice(1));
+    await check('delete recent site and refill the launcher', "!q('" + first + "') && q('[data-recent-url=\"" + base + "3\"]')");
+    assert.deepEqual((await state()).recent.map(item => item.url), [10, 9, 8, 7, 6, 5, 4, 3].map(id => base + id));
+    assert.equal(persisted().some((item: BrowserState['recent'][number]) => item.url === base + '1'), false);
     await click('[data-panel-tab=browser]');
     await waitFor('restore background browser', () => view.getVisible());
     await click('#panel-close');
@@ -574,10 +636,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       const presetTab = (await state()).activeId;
 
       await openProxy();
-      await check('first search saved its provider', "q('#browser-search-engine')?.value === 'baidu' && q('#browser-search-save:disabled')");
+      await check('first search saved its provider', "q('#browser-search-engine')?.value === 'baidu' && !q('#browser-search-save')");
       await chooseSearch('google');
-      await click('#browser-search-save');
-      await check('settings switched to Google', "q('#browser-search-save:disabled') && " +
+      await check('settings switched to Google', "q('#browser-search-engine:enabled')?.value === 'google' && " +
         "(await window.harness.preferences()).browserSearchTemplate === 'https://www.google.com/search?q={query}'");
       await click('#close-settings');
       await run("input('#browser-url','26')");
@@ -631,8 +692,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await openProxy();
     assert.equal(await run("q('#browser-search-template').value"), template);
     await chooseSearch('off');
-    await click('#browser-search-save');
-    await check('disable configured search provider', "q('#browser-search-save:disabled') && " +
+    await check('disable configured search provider', "q('#browser-search-engine:enabled')?.value === 'off' && " +
       "(await window.harness.preferences()).browserSearchTemplate === ''");
     await click('#close-settings');
     await click('#panel-close');
@@ -642,6 +702,26 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#launch-go');
     await check('disabled search keeps only address navigation', "q('#launch-url[aria-invalid=true]') && !q('#launch-search-choices')");
     assert.deepEqual(searches, [term, '138']);
+
+    await openProxy();
+    await click('#manage-browser-history');
+    await check('history management works without an open web tab',
+      "q('#browser-history-page') && document.activeElement === q('#history-search') && q('#browser-history-clear:enabled')");
+    await run("input('#history-search','项目资料 /10')");
+    const historyRow = `[data-history-url="${base}10"]`;
+    await check('history search only shows matching visits', `q('${historyRow}') && document.querySelectorAll('[data-history-url]').length === 1`);
+    await click(historyRow + ' input[type=checkbox]');
+    await click('#browser-history-delete-selected');
+    await check('delete selected browsing record', `!q('${historyRow}') && !(await window.harness.browser.listHistory()).some(item => item.url === '${base}10')`);
+    await run("input('#history-search','项目资料 /8')");
+    const openHistoryRow = `[data-history-url="${base}8"] .browser-record-site`;
+    await check('filtered history offers a page to reopen', `q('${openHistoryRow}:enabled')`);
+    await click(openHistoryRow);
+    await loaded(8);
+    await check('history page opens in the sidebar after settings closes', "!q('#model-settings')");
+    await click('#panel-close');
+    await check('close page reopened from history', "!q('[data-panel-tab=browser]')");
+    await showLauncher({ run, click, check });
   } finally {
     server.close();
     server.closeAllConnections();
@@ -739,8 +819,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     assert.ok(opened && !opened.isError);
     assert.doesNotMatch(opened.text, /核对库存|执行查询/);
     assert.equal(requestedPaths.has('/first'), true);
-    await check('approved first navigation reveals the browser', sidebar +
-      " && q('#browser-tools[data-enabled=true]')?.checkVisibility()");
+    await check('approved first navigation reveals the browser', sidebar + " && q('#browser-more')?.checkVisibility()");
     const view = BrowserWindow.getAllWindows().flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
       child instanceof WebContentsView && child.webContents.getURL() === site + '/first');
     assert.ok(view);
@@ -841,6 +920,71 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     server.closeAllConnections();
   }
 }
+async function verifyBrowserOptions({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>,
+  view: WebContentsView, openOptions: () => Promise<void>, closeOptions: () => Promise<void>) {
+  const page = view.webContents;
+  await page.executeJavaScript(`(() => {
+    const text = document.createElement('div');
+    text.id = 'browser-find-fixture';
+    text.textContent = 'toolbar-search-match toolbar-search-match';
+    document.body.prepend(text);
+  })()`);
+  await openOptions();
+  await waitFor('overflow menu does not get covered by the native view', () => !view.getVisible());
+  await click('#browser-option-find');
+  await check('page find input focuses', "document.activeElement === q('#browser-find-text')");
+  await run("input('#browser-find-text','toolbar-search-match')");
+  await check('native find has matching text', "q('#browser-find-matches')?.textContent === '1/2'");
+  await click('#browser-find-bar [aria-label=下一个匹配项]');
+  await check('native find moves to the next occurrence', "q('#browser-find-matches')?.textContent === '2/2'");
+  await click('#browser-find-bar [aria-label=关闭查找]');
+  await check('matching UI closes without changing tabs', "!q('#browser-find-bar')");
+  await page.executeJavaScript("document.querySelector('#browser-find-fixture').remove()");
+
+  await openOptions();
+  await click('#browser-zoom-in');
+  await check('browser zoom badge updates', "q('#browser-zoom-value')?.textContent === '110%'");
+  assert.ok(Math.abs(page.getZoomFactor() - 1.1) < 0.001);
+  await click('#browser-zoom-value');
+  await check('browser zoom restored', "q('#browser-zoom-value')?.textContent === '100%'");
+  await closeOptions();
+  await waitFor('native page restored after closing options', () => view.getVisible());
+
+  const pageURL = page.getURL();
+  const cookie = 'toolbar-clear-fixture';
+  await page.session.cookies.set({ url: pageURL, name: cookie, value: 'fixture' });
+  await openOptions();
+  await click('#browser-option-clear');
+  await check('clear data awaits a selected category', "q('#browser-clear-dialog[open] #browser-clear-submit:disabled')");
+  await click('#browser-clear-dialog input[name=site-data]');
+  await click('#browser-clear-submit');
+  await check('selected category cleared', "!q('#browser-clear-dialog') && q('.browser-option-feedback')?.textContent.includes('已清除')");
+  assert.equal((await page.session.cookies.get({ url: pageURL, name: cookie })).length, 0);
+  await waitFor('page restored after clearing data', () => view.getVisible());
+
+  const path = resolve(app.getPath('userData'), 'browser-menu.png');
+  const pick = dialog.showSaveDialog;
+  dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+  const throttled = page.getBackgroundThrottling();
+  page.setBackgroundThrottling(false);
+  try {
+    await openOptions();
+    await click('#browser-option-screenshot');
+    await check('native page screenshot saved', "q('.browser-option-feedback')?.textContent.includes('网页截图已保存')");
+    assert.equal(readFileSync(path).subarray(1, 4).toString(), 'PNG');
+  } finally {
+    page.setBackgroundThrottling(throttled);
+    dialog.showSaveDialog = pick;
+  }
+
+  await openOptions();
+  await click('#browser-option-history');
+  await check('history opens browser settings on its search field',
+    "q('#model-settings[open] #history-search') && document.activeElement === q('#history-search')");
+  await click('#close-settings');
+  await waitFor('browser returns after history settings', () => view.getVisible());
+}
+
 async function verifyEvidence({ run, click, check, capture }: Harness, page: Electron.WebContents,
   background: Electron.WebContents, view: WebContentsView) {
   const state = () => run<BrowserState['demonstration']>('(await window.harness.browser.state()).demonstration');
@@ -848,7 +992,9 @@ async function verifyEvidence({ run, click, check, capture }: Harness, page: Ele
   const request = (web: Electron.WebContents, method: string) => web.executeJavaScript(
     "fetch('/" + sensitive + "?code=" + sensitive + "', {method:'" + method + "', headers:{'X-Private':'" + sensitive +
     "'},body:'" + sensitive + "'}).then(response=>response.status)");
-  await click('#browser-demo-button');
+  await click('#browser-more');
+  await check('recording preferences in browser options', "q('#browser-option-recording:enabled')");
+  await click('#browser-option-recording');
   await check('recording off by default', "q('#browser-allow-pictures:not(:checked)') && q('#browser-allow-network:not(:checked)')");
   await click('#browser-clear-demo');
   await check('previous demo cleared', "!q('#browser-demonstration li')");

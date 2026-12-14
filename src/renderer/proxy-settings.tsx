@@ -1,6 +1,8 @@
+import { GlobeAltIcon } from '@heroicons/react/24/outline';
 import { useEffect, useState } from 'react';
 
 import { normalizeProxy, type ProxyConfig, type ProxyScope } from '../proxy.js';
+import { BrowserSettingsSelect } from './browser-settings-controls';
 import { i18nService } from './i18n';
 
 const labels = {
@@ -12,6 +14,7 @@ const labels = {
       manual: { label: '自定义代理', hint: '填写代理连接所需的信息。' },
     },
     appHint: '用于模型、侧边聊天、语音和 MCP 请求。更改设置会重连模型服务，并关闭临时侧聊和终端。',
+    browserMode: '代理模式', browserSave: '保存',
     browserHint: '仅用于内置网页。保存后会断开旧连接，必要时请刷新网页。本机回环地址默认直连。',
     address: '代理地址', format: '填写 HTTP 或 HTTPS 代理地址，账号和密码请在下方单独填写。',
     username: '代理账号', password: '代理密码', auth: '可选。支持 Basic 认证。清空账号并保存可移除凭据。',
@@ -33,6 +36,7 @@ const labels = {
       manual: { label: 'Custom proxy', hint: 'Enter the proxy connection details.' },
     },
     appHint: 'For model, side chat, speech and MCP requests. Changes reconnect the model service and close the temporary chat and terminal.',
+    browserMode: 'Proxy mode', browserSave: 'Save',
     browserHint: 'For built-in web pages only. Saving closes existing connections. Reload pages if needed. Loopback addresses bypass the proxy by default.',
     address: 'Proxy URL', format: 'Enter an HTTP or HTTPS proxy address. Use the separate fields below for credentials.',
     username: 'Proxy username', password: 'Proxy password', auth: 'Optional Basic authentication. Clear the username and save to remove credentials.',
@@ -96,16 +100,16 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
       lock(false);
     }
   }
-  return <form className={browser ? 'settings-card proxy-settings' : 'proxy-settings developer-proxy-settings'}
-    id={id} aria-label={t[scope]} noValidate onSubmit={event => { event.preventDefault(); void apply(); }}>
-    {browser ? <div className="settings-row">
-      <div><strong>{t.browser}</strong><p>{t.browserHint}</p>
-        {value.mode !== 'direct' && <p>{t.risk}</p>}
+  const row = browser ? 'browser-settings-row' : 'settings-row';
+  const fields = <>
+    {browser ? <div className={row}>
+      <div><label htmlFor={id + '-mode'}>{t.browserMode}</label><p id={id + '-description'}>{t.browserHint}</p>
+        {value.mode === 'manual' && <p>{t.risk}</p>}
       </div>
-      <select id={id + '-mode'} aria-label={t.browser} value={value.mode} disabled={busy}
+      <BrowserSettingsSelect id={id + '-mode'} aria-describedby={id + '-description'} value={value.mode} disabled={busy}
         onChange={event => change({ ...value, mode: event.target.value as ProxyConfig['mode'] })}>
-        {proxyModes.map(mode => <option key={mode} value={mode}>{t[mode]}</option>)}
-      </select>
+        {proxyModes.map(mode => <option key={mode} value={mode}>{t.appModes[mode].label}</option>)}
+      </BrowserSettingsSelect>
     </div> : <>
       <h3 id={id + '-heading'}>{t.application}</h3>
       <p>{t.appHint}</p>
@@ -119,19 +123,19 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
       {value.mode === 'system' && <p>{t.systemHint}</p>}
       {value.mode !== 'direct' && <p>{t.risk}</p>}
     </>}
-    {value.mode === 'manual' && <div className="proxy-manual-fields">
-      <div className="settings-row">
+    {value.mode === 'manual' && <div className={browser ? 'browser-proxy-fields' : 'proxy-manual-fields'}>
+      <div className={row}>
         <div><strong><label htmlFor={id + '-url'}>{t.address}</label></strong><p>{t.format}</p></div>
         <input type="url" autoComplete="off" spellCheck={false} maxLength={512} id={id + '-url'} disabled={busy}
           placeholder="http://proxy.lan:8080" value={value.url}
           onChange={event => change({ ...value, url: event.target.value, password: undefined })} />
       </div>
-      <div className="settings-row">
+      <div className={row}>
         <div><strong><label htmlFor={id + '-username'}>{t.username}</label></strong><p>{t.auth}</p></div>
         <input autoComplete="off" spellCheck={false} maxLength={128} id={id + '-username'} disabled={busy}
           value={value.username ?? ''} onChange={event => change({ ...value, username: event.target.value, password: undefined })} />
       </div>
-      <div className="settings-row">
+      <div className={row}>
         <div><strong><label htmlFor={id + '-password'}>{t.password}</label></strong><p>{t.passwordHint}</p>
           {keep && <p>{t.keep}</p>}
         </div>
@@ -139,7 +143,7 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
           disabled={busy || !value.username?.trim()} value={value.password ?? ''}
           onChange={event => change({ ...value, password: event.target.value })} />
       </div>
-      <div className="settings-row">
+      <div className={row}>
         <div><strong><label htmlFor={id + '-bypass'}>{t.bypass}</label></strong><p>{t.bypassHint}</p>
           {!browser && <p>{t.local}</p>}
         </div>
@@ -147,13 +151,20 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
           placeholder="*.lan, 10.0.0.1" value={value.bypass} onChange={event => change({ ...value, bypass: event.target.value })} />
       </div>
     </div>}
-    <div className="settings-row">
+    <div className={browser ? 'browser-proxy-actions' : row}>
       <div>{feedback ? <p id={id + '-' + feedback} role={feedback === 'saved' ? 'status' : 'alert'}>{t[feedback]}</p>
         : busy && <p>{t.busy}</p>}</div>
       <div className="assistant-actions">
         {draft && <button type="button" disabled={busy} onClick={() => change()}>{t.cancel}</button>}
-        <button className="primary-action" id={id + '-save'} disabled={!draft || busy}>{t.save}</button>
+        <button className="primary-action" id={id + '-save'} disabled={!draft || busy}>{browser ? t.browserSave : t.save}</button>
       </div>
     </div>
+  </>;
+  return <form className={browser ? 'browser-settings-card proxy-settings' : 'proxy-settings developer-proxy-settings'}
+    id={id} aria-label={t[scope]} noValidate onSubmit={event => { event.preventDefault(); void apply(); }}>
+    {browser ? <>
+      <header className="browser-settings-heading"><h2><GlobeAltIcon aria-hidden="true" />{t.browser}</h2></header>
+      <div className="browser-settings-card-body">{fields}</div>
+    </> : fields}
   </form>;
 }

@@ -81,7 +81,20 @@ async function provider(win: BrowserWindow) {
   let firstNavigationCall = '';
   let preferenceCall = '';
   let fileResult = '';
+  let messageLink = '';
+  let messageLinkRequests = 0;
+  const messagePath = '/chat-message-link?from=chat&mode=test';
   const server = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === messagePath) {
+      messageLinkRequests++;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('<title>Linked page from chat</title><p>Browser link test</p>');
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(404).end();
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -235,7 +248,8 @@ async function provider(win: BrowserWindow) {
       emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('验证后续轮')) {
       emit({ content: content.includes('排队附件正文')
-        ? '定位的专属文本 [项目文件](项目记录.txt) [上级文件](../outside.txt)'
+        ? '定位的专属文本 [项目文件](项目记录.txt) [上级文件](../outside.txt) ' +
+          '[浏览文档](浏览.html) [示例网页](' + messageLink + ') [带凭据地址](http://name:key@example.invalid/)'
         : '缺少排队附件' });
       emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('测试进行中引导')) {
@@ -277,8 +291,11 @@ async function provider(win: BrowserWindow) {
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
+  const origin = 'http://127.0.0.1:' + address.port;
+  messageLink = origin + messagePath;
   return {
-    url: 'http://127.0.0.1:' + address.port + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided,
+    url: origin + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, messageLink,
+    get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
@@ -1109,7 +1126,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyFilePreviews({ run, click, check, capture, directory });
       await verifyChatNavigation({ run, click, check, capture, send, reply,
         resume: model.followup.resume, resumeBad: model.badFollowup.resume,
-        resumeGuide: model.guidance.resume, resumeGuided: model.guided.resume, requestCount: () => model.requests });
+        resumeGuide: model.guidance.resume, resumeGuided: model.guided.resume, requestCount: () => model.requests,
+        messageLink: model.messageLink, messageLinkRequests: () => model.messageLinkRequests });
       await verifyTerminal({ run, click, check, capture, directory });
       const beforeSide = await state();
       await click('#tool-chat');

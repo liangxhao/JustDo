@@ -1,6 +1,6 @@
 import {
-  ArrowDownTrayIcon, ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, ClipboardDocumentListIcon, GlobeAltIcon,
-  SparklesIcon, MagnifyingGlassIcon, XMarkIcon,
+  ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, GlobeAltIcon, MagnifyingGlassIcon, PauseIcon, PlayIcon,
+  StopIcon, VideoCameraIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -10,7 +10,8 @@ import {
 import { i18nService } from './i18n';
 import { savePreferences, usePreferences } from './preferences-store';
 import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
-import { BrowserDownloadsDialog, downloadCopy } from './browser-downloads';
+import { useBrowserAnnotation } from './browser-annotation';
+import { type BrowserSettingsTarget, useBrowserMenu } from './browser-menu';
 import { covered, viewportOverlayAttributes } from './native-viewport';
 import { RecentFileCards } from './recent-files';
 import './browser.css';
@@ -22,7 +23,7 @@ const labels = {
     recent: '最近访问', empty: '暂无访问记录', pin: '固定', unpin: '取消固定', remove: '移除', save: '无法保存最近访问记录。',
     back: '后退', forward: '前进', reload: '刷新', stop: '停止加载', load: '无法打开此网页，请检查网址和网络后刷新。',
     crash: '网页停止响应，请刷新重试。',
-    loading: '正在读取最近访问…', enabled: '浏览器操作已启用，每次需确认。打开插件设置', disabled: '浏览器操作已关闭。打开插件设置',
+    loading: '正在读取最近访问…', record: '录制操作', pause: '暂停录制', resume: '继续录制', review: '操作演示', stopReview: '停止并预览',
   },
   en: {
     placeholder: 'Enter a web address', search: 'Enter a web address or search', go: 'Go', invalid: 'Enter an HTTP or HTTPS address without credentials.',
@@ -30,7 +31,7 @@ const labels = {
     recent: 'Recently visited', empty: 'No recent visits', pin: 'Pin', unpin: 'Unpin', remove: 'Remove', save: 'Could not save recent visits.',
     back: 'Back', forward: 'Forward', reload: 'Reload', stop: 'Stop loading', load: 'Check the address and your connection, then reload.',
     crash: 'Page unavailable. Reload to try again.',
-    loading: 'Loading recent visits…', enabled: 'Browser actions on with approval. Open plugins', disabled: 'Browser actions off. Open plugins',
+    loading: 'Loading recent visits…', record: 'Record actions', pause: 'Pause recording', resume: 'Resume recording', review: 'Operation recording', stopReview: 'Stop and preview',
   },
 };
 
@@ -231,20 +232,28 @@ function useViewport(active: boolean, id?: string) {
   return ref;
 }
 
-export function BrowserPanel({ state, active, enabled, onPlugins, onDraft, sessionId }: {
-  state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void; onDraft: DemoDraft; sessionId: string;
+export function BrowserPanel({ state, active, enabled, onPlugins, onSettings, onDraft, sessionId }: {
+  state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void; onSettings(section: BrowserSettingsTarget): void;
+  onDraft: DemoDraft; sessionId: string;
 }) {
   const t = labels[i18nService.getLanguage()];
   const api = window.harness.browser;
   const id = state?.activeId;
-  const [downloadsOpen, showDownloads] = useState(false);
   const [demoOpen, showDemo] = useState(false);
-  const downloadsTitle = downloadCopy[i18nService.getLanguage()].title;
+  const [recordFailed, reportRecording] = useState(false);
   const demonstration = state?.demonstration;
-  const demoTitle = demonstrationCopy[i18nService.getLanguage()][demonstration?.recording ? 'stop' : 'title'];
+  const recorded = !!(demonstration?.steps.length || demonstration?.requests.length);
+  const recordingCopy = demonstrationCopy[i18nService.getLanguage()];
   const demo = (action: DemonstrationAction) => id
     ? api.demonstration(id, action).catch(() => false) : Promise.resolve(false);
-  const viewport = useViewport(active && !downloadsOpen && !demoOpen, id);
+  const ready = !!id && active && !!state?.url && !state.loading && !state.error;
+  const annotation = useBrowserAnnotation({
+    id, sessionId, url: state?.url, revision: state?.documentRevision,
+    available: ready && !!sessionId && !demonstration?.recording && !demoOpen, bridge: api.annotation, onDraft,
+  });
+  const menu = useBrowserMenu({ state, active, blocked: annotation.active, pluginEnabled: enabled,
+    onPlugins, onSettings, onRecording: () => showDemo(true) });
+  const viewport = useViewport(active && !demoOpen && !annotation.active && !annotation.menuOpen && !menu.menuOpen, id);
   const reload = state?.loading ? t.stop : t.reload;
   return <div className="web-panel">
     <div className="web-toolbar">
@@ -255,22 +264,34 @@ export function BrowserPanel({ state, active, enabled, onPlugins, onDraft, sessi
       <button id="browser-reload" title={reload} aria-label={reload} disabled={!state?.url}
         onClick={() => api.action(state?.loading ? 'stop' : 'reload', id)}>{state?.loading ? <XMarkIcon /> : <ArrowPathIcon />}</button>
       <Location key={id} url={state?.url ?? ''} onOpen={url => { if (id) void api.navigate(url, id); }} />
-      <button id="browser-download-button" title={downloadsTitle} aria-label={downloadsTitle}
-        onClick={() => showDownloads(true)}><ArrowDownTrayIcon /></button>
-      <button id="browser-demo-button" title={demoTitle} aria-label={demoTitle} data-recording={!!demonstration?.recording}
-        disabled={!id} onClick={() => {
-          if (demonstration?.recording) void demo('stop').then(ok => { if (ok) showDemo(true); });
-          else showDemo(true);
-        }}><ClipboardDocumentListIcon /></button>
-      <button id="browser-tools" data-enabled={enabled} title={enabled ? t.enabled : t.disabled}
-        aria-label={enabled ? t.enabled : t.disabled} onClick={onPlugins}><SparklesIcon /></button>
+      <div className="browser-record-tools">
+        {demonstration?.recording ? <>
+          <span data-paused={!!demonstration.paused} className="browser-record-count">{demonstration.steps.length}</span>
+          <button id="browser-record-pause" type="button" aria-pressed={!!demonstration.paused}
+            title={demonstration.paused ? t.resume : t.pause} aria-label={demonstration.paused ? t.resume : t.pause}
+            onClick={() => void demo(demonstration.paused ? 'resume' : 'pause').then(ok => reportRecording(!ok))}>
+            {demonstration.paused ? <PlayIcon /> : <PauseIcon />}
+          </button>
+          <button id="browser-demo-button" type="button" title={t.stopReview} aria-label={t.stopReview}
+            onClick={() => void demo('stop').then(ok => { reportRecording(!ok); if (ok) showDemo(true); })}><StopIcon /></button>
+        </> : recorded ? <button id="browser-demo-button" className="browser-record-review" type="button"
+          aria-label={t.review} disabled={!ready || annotation.active} onClick={() => showDemo(true)}>{t.review}</button> :
+          <button id="browser-demo-button" type="button" title={t.record} aria-label={t.record}
+            disabled={!ready || annotation.active} onClick={() => void demo({ type: 'start', pictures: false, network: false })
+              .then(ok => reportRecording(!ok))}><VideoCameraIcon /></button>}
+      </div>
+      {annotation.toolbar}
+      {menu.toolbar}
     </div>
-    {demonstration?.recording && active && <Capture key={id} data={demonstration} act={demo} />}
+    {recordFailed && <p className="browser-option-feedback" role="alert">{recordingCopy.failed}</p>}
+    {menu.content}
+    {demonstration?.recording && (demonstration.pictures || demonstration.network) && active && !demoOpen &&
+      <Capture key={'capture:' + id} data={demonstration} act={demo} />}
     <div id="browser-viewport" ref={viewport} aria-busy={!!state?.loading}>
       {state?.error && <p role="alert">{t[state.error]}</p>}
+      {annotation.overlay}
     </div>
-    {downloadsOpen && active && <BrowserDownloadsDialog items={state?.downloads ?? []} close={() => showDownloads(false)} />}
-    {demoOpen && active && id && demonstration && <Demonstration key={id} id={id} sessionId={sessionId}
+    {demoOpen && active && id && demonstration && <Demonstration key={'review:' + id} id={id} sessionId={sessionId}
       data={demonstration} act={demo} onDraft={onDraft} close={() => showDemo(false)} />}
   </div>;
 }

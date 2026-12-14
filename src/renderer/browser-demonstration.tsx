@@ -45,7 +45,7 @@ export function Capture({ data, act }: Props) {
   return <div id="browser-recording">
     <span>{t.step} {data.steps.length}/{demoLimit.steps}</span>
     {data.network && <span>{t.requests} {data.requests.length}/{demoLimit.requests}</span>}
-    {data.pictures && <button id="browser-capture" disabled={busy || count >= demoLimit.pictures || data.steps.length >= demoLimit.steps}
+    {data.pictures && <button id="browser-capture" disabled={data.paused || busy || count >= demoLimit.pictures || data.steps.length >= demoLimit.steps}
       onClick={async () => {
         lock(true);
         report(!await act('capture'));

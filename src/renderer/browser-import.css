@@ -1,0 +1,7 @@
+.browser-import-dialog { max-height: calc(100dvh - 24px); overflow: auto; }
+.browser-import-dialog header, .browser-import-dialog li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.browser-import-dialog header svg { width: 18px; height: 18px; }
+.browser-import-dialog section, .browser-import-dialog ul { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.browser-import-dialog h3 { margin-top: 4px; }
+.browser-import-dialog section button, .browser-import-dialog li button { flex: none; margin-top: 8px; border: 1px solid var(--border); }
+.browser-import-dialog li bdi { min-width: 0; overflow-wrap: anywhere; }

@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FileScope, relativeFile } from './file-links';
 import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import DOMPurify from 'dompurify';
@@ -9,6 +9,9 @@ import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js/lib/common';
 import { useLanguage } from '../i18n';
 import { getSavedPreferences, usePreferences } from '../preferences-store';
+import { browserLinkAddress } from '../../browser-link.js';
+
+export const WebLinkScope = createContext(false);
 
 const labels = {
   zh: { copy: '复制', copied: '已复制', failed: '复制失败' },
@@ -55,7 +58,7 @@ md.use(texmath, {
   delimiters: ['dollars', 'brackets'],
   katexOptions: { trust: false, throwOnError: false, maxExpand: 500, maxSize: 30, strict: 'ignore' },
 });
-// Chat is offline. Never fetch images, follow model-supplied URLs or load raw HTML.
+// Remote links are inert unless the containing chat explicitly handles a user click.
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
 function pathButton(path: string) {
   const safe = md.utils.escapeHtml(path);
@@ -65,8 +68,14 @@ md.renderer.rules.link_open = (tokens, i, _options, env) => {
   const url = tokens[i].attrGet('href') ?? '';
   let path: string | undefined;
   try { path = relativeFile(env.workspace, decodeURIComponent(url)); } catch { /* Invalid URL. */ }
-  env.link = path ? 'button' : 'span';
-  return path ? pathButton(path) : '<span class="chat-link" title="' + md.utils.escapeHtml(url) + '">';
+  const address = env.webLinks && browserLinkAddress(url);
+  env.link = path || address ? 'button' : 'span';
+  if (path) return pathButton(path);
+  if (address) {
+    const safe = md.utils.escapeHtml(address);
+    return '<button type="button" data-web-url="' + safe + '" title="' + safe + '">';
+  }
+  return '<span class="chat-link" title="' + md.utils.escapeHtml(url) + '">';
 };
 md.renderer.rules.link_close = (_tokens, _i, _options, env) => {
   const close = '</' + env.link + '>';
@@ -178,8 +187,8 @@ function safeMarkup(html: string) {
   });
 }
 
-function markdown(text: string, streaming: boolean, workspace?: string) {
-  const env = { workspace };
+function markdown(text: string, streaming: boolean, workspace: string | undefined, webLinks: boolean) {
+  const env = { workspace, webLinks };
   const tokens = md.parse(text, env);
   const nodes: ReactNode[] = [];
   let start = 0;
@@ -203,8 +212,9 @@ function markdown(text: string, streaming: boolean, workspace?: string) {
 
 export const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
   const workspace = useContext(FileScope);
+  const webLinks = useContext(WebLinkScope);
   try {
-    return <>{markdown(text, streaming, workspace)}</>;
+    return <>{markdown(text, streaming, workspace, webLinks)}</>;
   } catch {
     return <div className="chat-plain">{text}</div>;
   }
