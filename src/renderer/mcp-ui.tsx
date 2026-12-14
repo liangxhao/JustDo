@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 
 import type { McpUiState, McpUiTarget } from '../mcp-ui.js';
 import { i18nService } from './i18n';
-import { covered } from './native-viewport';
+import { covered, viewportOverlayAttributes } from './native-viewport';
 
 const labels = {
   zh: {
@@ -77,7 +77,7 @@ function Resource({ target: { sessionId, appId, tool, seq, file }, active }: Pro
     size.observe(box);
     const overlay = new MutationObserver(sync);
     overlay.observe(document.body, {
-      subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds'],
+      subtree: true, childList: true, attributes: true, attributeFilter: viewportOverlayAttributes,
     });
     overlay.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     window.addEventListener('resize', sync);

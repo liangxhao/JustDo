@@ -204,7 +204,7 @@ export type Command =
   | { type: 'approve'; runId: string; id: string; allow: boolean }
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
   | { type: 'select'; sessionId: string; targetId: string }
-  | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] }
+  | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] | null }
   | { type: 'new'; sessionId: string }
   | { type: 'close' };
 

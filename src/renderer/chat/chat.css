@@ -645,20 +645,3 @@ html[data-layout=bubble] .chat-bubble__text {
 ::highlight(chat-current) { background: #ff992f; color: #241400; }
 [data-chat][data-searching=true] details::details-content { transition: none; }
 [data-chat] summary[aria-disabled=true] { cursor: default; }
-
-.pending-question footer {
-  position: sticky;
-  bottom: -14px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: -14px;
-  padding-block: 9px;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-}
-.pending-question footer small { margin-inline-end: auto; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.pending-question #next-question { color: var(--primary); padding-inline: 6px; }
-.pending-question #next-question:hover, .pending-question label:has(:checked) { background: var(--primary-muted); }
-.pending-question input { accent-color: var(--primary); scroll-margin-block: 28px 70px; }

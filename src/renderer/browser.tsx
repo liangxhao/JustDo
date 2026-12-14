@@ -11,7 +11,7 @@ import { i18nService } from './i18n';
 import { savePreferences, usePreferences } from './preferences-store';
 import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from './browser-demonstration';
 import { BrowserDownloadsDialog, downloadCopy } from './browser-downloads';
-import { covered } from './native-viewport';
+import { covered, viewportOverlayAttributes } from './native-viewport';
 import { RecentFileCards } from './recent-files';
 import './browser.css';
 
@@ -203,7 +203,7 @@ function useViewport(active: boolean, id?: string) {
     resize.observe(box);
     const modal = new MutationObserver(sync);
     modal.observe(document.body, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds'] });
+      attributeFilter: viewportOverlayAttributes });
     window.addEventListener('resize', sync);
     document.addEventListener('transitionend', sync);
     sync();

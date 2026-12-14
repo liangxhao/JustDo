@@ -40,7 +40,7 @@ interface Window {
     approve(runId: string, id: string, allow: boolean): Promise<void>;
     configure(input: import('../protocol.js').ModelChange): Promise<import('../protocol.js').ModelInfo>;
     select(sessionId: string, targetId: string): Promise<void>;
-    answer(runId: string, questionId: string, answers: import('../protocol.js').AnswerItem[]): Promise<void>;
+    answer(runId: string, questionId: string, answers: import('../protocol.js').AnswerItem[] | null): Promise<void>;
     drawio: import('../drawio/contracts.js').DrawioBridge;
     state(): Promise<Snapshot>;
     subscribe(listener: (snapshot: Snapshot) => void): () => void;

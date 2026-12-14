@@ -79,6 +79,7 @@ async function provider(win: BrowserWindow) {
   let fileCall = '';
   let canvasCall = '';
   let firstNavigationCall = '';
+  let preferenceCall = '';
   let fileResult = '';
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -184,6 +185,15 @@ async function provider(win: BrowserWindow) {
       fileResult = content;
       emit({ content: '已收到工具结果' });
       emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('再次询问后停止')) {
+      preferenceCall = 'call_' + id;
+      tool('ask_user_question', { questions: [{
+        id: 'sections', header: '报告内容', question: '需要哪些章节？', multi_select: true,
+        options: [{ label: '进度', description: '显示本周变化' }, { label: '风险' }],
+      }] });
+    } else if (last.role === 'tool' && last.tool_call_id === preferenceCall) {
+      preferenceCall = '';
+      tool('ask_user_question', { questions: [{ id: 'reason', question: '还有其他需求吗？' }] });
     } else if (last.role === 'user' && content.includes('询问')) {
       emit({ reasoning_content: '先核对' });
       await first.wait;
@@ -298,6 +308,39 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     throw new Error('Timeout during ' + step);
   }
   const click = (s: string) => run(`q('${s}').click()`);
+  async function checkQuestionWindow(width: number) {
+    await check('centered nonmodal question window (' + width + 'rem)', `(() => {
+      const form = q('#pending-question[role=dialog]:not([aria-modal=true])');
+      if (!form?.checkVisibility()) return false;
+      const rect = form.closest('[data-question-window]').getBoundingClientRect();
+      const plugins = q('#nav-plugins').getBoundingClientRect();
+      const target = document.elementFromPoint(plugins.left + plugins.width / 2, plugins.top + plugins.height / 2);
+      return target?.closest('#nav-plugins') && Math.abs(rect.left + rect.right - innerWidth) < 3 &&
+        Math.abs(rect.top + rect.bottom - innerHeight) < 3 && rect.height <= innerHeight * 0.8 + 1 &&
+        Math.abs(rect.width - ${width} * parseFloat(getComputedStyle(document.documentElement).fontSize)) < 2 &&
+        q('#pending-question .question-close') && q('#pending-question .question-cancel');
+    })()`);
+  }
+  async function dragQuestionWindow() {
+    const { x, y } = await run<{ x: number; y: number }>(`(() => {
+      const header = q('[data-question-drag-handle]').getBoundingClientRect();
+      return { x: header.left + header.width / 2, y: header.top + header.height / 2 };
+    })()`);
+    // The test window is hidden. Use Chromium input so the header gets real pointer capture.
+    const input = win.webContents.debugger;
+    input.attach('1.3');
+    try {
+      await input.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y });
+      await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: 1, y: 1 });
+      await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, x: 1, y: 1 });
+    } finally {
+      input.detach();
+    }
+    await check('dragged question stays within the viewport', `(() => {
+      const { left, top } = q('[data-question-window]').getBoundingClientRect();
+      return left >= 7 && left <= 20 && top >= 7 && top <= 20;
+    })()`);
+  }
   const expanded = `[...root.querySelectorAll('details[open] > .process-disclosure-content')].every(el =>
     el.getBoundingClientRect().height > 0 && getComputedStyle(el).opacity === '1' && !el.getAnimations().length)`;
   async function openProcess() {
@@ -552,11 +595,27 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const pendingCursor = readFileSync(cursor);
       await click('#nav-plugins');
       model.preparing.resume();
-      await check('waiting while browsing plugins', "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] [role=switch]:disabled')");
+      await check('waiting while browsing plugins', "!q('#pending-question')?.checkVisibility() && " +
+        "q('#return-to-question')?.checkVisibility() && q('[data-plugin-id=drawio] [role=switch]:disabled')");
       await click('#return-to-question');
-      await check('visible answer form focused', "q('#pending-question')?.checkVisibility() && " +
-        "document.activeElement === q('#pending-question input:enabled')");
-      await check('DSH question', "q('#pending-question input[type=radio]')");
+      await checkQuestionWindow(42);
+      await check('focused first question step', `
+        q('#pending-question').contains(document.activeElement) && q('#pending-question input[type=radio]') &&
+        q('#reply-question:disabled') && document.querySelectorAll('.question-dot').length === 2 &&
+        q('.question-dot[aria-current=step]') === q('.question-dot') && q('[data-skip=format]')
+      `);
+      await capture('desktop-question.png');
+      await dragQuestionWindow();
+      const [questionWidth, questionHeight] = win.getSize();
+      try {
+        win.setSize(900, 540);
+        await check('compact question viewport', 'innerWidth <= 910 && innerHeight <= 550');
+        await checkQuestionWindow(42);
+        await check('compact question footer stays in view', `(() => {
+          const { bottom } = q('#reply-question').getBoundingClientRect();
+          return bottom <= q('[data-question-window]').getBoundingClientRect().bottom;
+        })()`);
+      } finally { win.setSize(questionWidth, questionHeight); }
       await check('context ring retains the tool-proposal input while awaiting an answer',
         "q('#composer-context-usage')?.dataset.contextUsed === '11'");
       await check('live tool progress', progress + ".includes('等待') && chat('.process-summary__tool-status--running')");
@@ -569,13 +628,24 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         assert.equal((await state()).question?.id, batch.question.id);
       }
       await click('#pending-question input[type=radio]');
-      await check('first answer marked as reviewed', "q('fieldset[data-reviewed=true] input[type=radio]:checked')");
+      await check('a radio selection advances without submitting', `
+        q('.question-dot[aria-current=step]') === document.querySelectorAll('.question-dot')[1] &&
+        q('.question-step[data-reviewed=false] textarea')?.checkVisibility() && q('#reply-question:disabled')
+      `);
+      await run("input('#pending-question textarea', '临时说明')");
+      await check('custom answer completes this step', "q('#reply-question:enabled')");
+      await click('#nav-plugins');
+      await check('question is hidden away from chat', "q('#return-to-question')?.checkVisibility() && !q('#pending-question')?.checkVisibility()");
+      await click('#return-to-question');
+      await check('returning from plugins preserves the answer', "q('#pending-question textarea')?.value === '临时说明'");
+      await click('.question-dot');
+      await check('returning preserves the first choice', "q('.question-step[data-reviewed=true] input[type=radio]:checked')");
       await click('#next-question');
-      await check('jump to unanswered', "document.activeElement === q('fieldset[data-reviewed=false] input[type=text]')");
-      await check('unanswered item', "q('#reply-question:disabled')");
+      await check('navigating preserves free text', "q('#pending-question textarea')?.value === '临时说明'");
       await click('[data-skip=note]');
-      await check('submit answer', "q('#reply-question:enabled')");
-      await capture('desktop-question.png');
+      await check('skip clears the answer and waits for submit', `
+        q('#reply-question:enabled') && q('[data-skip=note][aria-pressed=true]') && !q('#pending-question textarea')?.value
+      `);
       await click('#reply-question');
       await check('stream after tool', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('已选择')");
       model.answering.resume();
@@ -711,7 +781,35 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       }
       assert.deepEqual((await state()).messages.slice(-4).map(row => row.text), expected);
       await send('再次询问后停止');
-      await check('question before stop', "q('#pending-question') && q('#stop button:enabled')");
+      await checkQuestionWindow(32);
+      await check('single question shows the supplied heading, options and no steps or skip', `
+        q('#pending-question').textContent.includes('报告内容') && q('#pending-question').textContent.includes('显示本周变化') &&
+        !q('#pending-question :is(.question-dot, [data-skip])') && q('#reply-question:disabled')
+      `);
+      const single = await state();
+      assert.ok(single.runId && single.question?.id);
+      await click('#pending-question input[type=checkbox]');
+      await click('.question-other input');
+      await check('other requires text', "q('#pending-question textarea')?.checkVisibility() && q('#reply-question:disabled')");
+      await run("input('#pending-question textarea', '未提交的章节')");
+      await check('custom answer alongside a selected option', `
+        q('#pending-question input[type=checkbox]:checked') && q('#reply-question:enabled') &&
+        q('#pending-question textarea')?.value === '未提交的章节' &&
+        q('#pending-question').getAnimations({ subtree: true }).length === 0
+      `);
+      await capture('desktop-question-single.png');
+      await click('.question-close');
+      await check('cancel only the current question and continue this run', `
+        q('#pending-question')?.textContent.includes('还有其他需求吗？') && q('#stop button:enabled') &&
+        q('#pending-question textarea')?.value === '' && q('#reply-question:disabled')
+      `);
+      const followup = await state();
+      assert.equal(followup.runId, single.runId);
+      assert.ok(followup.question && followup.question.id !== single.question.id);
+      assert.equal(followup.messages.at(-2)?.phase, Phase.Cancelled);
+      assert.equal(await run(`window.harness.answer(${JSON.stringify(single.runId)}, ${JSON.stringify(single.question.id)}, null)
+        .then(() => false, () => true)`), true);
+      assert.equal((await state()).question?.id, followup.question.id);
       await click('#stop button');
       await check('stop pending tool', `q('#prompt:enabled') && !q('#pending-question') &&
         !chat('.process-live--tool') && (await window.harness.state()).outcome === 'aborted'`);

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type ContentBlock, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
-import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions';
+import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 
 import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
 import { modelFailure } from './model.js';
@@ -400,7 +400,7 @@ function cancelApprovals() {
   for (const item of approvals.values()) item.finish(false);
 }
 
-let respond: ((answers: AnswerItem[]) => void) | undefined;
+let respond: ((answers?: AnswerItem[]) => void) | undefined;
 ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
   const callId = interactiveCall.getStore()?.callId;
   const current = projection;
@@ -416,7 +416,7 @@ ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
       respond = undefined;
       if (projection === current) publish({ question: undefined, messages: current.waiting(callId, false) });
       if (answers) resolve({ answers: answers.map(({ id, selected, custom }) => ({ id, selected, custom })) });
-      else reject(new Error('Question cancelled'));
+      else reject(new UserQuestionError('Question cancelled', 'ASK_ABORTED'));
     };
     respond = finish;
     signal.addEventListener('abort', abort, { once: true });
@@ -686,8 +686,9 @@ function dispatch(command: HostCommand) {
     case 'answer': {
       const { question } = state;
       if (!respond || !question || state.status !== Status.Running || state.runId !== command.runId ||
-          question.id !== command.questionId || !validAnswers(question, command.answers)) accepted = false;
-      else respond(command.answers);
+            question.id !== command.questionId ||
+            (command.answers !== null && !validAnswers(question, command.answers))) accepted = false;
+        else respond(command.answers ?? undefined);
       break;
     }
     case 'stop': stop(command.runId); break;

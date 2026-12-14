@@ -401,9 +401,7 @@ export function Desktop() {
   }
   function returnToChat() {
     setPage('chat');
-    if (approval || question) requestAnimationFrame(() => document.querySelector<HTMLElement>(
-      approval ? '#deny-once' : '#pending-question input:enabled',
-    )?.focus());
+    if (approval) requestAnimationFrame(() => document.querySelector<HTMLElement>('#deny-once')?.focus());
   }
   function useMessageHistory(type: 'fork' | 'edit', messageId: string) {
     if (!ready || queued || pending.current || !canLeave()) return;
@@ -578,9 +576,6 @@ export function Desktop() {
             {approval && runId && <FileApproval key={approval.id} approval={approval} workspace={model.workspace}
               disabled={waiting || status !== Status.Running}
               onDecide={allow => void perform(() => api.approve(runId, approval.id, allow))} />}
-            {question && runId && <div hidden={!!approval}>
-              <Questions key={question.id} batch={question} runId={runId} />
-            </div>}
             {error && <p role="alert">{error}</p>}
             <div className="composer-context">
               <AssistantPicker model={model} disabled={locked || !!canvas} choose={target => {
@@ -694,6 +689,8 @@ export function Desktop() {
         }}
         onWorkspace={selectWorkspace} />
     </main>
+    {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
+      visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
     {settings && <Settings initial={settings} model={model} state={state} plugins={plugins}
       onWorktree={async request => {
         if (pending.current || !canLeave()) return;

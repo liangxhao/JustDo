@@ -515,12 +515,13 @@ async function connectRenderer() {
     if (history) return result.sessionId;
   });
   listen(Channel.Answer, async payload => {
-    const { runId, questionId, answers } = (payload ?? {}) as { runId: string; questionId: string; answers: AnswerItem[] };
-    if (!host?.connected || typeof runId !== 'string' || typeof questionId !== 'string' ||
-        !Array.isArray(answers) || !answers.every(answer => typeof answer?.id === 'string' &&
-          (answer.skipped === undefined || typeof answer.skipped === 'boolean') &&
-          Array.isArray(answer.selected) && answer.selected.every(item => typeof item === 'string') &&
-          (answer.custom === undefined || typeof answer.custom === 'string'))) throw new Error('Invalid answer');
+    const { runId, questionId, answers } = (payload ?? {}) as { runId: string; questionId: string; answers: AnswerItem[] | null };
+    const valid = answers === null || (Array.isArray(answers) && answers.every(answer =>
+      typeof answer?.id === 'string' && (answer.skipped === undefined || typeof answer.skipped === 'boolean') &&
+      Array.isArray(answer.selected) && answer.selected.every(item => typeof item === 'string') &&
+      (answer.custom === undefined || typeof answer.custom === 'string')));
+    if (!host?.connected || typeof runId !== 'string' || typeof questionId !== 'string' || !valid)
+      throw new Error('Invalid answer');
     return request(host, { type: 'answer', runId, questionId, answers }).then(() => true, () => false);
   });
   listen(Channel.Computer, async change => {
