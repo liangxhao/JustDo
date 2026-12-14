@@ -28,8 +28,22 @@ export async function verifyChat({ run, click, check, capture }: Harness) {
   await check('chat actions', "q('#chat-find') && q('#chat-expand') && chat('.completed-process:not([open])')");
   await click('.completed-process > summary');
   await check('manual process state', "chat('.completed-process[open] details:not([open])')");
+  const layout = `[chat('.chat-scroll'), q('.thread > .composer')].map(el => {
+    const { top, height } = el.getBoundingClientRect();
+    return { top, height };
+  })`;
+  const beforeFind = await run(layout);
   await press('f', ',ctrlKey:true');
   await check('find in chat', "document.activeElement === chat('.chat-find-bar input')");
+  assert.deepEqual(await run(layout), beforeFind);
+  await check('find floats over the upper-right of the message viewport', `(() => {
+    const bar = chat('.chat-find-bar').getBoundingClientRect();
+    const view = chat('.chat-scroll').getBoundingClientRect();
+    return bar.top > view.top && bar.top - view.top <= 12 && bar.bottom < view.bottom &&
+      bar.left >= view.left && view.right - bar.right >= 0 && view.right - bar.right <= 12;
+  })()`);
+  const findBounds = "chat('.chat-find-bar').getBoundingClientRect().toJSON()";
+  const floatingBounds = await run(findBounds);
   await run("input('.chat-find-bar input','核对条目 14')");
   await check('find hidden thinking once', "CSS.highlights.get('chat-matches')?.size === 1 && " +
     hit + "?.startContainer.parentElement.closest('[data-thinking-body][data-expanded=true]')");
@@ -43,6 +57,7 @@ export async function verifyChat({ run, click, check, capture }: Harness) {
   await check('wrap to last match', hit + "?.startContainer.parentElement.closest('.chat-answer')");
   await press('Enter');
   await check('wrap to visible answer receipt', hit + "?.startContainer.parentElement.closest('.chat-question-receipt')");
+  assert.deepEqual(await run(findBounds), floatingBounds);
   await check('visible highlighted receipt', "[...root.querySelectorAll('.process-disclosure-content, .process-summary-group')]" +
     ".every(el => !el.getAnimations().length && getComputedStyle(el).opacity === '1')");
   await capture('desktop-chat-find.png');

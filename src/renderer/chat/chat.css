@@ -620,16 +620,18 @@ html[data-layout=bubble] .chat-bubble__text {
 #chat-actions [aria-pressed=true] { color: var(--primary); }
 
 .chat-find-bar {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  z-index: 4;
   display: flex;
   align-items: center;
-  flex: none;
-  order: -1;
-  margin: 2px 8px 4px auto;
   width: min(460px, calc(100% - 16px));
   border: 1px solid var(--border);
   border-radius: 11px;
   padding: 4px;
   background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
   font-size: 13px;
   gap: 2px;
 }
