@@ -673,7 +673,13 @@ export function Desktop() {
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
         visible={showingChat && !settings && !restarting} hidden={!workspace || restarting} onReveal={() => showWorkspace(true)}
-        onHide={() => { showWorkspace(false); requestAnimationFrame(() => workspaceToggle.current?.focus()); }}
+        onHide={() => {
+          showWorkspace(false);
+          requestAnimationFrame(() => {
+            const button = workspaceToggle.current;
+            if (button?.getAttribute('aria-expanded') === 'false') button.focus({ preventScroll: true });
+          });
+        }}
         onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}
         onDraw={() => openDrawing()} onOpenDiagram={({ xml, title }) => openDrawing(xml, title)}
         drawing={canvas && {
