@@ -6,6 +6,7 @@ import { dialog } from 'electron';
 
 import { CommandMode, type CommandSandboxSettings, SandboxStatus } from '../src/command-sandbox.js';
 import { PermissionMode } from '../src/protocol.js';
+import { dataPaths } from '../src/main/data-paths.js';
 
 interface Controls {
   run<T = void>(code: string): Promise<T>;
@@ -45,7 +46,7 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
   await click('#sandbox-isolated');
   await check('sandbox mode was saved', "q('#sandbox-isolated:checked:enabled') && q('#close-settings:enabled')");
   assert.equal((await settings()).mode, CommandMode.Sandbox);
-  assert.deepEqual(JSON.parse(readFileSync(resolve(directory, 'sandbox.json'), 'utf8')), { mode: CommandMode.Sandbox });
+  assert.deepEqual(JSON.parse(readFileSync(resolve(dataPaths(directory).settings, 'sandbox.json'), 'utf8')), { mode: CommandMode.Sandbox });
   await capture('desktop-sandbox-settings.png');
   await close();
 

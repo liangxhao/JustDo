@@ -12,7 +12,7 @@ import type { BrowserState } from '../src/browser.js';
 interface Harness { run<T = void>(code: string): Promise<T> }
 
 export async function verifyBrowserImport({ run }: Harness, owner: BrowserWindow, view: WebContentsView,
-  bridge: string) {
+  bridge: string, browserDirectory: string) {
   const page = view.webContents;
   const state = await run<BrowserState>('window.harness.browser.state()');
   assert.ok(state.activeId);
@@ -22,7 +22,7 @@ export async function verifyBrowserImport({ run }: Harness, owner: BrowserWindow
   const key = 'importedFixture';
   const cookieFile = resolve(app.getPath('userData'), 'cookie-fixture.json');
   const passwordFile = resolve(app.getPath('userData'), 'password-fixture.csv');
-  const vault = resolve(app.getPath('userData'), 'browser-logins.json');
+  const vault = resolve(browserDirectory, 'browser-logins.json');
   const cookie = {
     name: key, value: 'local-cookie', domain: new URL(state.url).hostname, path: '/',
     secure: false, httpOnly: true, hostOnly: true, sameSite: 'lax', session: true,

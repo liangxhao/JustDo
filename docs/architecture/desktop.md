@@ -19,7 +19,7 @@ flowchart LR
 - Windows 窗口标题栏沿用应用主题。拖动区域由 Electron 处理，最小化、最大化、还原和关闭由 Main 执行。设置窗口覆盖主界面时，使用同样的标题栏控件。
 - `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。
 - Main 保存已确认的离线插件目录快照、技能资料和 MCP 连接。手动填写的 HTTP 凭据和 stdio 环境变量经系统安全存储加密并绑定连接身份。主 Host 启动时通过一次性标准输入管道接收已启用连接的这些凭据，只向匹配服务使用。侧边聊天不会收到 MCP 凭据，界面只读取非敏感配置。[插件接入](../plugins/README.md)说明本地代码的权限和安装限制。
-- [MCP OAuth](../plugins/README.md#oauth-浏览器授权) 由 Main 按用户操作启动系统浏览器，仅在授权期间监听回环回调。每次授权生成独立身份，令牌与服务器元数据经系统安全存储加密后原子写入 `mcp-auth-<授权 ID>.json`。主 Host 通过进程 IPC 按需取得带版本的访问令牌，刷新令牌只留在 Main。Main 在返回前再次核对当前 Host、服务配置、启用状态及授权身份。临时侧聊没有取令牌的通道。
+- [MCP OAuth](../plugins/README.md#oauth-浏览器授权) 由 Main 按用户操作启动系统浏览器，仅在授权期间监听回环回调。每次授权生成独立身份，令牌与服务器元数据经系统安全存储加密后原子写入 `plugins/mcp-auth-<授权 ID>.json`。主 Host 通过进程 IPC 按需取得带版本的访问令牌，刷新令牌只留在 Main。Main 在返回前再次核对当前 Host、服务配置、启用状态及授权身份。临时侧聊没有取令牌的通道。
 - `src/protocol.ts` 定义命令、快照、阶段和通道。`src/renderer/` 管理界面、当前草稿、侧边栏、问答和画布。聊天组件按输入分轮，支持折叠推理和工具、流式正文、Markdown、代码、公式和 Mermaid。
 
 ## 对话和停止
@@ -32,22 +32,20 @@ flowchart LR
 
 ## 本机数据
 
-Windows 数据根目录为 `%APPDATA%/<productName>/harness-desktop/`。产品名称由根目录 package.json 提供。
+Windows 产品数据根目录为 `%APPDATA%/<productName>/`。产品名称由根目录 package.json 提供。「设置 → 会话存储」显示并打开这个根目录。
 
 | 相对位置 | 用途 |
 | --- | --- |
-| `desktop/` | Electron 窗口及浏览器会话数据 |
-| `model.json` | 语言模型提供商、可用模型、当前模型 ID、工具开关、模型专属覆盖项和助手库。每个模型记录所选助手。提供商密钥与自定义请求头的值由 Electron safeStorage 加密 |
-| `runtime-settings.json` | [应用级运行参数](../features/settings.md#运行设置)。Main 校验后原子写入，在空闲时重启 Host，并通过启动环境传入。参数不参与会话分区计算 |
-| `preferences.json` | [设置中心](../features/settings.md)的语言、休眠、外观、网页标签上限和应用内快捷键。Main 验证后按序写入。开机启动取自系统登录项 |
-| `sandbox.json` | [命令执行方式](../features/settings.md#沙箱与隔离)。全局默认本机执行，沙盒选择由 Main 传给 Host |
-| `speech.json` | [语音](../features/speech.md)供应商、模型、音色和录音/朗读偏好，密钥由系统安全存储加密 |
-| `outbound-headers.json` | [出站请求头规则](../features/outbound-headers.md)。Main 验证目标、按序原子写入，请求头值经系统安全存储加密并绑定规则身份、目标和字段名称 |
-| `plugin-<ID>/outbound-header-policy.json` 和可选的 `user_info.json` | [扩展出站策略和本机字段](../features/outbound-headers.md#扩展声明)。Main 在安装和重新启用时校验声明，加载时核对摘要，向设置页提供掩码视图 |
-| `worktree-location.json` | [Git 工作树](../features/worktrees.md)的存放位置。默认在数据根目录的 `worktrees/` 下创建独立检出 |
-| `profiles/<分区>/active.json` | 当前会话 ID、会话标题、更新时间、会话工具权限模式、待确认的主输入与引导 ID、事件偏移、已确认删除的待清理 ID |
-| `profiles/<分区>/sessions/` | Harness JSONL 持久化服务管理的原生会话事件 |
-| `profiles/<分区>/attachments/` | Harness 管理的图片和模型请求所需的图片变体 |
+| `harness/profiles/<分区>/` | DeepSeek Harness 的原生 JSONL 会话、附件、当前会话索引、工具权限和分组。每个主 Host 以对应分区为工作目录和 `DSH_HOME` |
+| `harness/side-*/` | 临时侧聊运行目录，正常关闭侧聊后回收 |
+| `browser/` | 内置浏览器的访问记录、加密登录资料和下载位置偏好。网页会话及下载列表在内存，下载文件保存在用户指定位置 |
+| `desktop/` | 桌面界面的 Local Storage、界面状态、定时任务、最近文件、文档预览分区及 Chromium 缓存。用作 Electron 的 `userData` 和 `sessionData` |
+| `settings/` | 模型和助手、语言与外观、运行参数、语音、沙盒、电脑操控、代理、出站请求头及工作目录偏好。凭据通过系统安全存储加密 |
+| `plugins/` | 扩展、技能和 MCP 目录 `extensions.json`、已安装扩展文件夹、扩展中的 `outbound-header-policy.json` 和加密的 MCP OAuth 凭据 |
+| `user_info.json` | 部署方可选的[扩展出站字段](../features/outbound-headers.md#扩展声明)，由应用读取 |
+| `worktrees/` | 用户创建的 [Git 工作树](../features/worktrees.md)默认位置。实际工作项目仍位于用户选择的路径 |
+
+启动时 Main 创建所需目录，在产品根目录取得单实例锁，再将 Electron 的界面存储指向 `desktop/`。`worktrees/` 在第一次创建工作树时使用，已登记的工作树按 Git 记录的路径访问。
 
 分区取决于服务基址、模型 ID、密钥、所选工作目录和助手身份。自定义助手的稳定 ID 作为独立对象加入分区输入，默认助手不追加此项。切换工具权限保留会话分区。环境变量配置只供本次启动使用。设置页只获取是否保存了密钥。会话正文、指令、附件、工具参数和输出可能含敏感信息，保存在本机文件中，密钥的加密保护不覆盖这些文件。详见[模型配置与附件](../features/models-and-attachments.md)。
 

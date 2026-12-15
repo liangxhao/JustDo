@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 
 import { ModelProfile } from '../src/main/profile.js';
+import { dataPaths } from '../src/main/data-paths.js';
 import { loadRuntimeSettings } from '../src/main/runtime-settings.js';
 import type { ModelInfo } from '../src/protocol.js';
 import { runtimeSettingsDefaults, type RuntimeSettings } from '../src/runtime-settings.js';
@@ -20,6 +21,7 @@ interface Controls {
 }
 
 export async function verifyModels({ run, click, check, capture, restart, directory }: Controls) {
+  const { settings } = dataPaths(directory);
   const countModels = (info: ModelInfo) => info.providers.reduce((count, provider) => count + provider.models.length, 0);
   const initial = await run<ModelInfo>('window.harness.modelInfo()');
   const previous = await run<Snapshot>('window.harness.state()');
@@ -127,7 +129,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     assert.equal(probes, 1);
     await click('#settings-runtime');
     await check('runtime loads independently of the model draft', "q('#stream-idle-timeout:enabled') && !q('#save-model')");
-    const modelFile = resolve(directory, 'model.json');
+    const modelFile = resolve(settings, 'model.json');
     const savedCatalog = readFileSync(modelFile, 'utf8');
     const getRuntime = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
     const defaults = await getRuntime();
@@ -146,7 +148,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
       (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
     assert.deepEqual(await getRuntime(), runtime);
-    assert.deepEqual((await loadRuntimeSettings(directory)).current(), runtime);
+    assert.deepEqual((await loadRuntimeSettings(settings)).current(), runtime);
     assert.equal(readFileSync(modelFile, 'utf8'), savedCatalog);
     await click('#settings-model');
     await check('model draft preserved', "q('#model-key').value.length > 0 && q('#save-model:enabled')");
@@ -190,9 +192,9 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     assert.equal(probe.error, 'auth');
     assert.ok(active.providers.some(item => item.headerNames.includes('x-test-model-account')));
     for (const secret of [key, header]) {
-      assert.ok(!JSON.stringify(active).includes(secret) && !readFileSync(resolve(directory, 'model.json'), 'utf8').includes(secret));
+      assert.ok(!JSON.stringify(active).includes(secret) && !readFileSync(resolve(settings, 'model.json'), 'utf8').includes(secret));
     }
-    const restarted = new ModelProfile(directory, {}, active.defaultWorkspace);
+    const restarted = new ModelProfile(settings, {}, active.defaultWorkspace);
     assert.equal(restarted.info().workspace, initial.defaultWorkspace, 'A new application starts in its default workspace');
     restarted.selectFolder(undefined);
     const { recentWorkspaces, ...activeProfile } = active;
@@ -200,7 +202,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     assert.deepEqual(JSON.parse(JSON.stringify(restarted.info())), JSON.parse(JSON.stringify(activeProfile)));
     const isolated = resolve(directory, 'unavailable-credential');
     mkdirSync(isolated);
-    const broken = JSON.parse(readFileSync(resolve(directory, 'model.json'), 'utf8'));
+    const broken = JSON.parse(readFileSync(resolve(settings, 'model.json'), 'utf8'));
     broken.providers.find((item: { models: Array<{ id: string }> }) => item.models.some(row => row.id === active.activeId)).encryptedKey = Buffer.from('invalid').toString('base64');
     writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
     const repair = new ModelProfile(isolated, {});

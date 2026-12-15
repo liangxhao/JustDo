@@ -233,7 +233,7 @@ export class ModelProfile {
   private readonly filename: string;
   readonly fromEnv: boolean;
 
-  constructor(private readonly root: string, env: NodeJS.ProcessEnv, private readonly defaultWorkspace?: string) {
+  constructor(root: string, env: NodeJS.ProcessEnv, private readonly defaultWorkspace?: string) {
     this.filename = resolve(root, 'model.json');
     this.folder = defaultWorkspace;
     this.fromEnv = Object.keys(env).length > 0;
@@ -414,12 +414,12 @@ export class ModelProfile {
     return createHmac('sha256', apiKey ?? '').update(JSON.stringify(identity)).digest('hex');
   }
 
-  launch(directory = this.root) {
+  launch(harness: string) {
     const partition = this.partition();
     if (!this.value || !partition) return;
     const { apiKey, model, baseURL, headers } = this.value;
     return {
-      directory: resolve(directory, 'profiles', partition),
+      directory: resolve(harness, 'profiles', partition),
       env: {
         HARNESS_MODEL: model, HARNESS_BASE_URL: baseURL,
         HARNESS_MODEL_HEADERS: headers && JSON.stringify(headers),

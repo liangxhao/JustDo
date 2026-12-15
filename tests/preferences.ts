@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 
 import { app } from 'electron';
 
+import { dataPaths } from '../src/main/data-paths.js';
+
 interface Harness {
   run<T = void>(code: string): Promise<T>;
   click(selector: string): Promise<void>;
@@ -18,7 +20,8 @@ export async function verifyPreferences({ run, click, check, capture, restart }:
     await run("(input(" + field + ", " + JSON.stringify(value) + "), q(" + field +
       ").dispatchEvent(new Event('change', { bubbles: true })))");
   }
-  const saved = () => JSON.parse(readFileSync(resolve(app.getPath('userData'), '../preferences.json'), 'utf8'));
+  const { settings } = dataPaths(resolve(app.getPath('userData'), '..'));
+  const saved = () => JSON.parse(readFileSync(resolve(settings, 'preferences.json'), 'utf8'));
   const draft = await run<string>("q('#prompt').value");
   await run("input('#prompt', '语言切换保留这段草稿')");
   await click('#nav-settings');

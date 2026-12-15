@@ -5,6 +5,7 @@ import { shell } from 'electron';
 
 import { version } from '../../package.json';
 import { ApplicationChannel, type ApplicationInfo, type StorageSummary } from '../application-settings.js';
+import type { DataPaths } from './data-paths.js';
 
 type Listen = (channel: string, handler: (value: unknown, extra: unknown) => unknown) => void;
 
@@ -13,14 +14,15 @@ async function directory(path: string) {
 }
 
 // File metadata only. The native session service owns all transcript access.
-async function measure(root: string, current?: string): Promise<StorageSummary | null> {
-  const profiles = join(root, 'profiles');
-  const desktop = join(root, 'desktop');
+async function measure(paths: DataPaths, current?: string): Promise<StorageSummary | null> {
+  const { root, harness, desktop, browser } = paths;
+  type Category = 'harness' | 'desktop' | 'browser';
+  const categories = new Map<string, Category>([[harness, 'harness'], [desktop, 'desktop'], [browser, 'browser']]);
   const sessions = current && join(current, 'sessions');
   const attachments = current && join(current, 'attachments');
-  const summary: StorageSummary = { total: 0, profiles: 0, desktop: 0, partial: false, scannedAt: Date.now() };
+  const summary: StorageSummary = { total: 0, harness: 0, desktop: 0, browser: 0, partial: false, scannedAt: Date.now() };
   if (current) summary.sessions = summary.attachments = 0;
-  const queue = [{ path: root, inProfiles: false, inDesktop: false, inSessions: false, inAttachments: false }];
+  const queue: { path: string; category?: Category; sessionData?: 'sessions' | 'attachments' }[] = [{ path: root }];
   const deadline = Date.now() + 2500;
   let visited = 0;
   for (const folder of queue) {
@@ -33,20 +35,16 @@ async function measure(root: string, current?: string): Promise<StorageSummary |
         if (item.isDirectory()) {
           queue.push({
             path,
-            inProfiles: folder.inProfiles || path === profiles,
-            inDesktop: folder.inDesktop || path === desktop,
-            inSessions: folder.inSessions || path === sessions,
-            inAttachments: folder.inAttachments || path === attachments,
+            category: folder.category ?? categories.get(path),
+            sessionData: folder.sessionData ?? (path === sessions ? 'sessions' : path === attachments ? 'attachments' : undefined),
           });
         } else if (item.isFile()) {
           try {
             const file = await lstat(path);
             if (!file.isFile()) continue;
             summary.total += file.size;
-            if (folder.inProfiles) summary.profiles += file.size;
-            if (folder.inDesktop) summary.desktop += file.size;
-            if (folder.inSessions) summary.sessions = (summary.sessions ?? 0) + file.size;
-            if (folder.inAttachments) summary.attachments = (summary.attachments ?? 0) + file.size;
+            if (folder.category) summary[folder.category] += file.size;
+            if (folder.sessionData) summary[folder.sessionData] = (summary[folder.sessionData] ?? 0) + file.size;
           } catch { summary.partial = true; }
         }
       }
@@ -58,7 +56,8 @@ async function measure(root: string, current?: string): Promise<StorageSummary |
   return summary;
 }
 
-export function connectApplication(listen: Listen, root: string, profile: () => string | undefined, testing = false) {
+export function connectApplication(listen: Listen, paths: DataPaths, profile: () => string | undefined, testing = false) {
+  const { root } = paths;
   const scans = new Map<string | undefined, Promise<StorageSummary | null>>();
   listen(ApplicationChannel.Info, (): ApplicationInfo => ({
     directory: root, version, electron: process.versions.electron,
@@ -68,7 +67,7 @@ export function connectApplication(listen: Listen, root: string, profile: () => 
     const selected = profile();
     let scan = scans.get(selected);
     if (!scan) {
-      scan = measure(root, selected).finally(() => { scans.delete(selected); });
+      scan = measure(paths, selected).finally(() => { scans.delete(selected); });
       scans.set(selected, scan);
     }
     const result = await scan;

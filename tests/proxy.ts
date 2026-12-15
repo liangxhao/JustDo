@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { app } from 'electron';
+import { dataPaths } from '../src/main/data-paths.js';
 import type { OutboundHeaderSettings } from '../src/outbound-headers.js';
 import type { ProxySettings } from '../src/proxy.js';
 import type { SpeechCatalog, SpeechCatalogAction } from '../src/speech.js';
@@ -20,6 +21,7 @@ interface Harness {
 }
 
 export async function verifyProxy({ run, click, check, send, reply, capture }: Harness) {
+  const layout = dataPaths(resolve(app.getPath('userData'), '..'));
   const settings = () => run<ProxySettings>('window.harness.proxy()');
   const initial = await settings();
   assert.equal(initial.application.mode, 'direct');
@@ -34,7 +36,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   const policyOrigin = 'http://header-policy.example.invalid';
   const policyTarget = policyOrigin + '/v1';
   const policyRequests: Array<Array<string | string[] | undefined>> = [];
-  const userInfo = resolve(app.getPath('userData'), '../user_info.json');
+  const userInfo = resolve(layout.root, 'user_info.json');
   const accountValue = randomUUID();
   const mappedValue = randomUUID();
   let speechAuthorization: string | undefined;
@@ -169,7 +171,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     await check('closed developer settings', "!q('#model-settings[open]')");
   }
   async function verifyExtensionPolicy(baseURL: string) {
-    const folder = resolve(app.getPath('userData'), '../plugin-package');
+    const folder = resolve(layout.plugins, 'plugin-package');
     const packageName = 'outbound-policy-fixture';
     mkdirSync(folder, { recursive: true });
     writeFileSync(resolve(folder, 'package.json'), JSON.stringify({ name: packageName, main: 'index.mjs' }));
@@ -203,7 +205,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     const entry = (await run<Array<{ id: string; name: string }>>('window.harness.extensions()')).find(
       item => item.name === packageName);
     assert.ok(entry);
-    const catalog = resolve(app.getPath('userData'), '../extensions.json');
+    const catalog = resolve(layout.plugins, 'extensions.json');
     const entries = () => JSON.parse(readFileSync(catalog, 'utf8')) as
       Array<{ id: string; bundle?: string; enabled: boolean; outboundHeaderPolicyHash?: string }>;
     const bundle = entries().find(item => item.id === entry.id)?.bundle;
@@ -301,13 +303,13 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     assert.deepEqual(rules.rules.map(rule => [rule.target, rule.headerNames]), [
       [baseURL, ['x-test-outbound']], [url + '/v1', ['x-test-outbound']],
     ]);
-    const storedRules = readFileSync(resolve(app.getPath('userData'), '../outbound-headers.json'), 'utf8');
+    const storedRules = readFileSync(resolve(layout.settings, 'outbound-headers.json'), 'utf8');
     assert.ok(!storedRules.includes(outboundValue) && !JSON.stringify(rules).includes(outboundValue));
     assert.ok(JSON.parse(storedRules).rules.every((rule: { headers: Array<{ encrypted?: string }> }) => rule.headers[0].encrypted));
     await apply('manual');
     const config = { mode: 'manual', url, bypass: '*.internal.invalid,localhost', username, hasPassword: true };
     assert.deepEqual(await settings(), { ...initial, application: config });
-    const saved = readFileSync(resolve(app.getPath('userData'), '../proxy.json'), 'utf8');
+    const saved = readFileSync(resolve(layout.settings, 'proxy.json'), 'utf8');
     assert.ok(!saved.includes(password) && !saved.includes(token) && !!JSON.parse(saved).application.encrypted);
     for (const change of [{ username: 'different' }, { url: 'http://localhost:8080' }])
       await assert.rejects(run("window.harness.proxy('application', " + JSON.stringify({ ...config, ...change }) + ")"));

@@ -7,6 +7,7 @@ import { type BrowserWindow, dialog } from 'electron';
 
 import type { ModelInfo } from '../protocol.js';
 import { withJsonFile } from './replace-file.js';
+import type { DataPaths } from './data-paths.js';
 import { type Worktree, type WorktreeAction, WorktreeChannel, type WorktreeState, validTreeName } from '../worktrees.js';
 
 type Listen = (channel: string, handler: (input: unknown) => unknown) => void;
@@ -84,9 +85,9 @@ async function repository(folder: string) {
   return realpathSync.native(common);
 }
 
-export function connectWorktrees(win: BrowserWindow, listen: Listen, data: string, testing: boolean, services: Services) {
-  const file = resolve(data, 'worktree-location.json');
-  const standard = resolve(data, 'worktrees');
+export function connectWorktrees(win: BrowserWindow, listen: Listen, layout: DataPaths, testing: boolean, services: Services) {
+  const file = resolve(layout.settings, 'worktree-location.json');
+  const standard = layout.worktrees;
   let root = standard;
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8')).root;
@@ -110,7 +111,7 @@ export function connectWorktrees(win: BrowserWindow, listen: Listen, data: strin
 
   listen(WorktreeChannel.Root, async custom => {
     if (typeof custom !== 'boolean') throw new Error('Invalid root setting');
-    const selected = !custom ? standard : testing ? resolve(data, 'worktree tests') :
+    const selected = !custom ? standard : testing ? resolve(layout.root, 'worktree tests') :
       (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0];
     if (!selected) return inspect();
     const next = custom ? realpathSync.native(selected) : standard;

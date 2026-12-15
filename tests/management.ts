@@ -9,6 +9,7 @@ import { type BaseWindow, BrowserWindow, clipboard, dialog, type SaveDialogOptio
 import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from './mcp-ui.js';
 import type { RuntimeSettings } from '../src/runtime-settings.js';
 import { SessionRuntimeEvent } from '../src/protocol.js';
+import { dataPaths } from '../src/main/data-paths.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -23,7 +24,8 @@ interface Harness {
 
 export async function verifyManagement({ run, click, check, send, reply, restart, capture, directory }: Harness) {
   const state = () => run<Snapshot>('window.harness.state()');
-  const profiles = resolve(directory, 'profiles');
+  const { harness, plugins } = dataPaths(directory);
+  const profiles = resolve(harness, 'profiles');
   function cursorFor(id: string) {
     const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
       .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === id);
@@ -480,7 +482,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     }
   }
   try {
-    const plugin = (version: number) => writeFileSync(resolve(directory, 'sample.mjs'), [
+    const samplePlugin = resolve(plugins, 'sample.mjs');
+    const plugin = (version: number) => writeFileSync(samplePlugin, [
       "import { defineTool } from '@deepseek-ai/dsh-tools';",
       "export const name = 'sample'; export const inject = ['tools'];",
       "export function apply(ctx) {let active = 0; ctx.tools.register(defineTool({ name: 'local_sample', description: 'Echo version',",
@@ -490,7 +493,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       "const count = ++active; await new Promise(resolve => setTimeout(resolve, 100)); active--; return String(count); } }));}",
     ].join('\n'));
     plugin(1);
-    writeFileSync(resolve(directory, 'SKILL.md'), '---\nname: invoice\ndescription: Test skill\n---\nUse reference ABC963.');
+    writeFileSync(resolve(plugins, 'SKILL.md'), '---\nname: invoice\ndescription: Test skill\n---\nUse reference ABC963.');
     const registered = async (name: string, expected = true) =>
       check('tool ' + name, "q('#plugin-hub-search') && (await window.harness.state()).registeredTools?.includes('" + name + "') === " + expected, 25000);
     await click('#nav-plugins');
@@ -612,7 +615,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     assert.ok(updated[0].description.endsWith('/updated'));
     if (token) {
       assert.ok(!JSON.stringify(updated).includes(token));
-      assert.ok(!readFileSync(resolve(directory, 'extensions.json'), 'utf8').includes(token));
+      assert.ok(!readFileSync(resolve(plugins, 'extensions.json'), 'utf8').includes(token));
     }
     await click('[data-extension=mcp] [role=switch]');
     await registered('mcp_local_echo');
@@ -675,13 +678,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     assert.ok((await state()).messages.at(-2)?.isError);
     await selectRuntime(defaults);
     await click('#nav-plugins');
-    const folder = resolve(directory, 'plugin-package');
+    const folder = resolve(plugins, 'plugin-package');
     mkdirSync(folder, { recursive: true });
     writeFileSync(resolve(folder, 'package.json'), JSON.stringify({
       name: 'local-directory', main: 'index.mjs', description: 'Local reporting tools',
     }));
     writeFileSync(resolve(folder, 'index.mjs'), "export { apply, inject } from './tool.mjs';");
-    writeFileSync(resolve(folder, 'tool.mjs'), readFileSync(resolve(directory, 'sample.mjs'), 'utf8')
+    writeFileSync(resolve(folder, 'tool.mjs'), readFileSync(samplePlugin, 'utf8')
       .replace('local_sample', 'local_bundle'));
     await check('plugin import ready after switching workspaces', "q('#import-plugin:enabled')");
     await click('#import-plugin');
@@ -710,14 +713,14 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       await click(openFolder);
       await check('successful folder retry clears the error',
         `q('${openFolder}:enabled') && !q('.plugin-hub-detail[open] [role=alert]')`);
-      const installedFolder = resolve(directory, 'plugin-' + bundle.id);
+      const installedFolder = resolve(plugins, 'plugin-' + bundle.id);
       assert.deepEqual(openedFolders, [installedFolder, installedFolder]);
     } finally {
       shell.openPath = openPath;
     }
     await capture('desktop-plugins-extension-detail.png');
     await click('.plugin-hub-detail[open] header button');
-    const skill = resolve(directory, 'skill-package');
+    const skill = resolve(plugins, 'skill-package');
     mkdirSync(skill, { recursive: true });
     writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\n---\nRead example.txt');
     writeFileSync(resolve(skill, 'example.txt'), 'Bundled example');

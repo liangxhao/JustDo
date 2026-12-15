@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { type BrowserWindow, dialog, shell } from 'electron';
 
 import { type ModelInfo, PermissionMode, Phase, Status } from '../src/protocol.js';
+import { dataPaths } from '../src/main/data-paths.js';
 import { verifyManagement } from './management.js';
 import { verifyMessageHistory } from './message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from './drawio.js';
@@ -319,6 +320,7 @@ async function provider(win: BrowserWindow) {
 export async function verifyDesktop(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string,
   live: boolean, restart: () => Promise<void>) {
   const model = live ? undefined : await provider(win);
+  const { harness } = dataPaths(directory);
   const openDirectory = dialog.showOpenDialog;
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(directory, 'workspace')] });
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: resolve(directory, 'conversation.md') });
@@ -344,7 +346,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     } while (Date.now() < deadline);
     throw new Error('Timeout during ' + step);
   }
-  const click = (s: string) => run(`q('${s}').click()`);
+  const click = (selector: string) => check('click ' + selector, `(() => {
+    const target = q(${JSON.stringify(selector)});
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`);
   async function openBuiltinPlugins() {
     await click('#nav-plugins');
     const groupToggle = '.plugin-hub-group-header button[aria-expanded=false]';
@@ -697,7 +704,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const preparing = (await state()).messages.at(-1);
       assert.equal(preparing?.phase, Phase.Preparing);
       assert.equal(preparing.argumentChars, 12);
-      const profiles = resolve(directory, 'profiles');
+      const profiles = resolve(harness, 'profiles');
       const cursor = readdirSync(profiles).map(name => resolve(profiles, name, 'active.json'))
         .find(file => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).sessionId === initial.sessionId);
       assert.ok(cursor);
@@ -1185,8 +1192,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('side history and input focus restored', "q('.side-chat .chat-group--user')?.checkVisibility() && document.activeElement === q('#side-prompt')");
       await click('#panel-close');
       await check('temporary chat closed', "q('#tool-chat') && !q('#side-prompt')");
-      for (let i = 0; i < 100 && readdirSync(directory).some(name => name.startsWith('side-')); i++) await delay(100);
-      assert.ok(!readdirSync(directory).some(name => name.startsWith('side-')));
+      for (let i = 0; i < 100 && readdirSync(harness).some(name => name.startsWith('side-')); i++) await delay(100);
+      assert.ok(!readdirSync(harness).some(name => name.startsWith('side-')));
       await verifyPermissions({ run, click, check, send, reply, capture, folder });
       await verifySandboxSettings({ run, click, check, send, reply, capture, folder, directory });
       const saved = await state();

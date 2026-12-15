@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { app, type BrowserWindow, dialog, safeStorage, type Session, type WebContents } from 'electron';
+import { type BrowserWindow, dialog, safeStorage, type Session, type WebContents } from 'electron';
 
 import { BrowserImportChannel, BrowserImportKind, type BrowserImportResult, type BrowserSavedLogin } from '../browser-import.js';
 import { webAddress } from '../browser.js';
@@ -12,6 +12,7 @@ interface Target { id: string; web: WebContents; document: string; revision: num
 interface Context {
   win: BrowserWindow;
   listen(channel: string, handler: (input: unknown) => unknown): void;
+  browserDirectory: string;
   browserSession: Session;
   current(): Target | undefined;
   language(): string;
@@ -246,8 +247,8 @@ function fillFields(locationHref: string, timeOrigin: number, origin: string, us
   return true;
 }
 
-export function connectBrowserImport({ win, listen, browserSession, current, language }: Context) {
-  const file = resolve(app.getPath('userData'), storageFile);
+export function connectBrowserImport({ win, listen, browserDirectory, browserSession, current, language }: Context) {
+  const file = resolve(browserDirectory, storageFile);
   let picking = false;
   let filling = false;
   let saving = false;

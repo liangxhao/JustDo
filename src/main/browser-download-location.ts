@@ -10,8 +10,8 @@ function isDirectory(path: string) {
   catch { return false; }
 }
 
-export function browserDownloadLocation(win: BrowserWindow, language: () => string) {
-  const filename = resolve(app.getPath('userData'), 'browser-download-location.json');
+export function browserDownloadLocation(win: BrowserWindow, browserDirectory: string, language: () => string) {
+  const filename = resolve(browserDirectory, 'browser-download-location.json');
   const fallback = () => app.getPath('downloads');
   let configured: string | undefined;
   let askEveryTime = true;

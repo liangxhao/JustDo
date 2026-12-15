@@ -89,6 +89,8 @@ async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow
 }
 
 export async function verifyBrowser({ run, click, check, capture }: Harness) {
+  const dataRoot = await run<string>('window.harness.application.info().then(info => info.directory)');
+  const browserDirectory = resolve(dataRoot, 'browser');
   let visits = 0;
   const searches: (string | null)[] = [];
   let downloadRequests = 0;
@@ -153,6 +155,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       "' && !(await window.harness.browser.state()).loading");
     const windows = BrowserWindow.getAllWindows();
     const network = session.fromPartition('embedded-browser');
+    assert.equal(network.isPersistent(), false);
     const chooseMode = (mode: string) => run("(() => { const select=q('#browser-proxy-mode'); select.value='" + mode +
       "'; select.dispatchEvent(new Event('change',{bubbles:true})); })()");
     const openProxy = async () => {
@@ -178,7 +181,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await saveProxy();
     const stored = await run<ProxyConfig>('(await window.harness.proxy()).browser');
     assert.ok(stored.hasPassword && !('password' in stored));
-    assert.ok(!readFileSync(resolve(app.getPath('userData'), '..', 'proxy.json'), 'utf8').includes(password));
+    assert.ok(!readFileSync(resolve(dataRoot, 'settings', 'proxy.json'), 'utf8').includes(password));
     assert.ok(await run("q('#browser-proxy-password').value === ''"));
     await capture('desktop-browser-proxy.png');
     await click('#close-settings');
@@ -306,6 +309,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#browser-ask-download');
     await check('download prompt setting saved off', `q('#browser-ask-download[aria-checked=false]') &&
       !(await window.harness.browser.downloadLocation()).askEveryTime`);
+    const downloadLocation = resolve(browserDirectory, 'browser-download-location.json');
+    assert.equal(JSON.parse(readFileSync(downloadLocation, 'utf8')).askEveryTime, false);
     await click('#browser-ask-download');
     await check('download prompt setting saved on', `q('#browser-ask-download[aria-checked=true]') &&
       (await window.harness.browser.downloadLocation()).askEveryTime`);
@@ -438,7 +443,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await waitFor('original page retained', () => view.getVisible() && !popup.getVisible() && popupPage.isAudioMuted());
     assert.equal(await page.executeJavaScript('document.body.dataset.marker'), 'original');
     await verifyBrowserAnnotation({ run, click, check }, owner, view);
-    await verifyBrowserImport({ run }, owner, view, 'window.harness.browser.imports');
+    await verifyBrowserImport({ run }, owner, view, 'window.harness.browser.imports', browserDirectory);
     await verifyBrowserOptions({ run, click, check }, view, openOptions, closeOptions);
     await page.executeJavaScript("document.querySelector('#next').click()", true);
     await check('no popup over capacity', "q('#browser-capacity')?.checkVisibility() && document.querySelectorAll('[data-browser-tab]').length === 2");
@@ -562,7 +567,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       "q('[data-recent-url=\"" + base + "10\"]')");
     const recent = (await state()).recent;
     assert.deepEqual(recent.map(item => item.url), [1, 10, 9, 8, 7, 6, 5, 4].map(id => base + id));
-    const persisted = () => JSON.parse(readFileSync(resolve(app.getPath('userData'), 'browser-visits.json'), 'utf8'));
+    const persisted = () => JSON.parse(readFileSync(resolve(browserDirectory, 'browser-visits.json'), 'utf8'));
     const savedVisits = await run<BrowserState['recent']>('window.harness.browser.listHistory()');
     assert.deepEqual(persisted(), savedVisits);
     assert.ok(savedVisits.length > recent.length);

@@ -16,7 +16,7 @@ interface Props { state: Snapshot }
 const labels = {
   zh: {
     partial: '部分文件未能统计，所示容量可能偏低。', unavailable: '暂时无法读取本机信息，请重试。',
-    space: '磁盘占用', total: '应用数据总量', all: '全部会话分区', desktop: '桌面应用数据', other: '其他文件',
+    space: '磁盘占用', total: '应用数据总量', harness: 'Harness 运行数据', desktop: '桌面界面数据', browser: '浏览器数据', other: '其他文件',
     history: '会话历史', current: '当前分区', sessions: '会话文件', details: '存储明细', size: '会话与附件',
     refresh: '刷新', scan: '重新扫描', loading: '正在统计…', copyPath: '复制路径', copiedPath: '已复制路径。',
     attachmentBytes: '图片与附件文件', scope: '对话按服务地址、模型、密钥、助手和工作目录分开存放。',
@@ -33,7 +33,7 @@ const labels = {
   },
   en: {
     partial: 'Some files were skipped. The sizes shown may be incomplete.', unavailable: 'Local information is unavailable. Try again.',
-    space: 'Disk usage', total: 'All app data', all: 'All conversation profiles', desktop: 'Desktop app data', other: 'Other files',
+    space: 'Disk usage', total: 'All app data', harness: 'Harness data', desktop: 'Desktop UI data', browser: 'Browser data', other: 'Other files',
     history: 'Conversation history', current: 'Current profile', sessions: 'Session files', details: 'Storage details', size: 'Sessions and attachments',
     refresh: 'Refresh', scan: 'Rescan', loading: 'Calculating…', copyPath: 'Copy path', copiedPath: 'Path copied.',
     attachmentBytes: 'Image and attachment files', scope: 'The service URL, model, key, assistant and working folder determine the conversation profile.',
@@ -139,9 +139,10 @@ export function StorageSettings({ state }: Props) {
   const loading = scan?.sessionId !== state.sessionId || scan.loading;
   const refresh = () => update(value => value + 1);
   const categories = sizes ? [
-    { name: t.all, value: sizes.profiles, color: 'var(--primary)' },
+    { name: t.harness, value: sizes.harness, color: 'var(--primary)' },
     { name: t.desktop, value: sizes.desktop, color: '#22c55e' },
-    { name: t.other, value: sizes.total - sizes.profiles - sizes.desktop, color: '#94a3b8' },
+    { name: t.browser, value: sizes.browser, color: '#f59e0b' },
+    { name: t.other, value: sizes.total - sizes.harness - sizes.desktop - sizes.browser, color: '#94a3b8' },
   ] : [];
   const profile = sizes?.sessions !== undefined && sizes.attachments !== undefined
     ? { sessions: sizes.sessions, attachments: sizes.attachments } : undefined;
@@ -201,7 +202,7 @@ export function StorageSettings({ state }: Props) {
       </header>
       {sizes && <div className="storage-card">
         <dl className="storage-history-summary">
-          <div><dt>{t.all}</dt><dd>{bytes(sizes.profiles)}</dd></div>
+          <div><dt>{t.harness}</dt><dd>{bytes(sizes.harness)}</dd></div>
           <div><dt>{t.active} · {t.current}</dt><dd>{number(state.sessions?.length ?? 0)}</dd></div>
           {profile && <div><dt>{t.size} · {t.current}</dt><dd>{bytes(profile.sessions + profile.attachments)}</dd></div>}
         </dl>

@@ -122,9 +122,10 @@ interface Tab {
 type AdmitPictures = (session: string, collect: () => { name: string; bytes: ArrayBuffer }[] | undefined) =>
   Promise<SelectedAttachment[] | undefined>;
 
-export function connectBrowser(win: BrowserWindow, listen: Listen, testing: boolean, language: () => string, tabLimit: () => number,
+export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirectory: string, testing: boolean,
+  language: () => string, tabLimit: () => number,
   admitPictures: AdmitPictures) {
-  const file = resolve(app.getPath('userData'), 'browser-visits.json');
+  const file = resolve(browserDirectory, 'browser-visits.json');
   const isolated = session.fromPartition(partition);
   isolated.setPermissionRequestHandler((_sender, _permission, respond) => respond(false));
   isolated.setPermissionCheckHandler(() => false);
@@ -200,7 +201,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
     address: value => visit(value, '', false)?.url,
     current: readyPage,
   });
-  const location = browserDownloadLocation(win, language);
+  const location = browserDownloadLocation(win, browserDirectory, language);
   const downloads = browserDownloads(isolated, (page, initialURL) => {
     const view = active?.view;
     const intent = downloadIntents.get(page);
@@ -233,7 +234,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, testing: bool
 
   const currentBrowserOption = () => annotation.active() ? undefined : optionTarget();
   const imports = connectBrowserImport({
-    win, listen, browserSession: isolated, current: () => demonstration.isRecording() ? undefined : currentBrowserOption(), language,
+    win, listen, browserDirectory, browserSession: isolated,
+    current: () => demonstration.isRecording() ? undefined : currentBrowserOption(), language,
   });
   const options = connectBrowserOptions({
     win, listen, browserSession: isolated, current: currentBrowserOption,

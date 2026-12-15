@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { app } from 'electron';
 
 import { version } from '../package.json';
 import type { UsageSummary } from '../src/application-settings.js';
+import { dataPaths } from '../src/main/data-paths.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -42,6 +46,13 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
   await click('#settings-storage');
   await check('real app data directory and sizes', "q('#storage-open:enabled') && q('#application-directory')?.value && Number(q('#storage-size')?.dataset.bytes) > 0");
   const directory = await run<string>("q('#application-directory').value");
+  const layout = dataPaths(directory);
+  assert.equal(layout.desktop, app.getPath('userData'));
+  assert.equal(layout.desktop, app.getPath('sessionData'));
+  for (const path of [layout.settings, resolve(layout.harness, 'profiles'), layout.browser, layout.plugins])
+    assert.ok(statSync(path).isDirectory());
+  assert.deepEqual(await run("Array.from(document.querySelectorAll('.storage-breakdown dt'), row => row.textContent)"),
+    ['Harness 运行数据', '桌面界面数据', '浏览器数据', '其他文件']);
   const copied = await run<string>(`(() => {
     const clipboard = navigator.clipboard;
     let path = '';

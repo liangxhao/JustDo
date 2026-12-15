@@ -14,6 +14,7 @@ interface Controls {
 export async function verifyWorktrees({ run, click, check, capture, directory }: Controls) {
   const state = () => run<Snapshot>('window.harness.state()');
   const original = await state();
+  const defaultRoot = resolve(directory, 'worktrees');
   const folder = realpathSync.native(resolve(directory, 'workspace'));
   assert.equal(folder, resolve(realpathSync.native(directory), 'workspace'));
   assert.equal(await run('window.harness.modelInfo().then(m => m.workspace)'), folder);
@@ -34,7 +35,8 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   await check('worktree category', "q('#settings-worktrees')");
   await click('#settings-worktrees');
   await check('worktree settings shows storage and inventory with an empty state', `
-    q('#settings-title')?.textContent === '工作树' && q('.worktree-policy #worktree-root') && q('#reset-worktree-root:disabled') &&
+    q('#settings-title')?.textContent === '工作树' &&
+    q('.worktree-policy #worktree-root')?.textContent === ${JSON.stringify(defaultRoot)} && q('#reset-worktree-root:disabled') &&
     q('.worktree-inventory #refresh-worktrees:enabled') && q('.worktree-empty svg') &&
     q('#worktree-current')?.textContent === ${JSON.stringify(folder)} && !q('#create-worktree')
   `);

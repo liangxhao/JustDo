@@ -73,7 +73,7 @@ async function exercise(baseURL, restore) {
   await until('composer', () => query('#prompt:enabled') && !query('#model-settings'));
   const model = await window.harness.modelInfo();
   if ((await window.harness.preferences()).canAutoLaunch) throw new Error('Extract-only build exposed login settings');
-  if (model.fromEnv || model.model !== 'local' || model.baseURL !== baseURL || model.profiles.length !== 1)
+  if (model.fromEnv || model.model !== 'local' || model.baseURL !== baseURL || model.providers.reduce((count, provider) => count + provider.models.length, 0) !== 1)
     throw new Error('Connection was not saved');
   if (restore) {
     await until('bundled checklist registration restored', async () =>
@@ -235,10 +235,10 @@ async function verify() {
   }
   try {
     const original = await launch(false);
-    assert.ok(existsSync(join(profile, product, 'harness-desktop/model.json')));
+    assert.ok(existsSync(join(profile, product, 'settings', 'model.json')));
     assert.equal(await launch(true), original, 'Installed app opened a different conversation after restart');
     assert.equal(requests, 1);
-    assert.ok(existsSync(join(profile, product, 'harness-desktop/profiles')));
+    assert.ok(existsSync(join(profile, product, 'harness', 'profiles')));
   } finally {
     model.closeAllConnections();
     model.close();

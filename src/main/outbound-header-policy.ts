@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 import {
   extensionOutboundHeaderManifest, maxPolicyFileBytes, outboundHeaderManifestDigest,
@@ -89,13 +89,14 @@ export function loadExtensionHeaderPolicies(root: string, catalog: string): Exte
         return normalizeOutboundHeaderValue(String(value));
     }
   };
+  const bundleRoot = dirname(catalog);
   const bundles = items.flatMap(item =>
     item?.kind === 'plugin' && item.enabled === true && typeof item.bundle === 'string' &&
       typeof item.id === 'string' && typeof item.name === 'string'
       ? [{ id: item.id, owner: item.name, bundle: item.bundle, hash: item.outboundHeaderPolicyHash }] : []);
   for (const { owner, bundle, hash } of bundles.sort((a, b) => a.id.localeCompare(b.id))) {
     try {
-      const bytes = readInstalledOutboundHeaderManifest(root, bundle);
+      const bytes = readInstalledOutboundHeaderManifest(bundleRoot, bundle);
       if (bytes === undefined && !hash) continue;
       if (!bytes || outboundHeaderManifestDigest(bytes) !== hash) {
         result.issues.push({ owner, reason: 'changed' });

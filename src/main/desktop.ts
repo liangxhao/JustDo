@@ -48,6 +48,7 @@ import { loadOutboundHeaders, OutboundHeaderLoadError } from './outbound-headers
 import { createOutboundHeaderPolicy, loadExtensionHeaderPolicies } from './outbound-header-policy.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../outbound-headers.js';
 import { trustSystemCertificates } from '../network/trust.js';
+import { dataPaths, DataLayoutError, prepareDataLayout, type DataPaths } from './data-paths.js';
 import type { McpUiDocument } from '../mcp-ui.js';
 import type { DeviceJob } from '../protocol.js';
 
@@ -62,8 +63,8 @@ registerFilePreviewScheme();
 
 const page = resolve(__dirname, 'renderer/index.html');
 const pageURL = pathToFileURL(page).href;
-const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME, 'harness-desktop');
-let workspace: string;
+const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME);
+let layout: DataPaths;
 let testing = false;
 let computerEnabled: boolean | undefined;
 let shareFeedback = false;
@@ -94,7 +95,7 @@ let editor: ReturnType<typeof createDrawioHost> | undefined;
 
 function refreshOutboundHeaderPolicy() {
   outboundHeaderPolicy = createOutboundHeaderPolicy(outboundHeaders.policy(),
-    loadExtensionHeaderPolicies(workspace, extensions.filename));
+    loadExtensionHeaderPolicies(layout.root, extensions.filename));
 }
 
 function withBrand(state: SessionView): Snapshot {
@@ -213,7 +214,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
 
 function launch() {
   if (closing || host) return;
-  const selected = models.launch(workspace);
+  const selected = models.launch(layout.harness);
   if (!selected) return;
   const child = spawnHost(selected, selected.directory, false);
   host = child;
@@ -296,7 +297,7 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 async function connectRenderer() {
   let activeMcpAppCalls = 0;
   proxies.connect(listen, reconfigure);
-  connectApplication(listen, workspace, () => models.launch(workspace)?.directory, testing);
+  connectApplication(listen, layout, () => models.launch(layout.harness)?.directory, testing);
   listen(ApplicationChannel.Usage, async (sessionId, days) => {
     const child = host;
     const current = workspaceIdentity();
@@ -343,7 +344,7 @@ async function connectRenderer() {
   });
   listen(OutboundHeaderPolicyChannel, () => outboundHeaderPolicy.view());
   listen(Channel.ModelProbe, input => models.probe(input, serviceFetch));
-  const browser = connectBrowser(win, listen, testing, () => preferences.language(), () => preferences.browserTabLimit(),
+  const browser = connectBrowser(win, listen, layout.browser, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
       const entries = current() && collect();
@@ -405,9 +406,9 @@ async function connectRenderer() {
     if (action === 'close') return side.dismiss(id);
     if (closing || switching || !host?.connected) return false;
     if (action === 'open') {
-      const selected = models.launch(workspace);
+      const selected = models.launch(layout.harness);
       if (!selected) return false;
-      return side.open(id, workspace, path => spawnHost(selected, path, true), state => {
+      return side.open(id, layout.harness, path => spawnHost(selected, path, true), state => {
         if (!win.isDestroyed()) win.webContents.send(Channel.SideUpdate, id, withBrand(state));
       });
     }
@@ -428,7 +429,7 @@ async function connectRenderer() {
     return { key, current };
   }
   listen(Channel.Groups, async (value, id) => {
-    const directory = models.launch(workspace)?.directory;
+    const directory = models.launch(layout.harness)?.directory;
     if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
     const state = await request(host, { type: 'read' });
     if (state.sessionId !== id) throw new Error('Inactive session');
@@ -439,7 +440,7 @@ async function connectRenderer() {
   listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
   listen(Channel.Attach, async sessionId => {
     const { key, current } = await attachmentDraft(sessionId);
-    return attachments.pick(win, key, current, testing ? resolve(workspace, 'attachments') : undefined);
+    return attachments.pick(win, key, current, testing ? resolve(layout.root, 'attachments') : undefined);
   });
   listen(Channel.ImportAttachments, async (sessionId, files) => {
     const { key, current } = await attachmentDraft(sessionId);
@@ -603,7 +604,7 @@ async function connectRenderer() {
     await reconfigure(async () => {
       const restart = enabled !== computerEnabled;
       if (!restart && share === shareFeedback) return false;
-      await writeDocument(resolve(workspace, 'computer.json'), JSON.stringify({ enabled, share }));
+      await writeDocument(resolve(layout.settings, 'computer.json'), JSON.stringify({ enabled, share }));
       computerEnabled = enabled;
       shareFeedback = share;
       return restart;
@@ -652,7 +653,7 @@ async function connectRenderer() {
     return request(host, { type: 'approve', runId, id, allow }).then(() => true, () => false);
   });
   listen(Channel.Configure, input => reconfigure(() => models.save(input as ModelChange)));
-  connectWorktrees(win, listen, workspace, testing, {
+  connectWorktrees(win, listen, layout, testing, {
     workspace: () => models.workspace, language: () => preferences.language(),
     reconfigure, select: selectFolder,
   });
@@ -766,13 +767,13 @@ async function start(test?: DesktopTest) {
   }
   const evidence = resolve(__dirname, '../build/tests');
   if (test) mkdirSync(evidence, { recursive: true });
-  workspace = test ? mkdtempSync(resolve(evidence, '验收 profile-')) : appRoot;
-  const data = resolve(workspace, 'desktop');
-  mkdirSync(data, { recursive: true });
-  app.setPath('userData', data);
-  app.setPath('sessionData', data);
+  layout = dataPaths(test ? mkdtempSync(resolve(evidence, '验收 profile-')) : appRoot);
+  prepareDataLayout(layout);
   app.commandLine.appendSwitch('disable-background-networking');
+  app.setPath('userData', layout.root);
   if (!app.requestSingleInstanceLock()) return app.exit(0);
+  app.setPath('userData', layout.desktop);
+  app.setPath('sessionData', layout.desktop);
   app.on('second-instance', () => {
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
@@ -782,30 +783,31 @@ async function start(test?: DesktopTest) {
   });
   await app.whenReady();
   trustSystemCertificates();
-  proxies = await loadProxySettings(workspace);
-  commandSandbox = await loadCommandSandbox(workspace, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
-  runtimeSettings = await loadRuntimeSettings(workspace);
-  outboundHeaders = await loadOutboundHeaders(workspace);
+  proxies = await loadProxySettings(layout.settings);
+  commandSandbox = await loadCommandSandbox(layout.settings, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
+  runtimeSettings = await loadRuntimeSettings(layout.settings);
+  outboundHeaders = await loadOutboundHeaders(layout.settings);
   executor = test ? test.executor : createComputerExecutor();
   try {
-    const { enabled, share } = JSON.parse(readFileSync(resolve(workspace, 'computer.json'), 'utf8'));
+    const { enabled, share } = JSON.parse(readFileSync(resolve(layout.settings, 'computer.json'), 'utf8'));
     shareFeedback = share === true;
     if (typeof enabled === 'boolean') computerEnabled = process.platform === 'win32' && enabled;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') computerEnabled = false;
   }
-  preferences = new PreferenceStore(workspace, testing);
-  extensions = new ExtensionStore(workspace, testing, () => preferences.language());
+  preferences = new PreferenceStore(layout.settings, testing);
+  extensions = new ExtensionStore(layout.plugins, testing, () => preferences.language());
   refreshOutboundHeaderPolicy();
-  const defaultWorkspace = prepareDefaultWorkspace(test ? workspace : app.getPath('home'));
-  workspaceHistory = await loadWorkspaceHistory(workspace, defaultWorkspace);
+  const defaultWorkspace = prepareDefaultWorkspace(test ? layout.root : app.getPath('home'));
+  workspaceHistory = await loadWorkspaceHistory(layout.settings, defaultWorkspace);
   try {
-    models = new ModelProfile(test?.live ? appRoot : workspace, config, defaultWorkspace);
+    const modelDirectory = test?.live ? dataPaths(appRoot).settings : layout.settings;
+    models = new ModelProfile(modelDirectory, config, defaultWorkspace);
   } catch {
     if (test || Object.keys(config).length) throw new Error('Invalid model configuration');
-    const file = resolve(workspace, 'model.json');
+    const file = resolve(layout.settings, 'model.json');
     await replaceFile(file, file + '.' + Date.now() + '.bak');
-    models = new ModelProfile(workspace, {}, defaultWorkspace);
+    models = new ModelProfile(layout.settings, {}, defaultWorkspace);
   }
   if (test?.live && (!models.info().model || !isLoopback(models.info().baseURL)))
     throw new Error('Live tests require a configured local model');
@@ -839,8 +841,8 @@ async function start(test?: DesktopTest) {
     });
   }
   win.webContents.on('will-navigate', event => event.preventDefault());
-  connectSpeech(win.webContents, pageURL, workspace, listen, serviceFetch);
-  editor = createDrawioHost(win, workspace, testing);
+  connectSpeech(win.webContents, pageURL, layout.settings, listen, serviceFetch);
+  editor = createDrawioHost(win, layout.root, testing);
   await connectRenderer();
   launch();
   await win.loadFile(page);
@@ -852,7 +854,7 @@ async function start(test?: DesktopTest) {
     await win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
     writeFileSync(resolve(evidence, name), (await win.webContents.capturePage()).toPNG());
   };
-  await test.run(win, capture, workspace, test.live, async () => {
+  await test.run(win, capture, layout.root, test.live, async () => {
     await shutdown();
     refreshOutboundHeaderPolicy();
     launch();
@@ -863,6 +865,10 @@ async function start(test?: DesktopTest) {
 export function runDesktop(test?: DesktopTest) {
   void start(test).catch(error => {
     if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
+    else if (error instanceof DataLayoutError) dialog.showErrorBox(PRODUCT_NAME,
+      '无法准备数据目录。请检查目录和写入权限。\n' +
+      'Could not prepare app data. Check the directory and write permissions.\n' +
+      error.path);
     else if (error instanceof OutboundHeaderLoadError) dialog.showErrorBox(PRODUCT_NAME, app.getLocale().startsWith('zh')
       ? '无法加载出站请求头规则。请检查以下文件或从备份恢复后重启。\n' + error.file
       : 'Could not load outbound header rules. Check this file or restore it from a backup, then restart.\n' + error.file);

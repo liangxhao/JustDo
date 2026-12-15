@@ -134,11 +134,12 @@ export async function verifyAssistants({ run, click, check, capture, send, reply
   await check('archive warns that it discards an unsaved draft', `q('#assistant-archive-dialog[open] .assistant-archive-confirm:enabled') &&
     q('#assistant-confirm-message')?.textContent.includes('当前未保存的修改将被放弃')`);
   await run("q('#assistant-archive-dialog').requestClose()");
-  await check('cancel archive leaves the active profile available', `!q('#assistant-archive-dialog[open]') &&
+  await check('cancel archive leaves the active profile available', `!q('#assistant-archive-dialog') &&
     q('.assistant-entry[aria-pressed=true] .assistant-entry-title')?.textContent === 'Editor' && q('[data-archive]:enabled') &&
     q('#assistant-role')?.value === 'unsaved archive draft'`);
   assert.equal(await id(), editor);
   await click('[data-archive]');
+  await check('archive confirmation reopened', "q('#assistant-archive-dialog[open] button.assistant-archive-confirm:enabled')");
   await click('#assistant-archive-dialog button.assistant-archive-confirm');
   await check('archived assistant returns to default', "!q('#model-settings') && q('#prompt:enabled') && q('#assistant-picker')?.value === ''");
   assert.equal(await id(), original);

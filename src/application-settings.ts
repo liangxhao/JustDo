@@ -38,8 +38,9 @@ export interface UsageSummary {
 
 export interface StorageSummary {
   total: number;
-  profiles: number;
+  harness: number;
   desktop: number;
+  browser: number;
   sessions?: number;
   attachments?: number;
   partial: boolean;
