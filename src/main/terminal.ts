@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { app, type BrowserWindow } from 'electron';
 
 import { TerminalChannel, type TerminalOutput, type TerminalSize, type TerminalTicket } from '../terminal.js';
+import { pythonRuntime } from './python-runtime.js';
 
 const windows = process.platform === 'win32';
 const system = windows ? join(process.env.SystemRoot!, 'System32') : '';
@@ -88,8 +89,11 @@ export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: (
     } catch { return null; }
     const node = app.isPackaged ? join(process.resourcesPath, 'node/node.exe') : process.env.HARNESS_NODE;
     if (!node) return null;
+    const env = environment();
+    const python = pythonRuntime(app.isPackaged, env);
+    if (python) Object.assign(env, python.shellEnv);
     const child = spawn(node, [join(__dirname, 'terminal.cjs')], {
-      cwd: folder, env: environment(), shell: false, windowsHide: true, detached: !windows, stdio: 'pipe',
+      cwd: folder, env, shell: false, windowsHide: true, detached: !windows, stdio: 'pipe',
     });
     const id = randomUUID();
     const shell: Shell = { child, folder, sessionId: session, id, output: '', failed: false };

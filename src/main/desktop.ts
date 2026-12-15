@@ -27,6 +27,7 @@ import { BrowserLinkChannel } from '../browser-link.js';
 import { connectBrowser } from './browser.js';
 import { openSystemBrowserLink } from './browser-link.js';
 import { connectTerminal } from './terminal.js';
+import { pythonRuntime } from './python-runtime.js';
 import { connectFiles } from './files.js';
 import { registerFilePreviewScheme } from './file-preview-assets.js';
 import { connectWorktrees } from './worktrees.js';
@@ -189,8 +190,15 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
   if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
-  for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'NODE_EXTRA_CA_CERTS']) {
+  for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'PATHEXT', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
+  }
+  if (!temporary) {
+    const python = pythonRuntime(app.isPackaged, env);
+    if (python) {
+      Object.assign(env, python.shellEnv);
+      env.HARNESS_PYTHON = python.executable;
+    }
   }
   const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions'];
   if (!temporary) targets.push(...extensions.enabledHttpEndpoints());

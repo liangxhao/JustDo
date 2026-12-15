@@ -15,10 +15,11 @@ function qualified(path: string) {
 }
 
 function stdioConfig({ command, args, cwd }: NonNullable<ExtensionInfo['stdio']>) {
-  if (!validString(command) || (command !== 'node' &&
+  const scriptExtension = command === 'node' ? /\.[cm]?js$/i : command === 'python' ? /\.py$/i : undefined;
+  if (!validString(command) || (!scriptExtension &&
       (!qualified(command) || (process.platform === 'win32' && !/\.exe$/i.test(command)))) ||
       !Array.isArray(args) || args.length > 64 || !args.every(validString) || JSON.stringify(args).length > 8192 ||
-      (command === 'node' && (!args[0] || !qualified(args[0]) || !/\.[cm]?js$/i.test(args[0]))) ||
+      (scriptExtension && (!args[0] || !qualified(args[0]) || !scriptExtension.test(args[0]))) ||
       (cwd !== undefined && (!validString(cwd) || !qualified(cwd)))) throw invalid();
   return { command, args, cwd };
 }

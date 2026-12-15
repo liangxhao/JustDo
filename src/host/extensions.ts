@@ -40,9 +40,12 @@ function createTransport(entry: Installed, credentials: Credentials, signal: Abo
   if (auth && !authorized && !secret) throw new Error('Missing MCP credentials');
   if (stdio) {
     const node = stdio.command === 'node';
+    const python = stdio.command === 'python';
+    const command = node ? process.execPath : python ? process.env.HARNESS_PYTHON : stdio.command;
+    if (!command) throw new Error('Bundled Python is unavailable');
     return new StdioClientTransport({
-      command: node ? process.execPath : stdio.command, args: stdio.args, stderr: 'ignore',
-      cwd: stdio.cwd || dirname(node ? stdio.args[0] : stdio.command),
+      command, args: python ? ['-B', '-X', 'utf8', '-u', ...stdio.args] : stdio.args, stderr: 'ignore',
+      cwd: stdio.cwd || dirname(node || python ? stdio.args[0] : command),
       env: secret ? environment(secret) : undefined, maxBufferSize: 4 * 1024 * 1024,
     });
   }

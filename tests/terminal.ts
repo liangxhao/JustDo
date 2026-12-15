@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { showLauncher } from './panel.js';
 
@@ -30,6 +30,10 @@ export async function verifyTerminal({ run, click, check, capture, directory }: 
   await check('selected working directory', `q('#terminal-output .xterm-rows')?.textContent.replaceAll('\\u00a0',' ').includes(${JSON.stringify(folder)})`);
   await submit(windows ? "Write-Output ('本地-' + $sample)" : 'echo "本地-$sample"');
   await check('persistent local shell', "q('#terminal-output')?.textContent.includes('本地-测试')");
+  if (windows && existsSync(resolve(__dirname, '../build/runtimes/python-win/python.exe'))) {
+    await submit("python -c 'import sys; print(sys.executable.split(chr(92))[-2:])'");
+    await check('terminal uses bundled Python', `q('#terminal-output')?.textContent.includes(${JSON.stringify("['python-win', 'python.exe']")})`);
+  }
   await capture('desktop-terminal.png');
   await click('#panel-home');
   await check('terminal tab retained', "q('[data-panel-tab=terminal]') && q('#tool-terminal')");

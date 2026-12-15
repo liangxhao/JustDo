@@ -18,6 +18,7 @@
     "verify:win": "node scripts/packaging/verify.mjs",
     "test:workspace": "node --test plugins/extensions/workspace/tests/workspace.mjs tests/computer.mjs tests/extensions.mjs tests/file-replacement.mjs tests/oauth.mjs tests/proxy.mjs tests/proxy-network.mjs tests/outbound-headers.mjs tests/file-tree.mjs tests/speech-catalog.mjs",
     "setup:electron": "node node_modules/electron/install.js",
+    "setup:python": "node scripts/runtime/python.mjs",
     "start": "node scripts/start.mjs",
     "dev": "npm run build && npm start",
     "build": "npm run check && node scripts/build.mjs && node plugins/extensions/drawio/scripts/prepare.mjs",

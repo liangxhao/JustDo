@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+import { verifyPythonRuntime } from '../runtime/python.mjs';
 import { installer, product, root, sha256 } from './product.mjs';
 
 async function wait(label, probe, timeout = 40000) {
@@ -177,7 +178,7 @@ async function verify() {
   const args = ['/S', '/EXTRACT', '/D=' + target];
   execFileSync(installer, args, options);
   assert.ok(!existsSync(join(app, 'dist/verify.cjs')));
-  for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE',
+  for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE', 'resources/python-win/LICENSE.txt',
     'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE']) {
     assert.ok(existsSync(join(target, file)), 'Missing ' + file);
   }
@@ -194,6 +195,8 @@ async function verify() {
     cwd: app, env, windowsHide: true, timeout: 30000,
   });
   console.info('[PackagingVerify] Bundled Node, native image codec and MCP loaded');
+  verifyPythonRuntime(join(target, 'resources/python-win'), env);
+  console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');
   execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {
     cwd: app, env, windowsHide: true, timeout: 40_000,
   });

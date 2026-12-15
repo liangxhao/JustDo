@@ -48,7 +48,7 @@ Windows 可在设置中选择命令沙箱。切换前，应用在独立的临时
 
 `run_command` 接受必填的 `command` 和可选的相对目录 `path`。审批页显示工作目录、相对路径、命令解释器与完整命令。命令最长 4096 个字符，禁止不可见控制字符，但可使用换行和制表符。[命令执行器](../../../../plugins/extensions/workspace/command.ts) 在复核过的目录启动一次解释器。
 
-- Windows 使用系统 Windows PowerShell，传入 `-NoProfile -NonInteractive -Command`。其他系统使用 `/bin/sh -c`。标准输入关闭。子进程只继承指定的路径、用户目录、临时目录和语言等环境变量，不继承 Host 的模型密钥。
+- Windows 使用系统 Windows PowerShell，传入 `-NoProfile -NonInteractive -Command`。`python` 使用应用内置解释器，Excel、PDF、HTML、YAML 和 HTTP 客户端库随安装提供。运行 Python 脚本适用相同的命令审批、执行超时和 Windows 沙盒设置。其他系统使用 `/bin/sh -c`。标准输入关闭。子进程只继承指定的路径、用户目录、临时目录和语言等环境变量，不继承 Host 的模型密钥。
 - 返回解释器退出状态与标准输出、错误输出。优先按 UTF-8 解码，简体中文 Windows 上遇到非 UTF-8 输出时按 GB18030 解码。其他编码的程序可能显示乱码。
 - 输出合计超过 16 KiB、执行超过 30 秒或收到停止请求时，执行器尝试结束进程树。命令自行启动的独立后台进程可能仍在运行。非零退出、超时和输出超限均按失败处理。
 - 工作区模式下的每次审批绑定当前执行和请求 ID。拒绝或在等待时停止会取消提议。历史恢复只读原生记录。操作开始后，停止可能留下已发生的副作用。

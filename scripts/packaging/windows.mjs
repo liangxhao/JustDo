@@ -5,6 +5,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
+import { stagePython } from '../runtime/python.mjs';
 import { installer, metadata, product, root, sha256 } from './product.mjs';
 import { hostPackages, stageNotices, stageTerminal } from './runtime.mjs';
 
@@ -82,6 +83,7 @@ async function packageWindows(stage) {
   ]);
   cpSync(process.execPath, join(resources, 'node/node.exe'));
   cpSync(join(dirname(process.execPath), 'LICENSE'), join(resources, 'node/LICENSE'));
+  stagePython(resources);
   cpSync(srcIcon, join(app, 'resources/icons/logo.png'));
   cpSync(resolve(root, 'LICENSE'), join(app, 'LICENSE'));
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name, version, productName: product, description, main, type, author, license }));

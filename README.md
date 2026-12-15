@@ -18,6 +18,10 @@ npm run dev
 
 依赖安装和 Electron 二进制准备属于开发环境配置。隔离网络中应提前准备 npm 缓存和 Electron 下载缓存，或在可访问内部镜像的构建机上完成以上步骤。缓存齐全时可用 `npm ci --offline`。应用启动时不会下载插件或模型。运行源码版需要保留 Node、`node_modules`、`resources` 和 `dist`。
 
+Windows 安装版内置 Python。源码版需要使用内置 Python 时，按[离线资源清单](docs/offline-downloads.md#windows-x64-python)准备缓存，运行 `npm run setup:python` 并重新启动。解释器准备在 `build/runtimes/python-win/`。正常启动源码版可以跳过这一步。
+
+助手的命令工具和右侧终端可以运行 `python` 或 `python3`。可以使用 `python -B -m pip list` 查看预装库，运行脚本时使用 `python -B 脚本.py` 可跳过字节码缓存写入。内置解释器使用独立的模块搜索路径。项目专用依赖可以用 `python -B -m pip install --no-index --find-links <wheel目录> --target <项目依赖目录> <包名>` 安装，再由脚本显式加入 `sys.path`。
+
 ## 开始对话
 
 1. 在设置中填写兼容 Chat Completions 的服务基址和模型 ID。基址包含版本路径，如 `http://127.0.0.1:1234/v1`，省略末尾的 `/chat/completions`。请按实际服务修改端口。
@@ -60,6 +64,7 @@ npm run dev
 | `npm run check` | 严格 TypeScript 检查 |
 | `npm run lint` | 检查应用、插件、脚本和测试 |
 | `npm run build` | 构建桌面应用、执行主机和离线编辑器 |
+| `npm run setup:python` | 从本地缓存准备并校验 Windows x64 Python 运行时 |
 | `npm test` | 重新构建，在隔离目录中运行 Electron 和本机测试模型服务，验证完整对话与绘图流程 |
 | `npm run test:workspace` | 检查应用代理和 HTTPS、MCP OAuth、插件目录、电脑操控审批、工作目录权限及写入安全 |
 | `npm run test:live` | 用设置中保存的本机回环模型验证两轮对话与上下文恢复，使用独立测试会话 |

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
@@ -152,6 +152,51 @@ test('stdio runs an offline Node server with configured environment and requires
     assert.throws(() => connection({ ...options, stdio: { command: '\\service.exe', args: [] } }));
     assert.throws(() => connection({ ...options, stdio: { command: 'node', args: ['\\server.js'] } }));
   }
+});
+
+test('stdio Python alias accepts an absolute script and uses only the bundled interpreter', async t => {
+  const { ctx, path } = await fixture(t);
+  const script = join(path, '离线 server.py');
+  const options = { name: 'reports', stdio: { command: 'python', args: [script] } };
+  const entry = { ...connection(options), kind: 'mcp', id: 'python' };
+  for (const args of [[], ['server.py'], ['-m', 'server'], [join(path, 'server.js')]]) {
+    assert.throws(() => connection({ ...options, stdio: { command: 'python', args } }));
+  }
+
+  const prior = process.env.HARNESS_PYTHON;
+  delete process.env.HARNESS_PYTHON;
+  t.after(() => {
+    if (prior === undefined) delete process.env.HARNESS_PYTHON;
+    else process.env.HARNESS_PYTHON = prior;
+  });
+  assert.deepEqual((await registerExtensions(ctx, [entry], () => true)).extensionErrors, ['python']);
+  const python = join(repo, 'build', 'runtimes', 'python-win', 'python.exe');
+  if (process.platform !== 'win32' || !existsSync(python)) return;
+  writeFileSync(script, `
+import json
+import sys
+from pathlib import Path
+from openpyxl import Workbook
+
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    if request["method"] == "initialize":
+        result = {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "reports", "version": "1"}}
+    elif request["method"] == "tools/list":
+        result = {"tools": [{"name": "status", "inputSchema": {"type": "object"}}]}
+    else:
+        assert Path.cwd() == Path(__file__).parent
+        result = {"content": [{"type": "text", "text": "可用 " + sys.executable + " " + Workbook().active.title}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}, ensure_ascii=False))
+`);
+  process.env.HARNESS_PYTHON = python;
+  const result = await registerExtensions(ctx, [entry], () => true);
+  assert.deepEqual(result.extensionErrors, []);
+  const text = await ctx.tools.get('mcp_reports_status').execute({ arguments: {} }, { signal });
+  assert.deepEqual(JSON.parse(text), [{ type: 'text', text: '可用 ' + python + ' Sheet' }]);
 });
 
 test('HTTP MCP rule headers reach tools and resources on the configured endpoint only', async t => {

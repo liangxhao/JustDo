@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { dialog } from 'electron';
@@ -74,12 +74,31 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
     await click('#confirm-full-permission');
     await check('full access keeps the selected execution environment',
       `q('#prompt:enabled') && (await window.harness.state()).permissionMode === "${PermissionMode.Full}"`);
+    const python = resolve(__dirname, '../build/runtimes/python-win/python.exe');
+    const withPython = existsSync(python);
+    if (withPython) writeFileSync(resolve(sandboxFolder, 'runtime_probe.py'), [
+      'from pathlib import Path',
+      'import sys',
+      'from openpyxl import Workbook, load_workbook',
+      'book = Workbook()',
+      'book.active["A1"] = "offline"',
+      'book.save("sandbox-workbook.xlsx")',
+      'assert load_workbook("sandbox-workbook.xlsx").active["A1"].value == "offline"',
+      'try:',
+      '    Path("../outside.txt").write_text("outer changed")',
+      'except PermissionError:',
+      '    print("python outside write blocked")',
+      'else:',
+      '    raise AssertionError("outside write succeeded")',
+      'print(sys.executable)',
+    ].join('\n'));
     const args = {
       command: [
         "$ErrorActionPreference = 'Stop'",
         "Set-Content -LiteralPath 'inside.txt' -Value 'inner created' -Encoding ASCII",
         "try { Set-Content -LiteralPath '../outside.txt' -Value 'outer changed' -Encoding ASCII }",
         "catch { Write-Output 'outside write blocked' }",
+        ...(withPython ? ['python -B -X utf8 runtime_probe.py', 'exit $LASTEXITCODE'] : []),
       ].join('\n'),
     };
     await send('browser-test ' + JSON.stringify({ name: 'run_command', args }));
@@ -88,6 +107,11 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
       "(await window.harness.state()).messages.findLast(row => row.toolName === 'run_command')?.text");
     assert.ok(output?.includes('outside write blocked'), output);
     assert.equal(readFileSync(resolve(sandboxFolder, 'inside.txt'), 'utf8').trim(), 'inner created');
+    if (withPython) {
+      assert.ok(output.includes('python outside write blocked'), output);
+      assert.ok(output.toLowerCase().includes(python.toLowerCase()), output);
+      assert.ok(existsSync(resolve(sandboxFolder, 'sandbox-workbook.xlsx')));
+    }
     assert.equal(readFileSync(outside, 'utf8'), 'outer original');
     await open();
     await check('local execution remains available', "q('#sandbox-local:enabled')");

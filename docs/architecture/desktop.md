@@ -18,6 +18,7 @@ flowchart LR
 - `src/main/desktop.ts` 负责单实例窗口、子进程、配置和 IPC。只接受当前主窗口本地入口发出的调用。窗口启用沙箱和上下文隔离，禁止任意导航和新窗口。Renderer 通过 `src/main/preload/index.ts` 暴露的有限接口工作。
 - Windows 窗口标题栏沿用应用主题。拖动区域由 Electron 处理，最小化、最大化、还原和关闭由 Main 执行。设置窗口覆盖主界面时，使用同样的标题栏控件。
 - `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。
+- Windows 由 Main 解析内置 Python 的绝对路径。主 Host 的工作目录工具和本地终端优先在该目录中查找 `python`。stdio MCP 使用 `python` 时，由 Host 直接启动 Main 指定的解释器。
 - Main 保存已确认的离线插件目录快照、技能资料和 MCP 连接。手动填写的 HTTP 凭据和 stdio 环境变量经系统安全存储加密并绑定连接身份。主 Host 启动时通过一次性标准输入管道接收已启用连接的这些凭据，只向匹配服务使用。侧边聊天不会收到 MCP 凭据，界面只读取非敏感配置。[插件接入](../plugins/README.md)说明本地代码的权限和安装限制。
 - [MCP OAuth](../plugins/README.md#oauth-浏览器授权) 由 Main 按用户操作启动系统浏览器，仅在授权期间监听回环回调。每次授权生成独立身份，令牌与服务器元数据经系统安全存储加密后原子写入 `plugins/mcp-auth-<授权 ID>.json`。主 Host 通过进程 IPC 按需取得带版本的访问令牌，刷新令牌只留在 Main。Main 在返回前再次核对当前 Host、服务配置、启用状态及授权身份。临时侧聊没有取令牌的通道。
 - `src/protocol.ts` 定义命令、快照、阶段和通道。`src/renderer/` 管理界面、当前草稿、侧边栏、问答和画布。聊天组件按输入分轮，支持折叠推理和工具、流式正文、Markdown、代码、公式和 Mermaid。

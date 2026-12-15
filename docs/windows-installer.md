@@ -1,6 +1,6 @@
 # Windows 离线安装包
 
-安装包用于 Windows x64。产品名和版本取自根目录 package.json。安装后直接从开始菜单启动，不需要另外安装 Node、npm、Electron 或绘图编辑器。模型服务由用户在设置中指定，模型权重、账户和开发机的本地配置均不随安装包分发。
+安装包用于 Windows x64。产品名和版本取自根目录 package.json。安装后直接从开始菜单启动，应用自带 Node、Electron、Python 和绘图编辑器。模型服务由用户在设置中指定，模型权重、账户和开发机的本地配置均不随安装包分发。
 
 ## 安装和卸载
 
@@ -13,7 +13,7 @@
 
 ## 构建机
 
-使用 Windows x64、根目录 .nvmrc 指定的 Node.js 版本，以及带 LICENSE 的 Node 发行目录。按照[开发说明](../README.md)准备锁定依赖、Electron 和 [Draw.io 归档](offline-downloads.md)。不要省略 npm 的平台可选依赖，图像处理需要 Windows 版 sharp 与 libvips。
+使用 Windows x64、根目录 .nvmrc 指定的 Node.js 版本，以及带 LICENSE 的 Node 发行目录。按照[开发说明](../README.md)准备锁定依赖和 Electron，并下载 [Draw.io 与 Python 的离线构建输入](offline-downloads.md)。图像处理依赖 npm 的 Windows 版 sharp 与 libvips 可选依赖。
 
 构建脚本使用本机 Windows PowerShell 和 System.Drawing 从应用图标生成 ICO。还需要两个预先准备好的工具，可从组织认可的构建机缓存中复制。默认缓存根目录为 `%LOCALAPPDATA%\electron-builder\Cache`，设置了 `ELECTRON_BUILDER_CACHE` 时用该目录代替。
 
@@ -25,16 +25,18 @@
 准备好本地构建输入后，在仓库根目录运行以下命令。
 
 ```powershell
+npm run setup:python
 npm run package:win
 npm run verify:win
 ```
 
-`package:win` 先进行类型检查和桌面构建，再输出单文件安装程序和 SHA-256 校验文件到 `dist/`。如果已完成相同源码的桌面构建，可以直接执行 `node scripts/packaging/windows.mjs` 复用该次构建产物。脚本不会下载打包工具或运行时。
+`setup:python` 核对缓存文件的 SHA-256，使用 Windows 自带的 `tar.exe` 解压解释器，并从锁定的本地 wheel 安装依赖，产物位于 `build/runtimes/python-win/`。Python 版本、配置或依赖变化后重新运行。`package:win` 先进行类型检查和桌面构建，再输出单文件安装程序和 SHA-256 校验文件到 `dist/`。如果已完成相同源码的桌面构建，可以直接执行 `node scripts/packaging/windows.mjs` 复用该次构建产物。构建脚本仅使用本地工具和运行时。
 
 ## 运行时布局
 
 - 安装根目录包含应用 EXE、Electron 运行时、Electron 许可证与 Chromium 许可清单。
 - `resources/node/` 包含独立的 node.exe 和许可证。打包后的 Main 固定用这里的 Node 启动 Host 和终端辅助进程 `resources/app/dist/terminal.cjs`。
+- `resources/python-win/` 包含 CPython、许可证、标准库、pip、requests、PyYAML、openpyxl、pypdf 和 Beautiful Soup。应用为执行工具与终端配置解释器路径，命令使用 `python` 或 `python3`。构建时为预装包生成可重定位的 Python 字节码。解释器、预装包和字节码一并纳入安装及卸载清单。
 - `resources/app/dist/` 包含 Main、preload、Host、浏览器资源和带校验索引与许可证的离线 Draw.io。测试入口和测试服务不进入安装清单。
 - `resources/app/node_modules/` 包含 Host 的外部模块和应用声明的 Harness 包，依据锁文件保留嵌套版本、对等依赖以及适用的原生依赖。前端模块由 Vite 构建。
 - `resources/app/node_modules/node-pty/` 包含运行所需的 JavaScript、工作线程、Windows x64 预编译模块与 ConPTY 组件。构建时从锁定的 npm 包提取，不需要重新编译 Electron 原生模块。终端界面和缩放插件已打进本地前端资源。
@@ -44,6 +46,6 @@ npm run verify:win
 
 `verify:win` 校验摘要后，以静默提取方式在仓库外的独立临时目录运行同一安装程序。该模式跳过快捷方式和注册表写入。验证目录包含中文与空格。安装版进程的 PATH 只保留 Windows 系统目录，用户数据通过 `--user-data-dir` 指向 `build/tests/` 下的独立目录。
 
-验证使用包内 Node 加载 MCP 与附件模块并实际转换一张图片，启动[本地终端](features/terminal.md)辅助进程，核对伪终端行列数和中文输出。随后以空白配置启动安装版窗口，通过临时回环调试端口操作首次设置界面，保存测试模型，发送一条消息并打开离线 Draw.io。完整退出后重启同一安装版，核对已保存的模型、会话 ID、消息内容和插件管理入口，并确认没有重新发起模型请求。最后检查非空目录拒绝安装，运行卸载程序并确认清单外的测试文件得到保留。调试端口和测试模型仅用于该次验证，普通启动不启用。
+验证调用包内 Python 检查预装模块、pip 依赖完整性和 `python3` 命令，使用包内 Node 加载 MCP 与附件模块并实际转换一张图片，启动[本地终端](features/terminal.md)辅助进程，核对伪终端行列数和中文输出。随后以空白配置启动安装版窗口，通过临时回环调试端口操作首次设置界面，保存测试模型，发送一条消息并打开离线 Draw.io。完整退出后重启同一安装版，核对已保存的模型、会话 ID、消息内容和插件管理入口，并确认没有重新发起模型请求。最后检查非空目录拒绝安装，运行卸载程序并确认清单外的测试文件得到保留。调试端口和测试模型仅用于该次验证，普通启动不启用。
 
 此验证不改动用户的安装登记和快捷方式，未验证企业终端策略、系统级断网或证书信任。桌面功能的完整回归使用 `npm test`。
