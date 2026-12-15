@@ -93,6 +93,7 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
       'print(sys.executable)',
     ].join('\n'));
     const args = {
+      description: 'Check that the sandbox permits workspace writes',
       command: [
         "$ErrorActionPreference = 'Stop'",
         "Set-Content -LiteralPath 'inside.txt' -Value 'inner created' -Encoding ASCII",
@@ -101,10 +102,10 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
         ...(withPython ? ['python -B -X utf8 runtime_probe.py', 'exit $LASTEXITCODE'] : []),
       ].join('\n'),
     };
-    await send('browser-test ' + JSON.stringify({ name: 'run_command', args }));
+    await send('browser-test ' + JSON.stringify({ name: 'pwsh', args }));
     await reply(1);
     const output = await run<string>(
-      "(await window.harness.state()).messages.findLast(row => row.toolName === 'run_command')?.text");
+      "(await window.harness.state()).messages.findLast(row => row.toolName === 'pwsh')?.text");
     assert.ok(output?.includes('outside write blocked'), output);
     assert.equal(readFileSync(resolve(sandboxFolder, 'inside.txt'), 'utf8').trim(), 'inner created');
     if (withPython) {

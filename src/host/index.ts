@@ -176,7 +176,7 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
 }
 
 const {
-  ctx, agentOptions, contextModel, workspaceMutationTools, computerUseUnavailable, executeComputerUse,
+  ctx, agentOptions, contextModel, workspace, computerUseUnavailable, executeComputerUse,
   extensionErrors, apps, appServices, listDiscoveredSkills,
 } = await createRuntime(requestApproval,
   requestWorkspaceApproval, (kind, input, signal) => {
@@ -184,6 +184,7 @@ const {
     return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
       requestApproval(path, content, signal, kind, undefined, id));
   }).catch(() => process.exit(1));
+const workspaceMutationTools = workspace?.mutations ?? [];
 let projection: MessageProjection | undefined;
 let streamUpdate: ReturnType<typeof setTimeout> | undefined;
 let handle: AgentHandle | undefined;
@@ -417,7 +418,9 @@ ctx.on('tools/execute', (exec, next) => {
   const turn = activeTurn;
   const call = { callId: exec.callId, name: exec.name, turn };
   if (exec.name !== computerUseTool) {
-    return exec.agent === handle?.agent ? interactiveCall.run(call, next) : next();
+    if (!exec.agent || exec.agent !== handle?.agent) return next();
+    return interactiveCall.run(call, () => exec.definition && workspace?.names.has(exec.name)
+      ? workspace.execute(exec, next) : next());
   }
   if (!executeComputerUse || !turn || turn.agent !== exec.agent || turn.agent !== handle?.agent ||
       turn.agent.session.id !== state.sessionId || turn.runId !== state.runId || state.status !== Status.Running) {
@@ -432,18 +435,18 @@ type Approval = NonNullable<SessionView['approval']>;
 const approvals = new Map<string, { request: Approval; finish(allow: boolean): void }>();
 
 function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
-  kind: 'create' | 'edit' | 'command' = 'create', before?: string): Promise<boolean> {
+  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean): Promise<boolean> {
   const turn = interactiveCall.getStore()?.turn;
   if (!turn || turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
       turn.runId !== state.runId || state.status !== Status.Running || turn.signal?.aborted !== false || signal.aborted ||
       turn.permissionMode === PermissionMode.ReadOnly) return Promise.resolve(false);
   if (turn.permissionMode === PermissionMode.Full) return Promise.resolve(true);
-  return requestApproval(path, content, signal, kind, before);
+  return requestApproval(path, content, signal, kind, before, undefined, replaceAll ? { replaceAll: true } : undefined);
 }
 
 function requestApproval(path: string, content: string, signal: AbortSignal,
   kind: Approval['kind'] = 'create', before?: string, id: string = randomUUID(),
-  display?: Pick<Approval, 'scope' | 'contentZh'>): Promise<boolean> {
+  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll'>): Promise<boolean> {
   const callId = interactiveCall.getStore()?.callId;
   const current = projection;
   if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);

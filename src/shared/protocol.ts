@@ -22,9 +22,10 @@ export const Phase = {
 export type MessagePhase = typeof Phase[keyof typeof Phase];
 
 export type ToolPreview =
-  | { kind: 'edit'; path: string; before: string; after: string }
-  | { kind: 'write'; path: string; content: string }
-  | { kind: 'command'; path: string; command: string };
+  | (({ kind: 'edit'; path: string; before: string; after: string } | { kind: 'write'; path: string; content: string }) &
+    { applied?: { path: string; fragments: Array<{ before: string; after: string }> } })
+  | { kind: 'command'; path: string; command: string }
+  | { kind: 'patch'; content: string };
 
 export interface QuestionBatch {
   id: string;
@@ -118,8 +119,8 @@ export interface SessionView {
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
   question?: QuestionBatch;
   approval?: {
-    id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'computer' | DeviceJob['kind'];
-    before?: string; scope?: 'application'; contentZh?: string;
+    id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'mcp' | 'computer' | DeviceJob['kind'];
+    before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true;
   };
   extensionErrors?: string[];
   computerUseUnavailable?: true;

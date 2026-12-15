@@ -167,13 +167,19 @@ export function resultPhase({ error, message }: SessionEvent<'tool/result'>['dat
 
 // Only expose inputs understood by the desktop. Diagram XML goes through
 // diagramXml on successful dispatch, never through a live argument preview.
+const publicToolNames = new Set(['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash',
+  'ask_user_question', 'load_skill']);
+
+const boundedText = (value: unknown): value is string =>
+  typeof value === 'string' && Buffer.byteLength(value) <= 65536 && !value.includes('\0');
+
 function publicArguments(call: Call['data'], includePreview: boolean): Pick<Row, 'args' | 'toolPreview'> {
-  if (!['read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'run_command', 'ask_user_question', 'load_skill']
-    .includes(call.name) || call.arguments.length > 800_000) return {};
+  if (!publicToolNames.has(call.name) || call.arguments.length > 800_000) return {};
   try {
     const input: unknown = JSON.parse(call.arguments);
     if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
-    const { path: rawPath, query, questions, name, content, old_text, new_text, command } = input as Record<string, unknown>;
+    const { file_path, path, workdir, pattern, include, questions, name, content, old_string, new_string, command,
+      offset, limit, replace_all, description, timeoutMs, input: patch } = input as Record<string, unknown>;
     if (call.name === 'ask_user_question') {
       return Array.isArray(questions) ? { args: JSON.stringify({ questions }, [
         'questions', 'id', 'question', 'header', 'options', 'label', 'description', 'multi_select',
@@ -181,26 +187,53 @@ function publicArguments(call: Call['data'], includePreview: boolean): Pick<Row,
     }
     if (call.name === 'load_skill') return typeof name === 'string' && name.length <= 512
       ? { args: JSON.stringify({ name }) } : {};
-    const path = rawPath === undefined && ['list_files', 'search_files', 'run_command'].includes(call.name)
-      ? '.' : rawPath;
-    if (typeof path !== 'string' || !path || path.length > 4096) return {};
-    const args = JSON.stringify({ path, query: call.name === 'search_files' && typeof query === 'string' ? query.slice(0, 200) : undefined });
+    if (call.name === 'apply_patch') return includePreview && boundedText(patch)
+      ? { toolPreview: { kind: 'patch', content: patch } } : {};
+    const shell = call.name === 'pwsh' || call.name === 'bash';
+    const search = call.name === 'glob' || call.name === 'grep';
+    const target = shell ? workdir ?? '.' : search ? path ?? '.' : file_path;
+    if (typeof target !== 'string' || !target || target.length > 4096) return {};
+    const args = JSON.stringify(shell ? {
+      workdir, description: boundedText(description) ? description : undefined,
+      timeoutMs: typeof timeoutMs === 'number' ? timeoutMs : undefined,
+    } : search ? {
+      path: typeof path === 'string' ? path : undefined, pattern: boundedText(pattern) ? pattern : undefined,
+      include: boundedText(include) ? include : undefined,
+    } : {
+      file_path: target, offset: typeof offset === 'number' ? offset : undefined,
+      limit: typeof limit === 'number' ? limit : undefined, replace_all: typeof replace_all === 'boolean' ? replace_all : undefined,
+    });
     if (!includePreview) return { args };
     // Keep file bodies and commands out of generic history search and export.
     // The timeline preview uses only these bounded fields of the exact native call.
-    const fileText = (value: unknown): value is string =>
-      typeof value === 'string' && value.length <= 65536 && Buffer.byteLength(value) <= 65536 && !value.includes('\0');
-    if (call.name === 'write_file' && fileText(content))
-      return { args, toolPreview: { kind: 'write', path, content } };
-    if (call.name === 'edit_file' && fileText(old_text) && old_text && fileText(new_text))
-      return { args, toolPreview: { kind: 'edit', path, before: old_text, after: new_text } };
-    if (call.name === 'run_command' && typeof command === 'string' && command.length <= 4096 && command.trim())
-      return { args, toolPreview: { kind: 'command', path, command } };
+    if (call.name === 'write' && boundedText(content))
+      return { args, toolPreview: { kind: 'write', path: target, content } };
+    if (call.name === 'edit' && boundedText(old_string) && old_string && boundedText(new_string))
+      return { args, toolPreview: { kind: 'edit', path: target, before: old_string, after: new_string } };
+    if (shell && boundedText(command) && command.trim())
+      return { args, toolPreview: { kind: 'command', path: target, command } };
     return { args };
   } catch {
     // Invalid arguments are reported separately by the execution result.
     return {};
   }
+}
+
+function completedPreview(preview: Row['toolPreview'], meta: unknown): Row['toolPreview'] {
+  if (!preview || (preview.kind !== 'write' && preview.kind !== 'edit')) return preview;
+  const { path, diffs } = (meta ?? {}) as { path?: unknown; diffs?: unknown };
+  if (typeof path !== 'string' || path.length > 4096 || !Array.isArray(diffs) || !diffs.length || diffs.length > 40) return preview;
+  let bytes = 0;
+  const fragments: Array<{ before: string; after: string }> = [];
+  for (const diff of diffs as Array<{ oldText?: unknown; newText?: unknown } | null>) {
+    const before = diff?.oldText === null ? '' : diff?.oldText;
+    const after = diff?.newText === null ? '' : diff?.newText;
+    if (!boundedText(before) || !boundedText(after)) return preview;
+    bytes += Buffer.byteLength(before) + Buffer.byteLength(after);
+    if (bytes > 65536) return preview;
+    fragments.push({ before, after });
+  }
+  return { ...preview, applied: { path, fragments } };
 }
 
 // Transient projection only. Live frames replace the current attempt's tail;
@@ -298,7 +331,7 @@ export class MessageProjection {
       this.rows[index] = {
         mcpView: view ? { key: view, seq: event.seq } : undefined,
         ...this.rows[index], phase, argumentChars: undefined,
-        toolPreview: phase === Phase.Completed ? this.rows[index].toolPreview : undefined,
+        toolPreview: phase === Phase.Completed ? completedPreview(this.rows[index].toolPreview, event.data.meta) : undefined,
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
         diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
       };

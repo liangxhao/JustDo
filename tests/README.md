@@ -10,7 +10,7 @@
 | `plugins/host/` | 扩展加载、技能发现和 MCP 连接的宿主边界 |
 | `plugins/management/` | MCP OAuth 授权、令牌和插件页操作 |
 | `renderer/` | 对话、会话管理及常用设置 |
-| `runtime/` | 网络代理、请求头、执行权限、沙盒和语音 |
+| `runtime/` | 网络代理、请求头、官方工作目录工具、执行权限、沙盒和语音 |
 | `tooling/` | Electron 验收入口和共享的桌面验收流程 |
 | `workspace-window/` | 右侧工作区、文件树、文件预览、终端和 Git 工作树 |
 

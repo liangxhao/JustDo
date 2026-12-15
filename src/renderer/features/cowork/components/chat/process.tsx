@@ -5,7 +5,7 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
 import { CopyButton, Markdown, ThinkingMarkdown } from './markdown';
-import { InlineToolPreview, ToolText, readableToolArguments, readableToolResult, toolFileLanguage } from './tool-preview';
+import { InlineToolPreview, ToolText, readableToolArguments, readableToolResult } from './tool-preview';
 
 type Row = Snapshot['messages'][number];
 
@@ -168,21 +168,22 @@ function compact(text: string) {
   return line.length <= 160 ? line : line.slice(0, 159) + '…';
 }
 
-function toolInput(args: string | undefined) {
+function toolInput(name: string, args: string | undefined) {
   if (!args) return;
   try {
-    const { path, query } = JSON.parse(args);
-    const target = [path, query].filter(value => typeof value === 'string' && value.trim()).join(' · ');
-    return { target: target ? compact(target) : undefined, path: typeof path === 'string' ? path : undefined };
+    const { file_path, path, pattern, description } = JSON.parse(args);
+    const fields = name === 'pwsh' || name === 'bash' ? [description] : [file_path, path, pattern];
+    const target = fields.filter(value => typeof value === 'string' && value.trim()).join(' · ');
+    if (target) return compact(target);
   } catch { /* Keep malformed input in the disclosure only. */ }
 }
 
-function ToolDetails({ row, phase, status, path }: { row: Row; phase: MessagePhase; status: string; path?: string }) {
+function ToolDetails({ row, phase, status }: { row: Row; phase: MessagePhase; status: string }) {
   const { zh, labels } = usePhaseLabels();
   const { searching } = useContext(ProcessMode);
   const args = readableToolArguments(row.args, row.toolPreview);
-  const fileLanguage = row.toolName === 'read_file' && phase === Phase.Completed && path ? toolFileLanguage(path) : undefined;
-  const result = readableToolResult(row.text, row.toolName === 'read_file' || row.toolName === 'run_command' || row.toolName === 'load_skill');
+  const plainResult = row.toolName === 'read' || row.toolName === 'pwsh' || row.toolName === 'bash' || row.toolName === 'load_skill';
+  const result = readableToolResult(row.text, plainResult);
   const waitingResult = zh ? '正在等待结果' : 'Waiting for result';
   return <>
     <div className="process-summary__tool-args">
@@ -192,7 +193,7 @@ function ToolDetails({ row, phase, status, path }: { row: Row; phase: MessagePha
     </div>
     <div className="process-summary__tool-result" data-tool-error={row.isError || undefined}>
       <div className="process-summary__detail-label">{zh ? '执行结果' : 'Result'}</div>
-      <ToolText text={result.text} copiedText={row.text} language={fileLanguage ?? result.language} compact searching={searching}
+      <ToolText text={result.text} copiedText={row.text} language={result.language} compact searching={searching}
         empty={pending(phase) ? waitingResult : phase === Phase.Completed ? undefined : status} />
     </div>
   </>;
@@ -208,8 +209,7 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     ? questionReceipt(row.args, row.text) : undefined;
   const name = row.toolName || 'Tool';
   const status = phase === Phase.Waiting && name !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
-  const tool = toolInput(row.args);
-  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : name === 'run_command' ? undefined : tool?.target;
+  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(name, row.args);
   const input = phase === Phase.Preparing && row.argumentChars != null
     ? status + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
     : phase === Phase.Waiting && preview ? status + ' · ' + preview : preview ?? (phase === Phase.Completed ? '' : status);
@@ -219,12 +219,12 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     <strong title={name}>{name}</strong>
     <span className="process-summary__tool-input" title={input}>{input}</span>
   </>;
-  const inline = live || phase === Phase.Completed ? row.toolPreview : undefined;
+  const inline = (live || phase === Phase.Completed) && row.toolPreview?.kind !== 'patch' ? row.toolPreview : undefined;
   return (
     <div className={(live ? 'process-live--tool' : 'process-tool') + (inline || receipt ? ' process-tool-preview-layout' : '')}
       data-message-id={row.id} data-question-receipt={receipt ? '' : undefined}>
       <Disclosure className="chat-tool process-summary__tool" toolIdentity={JSON.stringify([turnId, row.id])} summary={summary}>
-        <ToolDetails row={row} phase={phase} status={status} path={tool?.path} />
+        <ToolDetails row={row} phase={phase} status={status} />
       </Disclosure>
       {inline && <div className="process-tool-preview" data-preview-kind={inline.kind}>
         <InlineToolPreview preview={inline} result={phase === Phase.Completed ? row.text : undefined} searching={searching} />

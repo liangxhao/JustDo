@@ -1,5 +1,5 @@
 import { ArrowTopRightOnSquareIcon, ChevronDownIcon, RectangleGroupIcon, ViewColumnsIcon } from '@heroicons/react/24/outline';
-import { structuredPatch } from 'diff';
+import { structuredPatch, type StructuredPatchHunk } from 'diff';
 import { useContext, useId, useMemo, useState } from 'react';
 
 import type { ToolPreview } from '@shared/protocol.js';
@@ -22,13 +22,16 @@ export function toolFileLanguage(path: string) {
   return extension && Object.hasOwn(languageAliases, extension) ? languageAliases[extension] : extension ?? '';
 }
 
-export function readableToolArguments(args: string | undefined, preview: ToolPreview | undefined) {
-  if (preview?.kind === 'write') return JSON.stringify({ path: preview.path, content: preview.content }, null, 2);
-  if (preview?.kind === 'edit')
-    return JSON.stringify({ path: preview.path, old_text: preview.before, new_text: preview.after }, null, 2);
-  if (preview?.kind === 'command') return JSON.stringify({ path: preview.path, command: preview.command }, null, 2);
-  if (!args) return;
-  try { return JSON.stringify(JSON.parse(args), null, 2); } catch { return args; }
+export function readableToolArguments(args: string | undefined, preview?: ToolPreview) {
+  if (!args && !preview) return;
+  try {
+    const input = args ? JSON.parse(args) : {};
+    if (preview?.kind === 'write') input.content = preview.content;
+    if (preview?.kind === 'edit') Object.assign(input, { old_string: preview.before, new_string: preview.after });
+    if (preview?.kind === 'command') input.command = preview.command;
+    if (preview?.kind === 'patch') input.input = preview.content;
+    return JSON.stringify(input, null, 2);
+  } catch { return args; }
 }
 
 export function readableToolResult(text: string, asText: boolean) {
@@ -65,17 +68,27 @@ export function ToolText({ text, copiedText = text, language = '', compact = fal
 }
 
 function EditPreview({ preview, completed }: { preview: Extract<ToolPreview, { kind: 'edit' }>; completed: boolean }) {
-  const { path, before, after } = preview;
+  const { path, before, after, applied } = preview;
   const t = copy[useLanguage()];
   const workspace = useContext(FileScope);
-  const reviewPath = completed ? relativeFile(workspace, path, false) : undefined;
+  const reviewPath = completed ? relativeFile(workspace, applied?.path ?? path, false) : undefined;
   const [split, setSplit] = useState(false);
-  const patch = useMemo(() => {
-    if (before.split('\n', 10001).length > 10000 || after.split('\n', 10001).length > 10000) return;
-    return structuredPatch(path, path, before, after, undefined, undefined, { context: 3, timeout: 60, maxEditLength: 1200 });
-  }, [path, before, after]);
-  const lines = patch?.hunks.flatMap(hunk => hunk.lines);
-  const limit = !lines || lines.length > 600 || (patch?.hunks.length ?? 0) > 40;
+  const hunks = useMemo(() => {
+    const until = performance.now() + 60;
+    const parts: StructuredPatchHunk[] = [];
+    for (const fragment of applied?.fragments ?? [{ before, after }]) {
+      const timeout = until - performance.now();
+      if (timeout <= 0 || fragment.before.split('\n', 10001).length > 10000 ||
+          fragment.after.split('\n', 10001).length > 10000) return;
+      const patch = structuredPatch(path, path, fragment.before, fragment.after, undefined, undefined,
+        { context: 3, timeout, maxEditLength: 1200 });
+      if (!patch) return;
+      parts.push(...patch.hunks);
+    }
+    return parts;
+  }, [path, before, after, applied]);
+  const lines = hunks?.flatMap(hunk => hunk.lines);
+  const limit = !lines || lines.length > 600 || (hunks?.length ?? 0) > 40;
   const added = lines?.filter(line => line.startsWith('+')).length;
   const removed = lines?.filter(line => line.startsWith('-')).length;
   return <div className="edit-diff" data-mode={split ? 'split' : 'unified'} data-wrap="true">
@@ -98,17 +111,19 @@ function EditPreview({ preview, completed }: { preview: Extract<ToolPreview, { k
     </header>
     {limit || !lines.length ? <p className="tool-placeholder">{limit ? t.large : t.unchanged}</p> : <>
       {split && <div className="edit-diff__split-header"><span>{t.before}</span><span>{t.after}</span></div>}
-      <div className="file-code">{patch?.hunks.map(hunk => <DiffLines key={hunk.oldStart + ':' + hunk.newStart}
+      <div className="file-code">{hunks?.map((hunk, index) => <DiffLines key={index}
         hunk={hunk} split={split} fragment />)}</div>
     </>}
   </div>;
 }
 
 export function InlineToolPreview({ preview, result, searching }: {
-  preview: ToolPreview; result?: string; searching: boolean;
+  preview: Exclude<ToolPreview, { kind: 'patch' }>; result?: string; searching: boolean;
 }) {
   const t = copy[useLanguage()];
   if (preview.kind === 'edit') return <EditPreview preview={preview} completed={result !== undefined} />;
+  if (preview.kind === 'write' && preview.applied) return <EditPreview completed={result !== undefined}
+    preview={{ kind: 'edit', path: preview.path, before: '', after: preview.content, applied: preview.applied }} />;
   if (preview.kind === 'write') return <ToolText text={preview.content} language={toolFileLanguage(preview.path)}
     compact searching={searching} empty={t.emptyFile} />;
   return <section className="tool-terminal" aria-label={t.terminal}>

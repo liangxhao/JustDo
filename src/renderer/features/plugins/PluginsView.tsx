@@ -21,7 +21,7 @@ const copy = {
     browser: '浏览器操作', web: '在右侧可见网页上读取、导航、滚动、点击、填写、按键或选择下拉项。每次操作都需确认。',
     drawing: '离线绘图扩展，支持编辑 .drawio 文件。助手可生成图表，并在获得确认后读取或修改当前画布。',
     computer: '电脑操控', control: '使用 DeepSeek Harness 官方组件查看和操作经授权的 Windows 应用。',
-    workspace: '工作目录工具', fileTools: '在所选工作目录中列出、读取和搜索文件。写入和命令遵循会话权限模式。',
+    workspace: '工作目录工具', fileTools: '使用 DeepSeek Harness 官方工具读取和搜索所选工作目录中的文件。写入、编辑和运行命令遵循会话权限模式。',
     interactive: '交互问答', questions: '需要补充信息时，助手可以在对话中提问。选择答案或补充文字后继续。',
     checklist: '任务清单', tasks: '助手可以建立任务清单，并随工作进展更新每项任务的状态。',
     localSkills: '本机技能发现', discovery: '使用 DSH 官方组件发现本机和工作目录中的技能，供助手按需读取。',
@@ -39,7 +39,7 @@ const copy = {
     browser: 'Browser actions', web: 'Read, navigate, scroll, click, fill, press keys or select options on the visible page. Each action requires approval.',
     drawing: 'An offline drawing extension for .drawio files. The assistant can create diagrams and, with approval, read or edit the open canvas.',
     computer: 'Computer control', control: 'View and interact with authorized Windows apps using the official DeepSeek Harness components.',
-    workspace: 'Workspace tools', fileTools: 'List, read and search files in the selected folder. Writes and commands follow the session permission mode.',
+    workspace: 'Workspace tools', fileTools: 'Read and search files in the selected folder with official DeepSeek Harness tools. Writes, edits and commands follow the session permission mode.',
     interactive: 'Interactive questions', questions: 'When the assistant needs details, choose an answer or add a note to continue in the chat.',
     checklist: 'Task checklist', tasks: 'The assistant can create a checklist and update the status of each task as it works.',
     localSkills: 'Local skill discovery', discovery: 'Use official DSH components to discover user and workspace skills and give the assistant access to them.',
@@ -105,8 +105,9 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
       packages: ['@deepseek-ai/dsh-computer-use', '@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-cua-windows'],
     },
     {
-      id: 'workspace', source: 'desktop', names: ['list_files', 'read_file', 'search_files', 'write_file', 'edit_file', 'run_command'],
+      id: 'workspace', source: 'harness', names: ['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash'],
       title: t.workspace, description: t.fileTools, Icon: FolderOpenIcon, tone: 'slate',
+      packages: ['@deepseek-ai/dsh-tool-fs', '@deepseek-ai/dsh-tool-fs-search', '@deepseek-ai/dsh-tool-pwsh', '@deepseek-ai/dsh-tool-bash'],
     },
   ];
   const sourceLabel = (card: Card) => card.source === 'harness' ? 'DeepSeek Harness' : PRODUCT_NAME;

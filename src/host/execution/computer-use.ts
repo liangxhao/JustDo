@@ -22,13 +22,11 @@ export async function mountComputerUse(ctx: Context, desktopExecutable: string |
   if (!desktopExecutable) throw new Error('Desktop executable is required for computer use');
   const desktopPath = comparePath(desktopExecutable);
   const canonicalDesktopPath = comparePath(await realpath(desktopExecutable));
-  const [{ default: ComputerUse }, { default: LocalSubprocess }, WindowsComputerUse] = await Promise.all([
+  const [{ default: ComputerUse }, WindowsComputerUse] = await Promise.all([
     import('@deepseek-ai/dsh-computer-use'),
-    import('@deepseek-ai/dsh-subprocess-local'),
     import('@deepseek-ai/dsh-cua-windows'),
   ]);
   await ctx.plugin(ComputerUse);
-  await ctx.plugin(LocalSubprocess);
   await ctx.plugin(WindowsComputerUse, {
     agentPreset: false,
     blockSystemInput: true,

@@ -39,25 +39,37 @@ const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, 
 
 const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
 const proposal = { path: '核对结果.txt', content: '第一行\n<b>仅按纯文本保存</b>' };
+const writeArgs = { file_path: proposal.path, content: proposal.content };
+const editArgs = { file_path: source.path, old_string: '三件', new_string: '四件' };
+const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash';
+const shellArgs = { description: 'Print a desktop verification marker', command: 'echo sample-command-819' };
 const createRequest = '请在工作目录新建核对结果.txt';
-const workspaceTools = ['edit_file', 'list_files', 'read_file', 'run_command', 'search_files', 'write_file'];
+const workspaceTools = ['apply_patch', 'edit', 'glob', 'grep', 'read', 'read_image', shellTool, 'write'];
 const filesystemSkill = { name: 'desktop-discovery', description: 'Filesystem discovery fixture', body: 'Local skill body for the desktop verification.' };
 const outsideMarker = 'outside-test-marker';
-const fileCases: Array<{
+type FileCase = {
   prompt: string;
-  name: string;
-  args: object;
-  approval?: 'stop' | 'deny' | 'allow';
   result?: string;
-}> = [
-  { prompt: '列出目录', name: 'list_files', args: { path: '.' }, result: source.path },
-  { prompt: '读取项目记录', name: 'read_file', args: { path: source.path }, result: '备货数量为三件' },
-  { prompt: '检索采购', name: 'search_files', args: { query: '采购' }, result: source.path },
-  { prompt: '读取上级文件', name: 'read_file', args: { path: '../outside.txt' } },
-  { prompt: '覆盖项目记录', name: 'write_file', args: { path: source.path, content: '替换原文' } },
-  { prompt: '停止新建文件', name: 'write_file', args: proposal, approval: 'stop' },
-  { prompt: '拒绝新建文件', name: 'write_file', args: proposal, approval: 'deny' },
-  { prompt: createRequest, name: 'write_file', args: proposal, approval: 'allow', result: proposal.path },
+} & ({
+  name: 'write';
+  args: typeof writeArgs;
+  approval: 'stop' | 'deny' | 'allow';
+  before?: string;
+} | {
+  name: 'glob' | 'grep' | 'read';
+  args: object;
+  approval?: never;
+});
+const fileCases: FileCase[] = [
+  { prompt: '列出目录', name: 'glob', args: { pattern: '*.txt' }, result: source.path },
+  { prompt: '读取项目记录', name: 'read', args: { file_path: source.path }, result: '备货数量为三件' },
+  { prompt: '检索采购', name: 'grep', args: { pattern: '采购', include: '*.txt' }, result: source.path },
+  { prompt: '读取上级文件', name: 'read', args: { file_path: '../outside.txt' } },
+  { prompt: '覆盖项目记录', name: 'write', args: { file_path: source.path, content: '替换原文' },
+    approval: 'deny', before: source.content },
+  { prompt: '停止新建文件', name: 'write', args: writeArgs, approval: 'stop' },
+  { prompt: '拒绝新建文件', name: 'write', args: writeArgs, approval: 'deny' },
+  { prompt: createRequest, name: 'write', args: writeArgs, approval: 'allow', result: proposal.path },
 ];
 
 // Hold one SSE response at each observation point until the window has
@@ -175,10 +187,10 @@ async function provider(win: BrowserWindow) {
       tool('browser_snapshot', {});
     } else if (last.role === 'user' && content.includes('精确替换文本')) {
       fileCall = 'call_' + id;
-      tool('edit_file', { path: source.path, old_text: '三件', new_text: '四件' });
+      tool('edit', editArgs);
     } else if (last.role === 'user' && content.includes('输出测试标识')) {
       fileCall = 'call_' + id;
-      tool('run_command', { command: 'echo sample-command-819' });
+      tool(shellTool, shellArgs);
     } else if (last.role === 'user' && content.includes('验证官方任务清单')) {
       assert.ok(tools.includes('todo_write'));
       fileCall = 'call_' + id;
@@ -210,11 +222,11 @@ async function provider(win: BrowserWindow) {
       fileCall = 'call_' + id;
       tool('load_skill', { name: filesystemSkill.name });
     } else if (file) {
-      if (file.name === 'write_file') {
+      if (file.name === 'write') {
         const schema = advertised.find(item => item.type === 'function' && item.function.name === file.name)?.function.parameters;
         assert.equal(schema?.type, 'object');
-        assert.deepEqual(schema.required?.toSorted(), ['content', 'path']);
-        assert.equal(schema.properties?.path?.type, 'string');
+        assert.deepEqual(schema.required?.toSorted(), ['content', 'file_path']);
+        assert.equal(schema.properties?.file_path?.type, 'string');
         assert.equal(schema.properties?.content?.type, 'string');
       }
       fileCall = 'call_' + id;
@@ -511,7 +523,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(defaultWorkspace && defaultWorkspace.startsWith(realpathSync.native(directory) + sep));
       assert.equal(workspace, defaultWorkspace);
       assert.equal(await run("q('#home-project #workspace-badge').title"), defaultWorkspace);
-      assert.ok(startup.registeredTools?.includes('write_file'));
+      assert.ok(startup.registeredTools?.includes('write'));
       const target = resolve(defaultWorkspace, proposal.path);
       await send(createRequest);
       await check('first write awaits approval in the default workspace',
@@ -522,7 +534,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(existsSync(target), false);
       await click('#allow-once');
       assert.equal(await reply(1), '已收到工具结果');
-      assert.equal((await state()).messages.find(row => row.toolName === 'write_file')?.phase, Phase.Completed);
+      assert.equal((await state()).messages.find(row => row.toolName === 'write')?.phase, Phase.Completed);
       assert.ok(model.fileResult.includes(proposal.path));
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
       assert.equal(await run(`(await window.harness.files.preview(${JSON.stringify(defaultWorkspace)}, ${JSON.stringify(proposal.path)}))?.text`),
@@ -627,8 +639,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('registered plugins', `['drawio', 'ask-user-question', 'browser', 'local-skills'].every(id =>
         q('[data-plugin-id=' + id + '][data-registered=true]')) && q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=true]')`);
       await check('built-in plugin sources', `
-        ['ask-user-question', 'task-checklist', 'local-skills', 'computer'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=harness]')) &&
-        ['drawio', 'workspace', 'browser'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=desktop]'))`);
+        ['ask-user-question', 'task-checklist', 'local-skills', 'computer', 'workspace'].every(id =>
+          q('[data-plugin-id=' + id + '][data-plugin-source=harness]')) &&
+        ['drawio', 'browser'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=desktop]'))`);
       await capture('desktop-plugins.png');
       await check('Draw.io card has only its enable switch',
         "q('[data-plugin-id=drawio] .plugin-hub-card-actions').children.length === 1 && q('[data-plugin-id=drawio] [role=switch]')");
@@ -647,19 +660,22 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         const card = `[data-plugin-id=${id}]`;
         const opener = card + ' .plugin-hub-card-opener';
         const hasFolder = ['drawio', 'ask-user-question', 'task-checklist'].includes(id);
+        const packages = id === 'computer' ? '@deepseek-ai/dsh-computer-use @deepseek-ai/dsh-cua @deepseek-ai/dsh-cua-windows' :
+          id === 'workspace' ? '@deepseek-ai/dsh-tool-fs @deepseek-ai/dsh-tool-fs-search @deepseek-ai/dsh-tool-pwsh @deepseek-ai/dsh-tool-bash' :
+            undefined;
         await run(`q('${opener}').focus()`);
         await click(opener);
         await check(id + ' plugin shows its name and description', `
           q('${detail} h2')?.textContent === q('${card} h3').textContent &&
           q('${detail} .plugin-hub-detail-description')?.textContent === q('${card} .plugin-hub-description').textContent &&
-          q('${detail} .plugin-hub-detail-body').children.length === ${id === 'computer' ? 2 : 1} &&
+          q('${detail} .plugin-hub-detail-body').children.length === ${packages ? 2 : 1} &&
           (q('${detail} footer')?.children.length ?? 0) === ${hasFolder ? 1 : 0} &&
           document.querySelectorAll('${detail} button[aria-label="关闭"]').length === 1 &&
           !!q('${detail} footer .plugin-hub-detail-management .open-extension-folder') === ${hasFolder}`);
-        if (id === 'computer') {
-          await check('computer lists the official provider packages', `
+        if (packages) {
+          await check(id + ' lists the official provider packages', `
             [...document.querySelectorAll('${detail} code')].map(el => el.textContent).join(' ') ===
-              '@deepseek-ai/dsh-computer-use @deepseek-ai/dsh-cua @deepseek-ai/dsh-cua-windows'`);
+              ${JSON.stringify(packages)}`);
         }
         if (id === 'drawio') {
           const openPath = shell.openPath;
@@ -1069,18 +1085,23 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       for (const [index, test] of fileCases.entries()) {
         const offset = (await state()).messages.length;
         await send(test.prompt);
-        if (test.approval) {
+        if (test.name === 'write') {
           await check('write approval ' + test.approval, `q('#pending-approval')?.checkVisibility() &&
             q('#deny-once:enabled') && q('#allow-once:enabled') && q('#chat-workspace:disabled') &&
             q('#composer-permission-picker:disabled')`);
           await check('approval tool has the approval status label',
-            "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === 'write_file'");
+            "chat('.process-live--tool [role=img][aria-label=等待批准]') && chat('.process-live--tool strong')?.textContent === 'write'");
           const pending = await state();
           assert.ok(pending.runId && pending.approval?.id);
           assert.equal(pending.messages.at(-1)?.phase, Phase.Waiting);
-          assert.equal(await run("q('#approval-path').textContent"), proposal.path);
-          assert.equal(await run("q('#approval-content').textContent"), proposal.content);
-          assert.equal(existsSync(target), false);
+          assert.equal(await run("q('#approval-path').textContent"), test.args.file_path);
+          assert.equal(await run("q('#approval-content').textContent"), test.args.content);
+          if (test.before !== undefined) {
+            assert.equal(await run("q('#approval-before')?.textContent"), test.before);
+            assert.equal(readFileSync(resolve(folder, test.args.file_path), 'utf8'), test.before);
+          } else {
+            assert.equal(existsSync(target), false);
+          }
           if (test.approval === 'stop') {
             await click('#stop button');
             await check('cancel write approval', `q('#prompt:enabled') && !q('#pending-approval') &&
@@ -1090,12 +1111,14 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             continue;
           }
           if (test.approval === 'deny') {
-            await assert.rejects(run(`window.harness.permissionMode(${JSON.stringify(pending.sessionId)},
-              ${JSON.stringify(PermissionMode.Full)})`));
-            for (const [runId, id] of [['stale', pending.approval.id], [pending.runId, 'stale']]) {
-              assert.equal(await run(`window.harness.approve(${JSON.stringify(runId)}, ${JSON.stringify(id)}, true)
-                .then(() => false, () => true)`), true);
-              assert.equal((await state()).approval?.id, pending.approval.id);
+            if (test.before === undefined) {
+              await assert.rejects(run(`window.harness.permissionMode(${JSON.stringify(pending.sessionId)},
+                ${JSON.stringify(PermissionMode.Full)})`));
+              for (const [runId, id] of [['stale', pending.approval.id], [pending.runId, 'stale']]) {
+                assert.equal(await run(`window.harness.approve(${JSON.stringify(runId)}, ${JSON.stringify(id)}, true)
+                  .then(() => false, () => true)`), true);
+                assert.equal((await state()).approval?.id, pending.approval.id);
+              }
             }
             await click('#deny-once');
           } else {
@@ -1115,11 +1138,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           await run(latest + ".querySelector('summary').click()");
           await check('read operation group revealed', latest + ".querySelector('.process-summary-group > summary')");
           await run(latest + ".querySelector('.process-summary-group > summary').click()");
-          await check('file tool shows its native name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === 'read_file' &&
+          await check('file tool shows its native name and path', `${latest}.querySelector('.chat-tool strong')?.textContent === 'read' &&
             ${latest}.querySelector('.process-summary__tool-input')?.textContent === ${JSON.stringify(source.path)} &&
             ${latest}.querySelector('.process-summary__tool-status[aria-label=已完成]')`);
           await openToolDetails('(' + latest + ')');
-          assert.equal(await run(`${latest}.querySelector('.process-summary__tool-result pre').textContent`), source.content);
+          assert.match(await run<string>(`${latest}.querySelector('.process-summary__tool-result pre').textContent`),
+            /<content>\n1: 采购清单\n2: 备货数量为三件/);
         }
         if (test.approval === 'allow') {
           writtenTool = calls[0].id;
@@ -1130,13 +1154,13 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           await run(`${tool}.scrollIntoView({ block: 'center' })`);
           await capture('desktop-tool-write.png');
           await openToolDetails(tool);
-          assert.deepEqual(await run(`JSON.parse(${tool}.querySelector('.process-summary__tool-args pre').textContent)`), proposal);
+          assert.deepEqual(await run(`JSON.parse(${tool}.querySelector('.process-summary__tool-args pre').textContent)`), writeArgs);
         }
         if (test.approval === 'deny') {
           const tool = await revealTool(calls[0].id);
           await openToolDetails(tool);
           assert.deepEqual(await run(`JSON.parse(${tool}.querySelector('.process-summary__tool-args pre').textContent)`),
-            { path: proposal.path });
+            { file_path: test.args.file_path });
           assert.equal(await run(`!!${tool}.querySelector('.process-tool-preview')`), false);
         }
         if (test.result) {
@@ -1154,18 +1178,18 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#allow-once');
       await reply(fileCases.length + 1);
       assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content.replace('三件', '四件'));
-      const editedTool = (await state()).messages.findLast(row => row.toolName === 'edit_file')!.id;
+      const editedTool = (await state()).messages.findLast(row => row.toolName === 'edit')!.id;
       const edit = await revealTool(editedTool);
       await check('edit diff is visible with folded details', `${edit}.querySelector('details:not([open]) + [data-preview-kind=edit] .edit-diff')?.checkVisibility() &&
-        ${edit}.querySelector('.file-line[data-sign="-"] code')?.textContent.trim() === '三件' &&
-        ${edit}.querySelector('.file-line[data-sign="+"] code')?.textContent.trim() === '四件'`);
+        ${edit}.querySelector('.file-line[data-sign="-"] code')?.textContent.includes('三件') &&
+        ${edit}.querySelector('.file-line[data-sign="+"] code')?.textContent.includes('四件')`);
       await run(`${edit}.scrollIntoView({ block: 'center' })`);
       await capture('desktop-tool-edit.png');
       await run(`${edit}.querySelector('.edit-diff__mode-switch button:last-child').click()`);
       await check('edit diff supports side by side', `${edit}.querySelector('.edit-diff[data-mode=split] .file-pair')?.children.length === 2`);
       await openToolDetails(edit);
       assert.deepEqual(await run(`JSON.parse(${edit}.querySelector('.process-summary__tool-args pre').textContent)`),
-        { path: source.path, old_text: '三件', new_text: '四件' });
+        editArgs);
       assert.ok(await run(`${edit}.querySelector('[data-preview-kind=edit]').checkVisibility()`));
       await run(`${edit}.querySelector('.edit-diff__review').click()`);
       await check('edit preview opens the matching file in Review', `q('[data-change="${source.path}"][aria-expanded=true]') &&
@@ -1181,9 +1205,21 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#allow-once');
       await reply(fileCases.length + 2);
       assert.ok(model.fileResult.includes('sample-command-819'));
-      const command = await revealTool((await state()).messages.findLast(row => row.toolName === 'run_command')!.id);
+      const command = await revealTool((await state()).messages.findLast(row => row.toolName === shellTool)!.id);
       await check('command and result use the inline terminal', `${command}.querySelector('details:not([open]) + [data-preview-kind=command] .tool-terminal-command pre')
         ?.textContent === 'echo sample-command-819' && ${command}.querySelector('.tool-terminal .tool-output-bubble pre')?.textContent.includes('sample-command-819')`);
+      const patchFile = '补丁结果.txt';
+      const patch = `*** Begin Patch\n*** Add File: ${patchFile}\n+补丁已应用\n*** End Patch`;
+      const patchTarget = resolve(folder, patchFile);
+      await send('browser-test ' + JSON.stringify({ name: 'apply_patch', args: { input: patch } }));
+      await check('patch approval displays the exact proposed input', `q('#allow-once:enabled') &&
+        q('#approval-content')?.textContent === ${JSON.stringify(patch)} &&
+        (await window.harness.state()).approval?.kind === 'patch'`);
+      assert.equal(existsSync(patchTarget), false);
+      await click('#allow-once');
+      await reply(fileCases.length + 3);
+      assert.equal(readFileSync(patchTarget, 'utf8').trim(), '补丁已应用');
+      assert.equal((await state()).messages.findLast(row => row.toolName === 'apply_patch')?.phase, Phase.Completed);
       await verifyFiles({ run, click, check, capture, directory });
       await verifyFilePreviews({ run, click, check, capture, directory });
       await verifyChatNavigation({ run, click, check, capture, send, reply,
@@ -1225,7 +1261,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('temporary chat closed', "q('#tool-chat') && !q('#side-prompt')");
       for (let i = 0; i < 100 && readdirSync(harness).some(name => name.startsWith('side-')); i++) await delay(100);
       assert.ok(!readdirSync(harness).some(name => name.startsWith('side-')));
-      await verifyPermissions({ run, click, check, send, reply, capture, folder });
+      await verifyPermissions({ run, click, check, send, reply, capture, folder, shellTool });
       await verifySandboxSettings({ run, click, check, send, reply, capture, folder, directory });
       const saved = await state();
       const requests = model.requests;
@@ -1238,8 +1274,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(readFileSync(target, 'utf8'), proposal.content);
       await click('#chat-expand');
       await check('reopened history rebuilds the original diff and write preview',
-        `chat('[data-message-id="${editedTool}"] .file-line[data-sign="-"] code')?.textContent.trim() === '三件' &&
-        chat('[data-message-id="${editedTool}"] .file-line[data-sign="+"] code')?.textContent.trim() === '四件' &&
+        `chat('[data-message-id="${editedTool}"] .file-line[data-sign="-"] code')?.textContent.includes('三件') &&
+        chat('[data-message-id="${editedTool}"] .file-line[data-sign="+"] code')?.textContent.includes('四件') &&
         chat('[data-message-id="${writtenTool}"] [data-preview-kind=write] pre')?.textContent === ${JSON.stringify(proposal.content)}`);
       await click('#chat-expand');
       await verifyWorktrees({ run, click, check, capture, directory });

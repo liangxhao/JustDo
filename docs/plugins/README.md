@@ -14,13 +14,13 @@
 | [浏览器操作](extensions/embedded-browser/README.md) | [本地工具](../../plugins/extensions/embedded-browser/index.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
 | [电脑操控](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/index.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
-| [工作目录](extensions/workspace/README.md) | [本地工具](../../plugins/extensions/workspace/index.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
+| [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循会话权限模式，默认逐次审批 |
 
 `@deepseek-ai/dsh-tools` 提供工具服务，`@deepseek-ai/dsh-tool-registry-native` 负责原生工具注册。模型服务需支持流式工具调用。发送答案时校验当前执行、问题批次、选项和单选或多选约束。插件页收到问答时提供返回对话入口。每道题可以回答或显式跳过，未处理的题目会阻止提交。主动跳过按 Harness 空选项约定返回。停止执行会取消待回答的问题。
 
 支持界面资源的 MCP 工具可从工作区应用列表打开，详见 [MCP Apps](../features/mcp-ui.md)。
 
-官方 Harness 还有文件、终端、技能、MCP 和子任务等包。DeepDesk 在工作目录、技能和 MCP 上使用自己的审批与接入层。随本应用装配的官方能力以插件页的系统内置项为准。[锁定版官方 Standard 预设](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/bundle/web-app/presets/standard.patch.yml)
+DeepDesk 通过宿主提供工作目录、审批界面和 MCP 接入。随本应用装配的官方能力以插件页的系统内置项为准。[锁定版官方 Standard 预设](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/bundle/web-app/presets/standard.patch.yml)
 
 ## 管理工具
 

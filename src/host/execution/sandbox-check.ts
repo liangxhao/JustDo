@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Context } from '@deepseek-ai/cordis';
+import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy';
 import { SessionId } from '@deepseek-ai/dsh-session';
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
+import Projections from '@deepseek-ai/dsh-session-projection';
 
-import { executeCommand } from '../../../plugins/extensions/workspace/command.js';
-import { commandSandbox } from './command-sandbox.js';
+import { HostSubprocess, mountWorkspaceShell } from './workspace-shell.js';
 
 async function checkSandbox() {
   if (process.platform !== 'win32') return false;
@@ -18,15 +20,24 @@ async function checkSandbox() {
     const outside = join(fixture, 'outside.txt');
     await mkdir(workspace);
     await writeFile(outside, 'outside original', { flag: 'wx' });
-    const sandbox = commandSandbox(ctx);
-    const sessionId = SessionId(randomUUID());
-    const result = await executeCommand(workspace, [
-      "$ErrorActionPreference = 'Stop'",
-      "Set-Content -LiteralPath 'inside.txt' -Value 'inside created' -Encoding ASCII",
-      "try { Set-Content -LiteralPath '../outside.txt' -Value 'outside changed' -Encoding ASCII; exit 1 }",
-      "catch { Write-Output 'outside blocked' }",
-    ].join('\n'), AbortSignal.timeout(20_000), (argv, signal) => sandbox(argv, workspace, signal, sessionId));
-    return result.includes('outside blocked') && (await readFile(join(workspace, 'inside.txt'), 'utf8')).trim() === 'inside created' &&
+    await ctx.plugin(SessionData);
+    await ctx.plugin(Projections);
+    await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: workspace });
+    await ctx.plugin(HostSubprocess);
+    await mountWorkspaceShell(ctx, workspace, true);
+    const execution = await ctx.shell.execute(ctx.shell.resolve({
+      command: [
+        "$ErrorActionPreference = 'Stop'",
+        "Set-Content -LiteralPath 'inside.txt' -Value 'inside created' -Encoding ASCII",
+        "try { Set-Content -LiteralPath '../outside.txt' -Value 'outside changed' -Encoding ASCII; exit 1 }",
+        "catch { Write-Output 'outside blocked' }",
+      ].join('\n'),
+      sandboxPolicy: { ...ctx.sandboxPolicy.resolve(), sessionId: SessionId(randomUUID()) },
+      signal: AbortSignal.timeout(20_000),
+    }));
+    const result = await execution.result();
+    return result.exitCode === 0 && result.stdout.text.includes('outside blocked') &&
+      (await readFile(join(workspace, 'inside.txt'), 'utf8')).trim() === 'inside created' &&
       await readFile(outside, 'utf8') === 'outside original';
   } finally {
     try {

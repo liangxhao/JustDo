@@ -53,6 +53,7 @@ export async function hostPackages(app) {
     ['@deepseek-ai/dsh-sandbox-windows-acl', 'lib/runner.js'],
     ['@koromix/koffi-win32-x64', 'win32_x64/koffi.node'],
     ['@deepseek-ai/dsh-cua-windows', 'native/bin/win-x64/dsh-cua-windows.exe'],
+    ['@vscode/ripgrep-win32-x64', 'bin/rg.exe'],
   ]) {
     const suffix = 'node_modules/' + name;
     if (![...selected].some(key => (key === suffix || key.endsWith('/' + suffix)) && existsSync(resolve(root, key, file)))) {

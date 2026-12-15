@@ -192,13 +192,16 @@ async function verify() {
     "import '@modelcontextprotocol/sdk/client/index.js';",
     "import '@deepseek-ai/dsh-attachment-local';",
     "import '@deepseek-ai/dsh-cua-windows';",
+    "import { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep';",
+    "import { execFileSync } from 'node:child_process';",
     "const icon = await sharp('resources/icons/logo.png').resize(16).png().toBuffer();",
     "if (!icon.length) throw new Error('Missing native image support');",
+    "if (!execFileSync(await resolveRgPath(), ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).startsWith('ripgrep ')) throw new Error('Missing bundled file search');",
   ].join('\n');
   execFileSync(join(target, 'resources/node/node.exe'), ['--input-type=module', '-e', probe], {
     cwd: app, env, windowsHide: true, timeout: 30000,
   });
-  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider and MCP loaded');
+  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider, MCP and ripgrep loaded');
   verifyPythonRuntime(join(target, 'resources/python-win'), env);
   console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');
   execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {
