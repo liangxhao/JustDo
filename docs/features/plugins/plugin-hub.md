@@ -133,6 +133,10 @@ Cursor、Cherry Studio 的 `mcpServers` JSON 和 VS Code 的 `servers` JSON/JSON
 
 主列表显示 Gateway 解析后的有效来源。关闭赢家不自动换到下一份；删除赢家目录可能触发 fallback。操作完成后比较 name/source/path，来源变化应明确提示。
 
+从用户主目录 `~/.agents/skills/` 发现的技能显示为个人技能。个人技能的同名优先级低于
+会话工程和助手工作区，高于从插件页导入的共享技能。技能详情可打开实际文件位置。
+个人技能文件由用户在 `~/.agents/skills/` 中管理。
+
 当前没有 authoritative variants contract，UI 不显示猜测的 shadowed 数量或逐来源开关。文件服务只能管理用户文件，不能越过原生解析器列举并认定全部可用变体。
 
 ## 4. 本地导入的用户流程

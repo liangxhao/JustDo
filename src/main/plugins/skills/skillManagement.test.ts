@@ -59,23 +59,25 @@ describe('skill management projection', () => {
     expect(capabilities.enable.allowed).toBe(true);
   });
 
-  test('keeps native workshop skills out of imported skill deletion while allowing toggles', () => {
-    const capabilities = getSkillManagementCapabilities({
-      source: 'openclaw-workshop',
-      bundled: false,
-      eligible: true,
-      hasPath: true,
-      filePath: 'C:/state/agents/main/agent/workshop-skills/procedure/SKILL.md',
-    });
+  test.each(['openclaw-workshop', 'agents-skills-personal'] as const)(
+    'preserves visibility and toggles while protecting %s from file removal',
+    source => {
+      const capabilities = getSkillManagementCapabilities({
+        source,
+        bundled: false,
+        eligible: true,
+        hasPath: true,
+      });
 
-    expect(capabilities.remove).toEqual({
-      allowed: false,
-      reason: PluginActionReason.READ_ONLY_SOURCE,
-    });
-    expect(capabilities.enable.allowed).toBe(true);
-    expect(capabilities.disable.allowed).toBe(true);
-    expect(capabilities.revealInFolder.allowed).toBe(true);
-  });
+      expect(capabilities.remove).toEqual({
+        allowed: false,
+        reason: PluginActionReason.READ_ONLY_SOURCE,
+      });
+      expect(capabilities.enable.allowed).toBe(true);
+      expect(capabilities.disable.allowed).toBe(true);
+      expect(capabilities.revealInFolder.allowed).toBe(true);
+    },
+  );
 
   test('distinguishes plugin-managed skills from ordinary extra directories', () => {
     const filePath = 'C:/state/plugin-skills/browser-automation/SKILL.md';

@@ -31,6 +31,7 @@ import type { CoworkStore } from '../../data/coworkStore';
 import { isWorkspacePathWithin } from '../../engine/openclaw/runtimeAdapterSupport';
 import { WorktreeSettingsService } from '../../openclaw/config/policies/worktreeSettingsService';
 import { isGatewayRestartRequestUnavailable } from '../../openclaw/runtime/gatewayConfigRestart';
+import { INCLUDE_PERSONAL_SKILLS_ENV } from '../../openclaw/runtime/launch/gatewayLaunchArgs';
 import type {
   OpenClawEngineManager,
   OpenClawEngineStatus,
@@ -417,6 +418,7 @@ const isOpenClawTerminalEnvKey = (key: string): boolean => {
   if (normalizedKey === JUSTDO_MANAGED_PYTHON_USER_BASE_ENV) return false;
   return (
     key === 'OPENCLAW_BUNDLED_SKILLS_DIR' ||
+    key === INCLUDE_PERSONAL_SKILLS_ENV ||
     key === 'OPENCLAW_BUNDLED_HOOKS_DIR' ||
     key === 'OPENCLAW_STATE_DIR' ||
     key === 'OPENCLAW_CONFIG_PATH' ||

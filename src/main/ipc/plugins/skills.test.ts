@@ -235,7 +235,6 @@ test.each([
   'openclaw-managed',
   'openclaw-workspace',
   'agents-skills-project',
-  'agents-skills-personal',
 ] as const)('deletes skills whose source is %s end to end', async source => {
   const skill = createSkill(source);
   const getStatus = vi
@@ -257,6 +256,28 @@ test.each([
     }),
   ).resolves.toMatchObject({ success: true, skills: [] });
   expect(deleteDirectory).toHaveBeenCalledWith(skill.baseDir);
+});
+
+test('refuses to delete the resolved target of a home-directory skill', async () => {
+  const skill = createSkill('agents-skills-personal', {
+    baseDir: 'C:/workspace/skills/example',
+    filePath: 'C:/workspace/skills/example/SKILL.md',
+  });
+  const getStatus = vi.fn(async () => createStatus(skill));
+  const deleteDirectory = vi.fn();
+  registerSkillHandlers({
+    skillService: { getStatus } as unknown as OpenClawSkillService,
+    skillFileService: { deleteDirectory },
+    installationService: new PluginInstallationService(),
+  });
+
+  const result = await handlers.get('skills:delete')?.(undefined, {
+    id: skill.skillKey,
+    source: skill.source,
+  });
+
+  expect(result).toMatchObject({ success: false });
+  expect(deleteDirectory).not.toHaveBeenCalled();
 });
 
 test('rejects noncanonical source names', async () => {

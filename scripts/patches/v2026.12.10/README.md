@@ -6,7 +6,7 @@
 
 ## 保留的能力
 
-本版由原生 Windows 插件恢复接管 024，其余 32 项补丁覆盖 90 个原包及依赖文件。
+本版由原生 Windows 插件恢复接管 024，现有 33 项补丁覆盖 91 个原包及依赖文件。
 
 每项复查原生入口、现有产品调用及应用侧替代方案。「行为」是产品或部署差异，「接点」是需要原生所有者提供的接口，「缺陷」是目标仍有的具体错误。实测证据见下文及升级验证记录。
 
@@ -44,6 +44,7 @@
 | [050](050-harness-workspace-file-access.cjs) | 接点。提供精确证明的外部 harness 使用工作区文件能力。 | 默认 host-only 执行仍被 workspace-only 规则拒绝。当前 ACPX 提供精确的会话策略和文件访问能力，原生 sandbox、remote 和撤权检查继续适用。 |
 | [053](053-model-transport-bridge.cjs) | 接点。取得编码前运行事实和受控传输响应。 | `before_model_request` 可修改 provider payload，缺少产品使用的精确执行用途、来源归属及响应检查。运行内缓存复用摘要沿用普通流，只有原生摘要调用点知道实际用途。原生提供对应事实后，可先迁出元数据部分。 |
 | [054](054-browser-web-fetch-route.cjs) | 接点。让 `web_fetch` 每跳使用当前浏览器代理路由。 | 原生插件 fetch 仅为受条件限制的回退，不能接管受限域名的重定向。产品桥复用原生 URI、DNS pin、取消及授权。 |
+| [055](055-personal-skill-discovery.cjs) | 接点。随受管 Gateway 与 CLI 启用用户级 `~/.agents/skills`。 | 原生个人层受默认状态目录限制。`skills.load.extraDirs` 和扩展声明使用额外来源层，扩展的 `agentSkillsDir` 使用工坊层，均无法提供个人层的来源身份与同名优先级。 |
 
 ## 已退役的能力
 
@@ -81,6 +82,13 @@ Windows x64、开发 Node 24.22.1 上用[SQLite 对照探针](../../test/opencla
 上游在直接压缩成功路径移除了 server endpoint 和视图结果分支，返回客户端提交的摘要与首个保留条目。022 只在该路径标记预期有摘要，并由队列透传。恢复压缩保留前置内存检查点及其异常处理。其他引擎仍需各自的提交证据。
 
 ### 其他具体故障证据
+
+- 055 锁定原包的 `resolveWorkspaceSkillSourcePlan` 仅在 `isDefaultStateDir()` 成立时加入个人层。保留
+  独立状态目录时，即便 `~/.agents/skills` 中有有效技能，原生也不会选择它。显式配置 `extraDirs`
+  只会得到 `openclaw-extra`，同名时让位于 `state/skills`。Main 仅为应用受管进程设置启动环境，
+  补丁在该原生条件增加显式启用分支并复用用户目录解析。发现 worker 与本地 loader 共用此计划，监听
+  从计划取得目录。上游支持独立状态目录显式启用相同个人层时移除。验证覆盖启用与未启用时的来源选择、
+  助手和会话工程覆盖、文件删除后的同名回退。[原生技能优先级测试](../../../tests/openclaw/runtime/project-skill-precedence-contract.test.ts)
 
 - 031 自动后续进入原生 `prepareAgentRunDispatch` 时，`retainAgentTurnOperatorRun` 返回的权限对象通过 `signal` 表达撤销。旧接点调用了该对象上不存在的方法，后续在写入前失败。回归通过打补丁后的入口执行本次接纳和 worker 写入守卫，验证正常接受及撤销后无写入、无接纳回执。[Goal 接纳回归](../../../tests/openclaw/patches/v2026.12.10/goal-continuation-admission.test.ts)
 

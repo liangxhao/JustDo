@@ -336,6 +336,14 @@
         "dist/web-fetch-C7oBp1v1.mjs",
         "dist/fetch-guard-BRngjaTG.mjs"
       ]
+    },
+    {
+      "file": "055-personal-skill-discovery.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/workspace-skill-sources-DAMH3gaY.mjs"
+      ]
     }
   ],
   "targets": [
@@ -682,6 +690,10 @@
     {
       "file": "dist/workspace-skill-loader-BjMcSvW-.mjs",
       "sha256": "9a4d0443e93e6b409719a60721ac7a450e8a8f5fe228421cddbe2318c5a4c94f"
+    },
+    {
+      "file": "dist/workspace-skill-sources-DAMH3gaY.mjs",
+      "sha256": "96162ac2c9094325f411a9ab76f062621a992ea7985926047063bf242aa999d6"
     },
     {
       "file": "node_modules/@openclaw/ai/dist/internal/reasoning-tag-text-partitioner.mjs",

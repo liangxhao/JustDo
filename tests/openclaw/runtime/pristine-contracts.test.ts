@@ -92,6 +92,7 @@ const EXPECTED_PATCH_FILES = [
   '050-harness-workspace-file-access.cjs',
   '053-model-transport-bridge.cjs',
   '054-browser-web-fetch-route.cjs',
+  '055-personal-skill-discovery.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [

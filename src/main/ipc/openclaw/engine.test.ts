@@ -426,6 +426,7 @@ describe('OpenClaw terminal environment', () => {
     const keys = getOpenClawTerminalEnvKeys({
       OPENCLAW_BUNDLED_SKILLS_DIR: 'C:\\runtime\\skills',
       OPENCLAW_BUNDLED_HOOKS_DIR: 'C:\\runtime\\dist\\bundled',
+      OPENCLAW_INCLUDE_PERSONAL_SKILLS: '1',
       OPENCLAW_NO_AUTO_UPDATE: '1',
       UNRELATED_HOST_VALUE: 'blocked',
     });
@@ -434,6 +435,7 @@ describe('OpenClaw terminal environment', () => {
       'PATH',
       'OPENCLAW_BUNDLED_HOOKS_DIR',
       'OPENCLAW_BUNDLED_SKILLS_DIR',
+      'OPENCLAW_INCLUDE_PERSONAL_SKILLS',
       'OPENCLAW_NO_AUTO_UPDATE',
     ]);
   });

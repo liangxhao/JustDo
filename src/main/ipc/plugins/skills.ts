@@ -10,7 +10,7 @@ import {
   PluginOperationStage,
   toPluginOperationStage,
 } from '../../../shared/plugins/pluginOperation';
-import { isUserOwnedSkillSource } from '../../../shared/plugins/skills';
+import { isRemovableSkillSource } from '../../../shared/plugins/skills';
 import type { GatewaySkillEntry } from '../../engine/types';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import type { PluginInstallationService } from '../../plugins/installation';
@@ -355,7 +355,7 @@ export const registerSkillHandlers = ({
           try {
             const skillId = typeof request?.id === 'string' ? request.id.trim() : '';
             const requestedSource = request?.source;
-            if (!skillId || !isUserOwnedSkillSource(requestedSource)) {
+            if (!skillId || !isRemovableSkillSource(requestedSource)) {
               return { success: false, error: 'Skill id and source are required' };
             }
 
@@ -364,7 +364,7 @@ export const registerSkillHandlers = ({
             const skill = currentStatus.skills.find(
               entry => entry.skillKey === skillId && entry.source === requestedSource,
             );
-            if (!skill || skill.bundled || !isUserOwnedSkillSource(skill.source)) {
+            if (!skill || skill.bundled) {
               return { success: false, error: 'Only user-owned skills can be deleted' };
             }
 

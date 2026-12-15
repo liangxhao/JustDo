@@ -6,7 +6,7 @@ import {
   PluginHubScope as Scope,
   type PluginManagementCapabilities,
 } from '../../../shared/plugins/management';
-import { isUserOwnedSkillSource, type OpenClawSkillSource } from '../../../shared/plugins/skills';
+import { isRemovableSkillSource, type OpenClawSkillSource } from '../../../shared/plugins/skills';
 
 export const isPluginManagedSkillPath = (filePath: string | undefined): boolean =>
   Boolean(
@@ -60,7 +60,7 @@ export const getSkillManagementCapabilities = (options: {
   }
   const toggle = allowedPluginAction();
   const removable =
-    !options.bundled && isUserOwnedSkillSource(options.source)
+    !options.bundled && isRemovableSkillSource(options.source)
       ? allowedPluginAction()
       : blockedPluginAction(
           options.bundled

@@ -21,9 +21,9 @@ if (requestedRuntime && !runtimeAvailable) {
   throw new Error(`The explicitly selected native runtime is unavailable: ${runtime}`);
 }
 
-test.skipIf(!runtimeAvailable)(
-  'native session skill snapshots select the current project before a same-named plugin skill',
-  () => {
+test.skipIf(!runtimeAvailable).each(['0', '1'])(
+  'native session skill snapshots order sources with personal discovery set to %s',
+  personalDiscovery => {
     const temporaryParent = fs.realpathSync(os.tmpdir());
     const fixture = fs.mkdtempSync(path.join(temporaryParent, 'skill-precedence-fixture-'));
     try {
@@ -40,7 +40,12 @@ test.skipIf(!runtimeAvailable)(
           fixture,
           targetVersion,
         ],
-        { env, encoding: 'utf8', timeout: 30_000, windowsHide: true },
+        {
+          env: { ...env, OPENCLAW_INCLUDE_PERSONAL_SKILLS: personalDiscovery },
+          encoding: 'utf8',
+          timeout: 30_000,
+          windowsHide: true,
+        },
       );
       expect(output.split(/\r?\n/u)).toContain('PROJECT_SKILL_PRECEDENCE_OK');
     } finally {

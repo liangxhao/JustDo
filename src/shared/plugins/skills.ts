@@ -9,15 +9,15 @@ export type OpenClawSkillSource =
   | 'openclaw-extra'
   | 'unknown';
 
-export const USER_OWNED_SKILL_SOURCES = [
+// Personal skill paths can be resolved targets of links outside the home skill directory.
+const REMOVABLE_SKILL_SOURCES = [
   'openclaw-workspace',
   'agents-skills-project',
-  'agents-skills-personal',
   'openclaw-managed',
 ] as const satisfies readonly OpenClawSkillSource[];
 
-const userOwnedSkillSources = new Set<unknown>(USER_OWNED_SKILL_SOURCES);
+const removableSkillSources = new Set<unknown>(REMOVABLE_SKILL_SOURCES);
 
-export const isUserOwnedSkillSource = (
+export const isRemovableSkillSource = (
   source: unknown,
-): source is (typeof USER_OWNED_SKILL_SOURCES)[number] => userOwnedSkillSources.has(source);
+): source is (typeof REMOVABLE_SKILL_SOURCES)[number] => removableSkillSources.has(source);

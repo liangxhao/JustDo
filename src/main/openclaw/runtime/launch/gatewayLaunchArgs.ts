@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 export const WEB_FETCH_BROWSER_PROXY_ENV = 'OPENCLAW_WEB_FETCH_BROWSER_PROXY';
+export const INCLUDE_PERSONAL_SKILLS_ENV = 'OPENCLAW_INCLUDE_PERSONAL_SKILLS';
 
 export type GatewayLaunchArgsOptions = {
   port: number;

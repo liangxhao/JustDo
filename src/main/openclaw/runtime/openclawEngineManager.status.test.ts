@@ -219,6 +219,7 @@ describe('Gateway lifecycle during runtime environment reads', () => {
 
         expect(cli.port).toBe(14041);
         expect(cli.env.OPENCLAW_GATEWAY_PORT).toBe('14041');
+        expect(cli.env.OPENCLAW_INCLUDE_PERSONAL_SKILLS).toBe('1');
         expect(manager.getStatus()).toEqual(before);
         expect(statuses).toEqual([]);
         expect(harness.resolveGatewayPort).not.toHaveBeenCalled();

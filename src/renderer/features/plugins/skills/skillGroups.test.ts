@@ -2,11 +2,7 @@ import { PluginActionReason, PluginHubScope } from '@shared/plugins/management';
 import { expect, test } from 'vitest';
 
 import { Skill } from '@/features/plugins/skills/skill';
-import {
-  canDeleteSkill,
-  groupSkillsBySource,
-  SkillGroupId,
-} from '@/features/plugins/skills/skillGroups';
+import { groupSkillsBySource, SkillGroupId } from '@/features/plugins/skills/skillGroups';
 
 // Fixed Main response fixtures; Renderer tests do not recalculate management policy.
 const personalMetadata: Pick<Skill, 'scope' | 'ownershipScope' | 'management'> = {
@@ -78,15 +74,4 @@ test('puts missing and unrecognized sources in the unknown group', () => {
   expect(groups).toHaveLength(1);
   expect(groups[0].id).toBe(SkillGroupId.UNKNOWN);
   expect(groups[0].skills.map(skill => skill.id)).toEqual(['missing', 'future']);
-});
-
-test('allows deletion only for user-owned, non-built-in skills', () => {
-  expect(canDeleteSkill(createSkill('managed', 'openclaw-managed', personalMetadata))).toBe(true);
-  expect(canDeleteSkill(createSkill('workspace', 'openclaw-workspace', projectMetadata))).toBe(true);
-  expect(canDeleteSkill(createSkill('project', 'agents-skills-project', projectMetadata))).toBe(true);
-  expect(canDeleteSkill(createSkill('personal', 'agents-skills-personal', personalMetadata))).toBe(true);
-  expect(canDeleteSkill(createSkill('extra', 'openclaw-extra'))).toBe(false);
-  expect(canDeleteSkill({ ...createSkill('bundled', 'openclaw-managed', personalMetadata), isBuiltIn: true })).toBe(
-    false,
-  );
 });

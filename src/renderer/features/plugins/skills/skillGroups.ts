@@ -1,4 +1,3 @@
-import { isUserOwnedSkillSource } from '@shared/plugins/skills';
 
 import { Skill, SkillSource } from '@/features/plugins/skills/skill';
 
@@ -69,6 +68,3 @@ export const groupSkillsBySource = (skills: Skill[]): SkillGroup[] => {
     return groupedSkills ? [{ id, priority: groupPriority[id], skills: groupedSkills }] : [];
   });
 };
-
-export const canDeleteSkill = (skill: Skill): boolean =>
-  !skill.isBuiltIn && isUserOwnedSkillSource(skill.source);

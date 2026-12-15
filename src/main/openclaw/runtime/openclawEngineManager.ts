@@ -42,6 +42,7 @@ import {
 import {
   buildGatewayLaunchArgs,
   buildGatewayLaunchEnvironment,
+  INCLUDE_PERSONAL_SKILLS_ENV,
   WEB_FETCH_BROWSER_PROXY_ENV,
 } from './launch/gatewayLaunchArgs';
 import { GatewayStdoutLogFilter } from './launch/gatewayLogFilter';
@@ -824,6 +825,7 @@ export class OpenClawEngineManager extends EventEmitter {
       JUSTDO_ELECTRON_PATH: electronNodeRuntimePath.replace(/\\/g, '/'),
       JUSTDO_OPENCLAW_ENTRY: openclawEntry.replace(/\\/g, '/'),
       ...this.gatewayLaunchEnvVars,
+      [INCLUDE_PERSONAL_SKILLS_ENV]: '1',
       JUSTDO_SYSTEM_PROMPT_REPLACEMENTS_PATH: this.systemPromptReplacementRulesPath,
     };
     // Also strip legacy values inherited from a parent process or old launcher.

@@ -344,6 +344,12 @@ skills.status 提供 effective source、eligibility、disabled、缺失依赖和
 
 同名技能遵循原生解析赢家。关闭赢家不等于自动切换到下一来源；赢家目录删除后的 fallback 是另一种变化。没有原生 variants contract 时，UI 不展示臆测的 shadowed 数量或逐来源 toggle。
 
+应用受管的 Gateway 和 CLI 默认发现运行用户的 `~/.agents/skills/`。它使用原生
+`agents-skills-personal` 来源，同名时低于助手工作区的 `skills/` 和 `.agents/skills/`，
+高于 `stateDir/skills/`。Gateway 以现有机制处理发现、监听与准入。独立技能的导入仍落在
+`stateDir/skills/`。个人来源的真实路径可能是目录联接的目标，产品提供启停和打开位置，
+文件移除由用户在个人目录中处理。
+
 会话使用独立工程目录时，原生解析优先选择该会话工程的 `skills/`，其次是
 `.agents/skills/`，再由助手侧技能补齐其他名称。工程技能按 `SKILL.md` 的 `name`
 覆盖助手侧同名文件技能，并优先进入有长度限制的模型目录。正文、支持文件、依赖和
