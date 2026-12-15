@@ -17,8 +17,10 @@ import {
   findRepairControlRoot,
   readRepairHandoff,
   REPAIR_MODE_SWITCH,
+  retireRepairHandoff,
 } from '../repair/repairHandoff';
 import { hasInterruptedRepair } from '../repair/repairModePaths';
+import { assertStorageProcessesRetiredSync } from './relocationProcessRetirement';
 import {
   assertCanonicalDirectory,
   readRelocationJournal,
@@ -106,7 +108,19 @@ async function openRepairIfRequested(
   } catch {
     validRecord = false;
   }
-  if (!process.argv.includes(REPAIR_MODE_SWITCH) && !request && !hasInterruptedRepair(controlRoot)) return false;
+  if (!process.argv.includes(REPAIR_MODE_SWITCH) && !hasInterruptedRepair(controlRoot)) {
+    if (!request) return false;
+    if (request.plan === undefined) {
+      try {
+        // Normal startup still needs to register privileged protocols before Electron is ready.
+        assertStorageProcessesRetiredSync(request.processes);
+        retireRepairHandoff(controlRoot, request.id);
+        return false;
+      } catch {
+        // Retain the diagnostic handoff until its writers and exact receipt can be retired.
+      }
+    }
+  }
 
   ensureRepairControlRoot(bootstrapRoot);
   const sessionRoot = path.join(controlRoot, 'window-profile');

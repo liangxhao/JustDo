@@ -162,10 +162,7 @@ export async function waitForForcedStorageRetirement(processes: readonly Process
   }
 }
 
-export async function assertStorageProcessesRetired(
-  processes: readonly ProcessIdentity[],
-  timeoutMs = SHUTDOWN_BUDGET_MS.forceExitObservation,
-): Promise<void> {
+function retirementProbe(processes: readonly ProcessIdentity[], timeout: number) {
   if (process.platform !== 'win32')
     throw new Error('Offline relocation requires Windows process retirement checks.');
   const pids = [...new Set(processes.map(item => item.pid))];
@@ -194,15 +191,14 @@ export async function assertStorageProcessesRetired(
     }
     ConvertTo-Json -Compress -InputObject @($result)
   `;
-  const output = await new Promise<string>((resolve, reject) =>
-    execFile(
-      executable,
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: timeoutMs, encoding: 'utf8' },
-      (error, stdout) =>
-        error ? reject(new Error('Process retirement could not be confirmed.')) : resolve(stdout),
-    ),
-  );
+  return {
+    executable,
+    args: ['-NoProfile', '-NonInteractive', '-Command', script],
+    options: { windowsHide: true, timeout, encoding: 'utf8' as const },
+  };
+}
+
+function assertRetirementReport(processes: readonly ProcessIdentity[], output: string): void {
   const live: Array<ProcessIdentity & { name?: unknown }> = JSON.parse(output);
   if (!Array.isArray(live)) throw new Error('Invalid process inspection.');
   const confirmed: RunningStorageProcess[] = [];
@@ -226,4 +222,21 @@ export async function assertStorageProcessesRetired(
   }
   if (confirmed.length) throw new StorageProcessesStillRunningError(confirmed);
   if (mayStillBeRunning) throw new Error('An application process is still retiring.');
+}
+
+export function assertStorageProcessesRetiredSync(processes: readonly ProcessIdentity[]): void {
+  const { executable, args, options } = retirementProbe(processes, SHUTDOWN_BUDGET_MS.forceExitObservation);
+  assertRetirementReport(processes, execFileSync(executable, args, options));
+}
+
+export async function assertStorageProcessesRetired(
+  processes: readonly ProcessIdentity[],
+  timeoutMs = SHUTDOWN_BUDGET_MS.forceExitObservation,
+): Promise<void> {
+  const { executable, args, options } = retirementProbe(processes, timeoutMs);
+  const output = await new Promise<string>((resolve, reject) =>
+    execFile(executable, args, options, (error, stdout) =>
+      error ? reject(new Error('Process retirement could not be confirmed.')) : resolve(stdout)),
+  );
+  assertRetirementReport(processes, output);
 }

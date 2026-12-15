@@ -174,6 +174,12 @@ function runNativeValidation(
         if (!isRecord(report) || report.path !== filename) return resolve('unavailable');
         if (!error && report.valid === true) return resolve('valid');
         if (error && report.valid === false && Array.isArray(report.issues) && report.issues.length) {
+          const [issue] = report.issues;
+          // The CLI reports snapshot read failures as one root issue, even when the file parses.
+          if (report.issues.length === 1 && isRecord(issue) && issue.path === '<root>' &&
+              typeof issue.message === 'string' && issue.message.startsWith(`read failed at ${filename}:`)) {
+            return resolve('unavailable');
+          }
           return resolve('invalid');
         }
       } catch {

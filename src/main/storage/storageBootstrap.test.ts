@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
   repairMaintenance: vi.fn(),
   repairEnvironment: vi.fn(),
   readRepairHandoff: vi.fn(),
+  retireRepairHandoff: vi.fn(),
+  assertStorageProcessesRetiredSync: vi.fn(),
   ensureRepairControl: vi.fn(),
   beginStartupVerification: vi.fn(),
   interruptedRepair: vi.fn(),
@@ -61,11 +63,15 @@ vi.mock('../clients/cli/transport/agentBridgeProtocol', () => ({
   resolveAgentBridgeProfile: mocks.bridgeProfile,
 }));
 vi.mock('./storageMaintenance', () => ({ runStorageMaintenance: mocks.maintenance }));
+vi.mock('./relocationProcessRetirement', () => ({
+  assertStorageProcessesRetiredSync: mocks.assertStorageProcessesRetiredSync,
+}));
 vi.mock('../repair/repairEnvironment', () => ({ getRepairEnvironment: mocks.repairEnvironment }));
 vi.mock('../repair/repairHandoff', () => ({
   REPAIR_MODE_SWITCH: '--repair-mode',
   findRepairControlRoot: (root: string) => path.join(root, 'repair-mode'),
   readRepairHandoff: mocks.readRepairHandoff,
+  retireRepairHandoff: mocks.retireRepairHandoff,
   ensureRepairControlRoot: mocks.ensureRepairControl,
   beginRepairStartupVerification: mocks.beginStartupVerification,
 }));
@@ -209,17 +215,56 @@ test.each([false, true])('a Windows development relaunch opens repair against it
   if (isolated) expect(mocks.setContext).not.toHaveBeenCalled();
 });
 
-test('a normal second launch finds a pending repair before opening the original profile', async () => {
+test('a normal second launch finds a pending repair plan before opening the original profile', async () => {
   const controlRoot = path.join(bootstrap, 'repair-mode');
   mocks.lstat.mockImplementation(filename => filename === controlRoot ? {} : undefined);
-  mocks.readRepairHandoff.mockReturnValue({ cleanShutdown: false });
+  mocks.readRepairHandoff.mockReturnValue({
+    cleanShutdown: false,
+    plan: { id: 'approved-plan', targets: [{ kind: 'configuration', fingerprint: 'configuration-digest' }] },
+  });
 
   await runStorageBootstrap();
 
   expect(mocks.app.requestSingleInstanceLock).toHaveBeenCalledBefore(mocks.readRepairHandoff);
   expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({ controlRoot, dataRoot: bootstrap }));
+  expect(mocks.retireRepairHandoff).not.toHaveBeenCalled();
   expect(mocks.application).not.toHaveBeenCalled();
 });
+
+test.each(['writers retired', 'retirement unconfirmed', 'handoff changed', 'repair interrupted'] as const)(
+  'ordinary development startup handles a diagnostic-only handoff when %s', async outcome => {
+    mocks.app.isPackaged = false;
+    mocks.repairEnvironment.mockReturnValue({
+      devServerUrl: 'http://localhost:32123/', runtimeRoot: path.resolve('development-runtime'),
+    });
+    const controlRoot = path.join(bootstrap, 'repair-mode');
+    const request = { id: 'diagnostic-request', cleanShutdown: false, processes: [{ pid: 1234, creationTime: 5678 }] };
+    mocks.readRepairHandoff.mockReturnValue(request);
+    if (outcome === 'retirement unconfirmed') {
+      mocks.assertStorageProcessesRetiredSync.mockImplementation(() => { throw new Error('The previous process is still running.'); });
+    }
+    if (outcome === 'handoff changed') {
+      mocks.retireRepairHandoff.mockImplementation(() => { throw new Error('Repair handoff changed.'); });
+    }
+    if (outcome === 'repair interrupted') mocks.interruptedRepair.mockReturnValue(true);
+
+    const startup = runStorageBootstrap();
+    if (outcome === 'writers retired') expect(mocks.retireRepairHandoff).toHaveBeenCalledWith(controlRoot, request.id);
+    await startup;
+
+    if (outcome === 'writers retired') {
+      expect(mocks.assertStorageProcessesRetiredSync).toHaveBeenCalledWith(request.processes);
+      expect(mocks.app.requestSingleInstanceLock).toHaveBeenCalledBefore(mocks.assertStorageProcessesRetiredSync);
+      expect(mocks.retireRepairHandoff).toHaveBeenCalledBefore(mocks.application);
+      expect(mocks.application).toHaveBeenCalledOnce();
+      expect(mocks.repairMaintenance).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({ controlRoot, request }));
+      expect(mocks.retireRepairHandoff).toHaveBeenCalledTimes(outcome === 'handoff changed' ? 1 : 0);
+      expect(mocks.application).not.toHaveBeenCalled();
+    }
+  },
+);
 
 test.each([false, true])('an unreadable handoff fences ordinary startup only when recovery is pending (%s)', async interrupted => {
   mocks.readRepairHandoff.mockImplementation(() => { throw new Error('The handoff cannot be read.'); });

@@ -131,6 +131,27 @@ describe('configuration repair candidates', () => {
     expect(validation).not.toHaveBeenCalled();
   });
 
+  it('reports an unavailable check when the native validator cannot read the staged configuration', async () => {
+    validation.mockImplementation((
+      _executable: string,
+      _argv: string[],
+      { env }: { env: { OPENCLAW_CONFIG_PATH: string } },
+      callback: ValidationCallback,
+    ) => {
+      const filename = env.OPENCLAW_CONFIG_PATH;
+      callback({ code: 1 }, JSON.stringify({
+        valid: false,
+        path: filename,
+        issues: [{ path: '<root>', message: `read failed at ${filename}: Error: Access to this API has been restricted.` }],
+      }));
+    });
+    await writeFile(configPath, '{ "gateway": { "bind": "loopback" } }');
+
+    expect(await inspectRepairConfiguration(dataRoot, runtimeRoot)).toEqual({
+      finding: RepairFindingCode.CheckUnavailable,
+    });
+  });
+
   it('does not follow linked state directories outside the selected data root', async () => {
     const selected = path.join(fixtureRoot, 'linked-application');
     await mkdir(path.join(selected, 'openclaw'), { recursive: true });
