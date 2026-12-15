@@ -476,11 +476,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#nav-home');
     await click('#panel-expand');
     await check('browser fills collapsed shell', "!q('#session-list') && q('.panel[data-full=true]')");
-    await click('#nav-more');
-    await check('rail menu over browser', "q('#rail-menu')?.checkVisibility()");
-    await waitFor('do not cover the menu', () => !view.getVisible() && page.isAudioMuted());
-    await click('#nav-more');
-    await waitFor('return to page after rail menu', () => view.getVisible());
+    await waitFor('the same browser page is visible in the collapsed shell', () => view.getVisible() && !page.isAudioMuted());
     await click('#panel-expand');
     await click('#nav-home');
     await check('restore chat sidebar', "q('#session-list') && q('.panel[data-full=false]')");

@@ -70,7 +70,6 @@
 .search input { min-width: 0; width: 100%; outline: none; color: var(--foreground); font-size: 13px; }
 .sessions { min-height: 0; overflow-y: auto; padding: 0 10px 16px; }
 .session-item { position: relative; display: flex; align-items: center; }
-.session-item b { color: var(--primary); }
 .sessions p { margin: 8px; color: var(--text-secondary); font-size: 13px; }
 .sessions button { padding: 8px 10px; text-align: left; border-radius: 8px; }
 .sessions button span, #open-settings span, .room > header strong {

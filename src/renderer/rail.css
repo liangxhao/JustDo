@@ -1,34 +1,4 @@
 .rail button { flex: none; }
-#nav-more { anchor-name: --rail-more; }
-#nav-more[aria-expanded=true] { color: var(--foreground); background: var(--surface); }
-#rail-menu {
-  position: fixed;
-  position-anchor: --rail-more;
-  top: anchor(top);
-  left: calc(anchor(right) + 10px);
-  z-index: 60;
-  width: 240px;
-  max-height: calc(100vh - 180px);
-  overflow-y: auto;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  padding: 6px;
-  border-radius: 12px;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 15%);
-}
-#rail-menu h2, #rail-menu p {
-  padding: 6px 10px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-#rail-menu > div, #rail-menu button { display: flex; align-items: center; gap: 10px; border-radius: 8px; }
-#rail-menu > div:hover { background: var(--surface-raised); }
-#rail-menu button:first-child { flex: 1; padding: 8px 10px; }
-#rail-menu button[aria-pressed] { padding: 6px; margin-right: 4px; }
-#rail-menu button[aria-pressed]:hover { background: var(--surface); }
-#rail-menu button[aria-pressed=true] { color: var(--primary); }
-#rail-menu svg { flex: none; width: 16px; height: 16px; }
 
 #nav-schedules { position: relative; }
 #nav-schedules span {
@@ -44,4 +14,3 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
-#rail-menu p { color: var(--destructive); }

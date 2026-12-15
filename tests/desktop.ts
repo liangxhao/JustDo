@@ -549,7 +549,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.deepEqual(initial.registeredTools?.toSorted(),
         startup.registeredTools?.filter(name => !workspaceTools.includes(name)).toSorted());
       await check('home reflects the workspace disconnect',
-        "q('#home-project:enabled')?.textContent.includes('不使用工作目录') && q('#nav-schedules') && q('#nav-more')");
+        "q('#home-project:enabled')?.textContent.includes('不使用工作目录') && q('#nav-schedules')");
       await click('#home-project');
       await check('no workspace is visibly selected on the home picker', `
         q('#workspace-picker[role=dialog] #disconnect-workspace[aria-current=true]')?.checkVisibility() &&
@@ -557,12 +557,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))");
       await check('Escape restores focus to the project button',
         "!q('#workspace-picker') && document.activeElement?.id === 'home-project'");
-      await click('#nav-more');
-      await check('pin workspace entry', "q('#pin-workspace')");
-      await click('#pin-workspace');
-      await check('workspace pinned', "q('#nav-workspace')");
-      await click('#pin-workspace');
-      await click('#nav-more');
+      await check('main navigation has no unused workspace or canvas shortcuts',
+        "q('#nav-home') && q('#nav-plugins') && q('#nav-settings') && !q('#nav-more, #nav-workspace, #nav-draw')");
       await click('#nav-schedules');
       await check('dedicated scheduling page', "q('#nav-schedules[aria-current=page]') && q('#schedule-task-list')?.checkVisibility() && !q('#prompt')?.checkVisibility()");
       await capture('desktop-schedules-empty.png');

@@ -1,12 +1,11 @@
 const viewportOverlayAttributes = ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds', 'data-question-window-bounds',
   'data-session-menu-bounds', 'data-group-menu-bounds'];
 
-const menus = '#rail-menu, .file-tree-menu, .panel-tab-list, .composer-model-menu, #workspace-picker, ' +
+const menus = '.file-tree-menu, .panel-tab-list, .composer-model-menu, #workspace-picker, ' +
   '.session-menu, .group-context-menu, [data-question-window]';
 const overlays = 'dialog, [aria-modal], ' + menus;
 
-// Native child views render above HTML, including the rail's flyout when the
-// session list is collapsed. Leave unrelated, non-overlapping pages visible.
+// Native child views render above HTML. Hide them for modal dialogs and overlapping menus.
 export function covered(bounds: DOMRect) {
   if (document.querySelector('dialog[open], [aria-modal=true]:not(dialog, [hidden])')) return true;
   for (const element of document.querySelectorAll(menus)) {

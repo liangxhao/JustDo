@@ -48,9 +48,8 @@ function isGroupHeader(target: EventTarget | null) {
 
 type Rows = NonNullable<Snapshot['sessions']>;
 type MenuTarget = { id: string; owner: string; anchor: { x: number; y: number; trigger: HTMLElement } };
-type RailActions = Omit<ComponentProps<typeof Rail>, 'visible' | 'page' | 'onHome' | 'onPlugins' | 'onSchedules' | 'onSettings'>;
 interface SidebarProps {
-  rail: RailActions;
+  scheduleBadge: ComponentProps<typeof Rail>['scheduleBadge'];
   folder?: string;
   draftIds?: string[];
   onManage(id: string, action: SessionAction): void;
@@ -99,7 +98,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
     }} />;
 }
 
-export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, minContent, folder, rail,
+export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, minContent, folder, scheduleBadge,
   onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, onNotice }: SidebarProps) {
   const home = page === 'chat';
   const { shortcuts } = usePreferences();
@@ -389,7 +388,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
                 if (selection) toggle(row.id);
                 else if (!selected) onSelect(row.id);
               }}>
-              <span>{row.pinned && <b aria-label={t.pin}>★ </b>}{row.title || t.newChat}</span>
+              <span>{row.title || t.newChat}</span>
               {selected && busy ? <i aria-label={t.working} /> : hasDraft(row.id) && <small>{t.draft}</small>}
             </button>}
             {!selection && !editingTitle && <button className="manage-chat" aria-label={t.more} title={t.more} disabled={locked && !busy}
@@ -416,7 +415,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, busy, page, min
     onSelect(hit.id, hit.messageId ? { messageId: hit.messageId, query: term } : undefined);
   }
   return <>
-    <Rail {...rail} visible={visible} page={page} onHome={() => {
+    <Rail scheduleBadge={scheduleBadge} visible={visible} page={page} onHome={() => {
       setCollapsed(home && !collapsed);
       onPage('chat');
     }} onPlugins={() => onPage('plugins')} onSchedules={() => onPage('schedules')} onSettings={onSettings} />

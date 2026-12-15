@@ -495,11 +495,7 @@ export function Desktop() {
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
       folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
-      rail={{
-        scheduleBadge: { unread: scheduleController.unread, failed: scheduleController.failed },
-        onWorkspace: () => { setPage('chat'); showWorkspace(true); },
-        onDraw: model.drawEnabled ? () => openDrawing() : undefined,
-      }}
+      scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
       draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {

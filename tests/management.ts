@@ -245,7 +245,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click(manage);
   await check('pin button', "q('#pin-chat:enabled')");
   await click('#pin-chat');
-  await check('pinned', "q('.sessions button b')");
+  const pinnedRow = `[data-session-id="${selected}"]`;
+  const plainTitle = `q('${pinnedRow} > span')?.textContent === '管理验收'`;
+  const inPinnedSection = `q('${pinnedRow}')?.closest('.chat-section')?.querySelector('.history-group-line span')?.textContent === '置顶'`;
+  await check('pinned conversation shows its title without a star', `${plainTitle} && ${inPinnedSection}`);
   await check('group store ready', "q('#new-group:enabled')");
   await click('#new-group');
   await check('create group with preset colors', `q('#group-create-dialog[open]') && document.activeElement === q('#group-name') &&
@@ -333,8 +336,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     const option = grouped ? '.session-group-option:not([data-group-id=""])' : '.session-group-option[data-group-id=""]';
     await check('group destination', `q('${option}')?.checkVisibility()`);
     await click(option);
-    await check('move chat while keeping its pin', `!q('.session-menu') && q('.sessions button b') &&
-      !!q('.chat-section:first-of-type .session-item b') === ${grouped}`);
+    await check('move chat while keeping its pin', `!q('.session-menu') && ${plainTitle} &&
+      (await window.harness.state()).sessions?.find(row => row.id === '${selected}')?.pinned === true &&
+      ${grouped ? `q('[data-session-group] ${pinnedRow}')` : inPinnedSection}`);
   };
   await move(true);
   await move(false);
@@ -342,15 +346,15 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await restart();
   assert.equal((await state()).sessions?.[0].id, selected);
   assert.equal((await state()).sessions?.[0].pinned, true);
-  await check('resume pinned', "q('.sessions button b') && q('#new-session:enabled')");
+  await check('resume pinned', `${plainTitle} && q('#new-session:enabled')`);
   await check('restore custom group', `q('.session-group-header .group-name')?.textContent === '项目分组' &&
     q('.session-group-header .group-indicator')?.style.getPropertyValue('--group-color') === '#4f8edc' &&
-    q('.session-group-header .group-count')?.textContent === '1' && q('.chat-section:first-of-type .session-item b')`);
+    q('.session-group-header .group-count')?.textContent === '1' && q('[data-session-group] ${pinnedRow}')`);
   await capture('desktop-session-groups.png');
   await click('.session-group-header');
-  await check('fold group', "!q('.sessions button b')");
+  await check('fold group', `!q('${pinnedRow}')`);
   await click('.session-group-header');
-  await check('expand group', "q('.sessions button b')");
+  await check('expand group', plainTitle);
   await click('#open-search');
   await run("input('#session-search', '断开工作目录后继续')");
   await check('history text search', "q('.search-hit small')?.textContent.includes('断开工作目录后继续')");
