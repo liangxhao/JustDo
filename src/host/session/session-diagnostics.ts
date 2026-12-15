@@ -5,6 +5,7 @@ import { Phase, type SessionDiagnostics, SessionRuntimeEvent as Event } from '..
 import { COMPLETIONS_PROVIDER, modelFailure } from '../providers/model.js';
 import { resultPhase } from './projection.js';
 import { reportedUsage } from './usage.js';
+import { isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
 
 const maxSessionBytes = 32 * 1024 * 1024;
 const maxEvents = 80_000;
@@ -73,11 +74,15 @@ export async function readSessionDiagnostics(ctx: Context, id: string, includeLo
       usage: reportedUsage(own.filter(event => event.type === 'assistant/message' && event.surfaceOp === 'append')),
     };
     let openTurn: { number: number; time: number } | undefined;
+    const automatic = new Set<string>();
     for (const event of events) {
       const local = event.seq >= from;
       switch (event.type) {
+        case 'agent/inbox/spliced':
+          recordAutomaticInputs(event, automatic);
+          continue;
         case 'user/message':
-          if (event.data.source.kind !== 'user' || event.surfaceOp !== 'append') continue;
+          if (!isConversationInput(event, automatic) || event.surfaceOp !== 'append') continue;
           summary.inputs++;
           break;
         case 'assistant/message': {

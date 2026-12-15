@@ -6,6 +6,7 @@ export const FileChannel = {
   PreviewImage: 'workspace:preview-image',
   PreviewLayout: 'workspace:preview-layout',
   Open: 'workspace:open-file',
+  DragDelivery: 'workspace:drag-delivery',
   Review: 'workspace:review',
   Change: 'workspace:change',
 } as const;
@@ -51,6 +52,7 @@ export interface FilesBridge {
   previewImage(workspace: string, path: string, source: string): Promise<string | null>;
   layout(workspace: string, url: string, bounds: FilePreviewBounds | null): Promise<boolean>;
   open(workspace: string, path: string, action: FileOpenAction): Promise<boolean>;
+  dragDelivery(sessionId: string, workspace: string, path: string): Promise<boolean>;
   review(workspace: string): Promise<FileReview | null>;
   change(workspace: string, edit: FileEdit): Promise<boolean>;
 }

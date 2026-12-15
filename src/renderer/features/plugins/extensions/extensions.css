@@ -154,6 +154,10 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+.extension-version code { margin-inline-start: 8px; }
+.extension-bundle-components { margin-bottom: 12px; }
+.extension-bundle-components ul { display: grid; }
+.extension-bundle-components li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .mcp-auth-status {
   display: flex;
   gap: 10px;

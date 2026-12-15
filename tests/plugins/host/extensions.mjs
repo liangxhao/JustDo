@@ -8,12 +8,14 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Context } from '@deepseek-ai/cordis';
 import Tools from '@deepseek-ai/dsh-tools';
+import { AgentRegistry } from '@deepseek-ai/dsh-agent';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import SessionData from '@deepseek-ai/dsh-session-data-persisted';
 import SessionStore from '@deepseek-ai/dsh-session-store';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
+import { browserAutomationSkill } from '../../../plugins/extensions/browser-control/skills/browser-automation.ts';
 
 const repo = join(import.meta.dirname, '../../..');
 const output = await build({
@@ -46,6 +48,7 @@ async function fixture(t) {
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
+  await ctx.plugin(AgentRegistry);
   t.after(async () => { await ctx.fiber.dispose(); scratch.remove(); });
   return { ctx, path: scratch.path };
 }
@@ -56,13 +59,14 @@ test('official local skills refresh on selection and preserve imported skill own
   const userSkills = join(path, 'local skills');
   const workspace = join(path, 'checkout');
   const projectSkills = join(workspace, '.agents', 'skills');
-  const provider = await installLocalSkills(ctx, userSkills, workspace);
+  const provider = await installLocalSkills(ctx, userSkills, workspace, join(path, 'dsh', 'skills'));
   const imported = {
     id: 'imported-skill', name: 'shared', description: 'Imported description', kind: 'skill',
     source: 'Approved snapshot', enabled: true, materials: { 'sample.txt': 'Approved reference' },
   };
   const { listDiscoveredSkills } = await registerExtensions(ctx, [imported], () => true, {}, [], undefined, provider);
-  const load = (name, file) => ctx.tools.get('load_skill').execute(file === undefined ? { name } : { name, file }, { signal });
+  const load = name => ctx.tools.get('skill').execute({ name }, { signal });
+  const material = (name, file) => ctx.tools.get('read_skill_file').execute({ name, file }, { signal });
   const create = (root, name, description, text, extra = '') => {
     const folder = join(root, name);
     mkdirSync(folder, { recursive: true });
@@ -82,19 +86,33 @@ test('official local skills refresh on selection and preserve imported skill own
   symlinkSync(outside, join(projectSkills, 'other'), 'junction');
 
   assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Project report' }]);
-  assert.match(ctx.tools.get('load_skill').description, /shared — Imported description/);
-  assert.match(ctx.tools.get('load_skill').description, /report — Project report/);
-  assert.equal(await load('shared', 'sample.txt'), 'Approved reference');
-  assert.equal(await load('report'), 'Project instructions');
-  assert.equal(await load('report', 'outline.txt'), 'Project reference');
-  await assert.rejects(load('report', '../other/SKILL.md'), /Unknown skill file/);
-  await assert.rejects(load('hidden'), /Unknown skill/);
-  await assert.rejects(load('oversized'), /Unknown skill/);
-  await assert.rejects(load('other'), /Unknown skill/);
+  assert.deepEqual((await ctx.skills.list()).find(entry => entry.name === 'shared')?.description, 'Imported description');
+  assert.match((await load('shared')).content, /Approved snapshot/);
+  assert.equal(await material('shared', 'sample.txt'), 'Approved reference');
+  assert.equal((await load('report')).content, 'Project instructions');
+  assert.equal(await material('report', 'outline.txt'), 'Project reference');
+  await assert.rejects(material('report', '../other/SKILL.md'), /Unknown skill file/);
+  await assert.rejects(load('hidden'), /not available for model invocation/);
+  await assert.rejects(load('oversized'), /unknown or no longer available/);
+  await assert.rejects(load('other'), /unknown or no longer available/);
 
   unlinkSync(join(project, 'SKILL.md'));
   assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Shared report' }]);
-  assert.equal(await load('report'), 'Shared instructions');
+  assert.equal((await load('report')).content, 'Shared instructions');
+});
+
+test('the bundled browser skill loads through the native skill tool', async t => {
+  const { ctx } = await fixture(t);
+  const { name, description, content } = browserAutomationSkill;
+  const shadow = {
+    id: 'browser-skill-shadow', name, kind: 'skill', enabled: true,
+    description: 'Duplicate import', source: 'Imported instructions',
+  };
+  const { listDiscoveredSkills } = await registerExtensions(ctx, [shadow], () => true, {}, [], undefined,
+    undefined, [browserAutomationSkill]);
+
+  assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
+  assert.equal((await ctx.tools.get('skill').execute({ name }, { signal })).content, content);
 });
 
 test('message applications require the matching service and exact originating call', () => {
@@ -149,19 +167,72 @@ test('installed directory uses its own files and Harness packages, skill indexes
   });
   const result = await registerExtensions(ctx, [
     { kind: 'plugin', id: 'one', bundle, source: pack.source },
-    { ...readBundle(skill, true), name: 'demo', id: 'two' },
+    { ...readBundle(skill, true), name: 'demo', description: 'A test skill', id: 'two' },
   ], () => false);
   assert.deepEqual(result.extensionErrors, []);
   assert.equal(await ctx.tools.get('local_bundle').execute({}, { signal }), 'approved contents');
-  const load = file => ctx.tools.get('load_skill').execute(file ? { name: 'demo', file } : { name: 'demo' }, { signal });
-  assert.match(await load(), /examples\/sample.txt/);
-  assert.equal(await load('examples/sample.txt'), 'example data');
-  await assert.rejects(load('../label.txt'));
-  await assert.rejects(load('.env'));
+  const readMaterial = file => ctx.tools.get('read_skill_file').execute({ name: 'demo', file }, { signal });
+  assert.match((await ctx.tools.get('skill').execute({ name: 'demo' }, { signal })).content, /examples\/sample.txt/);
+  assert.equal(await readMaterial('examples/sample.txt'), 'example data');
+  await assert.rejects(readMaterial('../label.txt'));
+  await assert.rejects(readMaterial('.env'));
   linkSync(join(origin, 'label.txt'), join(skill, 'other.txt'));
   assert.throws(() => readBundle(skill, true));
   writeFileSync(join(origin, 'package.json'), JSON.stringify({ name: 'bad', main: '../outside.mjs' }));
   assert.throws(() => readBundle(origin, false));
+});
+
+test('offline bundle snapshots activate only enabled components with their configuration', async t => {
+  const { ctx, path } = await fixture(t);
+  const folder = join(path, 'source');
+  mkdirSync(folder);
+  const manifest = { name: 'fixture-bundle', version: '1.2.3', engines: { dsh: '0.3.0-rc.1' },
+    dsh: { bundle: { patch: ['./cordis.patch.yml'] } } };
+  const packageFile = join(folder, 'package.json');
+  writeFileSync(packageFile, JSON.stringify(manifest));
+  writeFileSync(join(folder, 'cordis.patch.yml'),
+    '- insert:\n    - id: configured\n      name: ./provider.mjs\n      config: { result: selected }\n' +
+    '    - id: disabled\n      name: ./unused.mjs\n      disabled: true\n');
+  writeFileSync(join(folder, 'provider.mjs'), [
+    "import { defineTool } from '@deepseek-ai/dsh-tools';",
+    "export const inject = ['tools'];",
+    "export function apply(ctx, config) {ctx.tools.register(defineTool({ name: 'configured_provider', description: 'Fixture',",
+    "parameters: {}, output: { schema: {type: 'string'}, render: (_, text) => [{type:'text', text}] },",
+    "async execute() { return config.result; } }));}",
+  ].join('\n'));
+  writeFileSync(join(folder, 'unused.mjs'), "throw new Error('Disabled modules must not be imported');");
+  const pack = readBundle(folder, false);
+  assert.equal(pack.version, '1.2.3');
+  assert.deepEqual(pack.rows.map(({ id, enabled }) => [id, enabled]), [['configured', true], ['disabled', false]]);
+  const bundle = 'plugin-' + randomUUID();
+  installBundle(path, bundle, pack.files);
+  const previous = process.env.HARNESS_EXTENSIONS;
+  process.env.HARNESS_EXTENSIONS = join(path, 'extensions.json');
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESS_EXTENSIONS;
+    else process.env.HARNESS_EXTENSIONS = previous;
+  });
+  const { extensionErrors } = await registerExtensions(ctx, [{ kind: 'plugin', id: 'bundle', bundle, source: pack.source }], () => false);
+  assert.deepEqual(extensionErrors, []);
+  assert.equal(await ctx.tools.get('configured_provider').execute({}, { signal }), 'selected');
+  writeFileSync(packageFile, JSON.stringify({ ...manifest, engines: { dsh: '4.0.0' } }));
+  assert.throws(() => readBundle(folder, false), /requires a different Harness version/);
+  writeFileSync(packageFile, JSON.stringify({ ...manifest, engines: undefined, peerDependencies: { '@deepseek-ai/dsh-skill': '4.0.0' } }));
+  assert.throws(() => readBundle(folder, false), /requires a different Harness version/);
+
+  writeFileSync(packageFile, JSON.stringify(manifest));
+  const patch = join(folder, 'cordis.patch.yml');
+  const primary = join(folder, 'provider.mjs');
+  const files = pack.files;
+  writeFileSync(primary, files.get('provider.mjs').toString('utf8').replace('configured_provider', 'partial_provider'));
+  writeFileSync(patch, files.get('cordis.patch.yml').toString('utf8').replace('disabled: true', 'disabled: false'));
+  const failing = readBundle(folder, false);
+  const second = 'plugin-' + randomUUID();
+  installBundle(path, second, failing.files);
+  const failure = await registerExtensions(ctx, [{ kind: 'plugin', id: 'invalid-bundle', bundle: second, source: failing.source }], () => false);
+  assert.deepEqual(failure.extensionErrors, ['invalid-bundle']);
+  assert.equal(ctx.tools.get('partial_provider'), undefined);
+  assert.ok(ctx.tools.get('configured_provider'));
 });
 
 function respond(body, auth) {
@@ -177,10 +248,14 @@ const stdio = respond.toString() + `
     const request = JSON.parse(line);
     const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_EXTENSIONS;
     if (request.id != null) console.log(JSON.stringify(respond(request, authorized)));
+    if (request.params?.arguments?.stop === true) {
+      setImmediate(() => process.exit(0));
+      break;
+    }
   }
 `;
 
-test('stdio runs an offline Node server with configured environment and requires per-call approval', async t => {
+test('stdio enforces call approval and removes its tools when the server exits', { timeout: 6000 }, async t => {
   const { ctx, path } = await fixture(t);
   const file = join(path, '离线 server.mjs');
   writeFileSync(file, stdio);
@@ -190,10 +265,16 @@ test('stdio runs an offline Node server with configured environment and requires
   const result = await registerExtensions(ctx, [entry], () => allow,
     { one: { scope: scope(entry), value: JSON.stringify({ SAMPLE_TOKEN: 'fixture' }) } });
   assert.deepEqual(result.extensionErrors, []);
-  const call = () => ctx.tools.get('mcp_offline_status').execute({ arguments: {} }, { signal });
+  const disconnected = new Promise(resolve => t.after(result.onMcpDisconnect(resolve)));
+  const call = (args = {}) => ctx.tools.get('mcp_offline_status').execute({ arguments: args }, { signal });
   await assert.rejects(call(), /declined/);
   allow = true;
   assert.match(await call(), /authenticated/);
+  await call({ stop: true });
+  await disconnected;
+  assert.deepEqual(result.extensionErrors, ['one']);
+  assert.equal(result.appServices.has('one'), false);
+  assert.equal(ctx.tools.get('mcp_offline_status'), undefined);
   assert.throws(() => connection({ ...options, stdio: { command: 'npx', args: ['download'] } }));
   if (process.platform === 'win32') {
     assert.throws(() => connection({ ...options, stdio: { command: '\\service.exe', args: [] } }));

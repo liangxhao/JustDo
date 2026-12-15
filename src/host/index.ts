@@ -4,12 +4,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type ContentBlock, HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
-import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import { type Session, type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence';
 import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
 
-import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../shared/protocol.js';
+import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
 import { MessageProjection, project } from './session/projection.js';
@@ -23,9 +24,18 @@ import { answerOAuth } from './plugins/mcp-access.js';
 import { admit, browserScreenshot, preview, previewImage, userContent } from './session/attachments.js';
 import { accountedGuidance } from './session/guidance.js';
 import { readSessionDiagnostics } from './session/session-diagnostics.js';
-import { removeSessionFiles } from './session/session-files.js';
+import { readSubtaskStatuses, trackSubtasks } from './session/subtask-status.js';
+import { ownedSubtaskIds, removeSessionFiles } from './session/session-files.js';
 import { forkData, searchSessions, storedMessages } from './session/session-history.js';
 import { exportConversation } from './session/session-export.js';
+import { conversationContent, isConversationInput, recordAutomaticInputs } from './session/conversation-inputs.js';
+import { backgroundJobs, jobAction, projectJob } from './execution/background.js';
+import { mountSchedules } from './execution/schedules.js';
+import { isPresetCommand, isPresetId } from '../shared/cowork/presets.js';
+import { relative } from 'node:path';
+import type {} from '@deepseek-ai/dsh-tool-present/types';
+import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent';
+import type {} from '@deepseek-ai/dsh-tool-todo';
 
 // Proxy IPC must listen during startup, which also drains Node's queued Host
 // commands. Deliver those commands exactly once after opening the session.
@@ -44,6 +54,8 @@ interface Entry {
   guidance?: string[];
   permissionMode?: PermissionMode;
   hasMessages?: boolean;
+  archived?: boolean;
+  unread?: boolean;
 }
 let entries: Entry[] = [];
 let cursorSessionId = '';
@@ -57,7 +69,12 @@ function permissionModeOf(entry?: Entry): PermissionMode {
 }
 
 function hasNativeMessages(events: readonly SessionEvent[]) {
-  return events.some(event => event.type === 'user/message');
+  const deliveries = new Set<string>();
+  for (const event of events) {
+    recordAutomaticInputs(event, deliveries);
+    if (event.type === 'user/message' && isConversationInput(event, deliveries)) return true;
+  }
+  return false;
 }
 
 async function readDirectory(): Promise<Entry | undefined> {
@@ -111,7 +128,8 @@ function hasListedMessages(entry: Entry) {
 
 function sessionList() {
   return entries.filter(hasListedMessages)
-    .map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned }));
+    .map(({ id, title, updatedAt, pinned, archived, unread }) => ({ id, title, updatedAt, pinned, archived, unread,
+      running: (id === state.sessionId ? handle : resident.get(id))?.agent.status === 'running' || undefined }));
 }
 
 function writeDirectory(sessions: Entry[], sessionId: string, pendingRemovals: string[]) {
@@ -125,9 +143,15 @@ function writeDirectory(sessions: Entry[], sessionId: string, pendingRemovals: s
 }
 
 async function finishRemoval(id: string) {
+  if (!removals.includes(id)) return;
   try {
-    await removeSessionFiles(ctx, id);
-    writeDirectory(entries, cursorSessionId, removals.filter(value => value !== id));
+    const children = (await ownedSubtaskIds(ctx, id)).filter(child => !entries.some(row => row.id === child));
+    if (children.some(child => !removals.includes(child)))
+      writeDirectory(entries, cursorSessionId, [...new Set([...removals, ...children])]);
+    for (const target of [...children, id]) {
+      await removeSessionFiles(ctx, target);
+      writeDirectory(entries, cursorSessionId, removals.filter(value => value !== target));
+    }
   } catch {
     // The conversation is already gone from the directory. Resume file cleanup on next launch.
     console.warn('[SessionStore] Conversation file cleanup pending');
@@ -164,7 +188,8 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
   if (guidance.length) {
     if (!accountedGuidance(events, runId, guidance, reason.kind === 'completed')) return {};
   } else {
-    const inputs = events.filter(event => event.type === 'user/message');
+    const inputs = events.filter((event): event is SessionEvent<'user/message'> => event.type === 'user/message' &&
+      (event.data.id === runId || event.data.source.kind === 'user'));
     if (inputs.length !== 1 || inputs[0].data.id !== runId) return {};
   }
   switch (reason.kind) {
@@ -178,8 +203,8 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
 }
 
 const {
-  ctx, agentOptions, contextModel, workspace, computerUseUnavailable, executeComputerUse,
-  extensionErrors, apps, appServices, listDiscoveredSkills,
+  ctx, agentOptions, contextModel, workspace, desktop, presets, computerUseUnavailable, executeComputerUse,
+  extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect,
 } = await createRuntime(requestApproval,
   requestWorkspaceApproval, (kind, input, signal, browserCallId) => {
     const call = interactiveCall.getStore();
@@ -206,16 +231,30 @@ const workspaceMutationTools = workspace?.mutations ?? [];
 let projection: MessageProjection | undefined;
 let streamUpdate: ReturnType<typeof setTimeout> | undefined;
 let handle: AgentHandle | undefined;
+const resident = new Map<string, AgentHandle>();
+const scheduled = new Map<string, Promise<AgentHandle>>();
+const autonomous = new Map<string, Promise<void>>();
+const automaticInputs = new WeakMap<Agent['session'], Set<string>>();
+const nativeStep = new WeakMap<Agent, { turn: number; step: number; signal: AbortSignal; inputs: Set<MessageId> }>();
+const workspaceFolder = process.env.HARNESS_WORKSPACE || undefined;
+let schedules: Awaited<ReturnType<typeof mountSchedules>> | undefined;
 let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps, computerUseUnavailable };
 let pending: Promise<void> | undefined;
 let closing = false;
+let configuring = false;
 let searchId = 0;
 let usageReading: AbortController | undefined;
-type SendSource = Extract<Command, { type: 'send' }>['source'];
+let presetCommand: AbortController | undefined;
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
-  permissionMode: PermissionMode; source: SendSource;
+  permissionMode: PermissionMode; source?: 'schedule';
+  autonomous?: true;
 } | undefined;
+const detachedRuns = new Map<string, {
+  handle: AgentHandle; view: SessionView; turn: NonNullable<typeof activeTurn>; projection: MessageProjection;
+}>();
+const manualRuns = new Map<string, Promise<void>>();
+const liveSubtasks = ctx.get('subagents') ? trackSubtasks(ctx, updateSubtaskStatus) : undefined;
 
 const workspaceRestrictions = new WeakMap<Agent, () => void>();
 
@@ -235,30 +274,196 @@ function publish(update: Partial<SessionView>) {
     clearTimeout(streamUpdate);
     streamUpdate = undefined;
   }
-  if (update.sessionId !== undefined && update.sessionId !== state.sessionId) usageReading?.abort();
+  if (update.sessionId !== undefined && update.sessionId !== state.sessionId) {
+    usageReading?.abort();
+    state = { ...state, taskProgress: undefined, subtasks: undefined };
+  }
   state = { ...state, ...update };
   if (state.status !== Status.Ready) state.settledRunId = undefined;
-  state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined &&
+  state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined && !activeTurn.autonomous &&
     activeTurn.signal?.aborted === false && !state.question && !state.approval || undefined;
+  state.canSwitchSession = state.status === Status.Running && !!activeTurn && !activeTurn.autonomous &&
+    !state.question && !state.approval || undefined;
   if (update.sessions) {
     state.draftSessionIds = entries.filter(row => !hasListedMessages(row)).map(row => row.id);
   }
   if (process.connected) process.send?.(state);
 }
 
+function readProjection(id: string, events: readonly SessionEvent[]) {
+  return project(id, events, workspaceMutationTools);
+}
+
+function taskProgress(events: readonly SessionEvent[]) {
+  const latest = events.findLast(event => event.type === 'todo/write' || event.type === 'turn/start');
+  return latest?.type === 'todo/write' ? latest.data.todos : undefined;
+}
+
+function subtaskLabel(child: SubagentCatalogEntry) {
+  return child.label || ('name' in child && child.name) || child.id;
+}
+
+function syncSubtasks(session: Session, restore = false) {
+  if (!ctx.get('subagents') || state.sessionId !== session.id || handle?.agent.session !== session) return;
+  const projection = ctx.sessionProjections.getProjections(session, ['subagentCatalog']);
+  if (projection.error) return;
+  const catalog = projection.values.subagentCatalog ?? [];
+  const previous = new Map(state.subtasks?.map(task => [task.id, task]));
+  const rows = catalog.map(child => previous.get(child.id) ?? {
+    id: child.id, parentId: session.id, label: subtaskLabel(child),
+    status: liveSubtasks?.has(child.id) ? SessionSubtaskStatus.Running : SessionSubtaskStatus.Pending,
+  });
+  if (rows.length || previous.size) publish({ subtasks: rows });
+  const cold = restore ? new Set(rows.filter(task => task.status === SessionSubtaskStatus.Pending)) : undefined;
+  if (!cold?.size) return;
+  void session.readEvents(session.inheritedEventCount).then(events => {
+    if (closing || handle?.agent.session !== session || state.sessionId !== session.id) return;
+    const statuses = readSubtaskStatuses(events);
+    publish({ subtasks: state.subtasks?.map(task => cold.has(task)
+      ? { ...task, status: statuses.get(SessionId(task.id)) ?? SessionSubtaskStatus.Unknown }
+      : task) });
+  }).catch(() => console.warn('[Subtasks] Could not read the delegated agent outcomes'));
+}
+
+function updateSubtaskStatus(parentId: SessionId, childId: SessionId, status: SessionSubtaskStatus) {
+  if (state.sessionId !== parentId || handle?.agent.session.id !== parentId) return;
+  const task = state.subtasks?.find(row => row.id === childId);
+  if (task && task.status !== status)
+    publish({ subtasks: state.subtasks?.map(row => row === task ? { ...row, status } : row) });
+}
+
+if (ctx.get('subagents')) {
+  ctx.sessionProjections.onChanged((session, key) => {
+    if (key === 'subagentCatalog') syncSubtasks(session);
+  });
+}
+
+function adoptHandle(session: AgentHandle) {
+  const id = session.agent.session.id;
+  if (session.agent.status !== 'idle' || autonomous.has(id) || scheduled.has(id) ||
+    backgroundJobs(ctx, [id]).some(job => job.status === 'running' || job.status === 'stopping')) {
+    resident.set(id, session);
+    return;
+  }
+  return session.dispose();
+}
+
+async function scheduleAgent(id: string, create = false) {
+  if (closing || configuring || !directoryReady || removals.includes(id)) throw new Error('Conversation unavailable');
+  const entry = entries.find(row => row.id === id);
+  if (entry?.archived) throw new Error('Conversation is archived');
+  if (id === state.sessionId) {
+    if (!handle || state.status !== Status.Ready || handle.agent.status !== 'idle') throw new Error('Conversation is busy');
+    return handle;
+  }
+  if (!entry && !create) throw new SessionPersistenceNotFoundError(SessionId(id));
+  if (entry?.pending) throw new Error('Conversation unavailable');
+  const current = scheduled.get(id);
+  if (current) return current;
+  const loaded = resident.get(id);
+  if (loaded) {
+    if (loaded.agent.status !== 'idle') throw new Error('Conversation is busy');
+    return loaded;
+  }
+  const load = async () => {
+    const sessionId = SessionId(id);
+    const next = entry
+      ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: presets?.setup })
+      : await ctx.agents.create({ sessionId, agentOptions, setup: presets?.setup, meta: { cwd: workspaceFolder } });
+    try {
+      if (permissionModeOf(entry) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
+      if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
+      if (!entry) persist({ id, title: '', updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
+      resident.set(id, next);
+      return next;
+    } catch (error) {
+      await next.dispose();
+      throw error;
+    }
+  };
+  const result = load().finally(() => scheduled.delete(id));
+  scheduled.set(id, result);
+  return result;
+}
+
+function observeAutonomous(session: Agent['session'], event: Extract<SessionEvent, { type: 'user/message' }>) {
+  const id = session.id;
+  const previous = entries.find(row => row.id === id);
+  const agent = id === state.sessionId ? handle?.agent : resident.get(id)?.agent;
+  if (!agent || agent.session !== session || !previous || previous.pending || closing) return;
+  if (autonomous.has(id)) return;
+  const input = conversationContent(event);
+  const foreground = id === state.sessionId && !activeTurn &&
+    (state.status === Status.Ready || state.status === Status.Starting);
+  const permissionMode = permissionModeOf(previous);
+  const entry = { ...previous, hasMessages: true, unread: !foreground,
+    title: previous.title || titleOf(input.text || ''), updatedAt: event.time };
+  persist(entry, cursorSessionId);
+  if (foreground) {
+    const messages: SessionView['messages'] = [...state.messages, { id: event.data.id, role: 'user', ...input, timestamp: event.time }];
+    projection = new MessageProjection(id, agentOptions.provider,
+      permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
+    const step = nativeStep.get(agent);
+    activeTurn = { agent, runId: event.data.id, guidance: [], permissionMode, autonomous: true,
+      source: String(event.data.source.kind) === 'schedule' ? 'schedule' : undefined,
+      ...(step?.inputs.has(event.data.id) && { turn: step.turn, step: step.step, signal: step.signal }) };
+    publish({ messages, status: Status.Running, runId: event.data.id, outcome: undefined, failure: undefined, sessions: sessionList() });
+  } else publish({ sessions: sessionList() });
+  const finished = async () => {
+    await agent.whenIdle();
+    if (!await ctx.sessions.flush(session)) throw new Error('Could not flush the session');
+    const events = await session.readEvents();
+    const index = events.findIndex(item => item.type === 'user/message' && item.data.id === event.data.id);
+    const start = events.findLastIndex((item, position) => position <= index && item.type === 'turn/start');
+    const end = events.findIndex((item, position) => position > index && item.type === 'turn/end');
+    const result = start >= 0 && end > start ? accountedFor(events.slice(start, end + 1), event.data.id) : {};
+    if (activeTurn?.agent === agent && activeTurn.autonomous && activeTurn.runId === event.data.id) {
+      activeTurn = undefined;
+      projection = undefined;
+      publish({ ...result, messages: readProjection(id, events), status: result.outcome ? Status.Ready : Status.Unknown,
+        runId: undefined, preset: presets?.view(agent), usage: reportedUsage(events),
+        contextUsage: reportedContextUsage(events, contextModel), sessions: sessionList() });
+    }
+  };
+  autonomous.set(id, finished().catch(() => {
+    if (activeTurn?.agent === agent && activeTurn.autonomous) failed();
+  }).finally(() => {
+    autonomous.delete(id);
+    if (!closing) publish({ sessions: sessionList() });
+  }));
+}
+
 async function open(entry?: Entry, removedId?: string) {
   const id = SessionId(entry?.id ?? randomUUID());
+  const running = detachedRuns.get(id);
+  if (running && !removedId) {
+    const previous = handle;
+    const current = entries.find(row => row.id === id);
+    if (!current) throw new Error('Conversation unavailable');
+    persist({ ...current, unread: false });
+    handle = running.handle;
+    activeTurn = running.turn;
+    projection = running.projection;
+    detachedRuns.delete(id);
+    resident.delete(id);
+    publish({ ...running.view, messages: projection.streamingSnapshot() ?? projection.snapshot(), sessions: sessionList(),
+      subtasks: undefined,
+      scheduleRevision: state.scheduleRevision, jobs: state.jobs, apps: state.apps, extensionErrors: state.extensionErrors });
+    syncSubtasks(handle.agent.session, true);
+    if (previous && previous !== handle) await adoptHandle(previous);
+    return;
+  }
   const permissionMode = permissionModeOf(entry);
   const status = state.status;
   const previous = handle;
   if (removedId) publish({ status: Status.Starting });
   else {
     publish({
-      sessionId: id, permissionMode, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
+      sessionId: id, permissionMode, preset: undefined, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
       runId: undefined, outcome: undefined, failure: undefined, question: undefined, approval: undefined, messages: [], usage: undefined,
       contextUsage: reportedContextUsage([], contextModel),
     });
-    await previous?.dispose();
+    if (previous) await adoptHandle(previous);
     handle = undefined;
   }
   // Keep the original handle until both replacement and deletion commit.
@@ -270,10 +475,12 @@ async function open(entry?: Entry, removedId?: string) {
       const { hasMessages, ...session } = recovered;
       view = { ...session, permissionMode, sessions: persist({ ...entry, hasMessages }, id, removedId) };
     } else {
-      next = entry
-        ? await ctx.agents.resume({ resumeSessionId: id, agentOptions })
-        : await ctx.agents.create({ sessionId: id, agentOptions });
-      if (permissionMode === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
+      next = resident.get(id);
+      resident.delete(id);
+      next ??= entry
+        ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: presets?.setup })
+        : await ctx.agents.create({ sessionId: id, agentOptions, setup: presets?.setup, meta: { cwd: workspaceFolder } });
+      if (permissionMode === PermissionMode.ReadOnly && !workspaceRestrictions.has(next.agent)) restrictWorkspace(next.agent);
       view = { ...await ready(next, entry, removedId), ...recovered };
     }
   } catch (error) {
@@ -286,6 +493,7 @@ async function open(entry?: Entry, removedId?: string) {
     registeredTools: undefined, runId: undefined, outcome: undefined, failure: undefined,
     question: undefined, approval: undefined, ...view,
   });
+  if (next) syncSubtasks(next.agent.session, true);
   if (removedId) {
     try { await previous?.dispose(); }
     catch {
@@ -293,6 +501,22 @@ async function open(entry?: Entry, removedId?: string) {
       return;
     }
     await finishRemoval(removedId);
+  }
+}
+
+async function recoverSubtasks(id: SessionId, events: readonly SessionEvent[]) {
+  if (!ctx.get('subagents')) return;
+  try {
+    using parent = await ctx.sessionQuery.observeSession(id);
+    const catalog = parent.projections?.values.subagentCatalog;
+    if (!catalog?.length) return;
+    const statuses = readSubtaskStatuses(events.slice(parent.inheritedEventCount));
+    return catalog.map(child => ({
+      id: child.id, label: subtaskLabel(child), parentId: id,
+      status: statuses.get(child.id) ?? SessionSubtaskStatus.Unknown,
+    }));
+  } catch {
+    console.warn('[Subtasks] Could not read the delegated agent outcomes');
   }
 }
 
@@ -313,7 +537,8 @@ async function recoverPending(id: SessionId, entry?: Entry) {
       }
       if (!recovered.outcome) {
         return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
-          messages: project(id, events, workspaceMutationTools), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
+          messages: project(id, events, workspaceMutationTools), taskProgress: taskProgress(events), subtasks: await recoverSubtasks(id, events),
+          usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
       }
     } finally {
       await reader.close();
@@ -328,7 +553,7 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string): Pr
   const id = session.id;
   if (!await ctx.sessions.flush(session)) throw new Error('Persistence unavailable');
   const events = await session.readEvents();
-  const messages = project(id, events, workspaceMutationTools);
+  const messages = readProjection(id, events);
   const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
   const permissionMode = permissionModeOf(entry);
   const discoveredSkills = await listDiscoveredSkills?.().catch(() => {
@@ -336,10 +561,11 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string): Pr
     return undefined;
   });
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
-  const sessions = persist({ id, title, pinned: entry?.pinned, permissionMode, hasMessages: hasNativeMessages(events),
+  const sessions = persist({ ...entry, id, title, pinned: entry?.pinned, unread: false, permissionMode, hasMessages: hasNativeMessages(events),
+    pending: undefined, offset: undefined, guidance: undefined,
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
-  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
-    usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
+  return { sessionId: id, permissionMode, preset: presets?.view(active.agent), status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
+    taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
 async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHistoryAction) {
@@ -355,8 +581,9 @@ async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHist
   let view: SessionView;
   try {
     const data = await forkData(ctx, target.id, id, action);
-    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions })
-      : await ctx.agents.create({ sessionId: SessionId(id), meta: { parentSession: SessionId(target.id) }, agentOptions });
+    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: presets?.setup })
+      : await ctx.agents.create({ sessionId: SessionId(id), meta: { parentSession: SessionId(target.id), cwd: workspaceFolder },
+        agentOptions, setup: presets?.setup });
     view = await ready(child, { id, title, updatedAt: Date.now() });
   } catch (error) {
     await child?.dispose();
@@ -366,7 +593,8 @@ async function branch(target: Entry, language: 'zh' | 'en', action?: MessageHist
   const previous = handle;
   handle = child;
   publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined });
-  try { await previous?.dispose(); }
+  syncSubtasks(child.agent.session, true);
+  try { if (previous) await adoptHandle(previous); }
   catch { console.warn('[SessionStore] Previous session cleanup failed'); }
 }
 
@@ -375,6 +603,11 @@ function visibleMessages(id: string) {
 }
 
 ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+  const detached = detachedRuns.get(agent.session.id);
+  if (detached?.turn.agent === agent) {
+    detached.projection.frame(frame);
+    return;
+  }
   if (state.status !== Status.Running || agent !== handle?.agent) return;
   const current = projection;
   if (!current) return;
@@ -391,13 +624,25 @@ ctx.on('agent/assistant-stream', ({ agent, frame }) => {
   }
 }, { global: true });
 
-ctx.on('agent/pre-step', ({ agent, turn, signal }, next) => {
-  if (activeTurn?.agent === agent && activeTurn.turn === turn) activeTurn.signal = signal;
+ctx.on('agent/pre-step', ({ agent, turn, step, signal, messages }, next) => {
+  nativeStep.set(agent, { turn, step, signal, inputs: new Set(messages.map(message => message.id)) });
+  const owner = activeTurn?.agent === agent ? activeTurn : detachedRuns.get(agent.session.id)?.turn;
+  if (owner?.agent === agent && owner.autonomous) owner.turn ??= turn;
+  if (owner?.agent === agent && owner.turn === turn) owner.signal = signal;
   return next();
 }, { global: true });
 
 ctx.on('session/event', (session, event) => {
-  const current = activeTurn;
+  if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
+    const ids = automaticInputs.get(session) ?? new Set<string>();
+    recordAutomaticInputs(event, ids);
+    if (ids.size) automaticInputs.set(session, ids);
+  }
+  if (event.type === 'user/message' && automaticInputs.get(session)?.delete(event.data.id)) {
+    observeAutonomous(session, event);
+  }
+  const detached = detachedRuns.get(session.id);
+  const current = detached?.turn ?? activeTurn;
   let availabilityChanged = false;
   let listChanged = false;
   if (current?.agent.session === session) {
@@ -417,27 +662,44 @@ ctx.on('session/event', (session, event) => {
       availabilityChanged = true;
     }
   }
-  if (state.status !== Status.Running || handle?.agent.session !== session || !projection) return;
+  const recordsProgress = event.type === 'todo/write' || event.type === 'turn/start';
+  const progress = event.type === 'todo/write' ? event.data.todos : undefined;
+  if (detached?.turn.agent.session === session) {
+    if (recordsProgress && detached.view.taskProgress !== progress)
+      detached.view = { ...detached.view, taskProgress: progress };
+    if (event.type !== 'user/message' || current?.guidance.includes(event.data.id)) detached.projection.append(event);
+    if (listChanged) publish({ sessions: sessionList() });
+    return;
+  }
+  if (handle?.agent.session !== session || state.sessionId !== session.id) return;
+  const progressChanged = recordsProgress && state.taskProgress !== progress;
+  if (state.status !== Status.Running || !projection) {
+    if (progressChanged) publish({ taskProgress: progress });
+    return;
+  }
   // The root user message is optimistic; steering appears only on native admission.
   const visible = event.type !== 'user/message' || current?.guidance.includes(event.data.id);
   const update: Partial<SessionView> = listChanged ? { sessions: sessionList() } : {};
+  if (progressChanged) update.taskProgress = progress;
   if (event.type === 'assistant/message' || event.type === 'request/context') {
     update.contextUsage = reportedContextUsage([event], contextModel, state.contextUsage);
   }
   const contextChanged = 'contextUsage' in update && (update.contextUsage?.contextWindow !== state.contextUsage?.contextWindow ||
     update.contextUsage?.usedTokens !== state.contextUsage?.usedTokens);
   if (visible && projection.append(event)) publish({ ...update, messages: projection.snapshot() });
-  else if (availabilityChanged || listChanged || contextChanged) publish(update);
+  else if (availabilityChanged || listChanged || contextChanged || progressChanged) publish(update);
 }, { global: true });
 
 // The blocking user-questions request has no call ID of its own. Scope the
 // exact invocation instead of guessing from the latest pending tool row.
 const interactiveCall = new AsyncLocalStorage<{ callId: string; name: string; turn: typeof activeTurn }>();
 ctx.on('tools/execute', (exec, next) => {
-  const turn = activeTurn;
+  const detached = exec.agent ? detachedRuns.get(exec.agent.session.id) : undefined;
+  const candidate = activeTurn?.agent === exec.agent ? activeTurn : detached?.turn;
+  const native = exec.agent ? nativeStep.get(exec.agent) : undefined;
+  const turn = candidate && candidate.turn === native?.turn && candidate.step === native?.step ? candidate : undefined;
   const call = { callId: exec.callId, name: exec.name, turn };
   if (exec.name !== computerUseTool) {
-    if (!exec.agent || exec.agent !== handle?.agent) return next();
     return interactiveCall.run(call, () => exec.definition && workspace?.names.has(exec.name)
       ? workspace.execute(exec, next) : next());
   }
@@ -454,21 +716,25 @@ type Approval = NonNullable<SessionView['approval']>;
 const approvals = new Map<string, { request: Approval; finish(allow: boolean): void; revoke(): void }>();
 
 function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
-  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean): Promise<boolean> {
+  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean): Promise<boolean> {
   const turn = interactiveCall.getStore()?.turn;
+  if (turn && detachedRuns.get(turn.agent.session.id)?.turn === turn) {
+    return Promise.resolve(turn.permissionMode === PermissionMode.Full && turn.signal?.aborted === false && !signal.aborted);
+  }
   if (!turn || turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
       turn.runId !== state.runId || state.status !== Status.Running || turn.signal?.aborted !== false || signal.aborted ||
       turn.permissionMode === PermissionMode.ReadOnly) return Promise.resolve(false);
   if (turn.permissionMode === PermissionMode.Full) return Promise.resolve(true);
-  return requestApproval(path, content, signal, kind, before, undefined, replaceAll ? { replaceAll: true } : undefined);
+  return requestApproval(path, content, signal, kind, before, undefined, { replaceAll: replaceAll || undefined, background: background || undefined });
 }
 
 function requestApproval(path: string, content: string, signal: AbortSignal,
   kind: Approval['kind'] = 'create', before?: string, id: string = randomUUID(),
-  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll'>, onRevoke?: () => void): Promise<boolean> {
-  const callId = interactiveCall.getStore()?.callId;
+  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll' | 'background'>, onRevoke?: () => void): Promise<boolean> {
+  const call = interactiveCall.getStore();
+  const callId = call?.callId;
   const current = projection;
-  if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
+  if (!callId || !call?.turn || call.turn !== activeTurn || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     const request = { id, path, content, kind, before, ...display };
     const abort = () => finish(false);
@@ -508,7 +774,10 @@ ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
       signal, 'computer', undefined, undefined, { scope: 'application', contentZh: display?.detail?.zh })
       .then(allow => ({ answers: [{ id: question.id, selected: [allow ? intent.approve : intent.reject] }] }));
   }
-  if (respond || questions.some(question => question.intent) || new Set(questions.map(q => q.id)).size !== questions.length) {
+  const planReview = call.name === 'exit_plan_mode' && questions.length === 1 &&
+    intent?.kind === 'plan-review' && intent.callId === callId;
+  if (respond || (!planReview && (call.name !== 'ask_user_question' || questions.some(question => question.intent))) ||
+    new Set(questions.map(q => q.id)).size !== questions.length) {
     return next();
   }
   signal.throwIfAborted();
@@ -525,8 +794,9 @@ ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
     signal.addEventListener('abort', abort, { once: true });
     const question: QuestionBatch = {
       id: randomUUID(),
-      questions: questions.map(({ id, question, header, multiSelect, options }) => ({
-        id, question, header, multiSelect,
+      planReview: planReview || undefined,
+      questions: questions.map(({ id, question, header, multiSelect, options, detail }) => ({
+        id, question, header, multiSelect, detail: planReview ? detail?.slice(0, 65536) : undefined,
         options: options?.map(({ label, description }) => ({ label, description })),
       })),
     };
@@ -548,7 +818,7 @@ function validAnswers(batch: QuestionBatch, answers: AnswerItem[]) {
   });
 }
 
-async function run({ agent }: AgentHandle, content: readonly ContentBlock[], source: SendSource) {
+async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   const { session } = agent;
   const offset = session.seq;
   const message = createUserMessage({ content, source: { kind: 'user' } });
@@ -557,7 +827,8 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], sou
   const runId = message.id;
   const previous = entries.find(row => row.id === session.id);
   const permissionMode = permissionModeOf(previous);
-  const entry = { id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, permissionMode,
+  const entry = { ...previous, id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, permissionMode,
+    pending: undefined, offset: undefined, guidance: undefined,
     hasMessages: previous?.hasMessages ?? false, updatedAt: Date.now() };
   const receipt = { pending: runId, offset };
   persist({ ...entry, ...receipt });
@@ -566,7 +837,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], sou
   ];
   projection = new MessageProjection(session.id, agentOptions.provider,
     permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
-  const turn = { agent, runId, permissionMode, source, guidance: [] as MessageId[] };
+  const turn: NonNullable<typeof activeTurn> = { agent, runId, permissionMode, guidance: [] };
   activeTurn = turn;
   agent.followup(message);
   publish({
@@ -579,19 +850,54 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], sou
   for (const id of turn.guidance) agent.inbox.remove(id);
   if (!await ctx.sessions.flush(session)) throw new Error('Could not flush the session');
   const events = await session.readEvents();
-  const { outcome, failure } = accountedFor(events.slice(offset), runId, turn.guidance);
+  const later = events.slice(offset);
+  const followingTurn = later.findIndex(event => event.type === 'turn/start' && turn.turn !== undefined && event.data.turn > turn.turn);
+  const { outcome, failure } = accountedFor(followingTurn === -1 ? later : later.slice(0, followingTurn), runId, turn.guidance);
   const hasMessages = entry.hasMessages || hasNativeMessages(events);
+  if (activeTurn !== turn) {
+    const detached = detachedRuns.get(session.id);
+    if (detached?.turn === turn) detachedRuns.delete(session.id);
+    if (outcome) persist({ ...entry, hasMessages, unread: true }, cursorSessionId);
+    else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance, unread: true }, cursorSessionId);
+    publish({ sessions: sessionList() });
+    return;
+  }
   projection = undefined;
   activeTurn = undefined;
   if (outcome) persist({ ...entry, hasMessages });
   else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance });
   publish({
-    messages: project(session.id, events, workspaceMutationTools), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    messages: readProjection(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
+    preset: presets?.view(agent),
     contextUsage: reportedContextUsage(events, contextModel),
     settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,
     sessions: sessionList(), status: outcome ? Status.Ready : Status.Unknown,
   });
+}
+
+function beginRun(session: AgentHandle, content: readonly ContentBlock[]) {
+  const id = session.agent.session.id;
+  const work = run(session, content).catch(() => {
+    if (activeTurn?.agent === session.agent || handle === session) failed();
+    else {
+      detachedRuns.delete(id);
+      publish({ sessions: sessionList() });
+    }
+  }).finally(() => manualRuns.delete(id));
+  manualRuns.set(id, work);
+  return work;
+}
+
+function detachRun() {
+  if (!handle || !projection || !activeTurn || activeTurn.autonomous || state.status !== Status.Running ||
+    state.question || state.approval) return false;
+  detachedRuns.set(state.sessionId, { handle, view: state, turn: activeTurn, projection });
+  resident.set(state.sessionId, handle);
+  handle = undefined;
+  activeTurn = undefined;
+  projection = undefined;
+  return true;
 }
 
 function stop(runId: string) {
@@ -605,10 +911,17 @@ async function close() {
   if (closing) return;
   closing = true;
   usageReading?.abort();
+  presetCommand?.abort();
   if (state.runId) stop(state.runId);
   await pending;
+  await Promise.allSettled(scheduled.values());
+  for (const session of resident.values()) session.agent.cancel({ kind: 'user' });
+  await Promise.allSettled(manualRuns.values());
+  await Promise.allSettled(autonomous.values());
   await handle?.dispose();
+  await Promise.allSettled([...resident.values()].map(session => session.dispose()));
   await ctx.fiber.dispose();
+  schedules?.markClosed();
   if (process.connected) process.disconnect();
 }
 
@@ -628,18 +941,44 @@ try {
   const active = await readDirectory();
   for (const id of removals) await finishRemoval(id);
   directoryReady = true;
-  await open(active);
+  await open(active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active);
+  if (desktop) {
+    schedules = await mountSchedules(ctx, {
+      resolve: async id => (await scheduleAgent(id)).agent,
+      create: async (id, folder, preset) => {
+        if (folder && (!workspaceFolder || relative(workspaceFolder, folder))) throw new Error('Invalid scheduled workspace');
+        const { agent } = await scheduleAgent(id, true);
+        if (preset && isPresetId(preset)) await presets?.select(agent, preset);
+      },
+      title: id => entries.find(row => row.id === id)?.title ?? '',
+      changed: () => publish({ scheduleRevision: (state.scheduleRevision ?? 0) + 1 }),
+    });
+    publish({ scheduleRevision: 0, registeredTools: handle && ctx.tools.getAll(handle.agent).map(tool => tool.name) });
+    ctx.get('jobs')?.events.subscribe({ owners: 'all' }, event => {
+      if (event.type === 'output' || event.type === 'progress') return;
+      const { id, owner } = event.job;
+      if (!owner || !entries.some(row => row.id === owner)) return;
+      const jobs = (state.jobs ?? []).filter(job => job.id !== id || job.sessionId !== owner);
+      if (event.type !== 'removed') jobs.push(projectJob(owner, event.job));
+      publish({ jobs });
+    });
+    if (ctx.get('jobs')) publish({ jobs: backgroundJobs(ctx, entries.map(row => row.id)) });
+  }
 } catch {
   failed();
 }
 const mcpProbes = new Set<string>();
+onMcpDisconnect(() => publish({
+  apps: [...apps], extensionErrors: [...extensionErrors],
+  registeredTools: handle ? ctx.tools.getAll(handle.agent).map(tool => tool.name) : undefined,
+}));
 process.on('disconnect', () => void close());
 for (const command of startupCommands) dispatch(command);
 startupCommands = undefined;
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -678,6 +1017,64 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'read': break;
+    case 'configurationBarrier': {
+      const armedGoal = (agent: Agent) => {
+        const goal = ctx.get('goals')?.get(agent);
+        return goal?.phase === 'active' && goal.activation === 'armed';
+      };
+      if (command.locked && (state.runId || state.status === Status.Starting || scheduled.size || manualRuns.size ||
+        autonomous.size || handle?.agent.status === 'running' ||
+        [handle, ...resident.values()].some(item => item && armedGoal(item.agent)) ||
+        state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'))) return reply(false);
+      configuring = command.locked;
+      break;
+    }
+    case 'schedule': {
+      if (!schedules || command.sessionId !== state.sessionId || !directoryReady) return reply(false);
+      const draftSession = command.action.type === 'save' && command.action.draft.sessionId;
+      if (draftSession && !entries.some(entry => entry.id === draftSession)) return reply(false);
+      void schedules.dispatch(command.action, command.sessionId).then(schedule => reply(true, { schedule }), () => reply(false));
+      return;
+    }
+    case 'job': {
+      if (command.sessionId !== state.sessionId || !entries.some(row => row.id === command.action.sessionId) ||
+        (command.action.type === 'read' && (!Number.isSafeInteger(command.action.offset) || command.action.offset < 0))) return reply(false);
+      try { return reply(true, { jobOutput: jobAction(ctx, command.action) }); }
+      catch { return reply(false); }
+    }
+    case 'selectPreset':
+    case 'presetCommand': {
+      const agent = handle?.agent;
+      const pause = command.type === 'presetCommand' && command.line === '/goal pause' &&
+        activeTurn?.autonomous && activeTurn.agent === agent;
+      if (agent && presets && pause && command.sessionId === state.sessionId && state.status === Status.Running) {
+        void presets.runCommand(agent, command.line, new AbortController().signal).then(commandFeedback => {
+          publish({ preset: presets.view(agent) });
+          reply(true, { commandFeedback });
+        }, () => reply(false));
+        return;
+      }
+      if (!agent || !presets || command.sessionId !== state.sessionId || state.status !== Status.Ready ||
+        agent.status !== 'idle' || activeTurn) return reply(false);
+      if (command.type === 'selectPreset' ? !isPresetId(command.preset) : !isPresetCommand(command.line)) return reply(false);
+      publish({ status: Status.Starting });
+      const controller = new AbortController();
+      presetCommand = controller;
+      const perform = async () => {
+        const commandFeedback = command.type === 'selectPreset'
+          ? (await presets.select(agent, command.preset), undefined)
+          : await presets.runCommand(agent, command.line, controller.signal);
+        const events = await agent.session.readEvents();
+        publish({ ...(!activeTurn && { status: Status.Ready }), preset: presets.view(agent),
+          registeredTools: ctx.tools.getAll(agent).map(tool => tool.name), contextUsage: reportedContextUsage(events, contextModel) });
+        reply(true, { commandFeedback });
+      };
+      pending = perform().catch(() => {
+        publish({ ...(!activeTurn && { status: Status.Ready }), preset: presets.view(agent) });
+        reply(false);
+      }).finally(() => { if (presetCommand === controller) presetCommand = undefined; });
+      return;
+    }
     case 'usage': {
       if (command.sessionId !== state.sessionId || !directoryReady || !isUsageDays(command.days)) return reply(false);
       usageReading?.abort();
@@ -767,7 +1164,8 @@ function dispatch(command: HostCommand) {
       return reply(true);
     }
     case 'send': {
-      if (command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle ||
+      if (configuring || command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle || handle.agent.status !== 'idle' ||
+          entries.some(entry => entry.id === command.sessionId && entry.archived) ||
           (command.afterRunId !== undefined && command.afterRunId !== state.settledRunId)) {
         accepted = false;
         break;
@@ -777,7 +1175,7 @@ function dispatch(command: HostCommand) {
         publish({ status: Status.Starting });
         pending = admit(ctx.attachments, command.text, command.uploads).then(content => {
           if (closing) return reply(false);
-          const turn = run(active, content, command.source).catch(failed);
+          const turn = beginRun(active, content);
           reply(!!state.runId);
           return turn;
         }, () => {
@@ -786,7 +1184,7 @@ function dispatch(command: HostCommand) {
         });
         return;
       }
-      pending = run(active, [{ type: 'text', text: command.text }], command.source).catch(failed);
+      pending = beginRun(active, [{ type: 'text', text: command.text }]);
       accepted = !!state.runId;
       break;
     }
@@ -841,7 +1239,8 @@ function dispatch(command: HostCommand) {
     case 'manage': {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
-      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId || state.status === Status.Starting) {
+      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId || detachedRuns.has(target.id) ||
+        autonomous.has(target.id) || scheduled.has(target.id) || state.status === Status.Starting) {
         accepted = false;
         break;
       }
@@ -852,15 +1251,31 @@ function dispatch(command: HostCommand) {
           return branch(target, command.language, action);
         }
         if (action.type === 'delete') {
-          if (targetId === sessionId) return open(entries.find(row => row.id !== targetId && hasListedMessages(row)), targetId);
+          if (backgroundJobs(ctx, [targetId]).some(job => job.status === 'running' || job.status === 'stopping'))
+            throw new Error('Conversation has background jobs');
+          if (targetId === sessionId) return open(entries.find(row => row.id !== targetId && !row.archived && hasListedMessages(row)), targetId);
+          const cached = resident.get(targetId);
+          if (cached) {
+            resident.delete(targetId);
+            await cached.dispose();
+            if (sessionId !== state.sessionId || !entries.includes(target)) throw new Error('Conversation unavailable');
+          }
           writeDirectory(entries.filter(row => row.id !== targetId), sessionId, [...removals, targetId]);
           admittedSessions.delete(targetId);
           publish({ sessions: sessionList() });
           await finishRemoval(targetId);
           return;
         }
-        const patch = action.type === 'rename' ? { title: action.title.trim() } : { pinned: action.pinned };
+        if (action.type === 'archive' && action.archived &&
+          backgroundJobs(ctx, [targetId]).some(job => job.status === 'running' || job.status === 'stopping'))
+          throw new Error('Conversation has background jobs');
+        const patch = action.type === 'rename' ? { title: action.title.trim() }
+          : action.type === 'archive' ? { archived: action.archived }
+            : action.type === 'unread' ? { unread: action.unread } : { pinned: action.pinned };
         publish({ sessions: persist({ ...target, ...patch }, state.sessionId) });
+        if (action.type === 'archive' && action.archived && targetId === sessionId) {
+          await open(entries.find(row => row.id !== targetId && !row.archived && hasListedMessages(row)));
+        }
       };
       pending = change();
       pending = pending.then(() => reply(true), () => {
@@ -872,8 +1287,11 @@ function dispatch(command: HostCommand) {
     case 'new':
     case 'select': {
       const target = command.type === 'select' ? entries.find(row => row.id === command.targetId) : undefined;
-      accepted = directoryReady && command.sessionId === state.sessionId && !state.runId &&
-        state.status !== Status.Starting && (command.type === 'new' || !!target);
+      accepted = directoryReady && command.sessionId === state.sessionId &&
+        (handle?.agent.status !== 'running' || !!state.runId) &&
+        state.status !== Status.Starting && (command.type === 'new' || (!!target && !target.archived &&
+          !autonomous.has(target.id) && !scheduled.has(target.id)));
+      if (accepted && state.runId) accepted = (target?.id !== state.sessionId) && detachRun();
       if (accepted) pending = open(target).catch(failed);
       break;
     }

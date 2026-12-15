@@ -5,6 +5,7 @@ import type { AnswerItem, QuestionBatch } from '@shared/protocol.js';
 import { PRODUCT_NAME } from '@shared/productMetadata';
 import { useLanguage } from '@/services/i18n';
 import { QuestionWindow } from './question-window';
+import { PlanReview } from '../approvals/plan-review';
 import './questions.css';
 
 const labels = {
@@ -152,6 +153,7 @@ export function Questions({ batch, runId, sourceLabel, visible, disabled }: {
         <span style={{ width: (step + 1) / answers.length * 100 + '%' }} />
       </div>}
       <div ref={content} className="question-dialog-content">
+        {batch.planReview && current.detail && <PlanReview detail={current.detail} />}
         <fieldset className="question-step" key={current.id} disabled={busy}
           aria-labelledby={questionId} data-reviewed={reviewed(draft)}>
           <div className="question-step-header">

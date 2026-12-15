@@ -1,3 +1,5 @@
+import { isPresetId, Preset, type PresetId } from '../cowork/presets.js';
+
 export const RuntimeSettingsChannel = 'runtime:settings';
 
 export interface RuntimeSettings {
@@ -5,6 +7,8 @@ export interface RuntimeSettings {
   maxOutputTokens: number | null;
   maxParallelToolCalls: number;
   mcpToolTimeoutSeconds: number;
+  workspaceCommandTimeoutSeconds: number;
+  defaultSessionPreset: PresetId;
 }
 
 export const runtimeSettingsDefaults: Readonly<RuntimeSettings> = {
@@ -12,6 +16,8 @@ export const runtimeSettingsDefaults: Readonly<RuntimeSettings> = {
   maxOutputTokens: null,
   maxParallelToolCalls: 10,
   mcpToolTimeoutSeconds: 30,
+  workspaceCommandTimeoutSeconds: 30,
+  defaultSessionPreset: Preset.Standard,
 };
 
 export const runtimeSettingsLimits = {
@@ -19,13 +25,18 @@ export const runtimeSettingsLimits = {
   maxOutputTokens: { min: 1, max: 1_000_000 },
   maxParallelToolCalls: { min: 1, max: 16 },
   mcpToolTimeoutSeconds: { min: 1, max: 3600 },
+  workspaceCommandTimeoutSeconds: { min: 1, max: 360 },
 } as const;
 
 export function validateRuntimeSettings(input: unknown): RuntimeSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid runtime settings');
-  const { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds } = input as RuntimeSettings;
-  const settings = { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds };
-  for (const key of Object.keys(runtimeSettingsLimits) as (keyof RuntimeSettings)[]) {
+  const { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
+    workspaceCommandTimeoutSeconds = runtimeSettingsDefaults.workspaceCommandTimeoutSeconds,
+    defaultSessionPreset = runtimeSettingsDefaults.defaultSessionPreset } = input as RuntimeSettings;
+  if (!isPresetId(defaultSessionPreset)) throw new Error('Invalid default session preset');
+  const settings = { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
+    workspaceCommandTimeoutSeconds, defaultSessionPreset };
+  for (const key of Object.keys(runtimeSettingsLimits) as (keyof typeof runtimeSettingsLimits)[]) {
     const value = settings[key];
     const { min, max } = runtimeSettingsLimits[key];
     if (key === 'maxOutputTokens' && value === null) continue;

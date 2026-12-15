@@ -182,7 +182,8 @@ function ToolDetails({ row, phase, status }: { row: Row; phase: MessagePhase; st
   const { zh, labels } = usePhaseLabels();
   const { searching } = useContext(ProcessMode);
   const args = readableToolArguments(row.args, row.toolPreview);
-  const plainResult = row.toolName === 'read' || row.toolName === 'pwsh' || row.toolName === 'bash' || row.toolName === 'load_skill';
+  const plainResult = row.toolName === 'read' || row.toolName === 'pwsh' || row.toolName === 'bash' ||
+    row.toolName === 'skill' || row.toolName === 'read_skill_file' || row.toolName === 'load_skill';
   const result = readableToolResult(row.text, plainResult);
   const waitingResult = zh ? '正在等待结果' : 'Waiting for result';
   return <>

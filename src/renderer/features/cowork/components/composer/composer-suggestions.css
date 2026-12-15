@@ -1,0 +1,28 @@
+.input-box:has(.composer-suggestion-menu) { position: relative; z-index: 2; }
+.composer-suggestion-menu {
+  position: absolute;
+  z-index: 4;
+  inset: auto auto calc(100% + 8px) 0;
+  width: min(100%, 440px);
+  max-height: min(40vh, 300px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 5px;
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgb(0 0 0 / .16);
+}
+.composer-suggestion-menu ul { padding: 0; margin: 0; list-style: none; }
+.composer-suggestion-menu li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 32px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.composer-suggestion-menu li[aria-selected="true"] { background: var(--surface-raised); }
+.composer-suggestion-menu li span, .composer-suggestion-menu li small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-suggestion-menu small { color: var(--text-secondary); }
+.composer-suggestion-menu > small { display: block; padding: 4px 8px; }

@@ -14,6 +14,7 @@ import { browserLinkAddress } from '@shared/browser/browser-link.js';
 import { useBrowserControl } from '@/features/browser/BrowserControl';
 import { webAddress } from '@shared/browser/browser.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
+import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
   ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
@@ -25,6 +26,12 @@ import { ComposerAddMenu } from '@/features/cowork/components/composer/composer-
 import { ComposerContext } from '@/features/cowork/components/composer/composer-context';
 import { ComposerModelPicker } from '@/features/cowork/components/composer/composer-model-picker';
 import { ComposerPermissionPicker } from '@/features/cowork/components/composer/composer-permission-picker';
+import { useComposerSuggestions } from '@/features/cowork/components/composer/composer-suggestions';
+import type { Reference } from '@/features/cowork/components/composer/references';
+import { PresetControls } from '@/features/cowork/components/composer/presets/preset-controls';
+import { presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
+import { isPresetCommand } from '@shared/cowork/presets';
+import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
 import { Conversation } from '@/features/cowork/components/chat/conversation';
 import { FileScope } from '@/features/cowork/components/chat/file-links';
 import { WebLinkScope } from '@/features/cowork/components/chat/markdown';
@@ -43,6 +50,9 @@ import { useSchedules } from '@/features/scheduled-tasks/schedules';
 import { FileApproval } from '@/features/cowork/components/approvals/workspace';
 import { WorkspacePicker } from '@/features/cowork/components/sessions/workspace-picker';
 import { Panel } from '@/features/cowork/components/display/panel';
+import type { SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
+import { WorkspaceFileApps } from '@/features/cowork/components/shared/file-type-icon';
+import type { WorkspaceFileRequest } from '@/features/cowork/components/preview/files';
 import { WorkspaceSidebarIcon } from '@/features/cowork/components/display/tabs/panel-tabs';
 import { AppPermissionDialog } from '@/features/cowork/components/mcpApps/app-permission';
 
@@ -110,6 +120,8 @@ function greetingIndex() {
 
 export function Desktop() {
   const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget } = usePreferences();
+  const externalHtmlAction = browserHtmlLinkTarget === BrowserLinkTarget.Chrome ? 'chrome'
+    : browserHtmlLinkTarget === BrowserLinkTarget.System ? 'default' : undefined;
   const api = window.harness;
   const language = i18nService.getLanguage();
   const t = labels[language];
@@ -119,11 +131,15 @@ export function Desktop() {
   const [settings, showSettings] = useState<false | SettingsTarget>(false);
   const [page, setPage] = useState<DesktopPage>('chat');
   const [showBuiltinPlugins, revealBuiltinPlugins] = useState(false);
+  const [pluginReference, setPluginReference] = useState<Reference>();
   const plugins = page === 'plugins';
   const showingChat = page === 'chat';
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
-  const [fileRequest, openFile] = useState<{ sessionId: string; path: string; review?: true }>();
+  const [fileRequest, openFile] = useState<WorkspaceFileRequest & { sessionId: string; review?: true }>();
+  const deliveryOpenGeneration = useRef(0);
+  const cancelDeliveryOpen = useCallback(() => { deliveryOpenGeneration.current++; }, []);
+  const [summaryRequest, requestSummaryTab] = useState<{ sessionId: string; tab: SummaryTab }>();
   const [browserRequest, openBrowserPage] = useState<{ sessionId: string; url: string }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
@@ -161,6 +177,7 @@ export function Desktop() {
   const perform = useCallback(async (action: () => Promise<void>, failure = t.failed) => {
     if (pending.current) return;
     pending.current = true;
+    deliveryOpenGeneration.current++;
     setNotice('');
     setWaiting(true);
     try {
@@ -253,6 +270,9 @@ export function Desktop() {
   }, [settings, showingChat, ready, state?.sessionId]);
 
   const draftId = state?.sessionId;
+  useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, model?.workspace, composerVisible]);
+  const [goalEditor, showGoalEditor] = useState<string>();
+  useEffect(() => showGoalEditor(undefined), [composerVisible, draftId]);
   const appendDraft = useCallback((text: string) => {
     if (!draftId) return;
     setDrafts(current => ({ ...current, [draftId]: [current[draftId], text].filter(Boolean).join('\n\n') }));
@@ -260,22 +280,30 @@ export function Desktop() {
   }, [draftId]);
 
   const scheduleSessionId = state?.sessionId ?? '';
-  const scheduleSessionTitle = state?.sessions?.find(item => item.id === scheduleSessionId)?.title ??
-    state?.messages.find(row => row.role === 'user')?.text ?? t.newChat;
-  const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !canvas && !queued &&
-    !drafts[scheduleSessionId] && !fileDrafts[scheduleSessionId]?.length && !state?.question && !state?.approval;
-  const scheduleController = useSchedules({
-    sessionId: scheduleSessionId,
-    sessionTitle: scheduleSessionTitle,
-    ready: canRunSchedule,
-    onRun: async (text, id) => {
-      if (id !== scheduleSessionId || !canRunSchedule || pending.current ||
-          document.querySelector('dialog[open], #workspace-picker, #cancel-dictation:not([data-phase=error])')) return false;
-      let accepted = false;
-      await perform(async () => { accepted = await api.sendScheduled(text, id) === SendReceipt.Accepted; });
-      if (!accepted) throw new Error('Schedule submission unconfirmed');
-      return true;
-    },
+  const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !canvas && !queued;
+  const scheduleController = useSchedules({ sessionId: scheduleSessionId, revision: state?.scheduleRevision });
+  const [extensions, setExtensions] = useState<Awaited<ReturnType<typeof api.extensions>>>([]);
+  useEffect(() => {
+    if (!draftId || plugins) return;
+    let live = true;
+    void api.extensions().then(rows => { if (live) setExtensions(rows); }, () => {});
+    return () => { live = false; };
+  }, [api, draftId, plugins]);
+  const commands = presetCommands(state?.preset, language);
+  const suggestions = useComposerSuggestions({
+    value: draftId ? drafts[draftId] ?? '' : '',
+    input: prompt,
+    setValue: text => { if (draftId) setDrafts(current => ({ ...current, [draftId]: text })); },
+    workspace: model?.workspace,
+    commands,
+    references: [
+      ...(state?.sessions ?? []).filter(row => !row.archived && row.title).map(row => ({ kind: 'session' as const, id: row.id, label: row.title })),
+      ...(state?.discoveredSkills ?? []).map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
+      ...extensions.filter(row => row.enabled && row.kind === 'skill' && !state?.discoveredSkills?.some(skill => skill.name === row.name))
+        .map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
+      ...extensions.filter(row => row.enabled && row.kind === 'plugin').map(row => ({ kind: 'plugin' as const, id: row.id, label: row.name })),
+    ],
+    disabled: !ready || !composerVisible,
   });
 
   const loaded = !!state && !!model;
@@ -371,7 +399,11 @@ export function Desktop() {
   function submit() {
     if (!canSubmit) return;
     void perform(async () => {
-      if (await api.send(draft.trim(), sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
+      const text = draft.trim();
+      if (state?.preset && !files.length && isPresetCommand(text)) {
+        const feedback = await api.preset(sessionId, text);
+        if (feedback) setNotice(feedback);
+      } else if (await api.send(text, sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
         setNotice(attachmentError());
         return;
       }
@@ -383,7 +415,7 @@ export function Desktop() {
   const canLeaveDrawing = () => !drawingBusy.current && (!dirty.current || window.confirm(t.discard));
   const canLeave = () => canLeaveDrawing() && leaveFile.current?.() !== false;
   const canOpenScheduledSession = (id: string) => id === sessionId ||
-    (!locked && (sessions.some(item => item.id === id) || state.draftSessionIds?.includes(id) === true));
+    (!locked && (sessions.some(item => item.id === id && !item.archived) || state.draftSessionIds?.includes(id) === true));
   function closeDrawing() {
     dirty.current = false;
     drawingBusy.current = false;
@@ -457,7 +489,8 @@ export function Desktop() {
       const next = await api.workspace(selection);
       if (next.workspace !== previous) closeDrawing();
       setModel(next);
-      if (typeof selection === 'object' && next.workspace !== selection.recent) setNotice(t.missingFolder);
+      if (typeof selection === 'object' && next.workspace !== selection.recent)
+        setNotice(t.missingFolder);
     });
   }
   function selectWorkspace(anchor: HTMLButtonElement) {
@@ -468,9 +501,65 @@ export function Desktop() {
   function openEmbeddedPage(input: string) {
     const url = webAddress(input);
     if (!url || url.length > 4096 || !sessionId) return;
+    deliveryOpenGeneration.current++;
     setPage('chat');
     showWorkspace(true);
     openBrowserPage({ sessionId, url });
+  }
+
+  function revealConversationFile(request: WorkspaceFileRequest & { review?: true }) {
+    showWorkspace(true);
+    openFile({ sessionId, ...request });
+  }
+
+  function openConversationFile(path: string, review?: true) {
+    if (!workspacePath) return;
+    deliveryOpenGeneration.current++;
+    if (!review && externalHtmlAction && filePreviewKind(path) === 'html') {
+      void api.files.open(workspacePath, path, externalHtmlAction).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+      return;
+    }
+    revealConversationFile({ path, review });
+  }
+
+  async function openDeliveryFile(path: string) {
+    if (!workspacePath || !sessionId) return;
+    const generation = ++deliveryOpenGeneration.current;
+    setNotice('');
+    const kind = filePreviewKind(path);
+    const drawEnabled = model?.drawEnabled === true;
+    const externalAction = kind === 'html' ? externalHtmlAction : undefined;
+    if (!externalAction) {
+      if (defaultFileApp(state?.apps, path, drawEnabled)) {
+        revealConversationFile({ path });
+        return;
+      }
+      if (kind && (kind !== 'drawio' || drawEnabled)) {
+        const preview = await api.files.preview(workspacePath, path).catch(() => null);
+        if (generation !== deliveryOpenGeneration.current) return;
+        if (!preview) {
+          setNotice(t.failed);
+          return;
+        }
+        if (preview.type !== 'binary' && preview.type !== 'large' && preview.type !== 'invalid-text') {
+          revealConversationFile({ path, preview });
+          return;
+        }
+      }
+    }
+    const opened = await api.files.open(workspacePath, path, externalAction ?? 'default').catch(() => false);
+    if (!opened && generation === deliveryOpenGeneration.current) setNotice(t.failed);
+  }
+
+  function hideWorkspace() {
+    deliveryOpenGeneration.current++;
+    showWorkspace(false);
+  }
+
+  function openSummaryTab(tab: SummaryTab) {
+    deliveryOpenGeneration.current++;
+    showWorkspace(true);
+    requestSummaryTab({ sessionId, tab });
   }
 
   async function openWorkspaceFolder(path: string) {
@@ -498,6 +587,7 @@ export function Desktop() {
   return <div className="desktop">
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
+      navigationLocked={locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting)}
       folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
@@ -505,13 +595,14 @@ export function Desktop() {
       onManage={(targetId, action) => {
         if (locked) return;
         const manage = () => api.manage(sessionId, targetId, action);
-        if (action.type === 'duplicate') changeSession(manage);
+        if (action.type === 'duplicate' || (action.type === 'archive' && action.archived && targetId === sessionId)) changeSession(manage);
         else void perform(manage);
       }}
       page={page} minContent={canvas ? 680 : workspace ? 720 : 320}
       onPage={next => {
         if (plugins && waiting) return;
         revealBuiltinPlugins(false);
+        setPluginReference(undefined);
         setPage(next);
         setNotice('');
       }}
@@ -523,7 +614,8 @@ export function Desktop() {
         else changeSession(async () => { await api.select(sessionId, id); locate(target); });
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
-    {plugins && <Catalog model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins} onReturn={returnToChat}
+    {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
+      reference={pluginReference} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
         if (disablingDraw && !canLeaveDrawing()) return;
@@ -571,8 +663,9 @@ export function Desktop() {
             </svg>
           </button>}
           {messages.length > 0 && <div id="chat-actions" />}
+          {!!state.jobs?.length && <BackgroundJobs sessionId={sessionId} jobs={state.jobs} />}
           <button ref={workspaceToggle} data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
-            title={t.workspace} onClick={() => showWorkspace(!workspace)}>
+            title={t.workspace} onClick={() => workspace ? hideWorkspace() : showWorkspace(true)}>
             {!workspace ? <NewPanelIcon /> : <WorkspaceSidebarIcon />}
           </button>
         </header>
@@ -594,18 +687,23 @@ export function Desktop() {
             }
             const review = action?.dataset.reviewPath;
             const path = review ?? action?.dataset.filePath;
-            if (!path || !model.workspace) return;
-            if (!review && browserHtmlLinkTarget !== BrowserLinkTarget.Embedded && filePreviewKind(path) === 'html') {
-              const destination = browserHtmlLinkTarget === BrowserLinkTarget.Chrome ? 'chrome' : 'default';
-              void api.files.open(model.workspace, path, destination).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
-              return;
-            }
-            showWorkspace(true);
-            openFile({ sessionId, path, review: review ? true : undefined });
-          }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}>
+            if (path) openConversationFile(path, review ? true : undefined);
+          }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
             <Conversation key={sessionId} state={state} onHistory={ready && !queued ? useMessageHistory : undefined}
+              onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
+              onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
+              onReference={reference => {
+                if (reference.kind === 'session') {
+                  if (!locked && reference.id !== sessionId && sessions.some(row => row.id === reference.id)) {
+                    changeSession(() => api.select(sessionId, reference.id));
+                  }
+                } else {
+                  setPluginReference(reference);
+                  setPage('plugins');
+                }
+              }}
               jump={jump?.sessionId === sessionId ? jump : undefined} />
-          </WebLinkScope.Provider></FileScope.Provider></div>}
+          </WorkspaceFileApps.Provider></WebLinkScope.Provider></FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
             {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
               {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
@@ -625,6 +723,13 @@ export function Desktop() {
               }} />
               {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || !!canvas}
                 expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'} onSelect={selectWorkspace} />}
+              {state.preset && <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
+                allowPause={busy && composerVisible} goalOpen={composerVisible && goalEditor === sessionId}
+                onGoalOpen={open => {
+                  showGoalEditor(open ? sessionId : undefined);
+                  if (!open) prompt.current?.focus({ preventScroll: true });
+                }}
+                select={id => api.preset(sessionId, id)} run={line => api.preset(sessionId, line)} />}
             </div>
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
@@ -648,7 +753,8 @@ export function Desktop() {
                   await api.detach(token);
                   setFileDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ?? []).filter(file => file.token !== token) }));
                 })} />}
-              <textarea key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready && !busy}
+              {suggestions.menu}
+              <textarea {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready && !busy}
                 placeholder={t.draft} aria-label={t.draft} onPaste={event => {
                   if (!event.clipboardData.files.length) return;
                   event.preventDefault();
@@ -656,7 +762,9 @@ export function Desktop() {
                 }} onChange={event => {
                   const text = event.target.value;
                   setDrafts(current => ({ ...current, [sessionId]: text }));
+                  suggestions.updateCaret(event.currentTarget);
                 }} onKeyDown={event => {
+                  if (suggestions.onKeyDown(event)) return;
                   if ((busy && !canQueue) || !meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
                     event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                   event.preventDefault();
@@ -671,8 +779,18 @@ export function Desktop() {
                     attach={() => void perform(async () => {
                       appendAttachments(await api.attach(sessionId));
                     }, attachmentError())}
-                    draw={composerVisible && !messages.length && model.drawEnabled && !canvas && !waiting && !busy
-                      ? () => openDrawing() : undefined} />
+                    commands={ready && composerVisible ? commands : []}
+                    chooseCommand={command => {
+                      if (!ready || !composerVisible || pending.current) return;
+                      if (command.name === 'goal') {
+                        showGoalEditor(sessionId);
+                        return;
+                      }
+                      void perform(async () => {
+                        const feedback = await api.preset(sessionId, command.line);
+                        if (feedback) setNotice(feedback);
+                      });
+                    }} />
                   <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
                     disabled={!ready || !composerVisible}
                     choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
@@ -705,11 +823,14 @@ export function Desktop() {
         model={model} browserControl={browserControl} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
+        summaryRequest={summaryRequest?.sessionId === sessionId ? summaryRequest.tab : undefined}
+        onSummaryOpened={() => requestSummaryTab(undefined)}
+        onOpenSummaryFile={openDeliveryFile}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
         onBrowserOpened={source => openBrowserPage(current => current === source ? undefined : current)}
         visible={showingChat && !settings && !restarting} hidden={!workspace || restarting} onReveal={() => showWorkspace(true)}
         onHide={() => {
-          showWorkspace(false);
+          hideWorkspace();
           requestAnimationFrame(() => {
             const button = workspaceToggle.current;
             const focused = document.activeElement;
@@ -719,6 +840,7 @@ export function Desktop() {
             }
           });
         }}
+        onWorkspaceNavigation={cancelDeliveryOpen}
         onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}
         onDraw={() => openDrawing()} onOpenDiagram={({ xml, title }) => openDrawing(xml, title)}
         drawing={canvas && {
@@ -734,7 +856,7 @@ export function Desktop() {
             onDirtyChange={value => { dirty.current = value; }} onBusyChange={value => { drawingBusy.current = value; }}
             onClose={close} />,
         }}
-        onPlugins={() => { revealBuiltinPlugins(true); setPage('plugins'); }}
+        onPlugins={() => { revealBuiltinPlugins(true); setPluginReference(undefined); setPage('plugins'); }}
         onBrowserSettings={showSettings}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
           if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));

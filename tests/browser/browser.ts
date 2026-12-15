@@ -10,6 +10,7 @@ import { app, BaseWindow, BrowserWindow, dialog, nativeImage, session, shell, We
 
 import type { BrowserState } from '../../src/shared/browser/browser.js';
 import { BrowserRecordingGuestChannel, type BrowserRecordingGuestReady } from '../../src/shared/browser/browser-recording-guest.js';
+import type { ScheduleDocument, ScheduleDraft } from '../../src/shared/cowork/schedules.js';
 import type { ProxyConfig } from '../../src/shared/network/proxy.js';
 import { dragPanel, showLauncher } from '../workspace-window/panel.js';
 import { verifyBrowserAnnotation } from './browser-annotation.js';
@@ -1115,7 +1116,14 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     await toolRequest({ action: 'close', targetId: openedTab.targetId }, '关闭此标签页');
     await check('managed close preserves the remaining page', '(await window.harness.browser.state()).tabs.length === 1');
     const scheduled = 'browser-test ' + JSON.stringify({ name: 'browser', args: { action: 'open', targetUrl: site + '/scheduled' } });
-    await run(`window.harness.sendScheduled(${JSON.stringify(scheduled)}, ${JSON.stringify(previous)})`);
+    const draft: ScheduleDraft = { name: 'Browser schedule verification', text: scheduled, at: Date.now() + 60_000,
+      rule: { kind: 'once' }, target: 'session', sessionId: previous };
+    const document = await run<ScheduleDocument>(`window.harness.schedules(${JSON.stringify(previous)}, {
+      type: 'save', draft: ${JSON.stringify(draft)}
+    })`);
+    const task = document.tasks.find(task => task.name === draft.name);
+    assert.ok(task);
+    await run(`window.harness.schedules(${JSON.stringify(previous)}, { type: 'run', id: ${JSON.stringify(task.id)} })`);
     await check('scheduled browser requires an independent background approval',
       "q('#allow-once:enabled') && q('#approval-path')?.textContent.includes('后台浏览器')");
     assert.equal(requestedPaths.has('/scheduled'), false);
@@ -1126,6 +1134,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     const foreground = await run<BrowserState>('window.harness.browser.state()');
     assert.equal(foreground.tabs.length, 1, 'A background task must leave the foreground tab list alone');
     assert.equal(foreground.url, site + '/approved');
+    await run(`window.harness.schedules(${JSON.stringify(previous)}, { type: 'remove', id: ${JSON.stringify(task.id)} })`);
     await click('#new-session');
     await check('different conversation clears the old tabs', "q('#launch-url') && !q('[data-browser-tab]') && " +
       "(await window.harness.state()).sessionId !== " + JSON.stringify(previous));

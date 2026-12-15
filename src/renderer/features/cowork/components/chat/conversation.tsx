@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
@@ -8,10 +8,16 @@ import { AppIcon } from '@/shared/components/app-icon';
 import { useLanguage } from '@/services/i18n';
 import { CopyButton } from './markdown';
 import { ChatActions } from './find';
+import { SessionSummary, type SummaryTab } from '../display/summary/session-summary';
+import { FileScope } from './file-links';
+import { DeliveryCards, type DragDelivery } from './delivery-cards';
+import { MessageReferences } from './message-references';
+import type { Reference } from '../composer/references';
 import { ChatMinimap } from './minimap';
 import { answerStart, ProcessMode, Timeline } from './process';
 import { SpeakButton } from '@/features/speech/speech';
 import './chat.css';
+import './chat-navigation.css';
 
 type Row = Snapshot['messages'][number];
 type Turn = { id: string; user?: Row; rows: Row[] };
@@ -77,15 +83,20 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, apps, model }: {
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, onReference,
+  onOpenDelivery, onDragDelivery, apps, model }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
+  onReference?(reference: Reference): void;
+  onOpenDelivery?(path: string): void;
+  onDragDelivery?: DragDelivery;
   apps?: Snapshot['apps'];
   model?: string;
 }) {
   const { user, rows } = turn;
   const zh = useLanguage() === 'zh';
   const last = rows.at(-1);
+  const files = main && !active ? rows.flatMap(row => row.delivery?.files ?? []) : [];
   const start = active ? 0 : answerStart(rows);
   const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
   const replyModel = active ? undefined :
@@ -97,7 +108,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
           <div className="chat-avatar"><UserIcon width={17} /></div>
           <div className="chat-content">
             {user.text && <div className="chat-plain chat-message-bubble">
-              <span className="chat-message-text">{user.text}</span>
+              <span className="chat-message-text"><MessageReferences text={user.text} onOpen={onReference} /></span>
               <CopyButton text={user.text} floating />
             </div>}
             {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
@@ -125,6 +136,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                 {zh ? '在应用中查看' : 'Open in app'} · {app.name} / {tool.label}
               </button>;
             }) : null}
+            {!!files.length && onOpenDelivery && <DeliveryCards files={files} onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
                 history={onHistory && user?.canFork && answer ? () => onHistory('fork', user.id) : undefined} />}
@@ -135,11 +147,15 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   );
 });
 
-export function Conversation({ state, onHistory, jump, variant = 'main', model }: {
+export function Conversation({ state, onHistory, onReference, onDragDelivery, onSummary, jump, variant = 'main', model }: {
   state: Snapshot; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
   variant?: 'main' | 'side'; model?: string;
+  onReference?(reference: Reference): void;
+  onDragDelivery?: DragDelivery;
+  onSummary?: { openTab(tab: SummaryTab): void; openFile(path: string): void };
 }) {
   const zh = useLanguage() === 'zh';
+  const workspace = useContext(FileScope);
   const main = variant === 'main';
   const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
   const latest = turns.at(-1)?.id;
@@ -149,6 +165,8 @@ export function Conversation({ state, onHistory, jump, variant = 'main', model }
   const follow = useRef(true);
   const navigating = useRef(false);
   const [away, setAway] = useState(false);
+  const [chatActions, setChatActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => { if (main) setChatActions(document.getElementById('chat-actions')); }, [main]);
   const [expanded, expand] = useState(false);
   const [query, search] = useState('');
   const beforeSearch = useRef(0);
@@ -199,11 +217,18 @@ export function Conversation({ state, onHistory, jump, variant = 'main', model }
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn} main={main}
               apps={main && state.status === Status.Ready ? state.apps : undefined}
-              stopping={state.status === Status.Stopping} onHistory={onHistory} model={model} />
+              stopping={state.status === Status.Stopping} onHistory={onHistory} onReference={onReference}
+              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
           ))}
         </ProcessMode.Provider></div>
       </div>
       {!searching && <ChatMinimap key={state.sessionId} turns={turns} scrollRef={view}
+        onNavigate={() => {
+          navigating.current = true;
+          follow.current = false;
+        }} />}
+      {main && !searching && onSummary && <SessionSummary target={chatActions} view={view} state={state}
+        workspace={workspace} turns={turns} onOpenTab={onSummary.openTab} onOpenFile={onSummary.openFile}
         onNavigate={() => {
           navigating.current = true;
           follow.current = false;

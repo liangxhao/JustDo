@@ -1,5 +1,5 @@
 import {
-  ArrowDownTrayIcon, BookmarkIcon, DocumentDuplicateIcon, InformationCircleIcon, PencilSquareIcon,
+  ArchiveBoxIcon, ArrowDownTrayIcon, BookmarkIcon, EnvelopeIcon, DocumentDuplicateIcon, InformationCircleIcon, PencilSquareIcon,
   Square2StackIcon, TrashIcon,
 } from '@heroicons/react/24/outline';
 import { type KeyboardEvent, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom';
 import type { ChatGroup } from '@shared/protocol.js';
 import './session-menu.css';
 
-export type SessionMenuAction = 'batch' | 'details' | 'diagnostics' | 'pin' | 'rename' | 'copyId' | 'export' | 'duplicate' | 'delete';
+export type SessionMenuAction = 'batch' | 'details' | 'diagnostics' | 'pin' | 'rename' | 'copyId' | 'export' | 'duplicate' | 'delete' | 'archive' | 'unread';
 
 function BatchIcon() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -26,6 +26,8 @@ const actions = [
   { key: 'copyId', id: 'copy-session-id', Icon: DocumentDuplicateIcon },
   { key: 'export', id: 'export-chat', Icon: ArrowDownTrayIcon },
   { key: 'duplicate', id: 'duplicate-chat', Icon: Square2StackIcon },
+  { key: 'unread', id: 'mark-session-unread', Icon: EnvelopeIcon },
+  { key: 'archive', id: 'archive-chat', Icon: ArchiveBoxIcon },
 ] as const;
 
 const margin = 8;
@@ -44,7 +46,7 @@ function focusGroupRow(menu: HTMLDivElement) {
     ?? menu.querySelector<HTMLButtonElement>('.session-group-option'));
 }
 
-export function SessionMenu({ anchor, label, labels, pinned, groups, groupId, disabled, onAction, onMove, onDismiss }: {
+export function SessionMenu({ anchor, label, labels, pinned, groups, groupId, disabled, hidden, onAction, onMove, onDismiss }: {
   anchor: { x: number; y: number; trigger: HTMLElement };
   label: string;
   labels: Record<SessionMenuAction | 'move' | 'none', string>;
@@ -52,6 +54,7 @@ export function SessionMenu({ anchor, label, labels, pinned, groups, groupId, di
   groups: ChatGroup[];
   groupId?: string;
   disabled?: Partial<Record<SessionMenuAction, string>>;
+  hidden?: readonly SessionMenuAction[];
   onAction(action: SessionMenuAction): void;
   onMove(groupId: string): void;
   onDismiss(): void;
@@ -174,7 +177,7 @@ export function SessionMenu({ anchor, label, labels, pinned, groups, groupId, di
       onDismiss();
       trigger.focus({ preventScroll: true });
     }}>
-    {actions.map(({ key, id, Icon, ...iconProps }) =>
+    {actions.filter(({ key }) => !hidden?.includes(key)).map(({ key, id, Icon, ...iconProps }) =>
       <button key={key} type="button" role="menuitem" tabIndex={-1} id={id}
         disabled={disabled?.[key] !== undefined} title={disabled?.[key]} onClick={() => onAction(key)}>
         <Icon aria-hidden="true" fill={key === 'pin' && pinned ? 'currentColor' : 'none'} {...iconProps} />

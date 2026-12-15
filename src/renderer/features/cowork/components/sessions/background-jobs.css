@@ -1,0 +1,23 @@
+.background-jobs { position: relative; }
+.background-jobs > button { display: flex; align-items: center; gap: 4px; }
+.background-jobs > button svg { width: 16px; height: 16px; }
+.background-jobs-popover {
+  position: absolute;
+  z-index: 9;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(360px, 70vw);
+  max-height: 55vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg, Canvas);
+  color: var(--text, CanvasText);
+  box-shadow: 0 10px 30px #0003;
+}
+.background-jobs-popover h3 { margin: 0 0 8px; font-size: 14px; }
+.background-jobs-popover ul { padding: 0; margin: 0; list-style: none; }
+.background-jobs-popover li { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.background-jobs-popover li button { font-size: 12px; margin: 4px 8px 0 0; }
+.background-jobs-popover pre { white-space: pre-wrap; max-height: 160px; overflow: auto; }

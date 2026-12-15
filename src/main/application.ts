@@ -18,6 +18,9 @@ import { resolveAppearanceTheme } from '../shared/theme/presets/appearance-theme
 import type { PreferenceState } from '../shared/app/preferences.js';
 import { isLoopback, ModelProfile } from './providers/profile.js';
 import { loadWorkspaceHistory } from './cowork/sessions/workspace-history.js';
+import { BackgroundChannel } from '../shared/cowork/background.js';
+import { isPresetCommand, isPresetId, PresetChannel } from '../shared/cowork/presets.js';
+import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel } from '../shared/cowork/schedules.js';
 import { Attachments } from './cowork/attachments.js';
 import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork/sessionExport/session-export.js';
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
@@ -83,6 +86,7 @@ let workspaceGeneration = 0;
 let syncFilesPreview: (() => void) | undefined;
 let closing = false;
 let switching = false;
+let pendingExecution = false;
 let models: ModelProfile;
 let workspaceHistory: Awaited<ReturnType<typeof loadWorkspaceHistory>>;
 let extensions: ExtensionStore;
@@ -118,6 +122,8 @@ function workspaceIdentity() {
 }
 
 function forward(state: Snapshot) {
+  pendingExecution = !!(state.runId || state.sessions?.some(row => row.running) ||
+    state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
   if (state.sessionId !== workspaceSession) {
     workspaceSession = state.sessionId;
     workspaceGeneration++;
@@ -142,7 +148,7 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary'>> {
+function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
     function finish(reply?: Reply) {
@@ -151,6 +157,7 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
       if (reply?.accepted && (child === host || side.owns(child))) accept({
         ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
         appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
+        schedule: reply.schedule, jobOutput: reply.jobOutput, commandFeedback: reply.commandFeedback,
       });
       else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
       else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
@@ -189,6 +196,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     HARNESS_BOOTSTRAP: '1',
     HARNESS_RUNTIME: JSON.stringify(runtimeSettings.current()),
     HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
+    HARNESS_DSH_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'dsh-skills') : resolve(app.getPath('home'), '.dsh', 'skills'),
     HARNESS_AGENTS_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'agent-skills')
       : resolve(app.getPath('home'), '.agents', 'skills'),
     HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
@@ -405,7 +413,7 @@ async function connectRenderer() {
   listen(ChromeBrowserLinkChannel, openChromeBrowserLink);
   jobs = deviceJobs(control, drawingControl(win, listen, () => preferences.language()));
   const confirm = appPermission(win, listen);
-  const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity);
+  const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity, () => workspaceSession);
   syncFilesPreview = files.syncPreviewSession;
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
@@ -487,6 +495,49 @@ async function connectRenderer() {
     return sessionGroups(directory, value, ids);
   });
   listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
+  listen(PresetChannel, async (input, sessionId) => {
+    if (!host?.connected || switching || closing || typeof sessionId !== 'string') throw new Error('Preset unavailable');
+    if (isPresetId(input)) {
+      await request(host, { type: 'selectPreset', sessionId, preset: input });
+      return;
+    }
+    if (!isPresetCommand(input)) throw new Error('Invalid preset command');
+    return (await request(host, { type: 'presetCommand', sessionId, line: input })).commandFeedback;
+  });
+  listen(BackgroundChannel, async (input, sessionId) => {
+    const action = input as Extract<Command, { type: 'job' }>['action'] | null;
+    if (!host?.connected || switching || closing || typeof sessionId !== 'string' || !action ||
+      typeof action.sessionId !== 'string' || typeof action.id !== 'string' ||
+      (action.type !== 'stop' && !(action.type === 'read' && Number.isSafeInteger(action.offset) && action.offset >= 0))) {
+      throw new Error('Invalid background job action');
+    }
+    return (await request(host, { type: 'job', sessionId, action })).jobOutput;
+  });
+  listen(ScheduleChannel, async (input, sessionId) => {
+    const action = input as Extract<Command, { type: 'schedule' }>['action'] | null;
+    const key = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 256;
+    if (!host?.connected || switching || closing || typeof sessionId !== 'string' || !action) throw new Error('Scheduler unavailable');
+    if (action.type === 'save') {
+      const { draft } = action;
+      const rule = draft?.rule;
+      const expression = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 4096;
+      if (!draft || typeof draft.name !== 'string' || draft.name.length > maxScheduleName ||
+        typeof draft.text !== 'string' || draft.text.length > maxScheduleText || !Number.isFinite(new Date(draft.at).getTime()) ||
+        (draft.id !== undefined && !key(draft.id)) || (draft.revision !== undefined && !key(draft.revision)) ||
+        (draft.sessionId !== undefined && !key(draft.sessionId)) ||
+        (draft.enabled !== undefined && typeof draft.enabled !== 'boolean') ||
+        (draft.target !== undefined && !['session', 'new', 'new_once'].includes(draft.target)) || !rule ||
+        !( ['once', 'daily', 'weekdays', 'weekly', 'monthly'].includes(rule.kind) ||
+          (rule.kind === 'interval' && Number.isSafeInteger(rule.minutes) && rule.minutes >= 1 && rule.minutes <= maxScheduleInterval) ||
+          (rule.kind === 'cron' && expression(rule.expression) && key(rule.timeZone)) ||
+          (rule.kind === 'rrule' && expression(rule.expression)))) throw new Error('Invalid schedule');
+    } else if (!(action.type === 'read' || (action.type === 'auto' && typeof action.enabled === 'boolean') ||
+      (action.type === 'enable' && key(action.id) && typeof action.enabled === 'boolean') ||
+      ((action.type === 'run' || action.type === 'remove') && key(action.id)))) throw new Error('Invalid schedule action');
+    const schedule = (await request(host, { type: 'schedule', sessionId, action })).schedule;
+    if (!schedule) throw new Error('Scheduler unavailable');
+    return schedule;
+  });
   listen(Channel.Attach, async sessionId => {
     const { key, current } = await attachmentDraft(sessionId);
     return attachments.pick(win, key, current, testing ? resolve(layout.root, 'attachments') : undefined);
@@ -524,12 +575,6 @@ async function connectRenderer() {
       throw error;
     }
     for (const token of tokens) attachments.discard(token);
-    return SendReceipt.Accepted;
-  });
-  listen(Channel.SendScheduled, async (text, sessionId) => {
-    if (switching || closing || !host?.connected || typeof text !== 'string' || !text.trim() ||
-        typeof sessionId !== 'string' || sessionId !== workspaceSession) throw new Error('Cannot send scheduled input');
-    await request(host, { type: 'send', text: text.trim(), sessionId, source: 'schedule' });
     return SendReceipt.Accepted;
   });
   listen(Channel.Steer, async (value, sessionId) => {
@@ -636,6 +681,8 @@ async function connectRenderer() {
         !action || !(action.type === 'delete' || action.type === 'duplicate' ||
           (history && sessionId === targetId && typeof action.messageId === 'string' && action.messageId.length > 0 && action.messageId.length <= 256) ||
           (action.type === 'pin' && typeof action.pinned === 'boolean') ||
+          (action.type === 'archive' && typeof action.archived === 'boolean') ||
+          (action.type === 'unread' && typeof action.unread === 'boolean') ||
           (action.type === 'rename' && typeof action.title === 'string' && action.title.trim() && action.title.length <= 120)))
       throw new Error('Invalid session action');
     const result = await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
@@ -742,11 +789,9 @@ async function connectRenderer() {
   async function reconfigure(change: () => boolean | Promise<boolean>) {
     if (switching || closing) throw new Error('Cannot configure the model');
     switching = true;
+    const previous = host;
     try {
-      if (host?.connected) {
-        const active = await request(host, { type: 'read' });
-        if (active.runId || active.status === Status.Starting) throw new Error('Busy');
-      }
+      if (previous?.connected) await request(previous, { type: 'configurationBarrier', locked: true });
       if (!await change()) return modelInfo();
       await shutdown();
       extensions.cleanup();
@@ -757,6 +802,9 @@ async function connectRenderer() {
       launch();
       return modelInfo();
     } finally {
+      if (previous?.connected && previous === host) {
+        await request(previous, { type: 'configurationBarrier', locked: false }).catch(() => {});
+      }
       switching = false;
     }
   }
@@ -880,6 +928,15 @@ async function start(test?: DesktopTest) {
     },
   });
   if (process.platform === 'win32') win.setAppDetails({ appId: APP_USER_MODEL_ID });
+  win.on('close', event => {
+    if (closing || testing || !pendingExecution) return;
+    const zh = preferences.language() === 'zh';
+    if (dialog.showMessageBoxSync(win, {
+      type: 'warning', title: PRODUCT_NAME,
+      message: zh ? '仍有会话或后台任务正在运行，关闭窗口将停止它们。' : 'Closing this window will stop running conversations and background jobs.',
+      buttons: zh ? ['返回', '停止并退出'] : ['Go back', 'Stop and quit'], defaultId: 0, cancelId: 0,
+    }) !== 1) event.preventDefault();
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-prevent-unload', event => {
     const zh = preferences.language() === 'zh';

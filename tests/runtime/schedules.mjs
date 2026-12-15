@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { build } from 'esbuild';
+
+const built = resolve('build/tests/harness-schedule-host.mjs');
+await build({ entryPoints: ['src/host/index.ts'], bundle: true, packages: 'external', format: 'esm', platform: 'node', outfile: built });
+
+async function hostTest(t, exercise, { jobs = false } = {}) {
+  const folder = await mkdtemp(join(tmpdir(), 'harness-schedule-'));
+  const extensionFile = join(folder, 'extensions.json');
+  await writeFile(extensionFile, '[]');
+  const workspace = jobs ? join(folder, 'project') : undefined;
+  if (workspace) {
+    await mkdir(workspace);
+    await writeFile(join(workspace, 'report.md'), '# Report\n');
+  }
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks).toString());
+    const last = request.messages.at(-1);
+    const text = JSON.stringify(last?.content);
+    const submitted = JSON.stringify(request.messages);
+    const referenced = submitted.includes('Reference context evidence') && submitted.includes('Use @Source');
+    if (text?.includes('Keep this reply in progress')) await delay(900);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
+      id: 'schedule-response', object: 'chat.completion.chunk', created: 1, model: 'test-model',
+      choices: [{ index: 0, delta, finish_reason }],
+    }) + '\n\n');
+    send({ role: 'assistant' });
+    if (jobs && last.role === 'user' && text.includes('Start BACKGROUND_TEST')) {
+      const windows = process.platform === 'win32';
+      send({ role: 'assistant', tool_calls: [{ index: 0, id: 'test-job', type: 'function',
+        function: { name: windows ? 'pwsh' : 'bash', arguments: JSON.stringify({
+          description: 'Start a test background job',
+          command: windows ? 'Write-Output background-marker; Start-Sleep -Seconds 20' : 'echo background-marker; sleep 20',
+          run_in_background: true,
+        }) } }] });
+      send({}, 'tool_calls');
+    } else if (jobs && last.role === 'user' && text.includes('Present REPORT_TEST')) {
+      send({ tool_calls: [{ index: 0, id: 'test-deliverable', type: 'function',
+        function: { name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'Report' }] }) } }] });
+      send({}, 'tool_calls');
+    } else {
+      send({ role: 'assistant', content: referenced
+        ? 'The model received the referenced conversation' : 'Native schedule response' });
+      send({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let child;
+  let state;
+  let seq = 0;
+  const wait = async ready => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (state && ready(state)) return state;
+      if (!child?.connected) throw new Error('Host exited');
+      await delay(20);
+    }
+    assert.fail('Host state timed out: ' + JSON.stringify(state));
+  };
+  const stop = async () => {
+    if (!child?.connected) return;
+    const exit = once(child, 'exit');
+    child.send({ type: 'close' });
+    await exit;
+  };
+  const crash = async () => {
+    const exit = once(child, 'exit');
+    child.kill();
+    await exit;
+  };
+  t.after(async () => {
+    await stop();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(folder, { recursive: true, force: true });
+  });
+  const start = async () => {
+    state = undefined;
+    child = fork(built, [], { cwd: folder, env: { ...process.env, HARNESS_DRAWIO: '0', HARNESS_EXTENSIONS: extensionFile,
+      HARNESS_WORKSPACE: workspace ?? '',
+      HARNESS_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1', HARNESS_MODEL: 'test-model', HARNESS_API_KEY: 'test-key' },
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    child.on('message', message => { if ('status' in message) state = message; });
+    return wait(view => view.status === 'ready' && view.scheduleRevision !== undefined);
+  };
+  const request = command => new Promise((success, reject) => {
+    const requestId = ++seq;
+    const sessionId = state.sessionId;
+    const finish = (error, reply) => {
+      clearTimeout(timer);
+      child.off('message', receive);
+      if (error) reject(error);
+      else success(reply);
+    };
+    const receive = reply => {
+      if (reply.requestId !== requestId) return;
+      finish(reply.accepted ? undefined : new Error('Host rejected ' + JSON.stringify(command)), reply);
+    };
+    const timer = setTimeout(() => finish(new Error('Host request timed out')), 10000);
+    child.on('message', receive);
+    child.send({ ...command, sessionId, requestId });
+  });
+  await exercise({ start, stop, crash, wait, request, workspace });
+}
+
+test('native schedules deliver to a background conversation and recover its reply and receipt after restart', async t => {
+  await hostTest(t, async ({ start, stop, wait, request }) => {
+    const original = await start();
+    const scheduled = await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: 'Native schedule', text: 'Reply to this scheduled prompt', at: Date.now() + 60000,
+      rule: { kind: 'once' }, target: 'session', sessionId: original.sessionId,
+    } } });
+    const id = scheduled.schedule.tasks[0].id;
+    await request({ type: 'new' });
+    const foreground = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    const delivery = await request({ type: 'schedule', action: { type: 'run', id } });
+    assert.equal(delivery.schedule.results[0].sessionId, original.sessionId);
+    assert.equal(delivery.schedule.results[0].trigger, 'manual');
+    await wait(view => view.sessionId === foreground.sessionId && view.sessions.some(row => row.id === original.sessionId && row.unread && !row.running));
+    await request({ type: 'select', targetId: original.sessionId });
+    const visible = await wait(view => view.sessionId === original.sessionId && view.status === 'ready');
+    assert.ok(visible.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule response'));
+    await stop();
+    const recovered = await start();
+    assert.equal(recovered.sessionId, original.sessionId);
+    assert.ok(recovered.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule response'));
+    const saved = await request({ type: 'schedule', action: { type: 'read' } });
+    assert.equal(saved.schedule.results[0].sessionId, original.sessionId);
+    assert.equal(saved.schedule.results[0].trigger, 'manual');
+  });
+});
+
+test('the native scheduler can trigger the active conversation with a draft-first delivery', async t => {
+  await hostTest(t, async ({ start, wait, request }) => {
+    const current = await start();
+    const created = await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: 'Automatic delivery', text: 'Reply when the native timer triggers', at: Date.now() + 1800,
+      rule: { kind: 'once' }, target: 'session', sessionId: current.sessionId,
+    } } });
+    const settled = await wait(view => view.sessionId === current.sessionId && view.status === 'ready' &&
+      view.messages.some(row => row.role === 'assistant'));
+    assert.equal(settled.outcome, 'completed');
+    const copy = settled.messages.find(row => row.role === 'user')?.text;
+    assert.equal(copy, 'Reply when the native timer triggers');
+    assert.equal(settled.sessions.find(row => row.id === current.sessionId).unread, false);
+    await wait(view => view.scheduleRevision > created.state.scheduleRevision + 1);
+    const saved = await request({ type: 'schedule', action: { type: 'read' } });
+    assert.equal(saved.schedule.results[0].trigger, 'schedule');
+  });
+});
+
+test('a goal uses the native autonomous loop and keeps its run state in the conversation', async t => {
+  await hostTest(t, async ({ start, wait, request }) => {
+    await start();
+    const result = await request({ type: 'presetCommand', line: '/goal Continue a test objective' });
+    assert.match(result.commandFeedback, /Goal created/u);
+    const view = await wait(state => state.preset?.goal?.roundsStarted > 0 &&
+      state.messages.some(row => row.role === 'assistant'));
+    assert.equal(view.preset.goal.objective, 'Continue a test objective');
+  });
+});
+
+test('a detached manual conversation can finish while another conversation is open', async t => {
+  await hostTest(t, async ({ start, wait, request }) => {
+    const current = await start();
+    const sent = await request({ type: 'send', text: 'Keep this reply in progress' });
+    await wait(view => view.status === 'running' && view.canSwitchSession);
+    await request({ type: 'new' });
+    const foreground = await wait(view => view.status === 'ready' && view.sessionId !== current.sessionId);
+    await request({ type: 'select', targetId: current.sessionId });
+    const reattached = await wait(view => view.sessionId === current.sessionId && view.status === 'running');
+    assert.equal(reattached.runId, sent.state.runId);
+    await request({ type: 'select', targetId: foreground.sessionId });
+    await wait(view => view.sessionId === foreground.sessionId &&
+      view.sessions.some(row => row.id === current.sessionId && row.unread && !row.running));
+    await request({ type: 'select', targetId: current.sessionId });
+    const resumed = await wait(view => view.status === 'ready' && view.sessionId === current.sessionId);
+    assert.equal(resumed.messages.find(row => row.role === 'assistant')?.text, 'Native schedule response');
+  });
+});
+
+test('editing a reusable schedule keeps its reserved and already used conversation', async t => {
+  await hostTest(t, async ({ start, wait, request }) => {
+    const foreground = await start();
+    const created = await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: 'Reusable schedule', text: 'Keep this scheduled chat', at: Date.now() + 60000,
+      rule: { kind: 'once' }, target: 'new_once',
+    } } });
+    const task = created.schedule.tasks[0];
+    assert.ok(task.sessionId && task.sessionId !== foreground.sessionId);
+    const delivery = await request({ type: 'schedule', action: { type: 'run', id: task.id } });
+    assert.equal(delivery.schedule.results[0].sessionId, task.sessionId);
+    await wait(state => state.sessions.some(row => row.id === task.sessionId && !row.running));
+    const stored = (await request({ type: 'schedule', action: { type: 'read' } })).schedule.tasks[0];
+    const updated = await request({ type: 'schedule', action: { type: 'save', draft: { ...stored, name: 'Renamed reusable schedule' } } });
+    assert.equal(updated.schedule.tasks[0].sessionId, task.sessionId);
+  });
+});
+
+test('the native scheduler persists a zoned cron and an RRULE for new conversations', async t => {
+  await hostTest(t, async ({ start, request }) => {
+    await start();
+    const at = Date.now() + 48 * 60 * 60 * 1000;
+    const from = new Date(at).toISOString().replace(/[-:]/gu, '').replace(/\.\d+Z$/u, 'Z');
+    const rules = [
+      { kind: 'cron', expression: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+      { kind: 'rrule', expression: 'DTSTART:' + from + '\nRRULE:FREQ=DAILY' },
+    ];
+    for (const rule of rules) await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: rule.kind, text: 'Scheduled message', at, rule, target: 'new',
+    } } });
+    const { schedule } = await request({ type: 'schedule', action: { type: 'read' } });
+    assert.equal(schedule.tasks.find(task => task.rule.kind === 'cron')?.rule.timeZone, 'Asia/Shanghai');
+    assert.match(schedule.tasks.find(task => task.rule.kind === 'rrule')?.rule.expression ?? '', /FREQ=DAILY/u);
+    assert.ok(schedule.tasks.every(task => task.target === 'new' && task.at > Date.now()));
+  });
+});
+
+test('an unclean exit requires confirmation before the native scheduler resumes', async t => {
+  await hostTest(t, async ({ start, crash, request }) => {
+    const current = await start();
+    await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: 'Review after crash', text: 'Check this task', at: Date.now() + 60000, rule: { kind: 'once' },
+    } } });
+    await crash();
+    await start();
+    const paused = await request({ type: 'schedule', action: { type: 'read' } });
+    assert.equal(paused.schedule.autoEnabled, false);
+    assert.equal(paused.schedule.confirmationRequired, true);
+    await assert.rejects(request({ type: 'schedule', action: { type: 'run', id: paused.schedule.tasks[0].id } }));
+    const resumed = await request({ type: 'schedule', action: { type: 'auto', enabled: true } });
+    assert.equal(resumed.schedule.autoEnabled, true);
+    assert.equal((await request({ type: 'read' })).state.sessionId, current.sessionId);
+  });
+});
+
+test('the official command job survives a conversation switch and permits output and stop only by owner', async t => {
+  await hostTest(t, async ({ start, wait, request, workspace }) => {
+    const current = await start();
+    await request({ type: 'permissionMode', mode: 'danger-full-access' });
+    await request({ type: 'send', text: 'Start BACKGROUND_TEST' });
+    const initial = await wait(state => state.status === 'ready' && state.jobs?.some(job => job.status === 'running'));
+    const job = initial.jobs.find(row => row.status === 'running');
+    assert.equal(job.sessionId, current.sessionId);
+    await request({ type: 'new' });
+    const foreground = await wait(state => state.status === 'ready' && state.sessionId !== current.sessionId);
+    const action = { type: 'read', sessionId: current.sessionId, id: job.id, offset: 0 };
+    await assert.rejects(request({ type: 'job', action: { ...action, sessionId: foreground.sessionId } }));
+    let text = '';
+    for (let count = 0; count < 24 && !text.includes('background-marker'); count++) {
+      await delay(80);
+      ({ jobOutput: { text } } = await request({ type: 'job', action }));
+    }
+    assert.match(text, /background-marker/u);
+    await request({ type: 'job', action: { ...action, type: 'stop' } });
+    await wait(state => state.jobs?.some(row => row.id === job.id && row.status === 'killed'));
+    await request({ type: 'send', text: 'Present REPORT_TEST' });
+    const delivered = await wait(state => state.status === 'ready' && state.messages.some(row => row.delivery?.files.length));
+    const file = delivered.messages.find(row => row.toolName === 'present')?.delivery?.files[0];
+    assert.equal(file?.path, join(workspace, 'report.md'));
+    assert.equal(file?.label, 'Report');
+  }, { jobs: true });
+});
+
+test('an explicit session citation reaches the model and keeps its original link in chat history', async t => {
+  await hostTest(t, async ({ start, wait, request }) => {
+    const source = await start();
+    await request({ type: 'send', text: 'Reference context evidence' });
+    await wait(state => state.status === 'ready' && state.outcome === 'completed');
+    await request({ type: 'new' });
+    await wait(state => state.status === 'ready' && state.sessionId !== source.sessionId);
+    const uri = Buffer.from(JSON.stringify(source.sessionId)).toString('base64url');
+    const mention = 'Use @[Source](dsh-session:' + uri + ')';
+    await request({ type: 'send', text: mention });
+    const settled = await wait(state => state.status === 'ready' && state.outcome === 'completed');
+    assert.equal(settled.messages.find(row => row.role === 'user')?.text, mention);
+    assert.equal(settled.messages.find(row => row.role === 'assistant')?.text, 'The model received the referenced conversation');
+  });
+});

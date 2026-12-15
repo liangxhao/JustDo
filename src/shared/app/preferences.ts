@@ -26,6 +26,7 @@ export interface Preferences extends Appearance {
   browserHtmlLinkTarget: BrowserLinkTarget;
   language: Language | 'system';
   preventSleep: boolean;
+  showArchivedSessions: boolean;
   shortcuts: Shortcuts;
 }
 
@@ -45,5 +46,5 @@ export const preferenceDefaults: Preferences = {
   browserSearchTemplate: null,
   browserWebLinkTarget: BrowserLinkTarget.Embedded,
   browserHtmlLinkTarget: BrowserLinkTarget.Embedded,
-  ...appearanceDefaults, language: 'system', preventSleep: false, shortcuts: {},
+  ...appearanceDefaults, language: 'system', preventSleep: false, showArchivedSessions: false, shortcuts: {},
 };

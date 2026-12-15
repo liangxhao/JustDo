@@ -56,6 +56,17 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     message.attachments?.some(attachment => attachment.name === 'queue.txt')));
   assert.equal(await run("q('#prompt').value"), '保留新草稿');
   assert.notEqual((await state()).settledRunId, runId);
+  await check('summary replaces the separate conversation outline entry', "q('#chat-actions #chat-summary-toggle') && !q('#chat-actions button[aria-label=会话大纲]')");
+  await click('#chat-summary-toggle');
+  await check('summary outline includes previous prompts and omits empty sections', `
+    q('#chat-summary[role=dialog] #chat-outline')?.textContent.includes('排队测试') &&
+    q('#chat-outline li:nth-child(2)') && !q('#chat-summary-subtasks, #chat-summary-progress, #chat-summary-deliverables')
+  `);
+  await capture('desktop-chat-summary.png');
+  await click('#chat-outline li:first-child button');
+  await check('outline jumps without changing conversation', "!q('#chat-summary') && chat('.chat-scroll-down')");
+  assert.equal((await state()).sessionId, sessionId);
+  await click('.chat-scroll-down');
   const firstMarker = '.chat-minimap__item:first-child';
   await check('minimap highlights the last prompt at the bottom',
     "chat('.chat-minimap__item:last-child')?.getAttribute('aria-current') === 'true'");
@@ -90,6 +101,17 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await click('.chat-markdown [data-file-path="项目记录.txt"]');
   await check('preview linked file', "q('#file-editor .view-lines')?.textContent.includes('四件') && q('#file-editor').checkVisibility()");
   await click('#panel-close');
+  await run("(() => { q('#prompt').focus(); input('#prompt', '@项目'); })()");
+  await check('file mention only lists workspace matches',
+    "q('#composer-suggestions li')?.textContent.includes('项目记录.txt') && q('#prompt').value === '@项目'");
+  await run("q('#prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))");
+  await check('accepting a mention changes the draft without sending',
+    "q('#prompt').value === '@项目记录.txt ' && !q('#composer-suggestions')");
+  await run("input('#prompt', '/')");
+  await check('slash menu offers the native compact command', "q('#composer-suggestions')?.textContent.includes('/compact')");
+  await run("q('#prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+  await check('closing command suggestions preserves the draft', "!q('#composer-suggestions') && q('#prompt').value === '/'");
+  await run("input('#prompt', '')");
   await verifyMessageLinks({ run, click, check, messageLink, messageLinkRequests });
   await showLauncher({ run, click, check });
   await send('排队测试中断');

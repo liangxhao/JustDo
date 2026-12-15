@@ -1,4 +1,5 @@
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { dirname } from 'node:path';
@@ -10,16 +11,16 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import type { Installed } from '../../node/plugins/store.js';
-import { bundlePath } from '../../node/plugins/bundle.js';
+import { bundleComponents, bundlePath } from '../../node/plugins/bundle.js';
 import { connection, environment, scope } from '../../node/plugins/mcp.js';
 import { readView } from './mcp-history.js';
 import { fileAppExtensions } from '../../shared/preview/file-apps.js';
 import { oauthFetch } from './mcp-access.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
-import type { DiscoveredSkill, PanelApp, SessionView } from '../../shared/protocol.js';
+import type { PanelApp, SessionView } from '../../shared/protocol.js';
 import { readMcpAppIcons } from '../../shared/plugins/mcp-app-icons.js';
 import { runtimeSettingsDefaults } from '../../shared/agents/runtime-settings.js';
-import type { LocalSkills } from './local-skills.js';
+import { type BundledSkill, installSkillTools, type LocalSkills } from './local-skills.js';
 
 export type Approve = (path: string, content: string, signal: AbortSignal,
   kind?: NonNullable<SessionView['approval']>['kind'], before?: string) => Promise<boolean>;
@@ -87,7 +88,8 @@ async function listMcpTools(client: Client, signal: AbortSignal) {
   throw new Error('MCP pagination limit');
 }
 
-async function connect(ctx: Context, entry: Installed, approve: Approve, timeout: number, credentials: Credentials, rules: readonly OutboundHeaderRule[]) {
+async function connect(ctx: Context, entry: Installed, approve: Approve, timeout: number, credentials: Credentials,
+  rules: readonly OutboundHeaderRule[], disconnected: (id: string) => void) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
     capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
   });
@@ -97,9 +99,20 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, timeout
   const app: PanelApp = { id: entry.id, name: entry.name, tools: [] };
   const views = new Map<string, string>();
   const callable = new Set<string>();
-  const close = async () => {
+  let connected = false;
+  let closed = false;
+  function release() {
+    if (closed) return false;
+    closed = true;
     for (const dispose of disposers) dispose();
+    return true;
+  }
+  const close = async () => {
+    release();
     await client.close().catch(() => {});
+  };
+  client.onclose = () => {
+    if (release() && connected) disconnected(entry.id);
   };
   try {
     const transport = createTransport(entry, credentials, startup.signal, rules);
@@ -162,6 +175,8 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, timeout
     }
     app.icons ??= uiIcons ?? toolIcons;
     startup.signal.throwIfAborted();
+    if (closed) throw new Error('MCP connection closed during startup');
+    connected = true;
     ctx.effect(() => close, 'desktop.mcp');
     return {
       app,
@@ -201,69 +216,28 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, timeout
   }
 }
 
+async function importPlugin(location: string) {
+  const module = await import(location);
+  const plugin = module.default ?? module;
+  if (typeof plugin !== 'function' && typeof plugin?.apply !== 'function') throw new Error('Missing plugin entry');
+  return plugin;
+}
+
+async function disposeBundle(fibers: Fiber[]) {
+  for (const fiber of fibers.toReversed()) {
+    try { await fiber.dispose(); }
+    catch { console.warn('[Extensions] Could not release a failed component'); }
+  }
+}
+
 export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve,
   credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = [],
   timeout = runtimeSettingsDefaults.mcpToolTimeoutSeconds * 1000, localSkills?: LocalSkills,
-  bundled: ReadonlyArray<{ name: string; description: string; content: string }> = []) {
+  bundled: readonly BundledSkill[] = []) {
   const errors: string[] = [];
-  const bundledByName = new Map(bundled.map(skill => [skill.name, skill]));
-  const bundledSummary = bundled.map(({ name, description }): DiscoveredSkill => ({ name, description, bundled: true }));
-  const imported = new Map(entries.filter(row => row.kind === 'skill' && !bundledByName.has(row.name))
-    .map(skill => [skill.name, skill]));
-  const skills = [...bundledSummary, ...imported.values()];
-  let skillDescription: string | undefined;
-  let unregisterSkillTool: (() => void) | undefined;
-
-  async function setSkillTool(available: DiscoveredSkill[]) {
-    const description = available.length ? 'Read the instructions of an installed skill by name. Available skills: ' +
-      available.map(row => row.name + ' — ' + row.description).join('\n') : undefined;
-    if (description === skillDescription) return;
-    await unregisterSkillTool?.();
-    unregisterSkillTool = undefined;
-    skillDescription = undefined;
-    if (description === undefined) return;
-    unregisterSkillTool = ctx.tools.register(defineTool({
-      name: 'load_skill', description,
-      parameters: { name: { type: 'string', required: true },
-        file: { type: 'string', description: 'Optional exact relative path from the skill bundle.' } },
-      output,
-      async execute({ name, file }, { signal }) {
-        const bundledSkill = bundledByName.get(name);
-        if (bundledSkill) {
-          if (file !== undefined && file !== 'SKILL.md') throw new Error('Unknown skill file');
-          return bundledSkill.content;
-        }
-        const skill = imported.get(name);
-        if (!skill) {
-          const source = await localSkills?.load(name, file, signal);
-          if (source === undefined) throw new Error('Unknown skill');
-          return source;
-        }
-        if (file !== undefined && file !== 'SKILL.md') {
-          if (!skill.materials || !Object.hasOwn(skill.materials, file)) throw new Error('Unknown skill file');
-          return skill.materials[file];
-        }
-        const names = Object.keys(skill.materials ?? {});
-        return names.length ? skill.source + '\n\nAvailable files (load_skill file): ' + JSON.stringify(names) : skill.source;
-      },
-    }));
-    skillDescription = description;
-  }
-
-  await setSkillTool(skills);
-  async function listDiscoveredSkills() {
-    if (!localSkills) return bundledSummary;
-    let found: DiscoveredSkill[];
-    try {
-      await localSkills.refresh();
-      found = (await localSkills.list()).filter(skill => !imported.has(skill.name) && !bundledByName.has(skill.name));
-    } catch (error) {
-      await setSkillTool(skills);
-      throw error;
-    }
-    await setSkillTool([...skills, ...found]);
-    return [...bundledSummary, ...found];
-  }
+  const skills = entries.filter(row => row.kind === 'skill');
+  const { listDiscoveredSkills, invalidSkills } = await installSkillTools(ctx, skills, localSkills, bundled);
+  errors.push(...invalidSkills);
 
   const roots: string[] = [];
   if (entries.some(entry => entry.kind === 'plugin')) {
@@ -278,40 +252,73 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
     });
     ctx.effect(() => () => hooks.deregister(), 'desktop.pluginImports');
   }
-  const plugins = new Map<string, Fiber>();
+  const plugins = new Map<string, Fiber[]>();
   for (const item of entries.filter(entry => entry.kind === 'plugin')) {
+    const fibers: Fiber[] = [];
     try {
-      let location: string;
       if (item.bundle) {
         const root = dirname(process.env.HARNESS_EXTENSIONS!);
         roots.push(pathToFileURL(bundlePath(root, item.bundle)).href + '/');
-        location = pathToFileURL(bundlePath(root, item.bundle, item.source)).href;
-      } else location = 'data:text/javascript;base64,' + Buffer.from(item.source).toString('base64');
-      const module = await import(location);
-      const plugin = module.default ?? module;
-      if (typeof plugin !== 'function' && typeof plugin?.apply !== 'function') throw new Error('Missing plugin entry');
-      plugins.set(item.id, await ctx.plugin(plugin));
+        const file = (source: string) => bundlePath(root, item.bundle!, source);
+        if (item.source === 'package.json') {
+          const manifest = JSON.parse(readFileSync(file('package.json'), 'utf8'));
+          const rows = bundleComponents(manifest, source => readFileSync(file(source)));
+          for (const row of rows) {
+            if (!row.enabled) continue;
+            const location = row.path ? pathToFileURL(file(row.path)).href : row.name;
+            fibers.push(ctx.plugin(await importPlugin(location), row.config));
+          }
+        } else {
+          fibers.push(ctx.plugin(await importPlugin(pathToFileURL(file(item.source)).href)));
+        }
+      } else {
+        const location = 'data:text/javascript;base64,' + Buffer.from(item.source).toString('base64');
+        fibers.push(ctx.plugin(await importPlugin(location)));
+      }
+      plugins.set(item.id, fibers);
     } catch {
       errors.push(item.id);
+      await disposeBundle(fibers);
     }
   }
-  // A plugin can remain pending until a later module provides its dependencies.
-  for (const [id, fiber] of plugins) {
+  // A component can remain pending until a later component provides its services.
+  for (const [id, fibers] of plugins) {
     try {
-      await fiber.await();
-      if (fiber.state !== ctx.fiber.state) errors.push(id);
+      for (const fiber of fibers) {
+        await fiber.await();
+        if (fiber.state !== ctx.fiber.state) throw new Error('Extension component did not activate');
+      }
     } catch {
       errors.push(id);
+      await disposeBundle(fibers);
     }
   }
-  const apps = await Promise.all(entries.filter(entry => entry.kind === 'mcp').map(async entry => {
+  const appServices = new Map<string, Awaited<ReturnType<typeof connect>>>();
+  const apps: PanelApp[] = [];
+  const disconnectListeners = new Set<() => void>();
+  function disconnected(id: string) {
+    errors.push(id);
+    appServices.delete(id);
+    const index = apps.findIndex(app => app.id === id);
+    if (index !== -1) apps.splice(index, 1);
+    for (const listener of disconnectListeners) listener();
+  }
+  const connections = await Promise.all(entries.filter(entry => entry.kind === 'mcp').map(async entry => {
     try {
-      return await connect(ctx, entry, approve, timeout, credentials, rules);
+      return await connect(ctx, entry, approve, timeout, credentials, rules, disconnected);
     } catch {
       errors.push(entry.id);
     }
   }));
-  const appServices = new Map(apps.flatMap(service => service ? [[service.app.id, service] as const] : []));
-  return { extensionErrors: errors, appServices, listDiscoveredSkills: (localSkills || bundledSummary.length) ? listDiscoveredSkills : undefined,
-    apps: apps.flatMap(service => service && (service.app.tools.length || service.app.fileTools?.length) ? [service.app] : []) };
+  for (const service of connections) {
+    if (!service || errors.includes(service.app.id)) continue;
+    appServices.set(service.app.id, service);
+    if (service.app.tools.length || service.app.fileTools?.length) apps.push(service.app);
+  }
+  return { extensionErrors: errors, appServices, listDiscoveredSkills, apps,
+    onMcpDisconnect(listener: () => void) {
+      disconnectListeners.add(listener);
+      return () => { disconnectListeners.delete(listener); };
+    },
+  };
 }

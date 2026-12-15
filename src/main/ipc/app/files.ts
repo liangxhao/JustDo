@@ -4,7 +4,7 @@ import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { type BrowserWindow, shell } from 'electron';
+import { app, type BrowserWindow, shell } from 'electron';
 
 import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
 import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
@@ -321,7 +321,7 @@ function compare(base: Snapshot, latest: Snapshot): FileReview {
 }
 
 export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () => string | undefined,
-  currentSession: () => string | undefined = () => undefined) {
+  currentSession: () => string | undefined = () => undefined, session: () => string | undefined = () => undefined) {
   let active: (Root & { base?: Snapshot; review?: Promise<FileReview> }) | undefined;
   const assets = connectFilePreviewAssets(win);
   win.once('closed', () => { active = undefined; });
@@ -423,6 +423,18 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
       if (action === 'chrome') return filePreviewKind(file) === 'html' && launchChrome(pathToFileURL(file).href);
       if (process.platform !== 'win32') return false;
       await showWindowsOpenWithDialog(file, win.getNativeWindowHandle());
+      return true;
+    } catch { return false; }
+  });
+  listen(FileChannel.DragDelivery, async (input, selected) => {
+    const { sessionId, path } = (input ?? {}) as { sessionId?: unknown; path?: unknown };
+    if (typeof sessionId !== 'string' || sessionId !== session()) return false;
+    const lease = await access(selected, path);
+    if (!lease) return false;
+    try {
+      const icon = await app.getFileIcon(lease.file, { size: 'normal' });
+      if (!lease.current()) return false;
+      win.webContents.startDrag({ file: lease.file, icon });
       return true;
     } catch { return false; }
   });

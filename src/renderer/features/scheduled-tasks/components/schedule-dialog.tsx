@@ -17,11 +17,13 @@ const labels = {
     title: '定时任务', tasks: '任务', inbox: '收件箱', taskHint: '通过定时任务自动化 AI 工作流',
     inboxTitle: '执行收件箱', inboxHint: '集中查看任务的提交记录及需要处理的异常',
     refresh: '刷新', create: '新建任务', createFirst: '创建第一个任务', empty: '暂无定时任务',
-    emptyHint: '设置计划，在原对话空闲时定时发送消息。', search: '搜索任务名称或内容', custom: '自定义任务',
+    emptyHint: '按计划向指定对话发送消息，也可以为任务创建新对话。', search: '搜索任务名称或内容', custom: '自定义任务',
     customHint: '在此管理、编辑和运行你创建的任务', noMatch: '没有符合条件的任务', clear: '清除筛选',
     all: '全部', active: '已启用', paused: '已暂停', failed: '未确认', unread: '未读', markAll: '全部已读',
     emptyInbox: '暂无执行结果', emptyUnread: '没有未读执行结果', allTasks: '全部任务',
-    unknown: '发送未确认', sent: '已提交', skipped: '已跳过',
+    unknown: '发送未确认', sent: '已提交', skipped: '已跳过', cron: 'Cron', rrule: 'RRULE',
+    target: '任务目标', original: '指定对话', newOnce: '创建并复用任务对话', newEach: '每次创建新对话',
+    expression: '表达式', timeZone: '时区',
     run: '立即运行', history: '运行历史', edit: '编辑任务', remove: '删除任务', details: '运行详情',
     read: '标为已读', deleteResult: '删除执行结果', openChat: '查看原对话', close: '关闭', back: '返回对话',
     cancel: '取消', save: '保存更改', next: '下次运行', last: '上次运行', none: '暂无运行记录',
@@ -32,6 +34,7 @@ const labels = {
     settings: '定时任务设置', autoRun: '启用自动调度',
     autoHint: '关闭后暂停自动触发。任务和各自的启用状态会保留，仍可立即运行。',
     autoPaused: '自动调度已暂停。可在右上角的定时任务设置中重新启用。',
+    needsConfirmation: '上次退出时有任务的投递状态可能未确认。核对原对话后，可在定时任务设置中恢复调度。',
     enableFailed: '无法启用此任务，请检查本地存储。已过期的单次任务需修改执行时间。',
     today: '今天', yesterday: '昨天',
     bound: '关联对话', currentChat: '当前对话', future: '请选择未来的有效时间，间隔须为正整数。',
@@ -39,7 +42,7 @@ const labels = {
     failedStore: '无法读写任务。请检查本地存储后刷新。',
     saveFailed: '未能保存任务。请检查输入和本地存储。',
     runTitle: '立即运行任务', runHint: '将在关联对话发送下列消息，本次运行不改变原计划。',
-    runUnavailable: '请打开原对话并清空草稿，等待对话空闲后再运行。',
+    runUnavailable: '请等当前操作完成后再运行。',
     notRun: '无法立即运行，请检查关联对话和收件箱。',
     deleteTaskHint: '删除此任务后，将取消未来的安排。已有记录仍可在收件箱查看。',
     deleteReceiptHint: '删除此条记录后，原对话和任务计划仍会保留。',
@@ -53,12 +56,14 @@ const labels = {
     title: 'Scheduled Tasks', tasks: 'Tasks', inbox: 'Inbox', taskHint: 'Automate AI workflows with scheduled tasks',
     inboxTitle: 'Execution Inbox', inboxHint: 'Review task submissions and entries that need attention',
     refresh: 'Refresh', create: 'New Task', createFirst: 'Create Your First Task', empty: 'No scheduled tasks',
-    emptyHint: 'Set a schedule to send a message while its chat is active and idle.', search: 'Search task name or content',
+    emptyHint: 'Schedule a message for a linked chat or create a chat for the task.', search: 'Search task name or content',
     custom: 'Custom tasks', customHint: 'Manage, edit and run your scheduled tasks here',
     noMatch: 'No tasks match these filters', clear: 'Clear filters', all: 'All', active: 'Enabled', paused: 'Paused',
     failed: 'Unconfirmed', unread: 'Unread', markAll: 'Mark all as read', emptyInbox: 'No execution results',
     emptyUnread: 'No unread results', allTasks: 'All tasks', unknown: 'Submission unconfirmed', sent: 'Submitted',
-    skipped: 'Skipped', run: 'Run Now', history: 'Run History', edit: 'Edit Task', remove: 'Delete Task',
+    skipped: 'Skipped', cron: 'Cron', rrule: 'RRULE', target: 'Destination', original: 'Linked conversation',
+    newOnce: 'Create and reuse conversation', newEach: 'Create a conversation each time', expression: 'Expression', timeZone: 'Time zone',
+    run: 'Run Now', history: 'Run History', edit: 'Edit Task', remove: 'Delete Task',
     details: 'Run Details', read: 'Mark as read', deleteResult: 'Delete result', openChat: 'Open original chat',
     close: 'Close', back: 'Return to chat', cancel: 'Cancel', save: 'Save Changes', next: 'Next', last: 'Last',
     none: 'No run history', createTitle: 'Create Task', editorHint: 'Define the message and its schedule',
@@ -69,6 +74,7 @@ const labels = {
     settings: 'Scheduler Settings', autoRun: 'Enable automatic scheduling',
     autoHint: 'Pause automatic runs while preserving your tasks and their enabled states. Run Now remains available.',
     autoPaused: 'Automatic scheduling is paused. Use Scheduler Settings to resume it.',
+    needsConfirmation: 'A delivery may be unconfirmed after the last exit. Review the original chat before resuming in Scheduler Settings.',
     enableFailed: 'Could not enable this task. Check local storage and reschedule any expired one-time task.',
     today: 'Today', yesterday: 'Yesterday',
     enabledHint: 'Start running on schedule after saving', bound: 'Linked chat', currentChat: 'Current chat',
@@ -77,7 +83,7 @@ const labels = {
     failedStore: 'Cannot read or write tasks. Check local storage and refresh.',
     saveFailed: 'The task could not be saved. Check the inputs and local storage.',
     runTitle: 'Run Task Now', runHint: 'Send this message to the linked chat and keep its existing schedule.',
-    runUnavailable: 'Open the linked chat and clear drafts. Wait until the chat is idle before running.',
+    runUnavailable: 'Wait for the current operation to finish.',
     notRun: 'The task could not run. Check the linked chat and the Inbox.',
     deleteTaskHint: 'Deleting this task cancels future runs. Existing entries remain in the Inbox.',
     deleteReceiptHint: 'Deleting this entry keeps the chat and task schedule.',
@@ -96,7 +102,7 @@ type Filter = 'all' | 'active' | 'paused' | 'failed';
 type Overlay = { kind: 'create'; sessionId: string; sessionTitle: string } | { kind: 'settings' } |
   { kind: 'edit' | 'run' | 'deleteTask' | 'history'; id: string } |
   { kind: 'details' | 'deleteResult'; id: string };
-const cycles = ['daily', 'weekdays', 'weekly', 'monthly', 'interval'] as const;
+const cycles = ['daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron', 'rrule'] as const;
 
 function localTime(at: number) {
   const date = new Date(at);
@@ -170,24 +176,36 @@ function Editor({ task, controller, binding, t, onClose }: {
   const [time, setTime] = useState(() => localTime(task?.at ?? newTime()));
   const [kind, setKind] = useState<ScheduleRule['kind']>(task?.rule.kind ?? 'once');
   const [interval, setInterval] = useState(task?.rule.kind === 'interval' ? String(task.rule.minutes) : '60');
+  const [expression, setExpression] = useState(task?.rule.kind === 'cron' || task?.rule.kind === 'rrule' ? task.rule.expression : '');
+  const [timeZone, setTimeZone] = useState(() =>
+    task?.rule.kind === 'cron' ? task.rule.timeZone : Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const [target, setTarget] = useState(task?.target ?? 'session');
+  const [saving, setSaving] = useState(false);
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   const [error, setError] = useState<'future' | 'saveFailed'>();
   const mode = kind === 'once' ? 'once' : 'recurring';
   const sessionTitle = task?.sessionTitle ?? binding.sessionTitle;
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const rule: ScheduleRule = kind === 'interval' ? { kind, minutes: Number(interval) } : { kind };
+    if (saving) return;
+    const rule: ScheduleRule = kind === 'interval' ? { kind, minutes: Number(interval) }
+      : kind === 'cron' ? { kind, expression: expression.trim(), timeZone: timeZone.trim() }
+        : kind === 'rrule' ? { kind, expression } : { kind };
     const at = task && time === localTime(task.at) ? task.at : new Date(time).getTime();
     const unchanged = !!task && at === task.at && kind === task.rule.kind &&
       (rule.kind !== 'interval' || (task.rule.kind === 'interval' && rule.minutes === task.rule.minutes));
-    if (!Number.isFinite(at) || (!unchanged && at <= Date.now()) ||
+    if (!Number.isFinite(at) || (kind === 'once' && !unchanged && at <= Date.now()) ||
         (rule.kind === 'interval' && (!Number.isSafeInteger(rule.minutes) || rule.minutes < 1 || rule.minutes > maxScheduleInterval))) {
       setError('future');
       return;
     }
     if (!text.trim()) return;
     const title = name.trim() || (task?.name ?? text.trim().split(/\r?\n/u)[0].slice(0, maxScheduleName));
-    if (!controller.save({ id: task?.id, name: title, text: text.trim(), at, enabled, rule, ...binding })) {
+    setSaving(true);
+    const saved = await controller.save({ ...binding, sessionId: target === 'session' ? binding.sessionId || undefined : undefined,
+      id: task?.id, revision: task?.revision, name: title, text: text.trim(), at, enabled, rule, target });
+    setSaving(false);
+    if (!saved) {
       setError('saveFailed');
       return;
     }
@@ -196,7 +214,7 @@ function Editor({ task, controller, binding, t, onClose }: {
 
   return <ScheduleModal id="schedule-editor" title={task ? t.edit : t.createTitle} subtitle={t.editorHint}
     closeLabel={t.close} onClose={onClose}>
-    <form onSubmit={submit}>
+    <form onSubmit={event => void submit(event)}>
       <div className="schedule-modal-body schedule-editor-fields">
         <label>{t.name}<input id="schedule-name" data-schedule-focus value={name} maxLength={maxScheduleName}
           placeholder={t.namePlaceholder} onChange={event => { setName(event.target.value); setError(undefined); }} /></label>
@@ -218,10 +236,19 @@ function Editor({ task, controller, binding, t, onClose }: {
             <input id="schedule-interval" type="number" min="1" max={maxScheduleInterval} step="1" required value={interval}
               onChange={event => { setInterval(event.target.value); setError(undefined); }} />
           </label>}
-          <label>{t.when}<input id="schedule-time" type="datetime-local" required step={1} value={time}
-            onChange={event => { setTime(event.target.value); setError(undefined); }} /></label>
+          {kind === 'cron' || kind === 'rrule' ? <label>{t.expression}<textarea required value={expression} maxLength={4096}
+            onChange={event => { setExpression(event.target.value); setError(undefined); }} /></label>
+            : kind !== 'interval' && <label>{t.when}<input id="schedule-time" type="datetime-local" required step={1} value={time}
+              onChange={event => { setTime(event.target.value); setError(undefined); }} /></label>}
+          {kind === 'cron' && <label>{t.timeZone}<input required value={timeZone} maxLength={100} placeholder="Asia/Shanghai"
+            onChange={event => { setTimeZone(event.target.value); setError(undefined); }} /></label>}
         </fieldset>
-        <p className="schedule-bound"><UserIcon />{t.bound} · {sessionTitle || t.currentChat}</p>
+        <label>{t.target}<select value={target} onChange={event => {
+          const value = event.target.value;
+          if (value === 'session' || value === 'new_once' || value === 'new') setTarget(value);
+        }}><option value="session">{t.original}</option><option value="new_once">{t.newOnce}</option>
+          <option value="new">{t.newEach}</option></select></label>
+        {target === 'session' && <p className="schedule-bound"><UserIcon />{t.bound} · {sessionTitle || t.currentChat}</p>}
         <div className="schedule-enable">
           <div><label htmlFor="schedule-enabled">{t.enabledNow}</label><p>{t.enabledHint}</p></div>
           <button id="schedule-enabled" type="button" className="schedule-switch" role="switch"
@@ -233,7 +260,7 @@ function Editor({ task, controller, binding, t, onClose }: {
       </div>
       <footer>
         <button type="button" className="schedule-action" onClick={onClose}>{t.cancel}</button>
-        <button type="submit" id="schedule-save" className="schedule-action" data-primary disabled={!text.trim() || !time}>
+        <button type="submit" id="schedule-save" className="schedule-action" data-primary disabled={saving || !text.trim() || !time}>
           {task ? t.save : t.createTitle}
         </button>
       </footer>
@@ -314,7 +341,7 @@ export function SchedulePage({
 }: SchedulePageProps) {
   const language = i18nService.getLanguage();
   const t = labels[language];
-  const { tasks, results, failed, unread, autoEnabled } = controller;
+  const { tasks, results, failed, unread, autoEnabled, confirmationRequired } = controller;
   const [tab, selectTab] = useState<Tab>('tasks');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -322,7 +349,7 @@ export function SchedulePage({
   const [resultTask, setResultTask] = useState('');
   const [overlay, setOverlay] = useState<Overlay>();
   const [running, setRunning] = useState(false);
-  const [actionError, setActionError] = useState<'notRun' | 'enableFailed'>();
+  const [actionError, setActionError] = useState<'notRun' | 'enableFailed' | 'failedStore'>();
   const task = overlay && (overlay.kind === 'edit' || overlay.kind === 'run' ||
     overlay.kind === 'deleteTask' || overlay.kind === 'history') ? tasks.find(row => row.id === overlay.id) : undefined;
   const receipt = overlay && (overlay.kind === 'details' || overlay.kind === 'deleteResult')
@@ -406,7 +433,7 @@ export function SchedulePage({
             </button>
           </div>
         </div>
-        {!autoEnabled && <p className="schedule-notice" role="status">{t.autoPaused}</p>}
+        {!autoEnabled && <p className="schedule-notice" role="status">{confirmationRequired ? t.needsConfirmation : t.autoPaused}</p>}
         <div className="schedule-filters">
           <label className="schedule-search"><MagnifyingGlassIcon />
             <input id="schedule-search" type="search" value={search} placeholder={t.search} aria-label={t.search}
@@ -429,9 +456,9 @@ export function SchedulePage({
           </div>
           <div className="schedule-grid" data-compact={visible.length <= 2 || undefined}>
             {visible.map(row => <TaskCard key={row.id} task={row} last={latest.get(row.id)} language={language} t={t} disabled={failed}
-              ready={canRun && !failed && !running && row.sessionId === sessionId}
+              ready={canRun && !failed && !running && !row.running && !confirmationRequired}
               onOpenSession={row.sessionId !== sessionId && sessionAvailable(row.sessionId) ? () => openLinkedChat(row.sessionId) : undefined}
-              onToggle={() => setActionError(controller.setEnabled(row.id, !row.enabled) ? undefined : 'enableFailed')}
+              onToggle={() => { void controller.setEnabled(row.id, !row.enabled).then(ok => setActionError(ok ? undefined : 'enableFailed')); }}
               onAction={kind => { setActionError(undefined); setOverlay({ kind, id: row.id }); }} />)}
           </div>
         </section>}
@@ -490,9 +517,9 @@ export function SchedulePage({
     {overlay?.kind === 'settings' && <ScheduleModal id="schedule-settings-dialog" title={t.settings} closeLabel={t.close} onClose={close}>
       <div className="schedule-modal-body schedule-editor-fields">
         <div className="schedule-enable">
-          <div><label htmlFor="schedule-auto-enabled">{t.autoRun}</label><p>{t.autoHint}</p></div>
+          <div><label htmlFor="schedule-auto-enabled">{t.autoRun}</label><p>{confirmationRequired ? t.needsConfirmation : t.autoHint}</p></div>
           <button id="schedule-auto-enabled" type="button" role="switch" className="schedule-switch" aria-checked={autoEnabled}
-            aria-label={t.autoRun} disabled={failed} onClick={() => controller.setAutoEnabled(!autoEnabled)}><i aria-hidden="true" /></button>
+            aria-label={t.autoRun} disabled={failed} onClick={() => void controller.setAutoEnabled(!autoEnabled)}><i aria-hidden="true" /></button>
         </div>
         {failed && <p className="schedule-alert" role="alert">{t.failedStore}</p>}
       </div>
@@ -504,7 +531,7 @@ export function SchedulePage({
       <footer>
         <button type="button" className="schedule-action" data-schedule-focus onClick={close}>{t.cancel}</button>
         <button id="schedule-run-confirm" type="button" className="schedule-action" data-primary
-          disabled={!canRun || failed || task.sessionId !== sessionId} onClick={event => {
+          disabled={!canRun || failed || task.running || confirmationRequired} onClick={event => {
             event.currentTarget.closest('dialog')?.close();
             close();
             setRunning(true);
@@ -521,7 +548,8 @@ export function SchedulePage({
           <button type="button" className="schedule-action" data-schedule-focus onClick={close}>{t.cancel}</button>
           <button id="schedule-delete-confirm" type="button" className="schedule-action" data-danger
             disabled={failed} onClick={() => {
-              if (task && controller.remove(task.id) || receipt && controller.removeResult(receipt.id)) close();
+              if (task) void controller.remove(task.id).then(ok => { if (ok) close(); else setActionError('failedStore'); });
+              else if (receipt && controller.removeResult(receipt.id)) close();
             }}>{t.confirm}</button>
         </footer>
       </ScheduleModal>}

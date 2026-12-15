@@ -133,7 +133,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const savedCatalog = readFileSync(modelFile, 'utf8');
     const getRuntime = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
     const defaults = await getRuntime();
-    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2 };
+    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2, workspaceCommandTimeoutSeconds: 15 };
     await run("input('#max-parallel-tools', '0')");
     await click('#save-runtime-settings');
     await check('invalid runtime input stays in the form', "q('#max-parallel-tools:invalid')?.checkVisibility()");
@@ -144,6 +144,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await run("input('#stream-idle-timeout', '120')");
     await run("input('#max-output-tokens', '768')");
     await run("input('#max-parallel-tools', '2')");
+    await run("input('#workspace-command-timeout', '15')");
     await click('#save-runtime-settings');
     await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
       (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
@@ -256,7 +257,8 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await click('.attachment-preview button');
     await click('#nav-settings');
     await click('#settings-runtime');
-    await check('saved runtime settings after restart and model switch', "q('#max-output-tokens:enabled')?.value === '768'");
+    await check('saved runtime settings after restart and model switch',
+      "q('#max-output-tokens:enabled')?.value === '768' && q('#workspace-command-timeout:enabled')?.value === '15'");
     await click('.runtime-settings-footer .runtime-defaults');
     await click('#save-runtime-settings');
     await check('restored runtime defaults', `q('#max-output-tokens:enabled')?.value === '' &&

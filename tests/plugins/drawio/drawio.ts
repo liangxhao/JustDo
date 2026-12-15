@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { checkUpdate } from '../../../plugins/extensions/drawio/editing.js';
+import { showLauncher } from '../../workspace-window/panel.js';
 
 export const diagramTools = ['create_diagram', 'read_diagram', 'update_diagram'];
 
@@ -35,10 +36,9 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
   assert.throws(() => verifyXml('<mxfile><diagram>compressed page</diagram></mxfile>'), /complete uncompressed diagram/);
   assert.throws(() => verifyXml('<mxGraphModel><root><mxCell id="0"/></root></mxGraphModel>'), /complete uncompressed diagram/);
   const state = () => run<Snapshot>('window.harness.state()');
-  await check('home composer available', "q('#composer-add:enabled') && !root");
-  await click('#composer-add');
-  await check('new diagram available from plus menu', "q('.composer-add-menu #draw-new:enabled')");
-  await click('#draw-new');
+  await check('home composer available', "q('#prompt:enabled') && !root");
+  await showLauncher({ run, click, check });
+  await click('#open-drawio:enabled');
   await check('idle drawing editor', "q('#drawio-canvas[data-ready=true]')", 30000);
   const open = async () => {
     await click('#drawio-open');
@@ -57,9 +57,9 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
       if (mode === 'stale') {
         // Replacing a document must invalidate the ticket even for the same file.
         await click('#drawio-close');
-        await check('old canvas closed and Draw.io available in the workspace',
-          "!q('#drawio-canvas') && q('#open-drawio:enabled')?.checkVisibility()");
-        await click('#open-drawio');
+        await check('old canvas closed', "!q('#drawio-canvas')");
+        await showLauncher({ run, click, check });
+        await click('#open-drawio:enabled');
         await check('new canvas mounted', "q('#drawio-canvas[data-ready=true]')", 30000);
         await open();
       } else await capture('desktop-drawio-approval.png');

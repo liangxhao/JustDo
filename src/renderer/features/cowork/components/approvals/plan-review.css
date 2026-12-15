@@ -1,0 +1,16 @@
+.plan-review-content {
+  box-sizing: border-box;
+  max-height: min(40vh, 320px);
+  margin: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--foreground);
+  font: inherit;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.plan-review-content > :first-child > :first-child { margin-block-start: 0; }
+.plan-review-content > :last-child > :last-child { margin-block-end: 0; }

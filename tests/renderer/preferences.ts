@@ -39,7 +39,17 @@ export async function verifyPreferences({ run, click, check, capture, restart }:
   await check('prevent sleep disabled', "!q('#prevent-sleep:checked')");
   await select('#language', 'zh');
   await check('Chinese interface', "document.documentElement.lang === 'zh-CN' && q('#settings-general').textContent.includes('通用')");
+  await check('general settings have no archive visibility switch', "!q('#show-archived-sessions')");
   await capture('desktop-settings-general.png');
+  await run("input('#settings-search', '显示已归档会话')");
+  await check('find conversation settings by archive visibility', "q('#settings-conversations:enabled') && !q('#settings-general')");
+  await click('#settings-conversations');
+  await run("input('#settings-search', '')");
+  await check('archived conversations are hidden by default', "q('#show-archived-sessions:enabled:not(:checked)')");
+  await click('#show-archived-sessions');
+  await check('archive visibility is saved', "q('#show-archived-sessions:checked')");
+  assert.equal(saved().showArchivedSessions, true);
+  await capture('desktop-settings-conversations.png');
   const baseline = saved();
   await click('#settings-appearance');
   await check('appearance previews and reading controls', `
@@ -93,7 +103,8 @@ export async function verifyPreferences({ run, click, check, capture, restart }:
   await check('host restart keeps desktop preferences', `q('#prompt:enabled') && ${midnight} && ${reading} &&
     (await window.harness.state()).status === 'ready'`);
   await click('#nav-settings');
-  await check('reopen general settings', "q('#language')?.value === 'zh'");
+  await click('#settings-conversations');
+  await check('reopen conversation settings with saved archive visibility', "q('#show-archived-sessions:checked')");
   await click('#settings-appearance');
   await check('reopen appearance', "q('#cancel-appearance:enabled') && q('#wrap-code[aria-checked=true]')");
   await click('#reset-appearance');
@@ -122,6 +133,10 @@ export async function verifyPreferences({ run, click, check, capture, restart }:
   assert.equal(saved().language, 'zh');
   assert.equal(saved().theme, 'system');
   assert.equal(saved().wrapCode, false);
+  await click('#settings-conversations');
+  await check('reopen archive visibility', "q('#show-archived-sessions:checked')");
+  await click('#show-archived-sessions');
+  await check('restore default archive visibility', "q('#show-archived-sessions:enabled:not(:checked)')");
   await click('#settings-general');
   await check('restore general settings', "q('#language')?.value === 'zh'");
   await select('#language', 'system');

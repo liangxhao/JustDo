@@ -5,9 +5,10 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { Phase, type SessionView } from '../../shared/protocol.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from '../providers/model.js';
-import { browserScreenshot, userContent } from './attachments.js';
+import { browserScreenshot } from './attachments.js';
 import { viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
+import { conversationContent, isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
 
 type Row = SessionView['messages'][number];
 type Step = { turn: number; step: number };
@@ -168,7 +169,7 @@ export function resultPhase({ error, message }: SessionEvent<'tool/result'>['dat
 // Only expose inputs understood by the desktop. Diagram XML goes through
 // diagramXml on successful dispatch, never through a live argument preview.
 const publicToolNames = new Set(['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash',
-  'ask_user_question', 'load_skill']);
+  'ask_user_question', 'skill', 'read_skill_file', 'load_skill', 'present']);
 
 const boundedText = (value: unknown): value is string =>
   typeof value === 'string' && Buffer.byteLength(value) <= 65536 && !value.includes('\0');
@@ -185,8 +186,15 @@ function publicArguments(call: Call['data'], includePreview: boolean): Pick<Row,
         'questions', 'id', 'question', 'header', 'options', 'label', 'description', 'multi_select',
       ]) } : {};
     }
-    if (call.name === 'load_skill') return typeof name === 'string' && name.length <= 512
-      ? { args: JSON.stringify({ name }) } : {};
+    if (call.name === 'skill' || call.name === 'read_skill_file' || call.name === 'load_skill') {
+      const { file } = input as Record<string, unknown>;
+      return typeof name === 'string' && name.length <= 512
+        ? { args: JSON.stringify({ name, file: typeof file === 'string' && file.length <= 4096 ? file : undefined }) } : {};
+    }
+    if (call.name === 'present') {
+      const { files } = input as Record<string, unknown>;
+      return Array.isArray(files) && files.length <= 8 ? { args: JSON.stringify({ files }, ['files', 'path', 'description']) } : {};
+    }
     if (call.name === 'apply_patch') return includePreview && boundedText(patch)
       ? { toolPreview: { kind: 'patch', content: patch } } : {};
     const shell = call.name === 'pwsh' || call.name === 'bash';
@@ -241,6 +249,8 @@ function completedPreview(preview: Row['toolPreview'], meta: unknown): Row['tool
 export class MessageProjection {
   private readonly rows: Row[];
   private readonly steering = new Set<string>();
+  private readonly deliveries = new Set<string>();
+  private readonly citedInputs = new Map<string, readonly ContentBlock[]>();
   private readonly tools = new Map<string, { index: number; call?: Call }>();
   private stream?: Attempt;
 
@@ -288,13 +298,32 @@ export class MessageProjection {
   }
 
   append(event: SessionEvent) {
-    if (event.type === 'user/message') {
-      const input = userContent(event.data.content);
+    if (event.type === 'deliverables/presented') {
+      const prefix = this.sessionId + ':' + event.data.turn + ':';
+      const index = this.rows.findLastIndex(row => row.id.startsWith(prefix) && row.toolName === 'present' && row.callId === event.data.callId);
+      if (index === -1) return false;
+      const files = event.data.files
+        .filter(file => file.path.length <= 4096)
+        .map(file => ({ path: file.path, label: file.description?.slice(0, 512), kind: 'file' as const }));
+      if (!files?.length) return false;
+      const row = this.rows[index];
+      this.rows[index] = { ...row, delivery: { files: [...row.delivery?.files ?? [], ...files] } };
+    } else if (event.type === 'user/message') {
+      if (!isConversationInput(event, this.deliveries)) return false;
+      // The official session-reference service replaces markup on the model
+      // surface. The original inbox event is the source of the link in chat.
+      const input = conversationContent(event, this.citedInputs.get(event.data.id));
+      this.citedInputs.delete(event.data.id);
       if (input.text || input.attachments) this.rows.push({
         id: event.data.id, role: 'user', ...input, timestamp: event.time,
         steering: this.steering.has(event.data.id) ? true : undefined,
       });
     } else if (event.type === 'agent/inbox/spliced') {
+      recordAutomaticInputs(event, this.deliveries);
+      for (const message of event.data.inserted) {
+        if (message.source.kind === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('](dsh-session:')))
+          this.citedInputs.set(message.id, message.content);
+      }
       if (event.data.target === 'next-step') {
         for (const message of event.data.inserted) if (message.source.kind === 'user') this.steering.add(message.id);
       }
@@ -329,10 +358,13 @@ export class MessageProjection {
       const view = call && !message.isError ? viewKey(event.data.meta) : undefined;
       const screenshot = browserScreenshot(event, call);
       const phase = resultPhase(event.data);
+      const toolPreview = phase === Phase.Completed ? completedPreview(this.rows[index].toolPreview, event.data.meta) : undefined;
+      const changed = toolPreview?.kind === 'edit' || toolPreview?.kind === 'write';
       this.rows[index] = {
         mcpView: view ? { key: view, seq: event.seq } : undefined,
         ...this.rows[index], phase, argumentChars: undefined,
-        toolPreview: phase === Phase.Completed ? completedPreview(this.rows[index].toolPreview, event.data.meta) : undefined,
+        toolPreview,
+        ...(changed && { delivery: { files: [{ path: toolPreview.path, kind: 'change' }] } }),
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
         diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
         ...(screenshot && { browserScreenshot: { file: screenshot.file, seq: event.seq } }),

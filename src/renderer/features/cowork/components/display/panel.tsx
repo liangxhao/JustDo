@@ -1,6 +1,6 @@
 import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
-  GlobeAltIcon, Square2StackIcon, VideoCameraIcon,
+  FolderOpenIcon, GlobeAltIcon, RectangleStackIcon, Square2StackIcon, VideoCameraIcon,
 } from '@heroicons/react/24/outline';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -13,9 +13,10 @@ import { AddressBar, BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } fr
 import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
 import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
-import { Files, Review, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
+import { Files, Review, type WorkspaceFileRequest, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
 import { i18nService } from '@/services/i18n';
 import { WorkspaceTabs, type WorkspaceTab } from '@/features/cowork/components/display/tabs/panel-tabs';
+import { SummaryDetail, type SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
 import { SideChat } from '@/features/cowork/components/chat/side-chat';
 import { Terminal } from '@/features/cowork/components/terminal/terminal';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
@@ -33,7 +34,7 @@ const labels = {
     count: (n: number) => n + ' 个工具',
     launch: '打开应用界面', back: '返回工具列表',
     home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端', recording: '操作演示',
-    files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用',
+    files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用', subtasks: '子任务', deliverables: '交付文件',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。调用服务前仍需确认。', use: '请调用工具',
   },
@@ -44,14 +45,16 @@ const labels = {
     count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
     launch: 'Open app view', back: 'Back to tools',
     home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal', recording: 'Browser demonstration',
-    files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps',
+    files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps', subtasks: 'Subtasks', deliverables: 'Delivered files',
     resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send. Calls require confirmation.', use: 'Use tool',
   },
 };
 
 const tools = { review: Square2StackIcon, terminal: CommandLineIcon, files: FolderIcon, chat: ChatBubbleLeftEllipsisIcon };
-type ToolTab = keyof typeof tools;
+const summaryTools = { subtasks: RectangleStackIcon, deliverables: FolderOpenIcon };
+type ToolTab = keyof typeof tools | SummaryTab;
+const toolIcons = { ...tools, ...summaryTools };
 type AppTab = `app:${string}`;
 type Tab = ToolTab | AppTab;
 type HomeTab = `home:${number}`;
@@ -67,8 +70,11 @@ function replaceInOrder(order: string[], previous: string, next: string) {
 }
 
 interface Props {
-  fileRequest?: { path: string; review?: true };
+  fileRequest?: WorkspaceFileRequest & { review?: true };
   onFileOpened(): void;
+  summaryRequest?: SummaryTab;
+  onSummaryOpened(): void;
+  onOpenSummaryFile(path: string): void;
   browserRequest?: { url: string };
   onBrowserOpened(request: { url: string }): void;
   state: Snapshot;
@@ -80,6 +86,7 @@ interface Props {
   hidden: boolean;
   onReveal(): void;
   onHide(): void;
+  onWorkspaceNavigation(): void;
   onFileNavigationCheck(check?: () => boolean): void;
   onFileDirtyChange(dirty: boolean): void;
   onDraw(): boolean;
@@ -142,8 +149,9 @@ let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
 export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
-  drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, browserRequest, onBrowserOpened,
-  onFileNavigationCheck, onFileDirtyChange }: Props) {
+  drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
+  onOpenSummaryFile, browserRequest, onBrowserOpened,
+  onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
   const { shortcuts, browserTabLimit } = usePreferences();
   const browser = useBrowser();
@@ -166,7 +174,10 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const activePage = useRef(active);
   useLayoutEffect(() => { activePage.current = active; }, [active]);
   const [tabs, setTabs] = useState<Tab[]>([]);
-  const [file, selectFile] = useState<{ path: string }>();
+  const [file, selectFile] = useState<WorkspaceFileRequest>();
+  const consumeFileRequest = useCallback((opened: WorkspaceFileRequest) => {
+    selectFile(current => current === opened ? undefined : current);
+  }, []);
   const [reviewFile, selectReviewFile] = useState<{ path: string }>();
   const [fileTabs, setFileTabs] = useState<readonly WorkspaceFileTab[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
@@ -237,7 +248,19 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     setHomes(list => list.filter(item => item !== home));
     setOrder(list => replaceInOrder(list, home, id));
   }, []);
+  useLayoutEffect(() => {
+    if (!summaryRequest || !visible || hidden) return;
+    open(summaryRequest);
+    onSummaryOpened();
+    requestAnimationFrame(() => {
+      if (activePage.current === summaryRequest) {
+        root.current?.querySelector<HTMLButtonElement>('[data-panel-tab="' + summaryRequest + '"]')
+          ?.focus({ preventScroll: true });
+      }
+    });
+  }, [summaryRequest, visible, hidden, open, onSummaryOpened]);
   const openFromLauncher = (tab: Tab) => {
+    onWorkspaceNavigation();
     if (isHome(page) && !tabs.includes(tab)) replaceHome(page, tab);
     open(tab);
   };
@@ -288,6 +311,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       if (!key) return;
       if (key === (shortcuts.home ?? defaultShortcuts.home)) {
         event.preventDefault();
+        onWorkspaceNavigation();
         onReveal();
         if (hidden && isHome(activePage.current)) requestAnimationFrame(() => root.current?.querySelector<HTMLInputElement>('#launch-url')?.focus());
         else openHome();
@@ -296,12 +320,13 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       const tab = (Object.keys(tools) as (keyof typeof tools)[]).find(id => (shortcuts[id] ?? defaultShortcuts[id]) === key);
       if (!tab || (tab === 'chat' && !model.model)) return;
       event.preventDefault();
+      onWorkspaceNavigation();
       onReveal();
       open(tab);
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [visible, hidden, model.model, onReveal, shortcuts, open, openHome]);
+  }, [visible, hidden, model.model, onReveal, shortcuts, open, openHome, onWorkspaceNavigation]);
   const navigate = useCallback(async (url: string) => {
     const source = activePage.current;
     if (navigation.current.has(source)) return;
@@ -331,6 +356,10 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     void navigate(browserRequest.url);
   }, [browserRequest, visible, hidden, navigate, onBrowserOpened]);
 
+  const navigateFromLauncher = (url: string) => {
+    onWorkspaceNavigation();
+    return navigate(url);
+  };
   const close = (tab: Tab) => {
     if (isApp(tab)) setAppView(current => current?.tab === tab ? undefined : current);
     if (tab === 'review') selectReviewFile(undefined);
@@ -407,7 +436,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     const appTab = isApp(tab);
     const appId = appTab ? tab.slice(4) : '';
     const app = appTab ? state.apps?.find(item => item.id === appId) : undefined;
-    const Icon = tab === 'files' ? DocumentPlusIcon : tools[tab as ToolTab];
+    const Icon = tab === 'files' ? DocumentPlusIcon : toolIcons[tab as ToolTab];
     descriptors.push({
       id: tab, tool: appTab ? 'app' : tab,
       icon: appTab ? <AppIcon app={app ?? { id: appId, name: t.app }} /> : <Icon />,
@@ -480,10 +509,13 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       }} />}
     <aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
       aria-label={t.tools} style={{ flexBasis: panelWidth }}>
-    <WorkspaceTabs tabs={displayTabs} selected={selected} expanded={full} toggle={() => maximize(!full)}
-      visible={visible && !hidden} closeTabs={closeTabs}
+    <WorkspaceTabs tabs={displayTabs.map(tab => ({ ...tab, select: () => {
+      onWorkspaceNavigation();
+      return tab.select();
+    } }))} selected={selected} expanded={full} toggle={() => maximize(!full)}
+      visible={visible && !hidden} closeTabs={ids => { onWorkspaceNavigation(); return closeTabs(ids); }}
       disabled={locked || !!state.approval || !!state.question} hide={() => { maximize(false); onHide(); }}
-      newTab={{ title: t.home, select: openHome, hint: !canAddHome ? t.capacity(browserTabLimit) :
+      newTab={{ title: t.home, select: () => { onWorkspaceNavigation(); openHome(); }, hint: !canAddHome ? t.capacity(browserTabLimit) :
         t.home + ' (' + (shortcuts.home ?? defaultShortcuts.home) + ')' }} />
     <div ref={setToolbarTarget} className="panel-file-toolbar" />
     {((capacityWarning && !canAddHome) || (page === 'browser' || isHome(page)) &&
@@ -492,7 +524,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     <div className="panel-content">
       <div className="panel-pages">
         {!hidden && launcher && <div className="panel-launcher">
-          <AddressBar key={page} onOpen={navigate} />
+          <AddressBar key={page} onOpen={navigateFromLauncher} />
           {visible && <BrowserControlFeedback control={browserControl} />}
           {visible && browserControl.view?.effective === 'chrome' &&
             <ChromeConnection key={browserControl.sessionId} control={browserControl} onSettings={() => onBrowserSettings('browser')} />}
@@ -511,13 +543,15 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
               </div>
             </section>
             <Apps state={state} model={model} locked={locked} onDraw={() => {
+              onWorkspaceNavigation();
               if (drawing) setActive('drawio');
               else if (onDraw() && isHome(page)) replaceHome(page, 'drawio');
             }} onPlugins={onPlugins} open={app => openFromLauncher(`app:${app.id}`)} />
-            <RecentSites onOpen={navigate} recent={browser?.recent} visible={visible} files={{
+            <RecentSites onOpen={navigateFromLauncher} recent={browser?.recent} visible={visible} files={{
               paths: recentFiles.paths,
               remove: recentFiles.forget,
               open: path => {
+                onWorkspaceNavigation();
                 selectFile({ path });
               },
             }} />
@@ -526,6 +560,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         {!!browser?.tabs.length && <div className="panel-page" data-tool="browser" hidden={page !== 'browser'}>
           <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'} sessionId={state.sessionId} control={browserControl}
             onRecordingReview={() => {
+              onWorkspaceNavigation();
               setReviewOpen(true);
               setActive('recording');
               requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-panel-tab=recording]')?.focus());
@@ -538,7 +573,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         {reviewOpen && browser && <div className="panel-page" data-tool="recording" hidden={page !== 'recording' || recording}>
           <BrowserRecordingReview key={recordingId} recording={browser.demonstration} act={reviewRecording}
             exportRecording={model.workspace && model.execution?.workspaceAccess !== 'read' ? exportRecording : undefined}
-            preview={previewRecording} attach={attachRecording} onClose={() => { void closeTabs(['recording']); }}
+            preview={previewRecording} attach={attachRecording} onClose={() => { onWorkspaceNavigation(); void closeTabs(['recording']); }}
             onDraft={(value, images) => { maximize(false); onDraft(value, images); void reviewRecording('clear'); }} />
         </div>}
         {drawing && <div className="panel-page" data-tool="drawio" hidden={page !== 'drawio'}>
@@ -557,6 +592,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             tab === 'review' ? <Review workspace={model.workspace} focus={reviewFile} /> :
             tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
             tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} /> :
+            tab === 'subtasks' || tab === 'deliverables' ? (page === tab &&
+              <SummaryDetail tab={tab} state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
             app && view ? <>
               <button id={page === tab ? 'back-to-app' : undefined}
                 onClick={() => setAppView(undefined)}>‹ {t.back} · {app.name}</button>
@@ -582,7 +619,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
           <Files workspace={model.workspace} sessionId={sessionId} panelVisible={visible && !hidden}
             active={visible && !hidden && (page === 'file' || page === 'files')} browse={page === 'files'}
             browseOpen={browse} browseRevision={browseRevision} onTreeVisibilityChange={setTreeVisible}
-            request={file} apps={state.apps} onOpenUrl={navigate}
+            request={file} onRequestConsumed={consumeFileRequest} apps={state.apps} onOpenUrl={navigate}
             onOpenDiagram={model.drawEnabled ? onOpenDiagram : undefined} onOpenFileApp={closeFileApp}
             viewed={recentFiles.viewed} forget={recentFiles.forget} onFileTabsChange={changeFileTabs} onActivateFile={activateFile}
             toolbarTarget={toolbarTarget} treeTarget={treeTarget} onNavigationCheck={onFileNavigationCheck}

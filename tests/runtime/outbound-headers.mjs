@@ -14,6 +14,7 @@ const output = await build({
     resolveDir: resolve(import.meta.dirname, '../..'),
   },
   write: false, platform: 'node', format: 'esm', bundle: true,
+  banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` },
   plugins: [{ name: 'secure-storage', setup(builder) {
     builder.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'test' }));
     builder.onLoad({ filter: /./, namespace: 'test' }, () => ({ contents: `

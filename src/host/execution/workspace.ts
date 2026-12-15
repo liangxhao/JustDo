@@ -26,7 +26,7 @@ const patch = 'apply_patch';
 const searchTools = ['glob', 'grep'];
 
 export type ApproveWorkspace = (path: string, content: string, signal: AbortSignal,
-  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean) => Promise<boolean>;
+  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean) => Promise<boolean>;
 
 // The official provider fences mutations. Resolve every file target inside the
 // user-selected directory so reads and multi-file patches share that boundary.
@@ -79,7 +79,7 @@ function previewText(value: unknown) {
 }
 
 export async function mountWorkspace(ctx: Context, folder: string, access: 'read' | 'edit' | 'command',
-  sandbox: boolean, approve: ApproveWorkspace) {
+  sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number) {
   const root = await realpath(folder);
   const canWrite = access !== 'read';
   const canCommand = access === 'command' && (!sandbox || process.platform === 'win32');
@@ -89,11 +89,11 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
   await ctx.plugin(FileTools, { write: canWrite, edit: canWrite, applyPatch: canWrite });
   await ctx.plugin(SearchTools, { sampleOverCapGlobResults: false });
   if (canCommand) {
-    await mountWorkspaceShell(ctx, root, sandbox);
+    await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs);
     await ctx.plugin(ShellEnv);
     const shellTool = workspaceCommandTool === 'pwsh'
       ? await import('@deepseek-ai/dsh-tool-pwsh') : await import('@deepseek-ai/dsh-tool-bash');
-    await ctx.plugin(shellTool, { enableRunInBackground: false, promoteOnTimeout: false });
+    await ctx.plugin(shellTool, { enableRunInBackground: jobs, promoteOnTimeout: false });
   }
 
   const mutations: string[] = canWrite ? [write, edit, patch, ...(canCommand ? [workspaceCommandTool] : [])] : [];
@@ -112,8 +112,8 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     return { version: saved.version };
   }
   async function decision(path: string, content: string, signal: AbortSignal,
-    kind: Parameters<ApproveWorkspace>[3], before?: string, replaceAll?: boolean) {
-    const allowed = await approve(path, content, signal, kind, before, replaceAll);
+    kind: Parameters<ApproveWorkspace>[3], before?: string, replaceAll?: boolean, background?: boolean) {
+    const allowed = await approve(path, content, signal, kind, before, replaceAll, background);
     signal.throwIfAborted();
     if (!allowed) throw new HarnessError('Action declined. Wait for a new user request.', 'WORKSPACE_APPROVAL_DECLINED');
   }
@@ -186,7 +186,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
       const workdir = typeof args.workdir === 'string' ? args.workdir : '.';
       const target = await ctx.fs.resolve(workdir, { cwd: root, signal });
       const id = await directoryIdentity(ctx.fs.processPath(target));
-      await decision(displayPath(target), previewText(args.command), signal, 'command');
+      await decision(displayPath(target), previewText(args.command), signal, 'command', undefined, undefined, args.run_in_background === true);
       const after = await ctx.fs.resolve(workdir, { cwd: root, signal });
       if (after.targetKey !== target.targetKey || await directoryIdentity(ctx.fs.processPath(after)) !== id) {
         throw new HarnessError('The working directory changed during approval.', 'WORKSPACE_PATH_CHANGED');

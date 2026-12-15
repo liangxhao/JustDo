@@ -3,6 +3,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../shared/protocol.js';
 import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
+import { BackgroundChannel } from '../../shared/cowork/background.js';
+import { PresetChannel } from '../../shared/cowork/presets.js';
+import { ScheduleChannel } from '../../shared/cowork/schedules.js';
 import { ProxyChannel } from '../../shared/network/proxy.js';
 import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../../shared/browser/browser-link.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
@@ -33,6 +36,9 @@ const api: Window['harness'] = {
   computer: change => ipcRenderer.invoke(Channel.Computer, change),
   commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   runtimeSettings: input => ipcRenderer.invoke(RuntimeSettingsChannel, input),
+  preset: (sessionId, input) => ipcRenderer.invoke(PresetChannel, input, sessionId),
+  background: (sessionId, action) => ipcRenderer.invoke(BackgroundChannel, action, sessionId),
+  schedules: (sessionId, action) => ipcRenderer.invoke(ScheduleChannel, action, sessionId),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
   proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   outboundHeaders: update => ipcRenderer.invoke(OutboundHeaderChannel, update),
@@ -94,7 +100,6 @@ const api: Window['harness'] = {
   importAttachments: (sessionId, files) => ipcRenderer.invoke(Channel.ImportAttachments, sessionId, files),
   detach: token => ipcRenderer.invoke(Channel.Detach, token),
   preview: (sessionId, messageId, index) => ipcRenderer.invoke(Channel.Preview, { sessionId, messageId, index }),
-  sendScheduled: (text, sessionId) => ipcRenderer.invoke(Channel.SendScheduled, text, sessionId),
   send: async (text, sessionId, tokens = [], afterRunId) => {
     const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);
     if (receipt === SendReceipt.Accepted || receipt === SendReceipt.InvalidAttachments) return receipt;

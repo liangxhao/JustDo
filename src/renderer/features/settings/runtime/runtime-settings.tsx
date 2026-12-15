@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { runtimeSettingsDefaults, runtimeSettingsLimits, type RuntimeSettings as Settings } from '@shared/agents/runtime-settings.js';
+import { isPresetId, Preset, type PresetId } from '@shared/cowork/presets';
 import { useLanguage } from '@/services/i18n';
 import './runtime-settings.css';
 
@@ -11,7 +12,9 @@ const copy = {
     streamIdleSeconds: ['流式空闲超时', '模型一直未发送数据时结束这次请求。计时从开始等待首包或下一段数据时算起。'],
     maxOutputTokens: ['单次请求最大输出', '限制每次模型请求的输出 token 数。留空时使用模型与适配器的默认值。'],
     tools: '工具执行', toolsHelp: '调整工具的并行数量和调用时限。',
+    preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', minimal: '精简',
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
+    workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
     mcpToolTimeoutSeconds: ['MCP 工具调用超时', '发出工具请求后，超过此时限会停止等待。服务端操作可能仍在执行。'],
     seconds: '秒', tokens: 'token', calls: '个', automatic: '自动', cancel: '取消', save: '保存', saving: '正在保存…',
     defaults: '恢复默认值', loading: '正在加载运行设置…', loadFailed: '无法加载运行设置。', retry: '重试',
@@ -24,7 +27,10 @@ const copy = {
     streamIdleSeconds: ['Stream idle timeout', 'End a request when the model sends no data. The timer runs while waiting for the first or next chunk.'],
     maxOutputTokens: ['Maximum output per request', 'Limit output tokens per model request. Leave blank to use the model and adapter defaults.'],
     tools: 'Tool execution', toolsHelp: 'Set tool concurrency and call time limits.',
+    preset: 'Default session preset', presetHint: 'Applied when creating a main conversation.',
+    standard: 'Standard', chat: 'Chat', minimal: 'Minimal',
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
+    workspaceCommandTimeoutSeconds: ['Workspace command time limit', 'Limit the time the assistant can spend executing one PowerShell or Bash command.'],
     mcpToolTimeoutSeconds: ['MCP tool call timeout', 'Stop waiting when a tool request exceeds this limit. The server may still be working.'],
     seconds: 'sec', tokens: 'tokens', calls: 'tools', automatic: 'Auto', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
     defaults: 'Restore defaults', loading: 'Loading runtime settings…', loadFailed: 'Could not load runtime settings.', retry: 'Retry',
@@ -38,10 +44,11 @@ const fields = {
   streamIdleSeconds: { id: 'stream-idle-timeout', unit: 'seconds' },
   maxOutputTokens: { id: 'max-output-tokens', unit: 'tokens' },
   maxParallelToolCalls: { id: 'max-parallel-tools', unit: 'calls' },
+  workspaceCommandTimeoutSeconds: { id: 'workspace-command-timeout', unit: 'seconds' },
   mcpToolTimeoutSeconds: { id: 'mcp-tool-timeout', unit: 'seconds' },
 } as const;
 type Field = keyof typeof fields;
-type Draft = Record<Field, string>;
+type Draft = Record<Field, string> & { defaultSessionPreset: PresetId };
 
 function asDraft(settings: Readonly<Settings>): Draft {
   return {
@@ -49,6 +56,8 @@ function asDraft(settings: Readonly<Settings>): Draft {
     maxOutputTokens: settings.maxOutputTokens === null ? '' : String(settings.maxOutputTokens),
     maxParallelToolCalls: String(settings.maxParallelToolCalls),
     mcpToolTimeoutSeconds: String(settings.mcpToolTimeoutSeconds),
+    workspaceCommandTimeoutSeconds: String(settings.workspaceCommandTimeoutSeconds),
+    defaultSessionPreset: settings.defaultSessionPreset,
   };
 }
 
@@ -62,7 +71,7 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<'saved' | 'failed'>();
-  const dirty = !!draft && !!saved && (Object.keys(fields) as Field[]).some(key => draft[key] !== saved[key]);
+  const dirty = !!draft && !!saved && (Object.keys(draft) as (keyof Draft)[]).some(key => draft[key] !== saved[key]);
 
   useEffect(() => {
     let current = true;
@@ -88,6 +97,8 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
         maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),
         maxParallelToolCalls: Number(draft.maxParallelToolCalls),
         mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
+        workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
+        defaultSessionPreset: draft.defaultSessionPreset,
       });
       setSaved(asDraft(result));
       setDraft(asDraft(result));
@@ -134,7 +145,18 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
       </section>
       <section aria-labelledby="runtime-tools-title">
         <h2 id="runtime-tools-title">{t.tools}</h2><p>{t.toolsHelp}</p>
-        <div className="settings-card">{row('maxParallelToolCalls')}{row('mcpToolTimeoutSeconds')}</div>
+        <div className="settings-card">{row('maxParallelToolCalls')}{row('workspaceCommandTimeoutSeconds')}{row('mcpToolTimeoutSeconds')}
+          <div className="settings-row">
+            <div><label htmlFor="runtime-default-preset">{t.preset}</label><p>{t.presetHint}</p></div>
+            <select id="runtime-default-preset" value={draft.defaultSessionPreset} disabled={disabled}
+              onChange={event => {
+                const value = event.currentTarget.value;
+                if (isPresetId(value)) change({ ...draft, defaultSessionPreset: value });
+              }}>
+              {Object.values(Preset).map(id => <option key={id} value={id}>{t[id]}</option>)}
+            </select>
+          </div>
+        </div>
       </section>
       {busy && <p role="status">{t.busy}</p>}
       {dirty && !busy && <p>{t.reconnect}</p>}

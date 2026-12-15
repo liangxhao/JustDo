@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+
+import { Context } from '@deepseek-ai/cordis';
+import AgentRegistry from '@deepseek-ai/dsh-agent';
+import AgentLoop from '@deepseek-ai/dsh-agent-loop';
+import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
+import Projections from '@deepseek-ai/dsh-session-projection';
+import SessionStore from '@deepseek-ai/dsh-session-store';
+import SubagentRuntime from '@deepseek-ai/dsh-subagent';
+import * as SpawnSubagent from '@deepseek-ai/dsh-subagent-spawn-in-process';
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
+import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
+import Tools, { defineTool } from '@deepseek-ai/dsh-tools';
+import UserQuestions from '@deepseek-ai/dsh-user-questions';
+import { build } from 'esbuild';
+
+const bundle = await build({
+  stdin: {
+    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';",
+    resolveDir: resolve(import.meta.dirname, '../..'),
+  },
+  bundle: true, packages: 'external', write: false, format: 'esm', platform: 'node',
+});
+const url = new URL('?presets', import.meta.url).href;
+const hook = registerHooks({
+  load(id, context, next) {
+    return id === url ? { source: bundle.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
+  },
+});
+const { HostSubprocess, installSubtaskTool, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, trackSubtasks, workspaceCommandTool } = await import(url);
+hook.deregister();
+
+async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'session-presets-'));
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await ctx.plugin(LlmRuntime);
+  await ctx.plugin(Jsonl, { root: directory, compression: 'none' });
+  await ctx.plugin(SessionData);
+  await ctx.plugin(SessionStore);
+  await ctx.plugin(Projections);
+  await ctx.plugin(SystemPrompt, { personaPrefix: '' });
+  await ctx.plugin(Tools);
+  await ctx.plugin(NativeTools);
+  await ctx.plugin(AgentRegistry);
+  await ctx.plugin(AgentLoop);
+  if (approveCommand) {
+    const folder = join(directory, 'project');
+    await mkdir(folder);
+    await ctx.plugin(HostSubprocess);
+    const workspace = await mountWorkspace(ctx, folder, 'command', mountSandbox, approveCommand);
+    ctx.on('tools/execute', (exec, next) => workspace.names.has(exec.name) ? workspace.execute(exec, next) : next(), { global: true });
+  }
+  let writes = 0;
+  const result = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] };
+  ctx.tools.register(defineTool({
+    name: 'write_record', description: 'Write a test record.', parameters: {}, output: result,
+    execute: () => { writes++; return 'updated'; },
+  }));
+  const presets = await mountPresetFeatures(ctx, approveCommand ? { persistentShell } : {});
+  if (subtasks) {
+    await ctx.plugin(SubagentRuntime, { maxDepth: 1, maxActiveSubagents: 4 });
+    await ctx.plugin(SpawnSubagent, { providerName: 'spawn' });
+    installSubtaskTool(ctx);
+  }
+  const id = SessionId(randomUUID());
+  const agentOptions = { provider: 'test', model: 'test', maxTokens: 64 };
+  const setup = presets.setup;
+  const open = () => ctx.agents.create({ sessionId: id, setup, agentOptions });
+  const resume = () => ctx.agents.resume({ resumeSessionId: id, setup, agentOptions });
+  return { ctx, presets, open, resume, directory, writes: () => writes };
+}
+
+test('official presets restrict Chat tools and retain the selected preset on reopening', async t => {
+  const { ctx, presets, open, resume } = await fixture(t);
+  const original = await open();
+  assert.equal(presets.view(original.agent).id, 'standard');
+  assert.ok(ctx.tools.getAll(original.agent).some(tool => tool.name === 'write_record'));
+  await presets.select(original.agent, 'chat');
+  assert.deepEqual(ctx.tools.getAll(original.agent), []);
+  assert.equal(presets.view(original.agent).plan, undefined);
+  assert.equal(await ctx.sessions.flush(original.agent.session), true);
+  await original.dispose();
+  const reopened = await resume();
+  assert.equal(presets.view(reopened.agent).id, 'chat');
+  assert.deepEqual(ctx.tools.getAll(reopened.agent), []);
+});
+
+test('official planning blocks a mutation and goal and compaction commands settle natively', async t => {
+  const { ctx, presets, open, writes } = await fixture(t);
+  const { agent } = await open();
+  const signal = globalThis.AbortSignal.timeout(10_000);
+  assert.match(await presets.runCommand(agent, '/plan', signal), /plan mode on/i);
+  assert.equal(presets.view(agent).plan.active, true);
+  const { results } = await ctx.tools.execute({
+    agent, signal, calls: [{ type: 'tool-call', name: 'write_record', id: randomUUID(), arguments: '{}' }],
+  });
+  assert.equal(results[0].result.error?.info.code, 'PLAN_TOOL_DENIED');
+  assert.equal(writes(), 0);
+  await presets.runCommand(agent, '/plan off', signal);
+  assert.equal(presets.view(agent).plan.active, false);
+  await presets.runCommand(agent, '/goal Review the draft', signal);
+  assert.equal(presets.view(agent).goal.objective, 'Review the draft');
+  await presets.runCommand(agent, '/goal pause', signal);
+  assert.equal(presets.view(agent).goal.phase, 'paused');
+  assert.match(await presets.runCommand(agent, '/compact', signal), /compactable history/i);
+  const events = await agent.session.readEvents();
+  assert.ok(events.some(event => event.type === 'command/done' && event.data.kind === 'success'));
+});
+
+class TextModel extends LlmAdapter {
+  async resolveModel(provider, model) {
+    return { provider, id: model, name: model, context: { contextWindow: 4096 } };
+  }
+
+  async* stream() {
+    yield { type: 'block-start', index: 0, blockType: 'text' };
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'The draft has been reviewed.' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  }
+}
+
+test('a read-only subtask returns its result to the caller and retains a native outcome when unloaded', async t => {
+  const { ctx, open, resume, writes } = await fixture(t, { approveCommand: async () => true, subtasks: true });
+  ctx.llm.registerAdapter(['test'], new TextModel());
+  const handle = await open();
+  const { agent } = handle;
+  const started = [];
+  const ended = [];
+  const statuses = [];
+  trackSubtasks(ctx, (parentId, id, status) => statuses.push({ parentId, id, status }));
+  ctx.on('subagent/start', ({ id, parentSessionId, runId }) => {
+    const child = ctx.agents.get(id);
+    started.push({ id, parentSessionId, runId, tools: ctx.tools.getAll(child).map(tool => tool.name).sort() });
+  }, { global: true });
+  ctx.on('subagent/end', ({ id, parentSessionId, runId, stopReason }) => {
+    ended.push({ id, parentSessionId, runId, stopReason });
+  }, { global: true });
+
+  const { results } = await ctx.tools.execute({
+    agent, signal: globalThis.AbortSignal.timeout(10_000),
+    calls: [{
+      type: 'tool-call', id: randomUUID(), name: 'subagent',
+      arguments: JSON.stringify({ description: 'Review draft', prompt: 'Review the draft.' }),
+    }],
+  });
+
+  const { result } = results[0];
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.equal(result.value, 'The draft has been reviewed.');
+  assert.equal(started.length, 1);
+  const [{ id, runId, parentSessionId, tools }] = started;
+  assert.equal(parentSessionId, agent.id);
+  assert.deepEqual(tools, ['glob', 'grep', 'read']);
+  assert.deepEqual(ended, [{ id, runId, parentSessionId, stopReason: 'completed' }]);
+  assert.equal(ctx.agents.get(id), undefined);
+  assert.equal(writes(), 0);
+  const { values } = ctx.sessionProjections.getProjections(agent.session, ['subagentCatalog']);
+  assert.deepEqual(values.subagentCatalog.map(row => ({ id: row.id, label: row.label })), [{ id, label: 'Review draft' }]);
+  assert.deepEqual(statuses, [{ parentId: agent.id, id, status: 'running' }, { parentId: agent.id, id, status: 'completed' }]);
+  assert.ok(await ctx.sessions.flush(agent.session));
+  await handle.dispose();
+  const reopened = await resume();
+  const events = await reopened.agent.session.readEvents();
+  assert.deepEqual([...readSubtaskStatuses(events)], [[id, 'completed']]);
+});
+
+test('the native plan review receives the full plan and exits only after approval', async t => {
+  const { ctx, presets, open } = await fixture(t);
+  const plan = '# Review the draft\n\n- Inspect the current document.';
+  const callId = randomUUID();
+  let offered = false;
+  class PlanningModel extends TextModel {
+    async* stream() {
+      if (offered) {
+        yield* super.stream();
+        return;
+      }
+      offered = true;
+      const args = JSON.stringify({ plan });
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index: 0, id: callId, name: 'exit_plan_mode', argumentsDelta: args };
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: callId, name: 'exit_plan_mode', arguments: args } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }
+  }
+  ctx.llm.registerAdapter(['test'], new PlanningModel());
+  await ctx.plugin(UserQuestions);
+  const { agent } = await open();
+  let reviewCount = 0;
+  ctx.on('user-questions/request', async request => {
+    assert.equal(request.agent, agent);
+    const [question] = request.questions;
+    assert.equal(question.detail, plan);
+    assert.equal(question.intent?.kind, 'plan-review');
+    assert.equal(question.intent?.callId, callId);
+    assert.equal(presets.view(agent).plan.active, true);
+    reviewCount++;
+    return { answers: [{ id: question.id, selected: [question.intent.approve] }] };
+  }, { global: true });
+  await presets.runCommand(agent, '/plan', globalThis.AbortSignal.timeout(10_000));
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Make a plan.' }] }));
+  await agent.whenIdle();
+  assert.equal(reviewCount, 1);
+  assert.equal(presets.view(agent).plan.active, false);
+});
+
+test('manual compaction writes an official summary on the configured model', async t => {
+  const { ctx, presets, open } = await fixture(t);
+  ctx.llm.registerAdapter(['test'], new TextModel());
+  const { agent } = await open();
+  agent.followup(createUserMessage({
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Review the current version of the draft. '.repeat(100) }],
+  }));
+  await agent.whenIdle();
+  assert.equal(presets.view(agent).selectable, false);
+  await assert.rejects(presets.select(agent, 'chat'), /already started/);
+  const result = await presets.runCommand(agent, '/compact', globalThis.AbortSignal.timeout(10_000));
+  const events = await agent.session.readEvents();
+  assert.match(result, /Compacted \d+ history items/, JSON.stringify(events.filter(event => event.type === 'compaction/end')));
+  assert.ok(events.some(event => event.type === 'compaction/summary'));
+  assert.ok(events.some(event => event.type === 'user/message'));
+});
+
+test('context pressure compacts old history before a later model step', async t => {
+  const { ctx, open } = await fixture(t);
+  ctx.llm.registerAdapter(['test'], new TextModel());
+  const { agent } = await open();
+  for (let turn = 0; turn < 8; turn++) {
+    agent.followup(createUserMessage({
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: 'Review the current draft and prepare the next revision. '.repeat(60) }],
+    }));
+    await agent.whenIdle();
+  }
+  const events = await agent.session.readEvents();
+  assert.ok(events.some(event => event.type === 'compaction/summary' && event.data.sourceCommandId === undefined));
+  assert.equal(events.filter(event => event.type === 'assistant/message').length, 8);
+});
+
+test('Minimal uses the same approved shell process on successive calls', { timeout: 30_000 }, async t => {
+  const commands = [];
+  const { ctx, presets, open } = await fixture(t, {
+    approveCommand: async (_path, command) => {
+      commands.push(command);
+      return !command.includes('denied-value');
+    },
+  });
+  const { agent } = await open();
+  await presets.select(agent, 'minimal');
+  const names = ctx.tools.getAll(agent).map(tool => tool.name);
+  assert.deepEqual(names, [workspaceCommandTool]);
+  async function run(command) {
+    const { results } = await ctx.tools.execute({
+      agent, signal: globalThis.AbortSignal.timeout(12_000),
+      calls: [{ type: 'tool-call', name: workspaceCommandTool, id: randomUUID(), arguments: JSON.stringify({ command }) }],
+    });
+    return results[0].result;
+  }
+  const powershell = workspaceCommandTool === 'pwsh';
+  const set = powershell ? "$presetValue='persistent-value'" : 'presetValue=persistent-value';
+  const change = set.replace('persistent-value', 'denied-value');
+  const get = powershell ? 'Write-Output $presetValue' : 'printf "%s" "$presetValue"';
+  const created = await run(set);
+  assert.equal(created.isError, false, JSON.stringify(created));
+  const denied = await run(change);
+  assert.equal(denied.error?.info.code, 'WORKSPACE_APPROVAL_DECLINED');
+  const observed = await run(get);
+  assert.match(observed.value, /persistent-value/, JSON.stringify(observed));
+  assert.deepEqual(commands, [set, change, get]);
+});
+
+test('Minimal requiring a sandbox refuses to start without the provider', async t => {
+  const { ctx, presets, open } = await fixture(t, { approveCommand: async () => true, persistentShell: 'sandbox' });
+  const { agent } = await open();
+  await presets.select(agent, 'minimal');
+  const { results } = await ctx.tools.execute({
+    agent, signal: globalThis.AbortSignal.timeout(10_000),
+    calls: [{
+      type: 'tool-call', name: workspaceCommandTool, id: randomUUID(), arguments: '{"command":"echo ready"}',
+    }],
+  });
+  assert.equal(results[0].result.error?.info.code, 'NO_SANDBOX', JSON.stringify(results[0].result));
+});
+
+test('Minimal PowerShell retains the Windows sandbox on the persistent process', {
+  skip: process.env.TEST_PERSISTENT_WINDOWS_SANDBOX !== '1' || process.platform !== 'win32',
+  timeout: 45_000,
+}, async t => {
+  const { ctx, presets, open, directory } = await fixture(t, {
+    approveCommand: async () => true, persistentShell: 'sandbox', mountSandbox: true,
+  });
+  const outside = join(directory, 'outside.txt');
+  await writeFile(outside, 'original');
+  const { agent } = await open();
+  await presets.select(agent, 'minimal');
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "Set-Content -LiteralPath 'inside.txt' -Value 'workspace' -Encoding ASCII",
+    "try { Set-Content -LiteralPath '../outside.txt' -Value 'unexpected' -Encoding ASCII } catch {}",
+  ].join('; ');
+  const { results } = await ctx.tools.execute({
+    agent, signal: globalThis.AbortSignal.timeout(40_000),
+    calls: [{ type: 'tool-call', name: 'pwsh', id: randomUUID(), arguments: JSON.stringify({ command }) }],
+  });
+  assert.equal(results[0].result.isError, false, JSON.stringify(results[0].result));
+  assert.equal((await readFile(join(directory, 'project', 'inside.txt'), 'utf8')).trim(), 'workspace');
+  assert.equal(await readFile(outside, 'utf8'), 'original');
+});

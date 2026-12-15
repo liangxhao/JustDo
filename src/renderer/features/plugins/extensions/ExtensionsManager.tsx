@@ -36,7 +36,7 @@ const copy = {
     pluginType: '插件', skillType: '技能', keep: '保存后仍保持停用。', reconnect: '重新连接',
     name: '服务名称', url: 'Streamable HTTP 地址', save: '保存', active: '启用', update: '更新', remove: '移除',
     empty: { all: '尚无安装项目。', plugin: '尚未导入扩展', skill: '尚未导入技能', mcp: '尚未安装任何 MCP 服务' },
-    turnOff: '停用', details: '查看详情',
+    turnOff: '停用', details: '查看详情', version: '版本', components: '组合包组件', included: '随组合包加载',
     tools: '可用工具', test: '测试 MCP 服务', testSaved: '测试已保存的配置', testShort: '测试', testing: '测试中',
     testPass: '可用', testFailed: '不可用', testAll: '全部测试', bulkTitle: '全部测试 MCP', queued: '等待中',
     testProgress: (done: number, total: number) => `已测试 ${done}/${total} 个 MCP`,
@@ -71,7 +71,7 @@ const copy = {
     none: 'No matching plugins', pluginType: 'Extensions', skillType: 'Skills', keep: 'This connection will stay disabled.', reconnect: 'Reconnect',
     name: 'Server name', url: 'Streamable HTTP URL', save: 'Save', active: 'Enable', update: 'Update', remove: 'Remove',
     empty: { all: 'Nothing installed yet.', plugin: 'No extensions imported', skill: 'No imported skills', mcp: 'No MCP servers installed' },
-    turnOff: 'Disable', details: 'View details',
+    turnOff: 'Disable', details: 'View details', version: 'Version', components: 'Bundle components', included: 'Enabled in bundle',
     tools: 'Available tools', test: 'Test MCP server', testSaved: 'Test saved configuration', testShort: 'Test', testing: 'Testing',
     testPass: 'Available', testFailed: 'Unavailable', testAll: 'Test All', bulkTitle: 'Test All MCP Servers', queued: 'Waiting',
     testProgress: (done: number, total: number) => `Tested ${done}/${total} MCP servers`,
@@ -181,7 +181,8 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const currentKind = category ?? kindFilter;
   const term = (searchQuery ?? query).trim().toLowerCase();
   const visible = items.filter(item => (!currentKind || item.kind === currentKind) &&
-    (item.name + ' ' + item.description).toLowerCase().includes(term))
+    [item.name, item.description, item.version, ...(item.bundleComponents ?? []).flatMap(row => [row.id, row.name])]
+      .join(' ').toLowerCase().includes(term))
     .sort((a, b) => nameOrder.compare(a.name, b.name) || a.id.localeCompare(b.id));
 
   useEffect(() => {
@@ -327,7 +328,7 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const localKind = selected?.kind ?? 'mcp';
   const SelectedIcon = artwork[localKind].Icon;
   const selectedApp = state.apps?.find(app => app.id === selected?.id);
-  const selectedProbe = selected ? probeResults[selected.id] : undefined;
+  const selectedProbe = selected && canProbe(selected) ? probeResults[selected.id] : undefined;
   const availableTools = selectedProbe && selectedProbe !== 'pending' && selectedProbe.status === 'ok' ? selectedProbe.tools
     : selectedApp?.tools.map(tool => tool.label) ?? [];
   const showEmpty = !loading && !visible.length && !(term && hasBuiltinMatches);
@@ -482,11 +483,21 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
             onClick={() => { if (window.confirm(t.confirm)) void change({ type: 'remove', id: selected.id }); }}>
             <TrashIcon aria-hidden="true" />
           </button>}
-        actions={selected.kind === 'skill' && <button type="button" className="plugin-hub-action update-extension" disabled={busy}
-          onClick={() => void change({ type: 'import', kind: 'skill', id: selected.id, directory: selected.directory })}>
+        actions={(selected.kind === 'skill' || (selected.kind === 'plugin' && selected.directory)) && <button type="button" className="plugin-hub-action update-extension" disabled={busy}
+          onClick={() => void change({ type: 'import', kind: selected.kind === 'plugin' ? 'plugin' : 'skill', id: selected.id, directory: selected.directory })}>
           <ArrowPathIcon aria-hidden="true" />{t.update}
         </button>}>
         {selected.description && <p className="plugin-hub-detail-description">{selected.description}</p>}
+        {selected.version && <p className="plugin-hub-detail-description extension-version">
+          {t.version} <code>{selected.version}</code>
+        </p>}
+        {!!selected.bundleComponents?.length && <div className="extension-tools extension-bundle-components">
+          <h3>{t.components}</h3>
+          <ul>{selected.bundleComponents.map(row => <li key={row.id}>
+            <code>{row.name}</code><span>{row.enabled ? t.included : t.disabled}</span>
+          </li>)}</ul>
+        </div>}
+        {selected.bundleComponents && <p role="status" className="extension-connection-status">{status(selected)}</p>}
         {selected.enabled && state.extensionErrors?.includes(selected.id) && <p role="alert">{t.unavailable}</p>}
         {feedback}
       </PluginDetail>}

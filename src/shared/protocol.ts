@@ -29,9 +29,11 @@ export type ToolPreview =
 
 export interface QuestionBatch {
   id: string;
+  planReview?: true;
   questions: Array<{
     id: string;
     question: string;
+    detail?: string;
     header?: string;
     options?: Array<{ label: string; description?: string }>;
     multiSelect?: boolean;
@@ -105,7 +107,26 @@ export interface DiscoveredSkill {
   bundled?: true;
 }
 
+export type TaskProgressItem = { content: string; status: 'pending' | 'in_progress' | 'completed' };
+
+export const SessionSubtaskStatus = {
+  Pending: 'pending', Running: 'running', Completed: 'completed', Failed: 'failed', Stopped: 'stopped', Unknown: 'unknown',
+} as const;
+export type SessionSubtaskStatus = typeof SessionSubtaskStatus[keyof typeof SessionSubtaskStatus];
+export interface SessionSubtask {
+  id: string;
+  label: string;
+  status: SessionSubtaskStatus;
+  parentId?: string;
+}
+
 export interface SessionView {
+  taskProgress?: readonly TaskProgressItem[];
+  subtasks?: readonly SessionSubtask[];
+  canSwitchSession?: boolean;
+  preset?: import('./cowork/presets.js').PresetSessionView;
+  jobs?: import('./cowork/background.js').JobSummary[];
+  scheduleRevision?: number;
   usage?: import('./app/application-settings.js').ReportedUsage;
   contextUsage?: ContextUsage;
   apps?: PanelApp[];
@@ -117,11 +138,11 @@ export interface SessionView {
   draftSessionIds?: string[];
   runId?: string;
   steerAvailable?: boolean;
-  sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
+  sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean; running?: boolean }>;
   question?: QuestionBatch;
   approval?: {
     id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'mcp' | 'computer' | DeviceJob['kind'];
-    before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true;
+    before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true; background?: true;
   };
   extensionErrors?: string[];
   computerUseUnavailable?: true;
@@ -146,6 +167,7 @@ export interface SessionView {
     toolPreview?: ToolPreview;
     mcpView?: { key: string; seq: number };
     browserScreenshot?: { file: Attachment; seq: number };
+    delivery?: { files: { path: string; label?: string; kind?: 'file' | 'change' }[] };
   }>;
   outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
   settledRunId?: string;
@@ -153,6 +175,7 @@ export interface SessionView {
 
 export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'edit'; messageId: string };
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
+  { type: 'archive'; archived: boolean } | { type: 'unread'; unread: boolean } |
   { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;
 export type SessionMatch = { id: string; snippet: string; messageId?: string };
 
@@ -219,6 +242,8 @@ export interface ExtensionInfo {
   kind: 'plugin' | 'skill' | 'mcp';
   enabled: boolean;
   description: string;
+  version?: string;
+  bundleComponents?: { id: string; name: string; enabled: boolean }[];
   directory?: boolean;
   canOpenFolder?: boolean;
   stdio?: { command: string; args: string[]; cwd?: string };
@@ -263,6 +288,11 @@ export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: BrowserT
 export type Command =
   | DeviceAnswer
   | { type: 'revokeDeviceApproval'; id: string; sessionId: string; runId: string }
+  | { type: 'schedule'; sessionId: string; action: import('./cowork/schedules.js').ScheduleAction }
+  | { type: 'job'; sessionId: string; action: import('./cowork/background.js').JobAction }
+  | { type: 'selectPreset'; sessionId: string; preset: import('./cowork/presets.js').PresetId }
+  | { type: 'presetCommand'; sessionId: string; line: string }
+  | { type: 'configurationBarrier'; locked: boolean }
   | { type: 'probeMcp'; appId: string; sessionId: string }
   | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
@@ -272,7 +302,7 @@ export type Command =
   | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
   | { type: 'read' }
-  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string; source?: 'schedule' }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
   | { type: 'stop'; runId: string }
@@ -284,6 +314,9 @@ export type Command =
   | { type: 'close' };
 
 export interface Reply {
+  schedule?: import('./cowork/schedules.js').ScheduleDocument;
+  jobOutput?: import('./cowork/background.js').JobOutput;
+  commandFeedback?: string;
   attachmentRejected?: true;
   steerUnavailable?: true;
   appResult?: unknown;
@@ -340,7 +373,6 @@ export const Channel = {
   Read: 'harness:read',
   Update: 'harness:update',
   Send: 'harness:send',
-  SendScheduled: 'harness:send-scheduled',
   Steer: 'harness:steer',
   Stop: 'harness:stop',
   New: 'harness:new',

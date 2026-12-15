@@ -26,17 +26,32 @@
   border-radius: 50%;
   color: var(--text-secondary);
 }
-#composer-add svg, .composer-add-menu svg { flex: none; width: 16px; height: 16px; }
+#composer-add svg { width: 16px; height: 16px; }
+.composer-add-menu svg { flex: none; width: 14px; height: 14px; }
 #composer-add:enabled:hover, #composer-add[aria-expanded=true] { color: var(--foreground); background: var(--surface-raised); }
 #composer-add:disabled, .composer-add-menu button:disabled { opacity: .5; }
-.composer-add-menu { width: min(24rem, calc(100vw - 16px)); padding: 6px; }
+.composer-add-menu { width: min(24rem, calc(100vw - 16px)); padding: 4px; }
 .composer-add-menu button {
   display: flex;
   align-items: center;
   width: 100%;
-  gap: 8px;
-  padding: 8px 10px;
+  min-height: 34px;
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: 8px;
   text-align: start;
   font-size: 13px;
+  line-height: 20px;
 }
+.composer-add-heading { padding: 5px 8px 2px; color: var(--text-secondary); font-size: 11px; line-height: 16px; }
+.composer-add-menu [role=group] + [role=group] { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.composer-add-label, .composer-command-label, .composer-add-menu kbd, .composer-command-description {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-command-label { flex: none; max-width: 40%; }
+.composer-add-menu kbd, .composer-command-description { color: var(--text-secondary); font-size: 12px; line-height: 18px; }
+.composer-add-menu kbd { flex: none; max-width: 20%; font-family: inherit; }
+.composer-command-description { flex: 1; text-align: end; }

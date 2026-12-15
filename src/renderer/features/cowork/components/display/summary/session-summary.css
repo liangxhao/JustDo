@@ -1,0 +1,93 @@
+.room > header { position: relative; }
+.session-summary-anchor { display: flex; }
+#chat-summary-toggle[aria-expanded=true] { color: var(--primary); }
+.session-summary {
+  position: absolute;
+  z-index: 12;
+  inset: calc(100% + 4px) 12px auto auto;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100% - 24px));
+  max-height: min(580px, calc(100dvh - 110px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 36px rgb(0 0 0 / 18%);
+  color: var(--foreground);
+  outline: none;
+  text-align: start;
+}
+.dark .session-summary {
+  background: color-mix(in srgb, var(--surface) 96%, var(--foreground));
+  box-shadow: 0 16px 42px rgb(0 0 0 / 36%);
+}
+.session-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.session-summary-header h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.session-summary-body { min-height: 0; overflow-y: auto; padding: 12px; display: grid; gap: 13px; }
+.session-summary h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 4px;
+  padding-inline: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.session-summary ul, .session-summary-detail ul { margin: 0; padding: 0; list-style: none; }
+.room > header .session-summary-row, .session-summary-detail .session-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: start;
+  font-size: 13px;
+}
+.room > header .session-summary-row:hover, .session-summary-detail .session-summary-row:hover { background: var(--surface-raised); }
+.session-summary-row > small, .session-summary-row > svg { color: var(--text-secondary); }
+.session-summary .workspace-file-icon, .session-summary-detail .workspace-file-icon { flex: none; }
+.session-summary-file { flex: 1; min-width: 0; line-height: 18px; }
+.session-summary-file > *, .session-summary-prompt, .session-summary-task-name small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-summary-task-name small { color: var(--text-secondary); font-size: 11px; }
+.session-summary-counts { display: flex; flex: 1; flex-wrap: wrap; gap: 5px 10px; font-size: 12px; }
+.room > header .session-summary-view-all {
+  margin-top: 4px;
+  padding-block: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.session-summary [data-status=running], .session-summary-progress [data-status=in_progress] > svg { color: var(--primary); }
+.session-summary [data-status=failed], .session-summary-task-list [data-status=failed] > .session-summary-status { color: var(--destructive); }
+.session-summary-progress [data-status=completed] > svg { color: var(--primary); }
+.session-summary-progress li, .session-summary-task-list li {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.session-summary-progress li > svg { margin-top: 2px; color: var(--text-secondary); }
+.session-summary-status { margin-inline-start: auto; color: var(--text-secondary); flex: none; font-size: 11px; }
+.session-summary-task-name { min-width: 0; }
+.session-summary-detail { height: 100%; padding: 12px 14px; overflow: auto; }
+.session-summary-detail p { margin: 8px 6px; color: var(--text-secondary); }
+.session-summary-detail .session-summary-files li + li { border-top: 1px solid var(--border); }
+.session-summary-detail .session-summary-task-list li { padding-block: 10px; border-bottom: 1px solid var(--border); }

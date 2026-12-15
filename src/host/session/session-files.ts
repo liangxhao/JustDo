@@ -7,9 +7,22 @@ import { SessionId } from '@deepseek-ai/dsh-session';
 import { replaceFile } from '../../node/storage/replacement.js';
 
 export const sessionStorageRoot = resolve('sessions');
+const validSessionId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+export async function ownedSubtaskIds(ctx: Context, parentId: string) {
+  if (!validSessionId.test(parentId) || !ctx.get('subagents')) return [];
+  const parent = await ctx.sessionPersistence.stat(SessionId(parentId));
+  if (!parent || parent.header.id !== parentId || parent.header.origin === 'subagent') return [];
+
+  // A child can have a durable header before the parent catalog entry is flushed.
+  // Match native ownership so a fork or a catalog reference cannot claim a child.
+  const stored = await ctx.sessionPersistence.list();
+  return stored.flatMap(({ header }) =>
+    header.origin === 'subagent' && header.parentSession === parentId && validSessionId.test(header.id) ? [header.id] : []);
+}
 
 export async function removeSessionFiles(ctx: Context, id: string) {
-  if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id))
+  if (!validSessionId.test(id))
     throw new Error('Invalid stored session identity');
   const profile = await realpath('.');
   const removalPath = resolve(profile, '.session-removal-' + id);

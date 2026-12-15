@@ -34,6 +34,8 @@
 .sessions .session-item [aria-current=page] { font-weight: 600; background: rgb(0 0 0 / 8%); }
 .dark .sessions .session-item [aria-current=page] { background: var(--surface); }
 .session-item + .session-item { margin-top: 2px; }
+.session-item .session-archived { color: var(--text-secondary); }
+.session-item .session-unread { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--primary); }
 .sessions .session-item i {
   position: absolute; left: 8px; width: 14px; height: 14px; background: none;
   border: 2px solid var(--border); border-top-color: var(--text-secondary); animation: session-spin 1s linear infinite;

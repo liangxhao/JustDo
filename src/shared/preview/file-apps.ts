@@ -1,4 +1,5 @@
 import type { PanelApp } from '../protocol.js';
+import { filePreviewKind } from './file-preview.js';
 
 export const OpenedFileMethod = 'ui/read-opened-file';
 
@@ -34,4 +35,10 @@ export function matchingFileApps(apps: readonly PanelApp[] | undefined, path: st
   if (!value || !apps) return [];
   return apps.flatMap(app => (app.fileTools ?? []).filter(tool => tool.extensions.includes(value))
     .map(tool => ({ appId: app.id, tool: tool.name, label: tool.label || app.name })));
+}
+
+export function defaultFileApp(apps: readonly PanelApp[] | undefined, path: string, drawEnabled = false) {
+  if (drawEnabled && filePreviewKind(path) === 'drawio') return;
+  const candidates = matchingFileApps(apps, path);
+  return candidates.length === 1 ? candidates[0] : undefined;
 }

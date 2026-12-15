@@ -48,6 +48,7 @@ const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   contentWidth: value => typeof value === 'number' && Number.isInteger(value) && value >= 60 && value <= 100,
   wrapCode: flag,
   preventSleep: flag,
+  showArchivedSessions: flag,
   shortcuts: validShortcuts,
 };
 

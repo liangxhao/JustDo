@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
 | 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
-| 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill` 和 `@deepseek-ai/dsh-skill-filesystem` | 在主会话打开时发现本机和当前工作目录的技能，技能页显示这些技能，助手通过 `load_skill` 读取 |
+| 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-skill-filesystem` 和 `@deepseek-ai/dsh-tool-skill` | 打开主会话时发现本机和当前工作目录的技能。助手通过 `skill` 读取正文，并按需读取配套资料 |
 | [Browser Control](extensions/browser-control/README.md) | [本地工具](../../plugins/extensions/browser-control/index.ts) | 默认启用，开关对所有模型生效。统一注册 `browser` 和浏览器自动化技能，支持内置、Chrome 扩展和远程调试。网页动作逐次审批 |
 | [电脑操控](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/index.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
@@ -26,7 +26,7 @@ DeepDesk 通过宿主提供工作目录、审批界面和 MCP 接入。随本应
 
 勾选状态表示已保存的配置。每次创建或恢复会话后，Host 通过 `ctx.tools.getAll(handle.agent)` 获取当前 Agent 作用域中的工具名称。插件页按实际结果标注注册状态，并列出没有专用卡片的其他已注册工具。列表在会话打开时更新。
 
-在设置中连接模型后，可在空闲时独立切换交互问答、任务清单、绘图和浏览器操作。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，开关随连接配置只读。
+在设置中连接模型后，可在空闲时切换交互问答、任务清单和绘图。Browser Control 的开关对所有模型生效。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，模型级开关随连接配置只读。
 
 ## 桌面端管理
 
@@ -34,28 +34,31 @@ DeepDesk 通过宿主提供工作目录、审批界面和 MCP 接入。随本应
 
 「用户安装」右侧可「导入扩展」「导入技能」或为 MCP 添加「自定义」连接。这些入口也可从[工具集成设置](../features/tool-settings.md#工具集成)进入。更改会重新加载 Host。工具名称以重新连接后的会话为准。停用或移除后，该扩展的工具从后续请求中退出，已产生的会话记录保留。扩展配置由 Main 保存到应用数据目录的 `plugins/extensions.json`，所有模型配置共用。
 
-打开或新建主会话时，官方技能发现组件读取用户目录的 `~/.agents/skills`，以及所选工作目录下的 `.dsh/skills` 和 `.agents/skills`。支持包含 `SKILL.md` 的技能目录和顶层 Markdown 文件。扫描逐个跳过超过 128 KiB 或指向扫描范围外的技能文件。技能页的「本机发现」与模型使用同一份目录，只列出允许模型调用的技能。手动导入的同名技能优先生效。本机发现的技能由原目录管理，打开另一条主会话时会重新扫描。
+打开或新建主会话时，官方技能发现组件依次读取所选工作目录下的 `.dsh/skills`、`.agents/skills`，以及用户目录的 `~/.dsh/skills` 和 `~/.agents/skills`。无工作目录时读取用户目录。支持包含 `SKILL.md` 的技能目录和顶层 Markdown 文件。扫描逐个跳过超过 128 KiB 或指向扫描范围外的技能文件。技能页的「本机发现」与模型使用同一份目录，只列出允许模型调用的技能。手动导入的同名技能优先生效。模型通过官方 `skill` 获得正文。打开另一条主会话时重新扫描。
 
-空闲时可测试单个 MCP 服务，也可用「全部测试」依次检查已启用且已连接的服务。测试复用当前连接与凭据，只请求工具元数据。弹窗显示每项结果和完成进度。已掉线的连接可以重新连接。「导入 / 导出」支持 HTTP 端点的 JSON。导出包含名称和地址，导入逐项核对并补填凭据后保存。
+空闲时可测试单个 MCP 服务，也可用「全部测试」依次检查已启用且已连接的服务。测试复用当前连接与凭据，只请求工具元数据。弹窗显示每项结果和完成进度。连接关闭后，Host 撤回其工具与应用入口，插件页显示重新连接入口。「导入 / 导出」支持 HTTP 端点的 JSON。导出包含名称和地址，导入逐项核对并补填凭据后保存。
 
 | 类型 | 输入 | 如何生效 |
 | --- | --- | --- |
 | Harness 插件 | 自包含 UTF-8 单文件 `.mjs`，最大 4 MiB | 确认信任后在 Host 里使用 Cordis 加载默认导出或具名 `apply`。可以使用随应用提供的 `@deepseek-ai/` 包，其他第三方依赖应打入单文件。相对文件导入不可用 |
-| Harness 插件目录 | 选择包含 `package.json` 的离线目录 | 读取 `name` 和 `main`，未指定入口时使用 `index.mjs`。若声明 `description`，卡片详情会显示该说明。确认信任后安装当前文件快照，支持相对模块和资源 |
-| 技能 | UTF-8 `SKILL.md` 单文件或所在目录 | 读取开头的单行 name 和 description 字段。模型通过 `load_skill` 读取正文，并可按清单中的相对文件名读取配套资料 |
+| Harness 插件目录 | 选择包含 `package.json` 的离线目录 | 读取 `name`、`version`、`description` 和 `main`，入口默认为 `index.mjs`。确认后保存文件快照，支持相对模块和资源 |
+| Harness 组合包 | 选择声明 `dsh.bundle.patch` 的离线目录 | 按清单与补丁的原顺序加载支持的 Host 组件。详情展示版本和组件。组合包可以更新、停用或移除 |
+| 技能 | UTF-8 `SKILL.md` 单文件或所在目录 | 读取开头的单行 name 和 description 字段。模型通过官方 `skill` 读取正文，通过 `read_skill_file` 按相对文件名读取资料 |
 | MCP | Streamable HTTP 服务或本地 stdio 程序 | 连接后列举工具，按服务名生成带前缀的工具。每次调用先展示服务、工具和 JSON 参数，用户允许后才发送。返回给模型的文本上限为 65,536 字符 |
 
-**本地插件具有 Node 进程权限，可访问文件、模型凭据和网络。** 仅安装可信来源的代码。更新插件代码时，移除旧插件并安装新版本。技能可从详情页重新选择同类文件或目录更新。停用保留安装内容，移除会在原 Host 退出后清理插件目录。
+**本地插件具有 Node 进程权限，可访问文件、模型凭据和网络。** 仅安装可信来源的代码。目录扩展可以在详情页选择同名的新目录更新，启用状态与插件 ID 保留。单文件扩展可以移除后重新导入。技能可从详情页选择同类文件或目录更新。停用保留安装内容，移除会在原 Host 退出后清理插件目录。
 
-上游的 Discover 使用独立插件索引，完整 bundle 通过其 Profile 安装和合成配置。DeepDesk 的离线入口接受下列文件与目录，要求有可执行的 Cordis 入口。[上游插件索引与安装](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/user/guide/plugin-market.zh.md)
+上游的 Discover 使用独立插件索引。DeepDesk 在现有离线导入入口读取组合包清单并装配 Host 组件。[上游插件索引与安装](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/user/guide/plugin-market.zh.md)
 
 ### 离线目录
 
 使用「导入扩展 → 选择文件夹」选择已构建的插件根目录。入口可以是 `.mjs`、`.js` 或 `.cjs`，按 Node 的模块规则加载。入口需导出 Cordis 插件函数或含 `apply` 的对象。可以相对导入模块并读取随包资源，`@deepseek-ai/` 依赖使用应用提供的版本。其它依赖需预先打包或放入包内。不会运行安装脚本、下载依赖或编译 TypeScript。插件目录最多 512 个文件，每个文件最大 4 MiB，合计最大 16 MiB。
 
+对于组合包，`package.json` 中的 `dsh.bundle.patch` 可声明一条路径或按应用顺序排列的路径数组。各 YAML 补丁使用 `insert` 添加 Host 组件，组件可指定 `id`、`name`、`disabled` 和 `config`。组件名可指向包内 JavaScript 模块、包自身的入口或应用随附的 Harness 模块。声明的 Harness 版本范围在导入和启动时检查。此入口支持新增 Host 组件，不处理上游 profile 覆盖、浏览器侧组件、运行时安装依赖或动态 YAML 表达式。启用或停用组合包会重新加载 Host。任一组件加载失败则撤回本次已经加载的组件。
+
 插件根目录可用 `outbound-header-policy.json` 声明目标地址和请求头。修改已安装目录中的声明后，在插件页停用再启用插件即可加载新策略。全局注入开启时应用这些规则，开发者模式可以查看生效情况。见[扩展声明](../features/outbound-headers.md#扩展声明)。
 
-使用「导入技能 → 选择文件夹」选择根目录含 `SKILL.md` 的文件夹。技能最多 128 个 UTF-8 文本文件，每个文件最大 128 KiB，合计最大 2 MiB。支持 Markdown、纯文本、JSON、CSV、YAML 及常用脚本源码，完整后缀见[目录读取规则](../../src/node/plugins/bundle.ts)。例如 `load_skill({"name":"invoice","file":"examples/sample.csv"})` 只读取已导入的该项内容。脚本仅作为文本，工具不会自动执行。导入前请检查有无敏感资料，读取的内容可能进入模型上下文。
+使用「导入技能 → 选择文件夹」选择根目录含 `SKILL.md` 的文件夹。技能最多 128 个 UTF-8 文本文件，每个文件最大 128 KiB，合计最大 2 MiB。支持 Markdown、纯文本、JSON、CSV、YAML 及常用脚本源码，完整后缀见[目录读取规则](../../src/node/plugins/bundle.ts)。例如 `read_skill_file({"name":"invoice","file":"examples/sample.csv"})` 只读取已导入的该项内容。脚本仅作为文本，工具不会自动执行。导入前请检查有无敏感资料，读取的内容可能进入模型上下文。
 
 两种目录都限制为 16 层、1,024 个目录项，拒绝软链接和待读取的硬链接。跳过 `.git`、`.bin`、`.npmrc`、`.env` 和 `.env.*`。源目录后续修改不会自动覆盖已安装内容。
 
@@ -71,7 +74,7 @@ stdio 可使用已安装程序的绝对路径（Windows 下为 `.exe`）。填 `
 
 安装列表可以按名称、描述或地址搜索，也可以按类型筛选。MCP 服务可通过「编辑连接」修改名称和地址，保存后沿用原有身份和启停状态。服务名称影响工具前缀。加载失败时可点「重新连接」重新加载服务。重新连接不会重放工具调用。请在修改服务前确认目标地址可信。
 
-`node --test tests/plugins/host/extensions.mjs` 用独立目录、真实 Harness 注册表和本机服务验证目录快照、关联资料、越界读取、stdio 进程、按次审批及 HTTP 凭据作用域。桌面验收还覆盖安装入口、扩展启停及策略刷新、凭据不回显，以及从消息打开应用。
+`node --test tests/plugins/host/extensions.mjs` 用独立目录、真实 Harness 注册表和本机服务验证目录快照、组合包组件装配、原生技能加载、配套资料边界、stdio 连接关闭、按次审批及 HTTP 凭据作用域。桌面验收还覆盖安装入口、扩展启停及策略刷新、凭据不回显，以及从消息打开应用。
 
 ### OAuth 浏览器授权
 

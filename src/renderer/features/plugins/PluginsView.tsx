@@ -1,6 +1,6 @@
 import {
-  ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon, ComputerDesktopIcon, FolderOpenIcon,
-  GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon,
+  BoltIcon, CalendarDaysIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon,
+  ComputerDesktopIcon, DocumentDuplicateIcon, FlagIcon, FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon,
 } from '@heroicons/react/24/outline';
 import { useState } from 'react';
 
@@ -10,6 +10,7 @@ import { DrawioIcon } from '../../../../plugins/extensions/drawio/icon';
 import { i18nService } from '@/services/i18n';
 import { ExtensionManager } from '@/features/plugins/extensions/ExtensionsManager';
 import { PluginCard, PluginDetail, PluginGroup, PluginState, type PluginTone } from '@/features/plugins/shared/plugin-hub';
+import type { Reference } from '@/features/cowork/components/composer/references';
 
 const copy = {
   zh: {
@@ -25,6 +26,10 @@ const copy = {
     interactive: '交互问答', questions: '需要补充信息时，助手可以在对话中提问。选择答案或补充文字后继续。',
     checklist: '任务清单', tasks: '助手可以建立任务清单，并随工作进展更新每项任务的状态。',
     localSkills: '本机技能发现', discovery: '使用 DSH 官方组件发现本机和工作目录中的技能，供助手按需读取。',
+    scheduler: '定时任务', scheduleTools: '在对话中创建、查询或修改定时任务。',
+    goal: '目标模式', goalTools: '管理当前标准会话的目标并继续执行。',
+    jobs: '后台任务', jobTools: '查看工作目录命令的后台任务、输出和执行状态。',
+    present: '交付文件', prepareFiles: '把工作目录内的交付文件放到对话中，供用户预览或保存。',
     discovered: '本机发现', packages: '官方组件',
     configure: '先连接模型以管理工具', answer: '正在等待你的回答，返回对话', approve: '有操作等待你确认，返回对话',
     busy: '执行结束后可调整插件。', env: '当前模型的开关由启动环境管理。', applying: '正在连接…',
@@ -43,6 +48,10 @@ const copy = {
     interactive: 'Interactive questions', questions: 'When the assistant needs details, choose an answer or add a note to continue in the chat.',
     checklist: 'Task checklist', tasks: 'The assistant can create a checklist and update the status of each task as it works.',
     localSkills: 'Local skill discovery', discovery: 'Use official DSH components to discover user and workspace skills and give the assistant access to them.',
+    scheduler: 'Scheduled tasks', scheduleTools: 'Create, inspect or change scheduled tasks from a conversation.',
+    goal: 'Goal mode', goalTools: 'Manage and continue the objective for a Standard conversation.',
+    jobs: 'Background jobs', jobTools: 'List workspace command jobs and inspect their output and status.',
+    present: 'File delivery', prepareFiles: 'Present workspace files for previewing and saving from the conversation.',
     discovered: 'Discovered on this device', packages: 'Official components',
     configure: 'Connect a model to manage tools', answer: 'Return to chat to answer', approve: 'Return to chat to review an action',
     busy: 'Wait for the current run to finish before editing plugins.', env: 'The launch environment manages switches for this model.', applying: 'Connecting…',
@@ -64,15 +73,16 @@ type Card = {
   names: readonly string[]; tone: PluginTone; Icon: typeof PuzzlePieceIcon; toggle?: ToggleKey; packages?: readonly string[];
 };
 
-export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggle, onSettings }: {
+export function Catalog({ model, state, waiting, showBuiltins, reference, onReturn, onToggle, onSettings }: {
   model: ModelInfo; state: Snapshot; waiting: boolean;
   showBuiltins: boolean;
+  reference?: Reference;
   onReturn(): void; onToggle(key: ToggleKey): void; onSettings(): void;
 }) {
   const t = copy[i18nService.getLanguage()];
-  const [category, setCategory] = useState<Category>('plugin');
-  const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState<string>();
+  const [category, setCategory] = useState<Category>(reference?.kind === 'skill' ? 'skill' : 'plugin');
+  const [query, setQuery] = useState(reference?.label ?? '');
+  const [selectedId, setSelectedId] = useState<string | undefined>(reference?.kind === 'skill' ? reference.id : undefined);
   const applying = waiting || state.status === Status.Starting;
   const active = !!state.runId;
   const runtimeLocked = !model.model || applying || active;
@@ -88,8 +98,8 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
       Icon: ClipboardDocumentListIcon, tone: 'emerald', toggle: 'todoEnabled',
     },
     {
-      id: 'local-skills', source: 'harness', names: ['load_skill'], title: t.localSkills, description: t.discovery,
-      Icon: SparklesIcon, tone: 'amber', packages: ['@deepseek-ai/dsh-skill', '@deepseek-ai/dsh-skill-filesystem'],
+      id: 'local-skills', source: 'harness', names: ['skill', 'read_skill_file'], title: t.localSkills, description: t.discovery,
+      Icon: SparklesIcon, tone: 'amber', packages: ['@deepseek-ai/dsh-skill', '@deepseek-ai/dsh-skill-filesystem', '@deepseek-ai/dsh-tool-skill'],
     },
     {
       id: 'browser-control', source: 'desktop', names: ['browser'],
@@ -108,6 +118,26 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
       id: 'workspace', source: 'harness', names: ['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash'],
       title: t.workspace, description: t.fileTools, Icon: FolderOpenIcon, tone: 'slate',
       packages: ['@deepseek-ai/dsh-tool-fs', '@deepseek-ai/dsh-tool-fs-search', '@deepseek-ai/dsh-tool-pwsh', '@deepseek-ai/dsh-tool-bash'],
+    },
+    {
+      id: 'schedule', source: 'harness', names: ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view'],
+      title: t.scheduler, description: t.scheduleTools, Icon: CalendarDaysIcon, tone: 'sky',
+      packages: ['@deepseek-ai/dsh-schedule', '@deepseek-ai/dsh-tool-schedule'],
+    },
+    {
+      id: 'goal', source: 'harness', names: ['create_goal', 'get_goal', 'update_goal'],
+      title: t.goal, description: t.goalTools, Icon: FlagIcon, tone: 'violet',
+      packages: ['@deepseek-ai/dsh-goal', '@deepseek-ai/dsh-goal-round-driver', '@deepseek-ai/dsh-tool-goal'],
+    },
+    {
+      id: 'jobs', source: 'harness', names: ['job_list', 'job_output', 'job_kill'],
+      title: t.jobs, description: t.jobTools, Icon: BoltIcon, tone: 'amber',
+      packages: ['@deepseek-ai/dsh-jobs-local', '@deepseek-ai/dsh-tool-jobs'],
+    },
+    {
+      id: 'present', source: 'harness', names: ['present'],
+      title: t.present, description: t.prepareFiles, Icon: DocumentDuplicateIcon, tone: 'emerald',
+      packages: ['@deepseek-ai/dsh-tool-present', '@deepseek-ai/dsh-deliverable-file-references'],
     },
   ];
   const sourceLabel = (card: Card) => card.source === 'harness' ? 'DeepSeek Harness' : PRODUCT_NAME;
@@ -178,7 +208,7 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
               <div className="plugin-hub-grid">
                 {skills.map(skill => <PluginCard key={skill.name} id={(bundled ? 'bundled-skill-' : 'local-skill-') + skill.name}
                   source={bundled ? 'desktop' : 'local'} title={skill.name} description={skill.description}
-                  icon={<SparklesIcon aria-hidden="true" />} tone="amber" registered={registered.has('load_skill')}
+                  icon={<SparklesIcon aria-hidden="true" />} tone="amber" registered={registered.has('skill')}
                   onOpen={() => setSelectedId(skill.name)} />)}
               </div>
             </PluginGroup>;

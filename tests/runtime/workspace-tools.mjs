@@ -27,7 +27,7 @@ const hook = registerHooks({
 const { HostSubprocess, mountWorkspace, workspaceCommandTool } = await import(url);
 hook.deregister();
 
-async function fixture(t, approve) {
+async function fixture(t, approve, timeoutMs) {
   const testRoot = join(repo, 'build/tests');
   await mkdir(testRoot, { recursive: true });
   const directory = await mkdtemp(join(testRoot, 'native-workspace-'));
@@ -44,7 +44,7 @@ async function fixture(t, approve) {
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
   await ctx.plugin(HostSubprocess);
-  const workspace = await mountWorkspace(ctx, folder, 'command', false, approve);
+  const workspace = await mountWorkspace(ctx, folder, 'command', false, approve, false, timeoutMs);
   ctx.on('tools/execute', workspace.execute, { global: true });
   async function call(name, args) {
     const outcome = await ctx.tools.execute({ signal: globalThis.AbortSignal.timeout(5000),
@@ -125,4 +125,12 @@ test('native commands do not inherit application configuration', async t => {
   const result = await call(workspaceCommandTool, { description: 'Check command environment', command, workdir: folder });
   assert.equal(result.value?.exitCode, 0);
   assert.equal(result.value?.stdout?.text.trim(), 'ready');
+});
+
+test('the desktop command time limit caps a longer native shell request', async t => {
+  const { call } = await fixture(t, async () => true, 1000);
+  const command = workspaceCommandTool === 'pwsh' ? 'Start-Sleep -Seconds 4' : 'sleep 4';
+  const result = await call(workspaceCommandTool, { description: 'Check elapsed time limit', command, timeoutMs: 12000 });
+  assert.equal(result.value?.timedOut, true);
+  assert.equal(result.value?.timeoutMs, 1000);
 });

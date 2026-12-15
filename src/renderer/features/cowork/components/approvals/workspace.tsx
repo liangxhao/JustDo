@@ -10,7 +10,7 @@ const labels = {
     create: '允许写入这个文件吗？', content: '文件内容', empty: '空文件',
     edit: '允许修改这个文件吗？', before: '修改前', after: '修改后', replaceAll: '将替换文件中所有匹配的内容。',
     patch: '允许对工作目录应用此补丁吗？', patchContent: '补丁内容',
-    command: '允许运行这条命令吗？', cwd: '运行目录', shell: '命令解释器',
+    command: '允许运行这条命令吗？', background: '允许在后台运行这条命令吗？', cwd: '运行目录', shell: '命令解释器',
     warning: '命令遵循「沙箱与隔离」中的执行方式。本机执行可修改工作目录外的文件。命令可以联网，输出会发送给模型。停止无法撤销已发生的操作。',
     mcp: '调用 MCP 工具', params: '调用参数', mcpWarning: '参数会发送给指定的 MCP 服务，操作可能修改远程数据。',
     computer: '允许本次电脑操作吗？', application: '允许助手访问该应用吗？', appAllow: '允许本会话',
@@ -26,7 +26,7 @@ const labels = {
     create: 'Allow this file to be written?', content: 'File contents', empty: 'Empty file',
     edit: 'Allow changes to this file?', before: 'Before', after: 'After', replaceAll: 'Replace every match in this file.',
     patch: 'Apply this patch in the working folder?', patchContent: 'Patch contents',
-    command: 'Run this command?', cwd: 'Working directory', shell: 'Interpreter',
+    command: 'Run this command?', background: 'Run this command in the background?', cwd: 'Working directory', shell: 'Interpreter',
     warning: 'The command follows Sandbox & isolation settings. Local execution can change files outside the working folder. Commands can use the network and their output goes to the model. Stopping cannot undo changes.',
     mcp: 'Call MCP tool', params: 'Arguments', mcpWarning: 'Arguments will be sent to the specified MCP service. This action may change remote data.',
     browser: 'Allow this browser action?', webWarning: 'Page content may be sent to the model. Clicking, filling, pressing a key or selecting an option may submit data. Check the page and action.',
@@ -54,7 +54,7 @@ export function FileApproval({ approval, workspace, disabled, onDecide }: {
   const Icon = drawing ? DrawioIcon : computer ? ComputerDesktopIcon : mcp ? ServerIcon :
     command ? CommandLineIcon : edit || patch ? PencilSquareIcon : DocumentPlusIcon;
   return <section id="pending-approval" aria-labelledby="approval-label">
-    <h3 id="approval-label"><Icon />{application ? t.application : t[approval.kind]}</h3>
+    <h3 id="approval-label"><Icon />{application ? t.application : approval.background ? t.background : t[approval.kind]}</h3>
     <div className="approval-preview" key={approval.id} tabIndex={0}>
       {(command || mcp) && <p role="alert">{mcp ? t.mcpWarning : t.warning}</p>}
       {command && <span>{t.cwd}</span>}

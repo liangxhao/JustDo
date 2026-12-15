@@ -74,7 +74,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   }))`);
   const actions = () => run<string[]>(`Array.from(document.querySelectorAll('.session-menu [role=menuitem]'), item => item.id)`);
   const order = ['batch-select', 'session-details', 'session-diagnostics', 'pin-chat', 'rename-chat',
-    'copy-session-id', 'export-chat', 'duplicate-chat'];
+    'copy-session-id', 'export-chat', 'duplicate-chat', 'mark-session-unread', 'archive-chat'];
   // Exercise the actual platform context-menu gesture in the isolated, hidden test window.
   const point = await run<{ x: number; y: number }>(`(() => {
     const row = q('${other}');
@@ -98,6 +98,44 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await check('keyboard reaches delete', "document.activeElement === q('#delete-chat')");
   await press('Escape');
   await check('escape restores the target row', `!q('.session-menu') && document.activeElement === q('${other}')`);
+  await press('F10');
+  await click('#mark-session-unread');
+  await check('unread shows before opening a conversation', `q('${other} .session-unread')`);
+  await run(`q('${other}').focus()`);
+  await press('F10');
+  await click('#archive-chat');
+  await check('archive hides the row and preserves selection', `!q('${other}') &&
+    q('[data-session-id="${selected}"][aria-current=page]')`);
+  const selectArchivedVisibility = async (show: boolean) => {
+    await click('#nav-settings');
+    await click('#settings-conversations');
+    await check('archive visibility in conversation settings', "q('#show-archived-sessions:enabled')");
+    await click('#show-archived-sessions');
+    await check('save archive visibility', `q('#show-archived-sessions').checked === ${show}`);
+    await click('#close-settings');
+  };
+  await selectArchivedVisibility(true);
+  await check('show archived conversations alongside the active conversation', `
+    q('${other}[aria-disabled=true] .session-archived')?.textContent === '已归档' &&
+    q('[data-session-id="${selected}"][aria-current=page]')
+  `);
+  await run(`q('${other}').focus()`);
+  await press('F10');
+  await check('archived row menu offers restoration', "q('#archive-chat:enabled')?.textContent === '取消归档'");
+  await press('Escape');
+  await selectArchivedVisibility(false);
+  await check('hide archived conversations again', `!q('${other}') && !q('#model-settings')`);
+  await click('#open-search');
+  await run(`input('#session-search', ${JSON.stringify(original)})`);
+  await check('a hidden archived conversation can be restored from search',
+    "q('.find-chats[open] .search-hit:enabled small')?.textContent === '已归档 · 取消归档'");
+  await click('.find-chats[open] .search-hit:enabled');
+  await check('restore keeps the current chat and brings back the archived conversation', `
+    q('${other}:not([aria-disabled])') && !q('${other} .session-archived') &&
+    q('[data-session-id="${selected}"][aria-current=page]') && q('.find-chats[open]')
+  `);
+  await click('.find-chats[open] form button[type=button]');
+
 
   const inspect = async (action: string, ready: string, verify?: () => Promise<void>) => {
     await run(`q('${other}').focus()`);
@@ -506,7 +544,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('skill import on skill tab', "q('.plugin-hub-group-header #import-skill:enabled')?.textContent.trim() === '导入技能' && !q('#import-plugin')");
     await click('#import-skill');
     await click('#import-skill-file');
-    await registered('load_skill');
+    await registered('skill');
     await click('#nav-home');
     await send('验证已装插件');
     await reply(2);
@@ -680,10 +718,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('#nav-plugins');
     const folder = resolve(plugins, 'plugin-package');
     mkdirSync(folder, { recursive: true });
-    writeFileSync(resolve(folder, 'package.json'), JSON.stringify({
-      name: 'local-directory', main: 'index.mjs', description: 'Local reporting tools',
-    }));
-    writeFileSync(resolve(folder, 'index.mjs'), "export { apply, inject } from './tool.mjs';");
+    function bundleManifest(version: string) {
+      writeFileSync(resolve(folder, 'package.json'), JSON.stringify({
+        name: 'local-directory', version, description: 'Local reporting tools', dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }));
+    }
+    bundleManifest('1.0.0');
+    writeFileSync(resolve(folder, 'cordis.patch.yml'), '- insert:\n    - id: reports\n      name: ./tool.mjs\n');
     writeFileSync(resolve(folder, 'tool.mjs'), readFileSync(samplePlugin, 'utf8')
       .replace('local_sample', 'local_bundle'));
     await check('plugin import ready after switching workspaces', "q('#import-plugin:enabled')");
@@ -694,10 +735,11 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       .find(item => item.name === 'local-directory');
     assert.ok(bundle);
     await click(`[data-extension-id="${bundle.id}"] .plugin-hub-card-opener`);
-    await check('installed directory details show the package description', `
+    await check('installed bundle details show the package version and components', `
       q('.plugin-hub-detail[open] h2')?.textContent === 'local-directory' &&
       q('.plugin-hub-detail[open] .plugin-hub-detail-description')?.textContent === 'Local reporting tools' &&
-      q('.plugin-hub-detail[open] .plugin-hub-detail-body').children.length === 1`);
+      q('.plugin-hub-detail[open] .extension-version code')?.textContent === '1.0.0' &&
+      q('.plugin-hub-detail[open] .extension-bundle-components code')?.textContent === './tool.mjs'`);
     await check('folder icon is to the left of removal',
       "q('.plugin-hub-detail[open] .open-extension-folder:enabled')?.nextElementSibling?.matches('.remove-extension')");
     const openPath = shell.openPath;
@@ -719,7 +761,17 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       shell.openPath = openPath;
     }
     await capture('desktop-plugins-extension-detail.png');
-    await click('.plugin-hub-detail[open] header button');
+    bundleManifest('1.1.0');
+    await click('.plugin-hub-detail[open] .update-extension');
+    await check('bundle update is saved under the existing installation', `
+      (await window.harness.extensions()).some(item => item.id === ${JSON.stringify(bundle.id)} && item.version === '1.1.0')
+    `);
+    await registered('local_bundle');
+    const updatedBundle = (await run<import('../../src/shared/protocol.js').ExtensionInfo[]>('window.harness.extensions()'))
+      .find(item => item.name === 'local-directory');
+    assert.equal(updatedBundle?.id, bundle.id);
+    assert.equal(updatedBundle?.version, '1.1.0');
+    if (await run<boolean>("!!q('.plugin-hub-detail[open]')")) await click('.plugin-hub-detail[open] header button');
     const skill = resolve(plugins, 'skill-package');
     mkdirSync(skill, { recursive: true });
     writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\n---\nRead example.txt');
@@ -738,7 +790,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       await run("window.harness.install({type:'remove',id:'" + item.id + "'})");
       await check('reconnect after removal', "q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
     }
-    assert.deepEqual((await state()).registeredTools?.toSorted(), ['create_diagram', 'read_diagram', 'update_diagram']);
+    assert.deepEqual((await state()).registeredTools?.toSorted(), [
+      'create_diagram', 'create_goal', 'get_goal', 'read_diagram', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+      'update_diagram', 'update_goal',
+    ]);
     await click('#nav-home');
     await check('chat menu available', `q('${manage}:enabled')`);
     await click(manage);

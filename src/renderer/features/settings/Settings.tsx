@@ -1,13 +1,13 @@
 import {
   ArrowLeftIcon, ComputerDesktopIcon, ChartBarIcon, CircleStackIcon, CodeBracketIcon, Cog6ToothIcon, CommandLineIcon, CpuChipIcon, CubeIcon,
   GlobeAltIcon, MagnifyingGlassIcon, PaintBrushIcon, PuzzlePieceIcon, QuestionMarkCircleIcon,
-  MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon,
+  ChatBubbleLeftRightIcon, MicrophoneIcon, ShieldCheckIcon, Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '@shared/protocol.js';
 import type { SpeechKind } from '@shared/speech/speech.js';
 import { i18nService } from '@/services/i18n';
-import { GeneralSettings } from '@/features/settings/preferences/preferences';
+import { ConversationSettings, GeneralSettings } from '@/features/settings/preferences/preferences';
 import { AppearanceSettings } from '@/features/settings/preferences/appearance-settings';
 import { ProxySettings } from '@/features/settings/preferences/proxy-settings';
 import { OutboundHeaderSettings } from '@/features/settings/preferences/outbound-header-settings';
@@ -33,6 +33,7 @@ import './settings.css';
 const pages = [
   ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 代理设置 网络 language startup sleep application proxy network'],
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题色 外观模式 阅读体验 消息样式 深色 字体 字号 宽度 间距 代码 气泡 theme palette reading font dark bubble width density wrap'],
+  ['conversations', 0, ChatBubbleLeftRightIcon, '会话', 'Conversations', '显示已归档会话 对话列表 归档 隐藏 show archived conversations sidebar hide'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CubeIcon, '模型', 'Model', '语言模型 语音识别 语音合成 音色 供应商 地址 密钥 连接 language models speech recognition synthesis voices provider API key endpoint test'],
@@ -228,6 +229,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {(page !== 'browser' || browserMain) && <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
             onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>}
           {page === 'general' && <GeneralSettings />}
+          {page === 'conversations' && <ConversationSettings />}
           <section ref={developerSection} hidden={!developerVisible} id="developer-settings" className="settings-card settings-developer"
             aria-labelledby="settings-developer-heading">
             <header className="settings-developer-heading">

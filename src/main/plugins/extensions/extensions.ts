@@ -56,12 +56,12 @@ export class ExtensionStore {
 
   list(): ExtensionInfo[] {
     return readExtensions(this.filename).map(({ id, name, description, source, enabled, kind, stdio,
-      auth, directory, bundle, oauth, grant, revocable }) => {
+      auth, directory, bundle, oauth, grant, revocable, version, bundleComponents }) => {
       // Older installs stored the trust prompt fingerprint as the description.
       const pluginFingerprint = kind === 'plugin' && /^SHA-256 [0-9a-f]{16}$/.test(description);
       return { id, name, description: kind === 'mcp' ? source : pluginFingerprint ? '' : description,
         enabled, kind, stdio, auth, directory, canOpenFolder: kind === 'plugin' && !!bundle,
-        oauth, authorized: !!grant, revocable };
+        oauth, authorized: !!grant, revocable, version, bundleComponents };
     });
   }
 
@@ -190,10 +190,12 @@ export class ExtensionStore {
             materials: pack.materials };
         } else {
           const hash = policyDigest(pack.files.get(extensionOutboundHeaderManifest));
-          if (!await this.trust(win, [folder, pack.name, pack.source, pack.fingerprint].join('\n'))) return false;
+          if (!await this.trust(win, [folder, pack.version ? pack.name + '@' + pack.version : pack.name,
+            ...(pack.rows?.filter(row => row.enabled).map(row => row.name) ?? [pack.source]), pack.fingerprint].join('\n'))) return false;
           const bundle = 'plugin-' + id;
           incoming = { name: bundle, files: pack.files };
-          item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle,
+          item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle, version: pack.version,
+            bundleComponents: pack.rows?.map(({ id: componentId, name, enabled }) => ({ id: componentId, name, enabled })),
             outboundHeaderPolicyHash: hash };
         }
       } else if (change.type === 'import' && (change.kind === 'skill' || change.kind === 'plugin')) {
@@ -217,6 +219,7 @@ export class ExtensionStore {
       const replacing = change.id;
       const existing = items.find(row => row.kind === item.kind && row.id === replacing);
       if (replacing !== undefined && !existing) throw new Error('Unknown entry');
+      if (existing?.kind === 'plugin' && existing.name !== item.name) throw new Error('Plugin package must keep its name');
       if (items.some(row => row.kind === item.kind && row.name === item.name && row.id !== replacing))
         throw new Error('Already installed');
       if (item.oauth) {

@@ -11,6 +11,9 @@ interface Window {
     mcpUi: import('@shared/plugins/mcp-ui.js').McpUiBridge;
     application: import('@shared/app/application-settings.js').ApplicationBridge;
     worktrees: import('@shared/cowork/worktrees.js').WorktreeBridge;
+    preset(sessionId: string, input: string): Promise<string | undefined>;
+    background(sessionId: string, action: import('@shared/cowork/background.js').JobAction): Promise<import('@shared/cowork/background.js').JobOutput | undefined>;
+    schedules(sessionId: string, action: import('@shared/cowork/schedules.js').ScheduleAction): Promise<import('@shared/cowork/schedules.js').ScheduleDocument>;
     computer(change?: { enabled: boolean }): Promise<{ enabled: boolean }>;
     commandSandbox(request?: import('@shared/security/command-sandbox.js').CommandMode | 'refresh'): Promise<import('@shared/security/command-sandbox.js').CommandSandboxSettings>;
     runtimeSettings(input?: import('@shared/agents/runtime-settings.js').RuntimeSettings): Promise<import('@shared/agents/runtime-settings.js').RuntimeSettings>;
@@ -57,7 +60,6 @@ interface Window {
     detach(token: string): Promise<void>;
     preview(sessionId: string, messageId: string | number, index: number): Promise<import('@shared/protocol.js').Upload>;
     send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('@shared/protocol.js').SendReceipt>;
-    sendScheduled(text: string, sessionId: string): Promise<import('@shared/protocol.js').SendReceipt>;
     steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('@shared/protocol.js').SteerReceipt>;
     stop(runId: string): Promise<void>;
     newSession(sessionId: string): Promise<void>;

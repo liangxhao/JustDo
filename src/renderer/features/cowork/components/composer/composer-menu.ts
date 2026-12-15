@@ -5,7 +5,7 @@ const inset = 8;
 const gap = 4;
 const options = '[role=menuitemradio]:enabled, [role=menuitem]:enabled';
 
-export function useComposerMenu(available: boolean, align: 'left' | 'right' = 'right') {
+export function useComposerMenu(available: boolean, align: 'left' | 'right' = 'right', maxHeight = 272) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const enterFromEnd = useRef(false);
@@ -27,7 +27,6 @@ export function useComposerMenu(available: boolean, align: 'left' | 'right' = 'r
       }
       const above = Math.max(0, anchor.top - gap - inset);
       const below = Math.max(0, window.innerHeight - anchor.bottom - gap - inset);
-      const maxHeight = 272;
       const height = Math.min(maxHeight, popup.scrollHeight + popup.offsetHeight - popup.clientHeight);
       const up = above >= Math.min(height, below);
       const left = align === 'left' ? anchor.left : anchor.right - popup.offsetWidth;
@@ -65,7 +64,7 @@ export function useComposerMenu(available: boolean, align: 'left' | 'right' = 'r
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [expanded, align]);
+  }, [expanded, align, maxHeight]);
 
   function close() {
     setOpen(false);

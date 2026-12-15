@@ -1,0 +1,10 @@
+.chat-reference {
+  display: inline;
+  padding: 0 3px;
+  border-radius: 4px;
+  color: var(--primary);
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+button.chat-reference:hover { text-decoration: underline; }
