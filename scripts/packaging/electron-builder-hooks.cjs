@@ -58,6 +58,7 @@ const { isLegalMetadataFile } = require('../openclaw/prune-openclaw-runtime.cjs'
 const { readWindowsUpdateConfig } = require('./windows-update-config.cjs');
 const { normalizeStableVersion, validatePackageVersions } = require('./electron-builder-product-metadata.cjs');
 const { BROWSER_AUTHENTICATION_EXECUTABLE } = require('./browser-authentication-config.cjs');
+const MANAGED_DOC_ENTRY_FILES = ['docs/docs.json', 'docs/desktop/index.md'];
 
 function readBuiltinModelDevelopmentAuthConfig(projectDir) {
   const configPath = path.join(projectDir, 'src', 'config', 'builtinModelAuth.ts');
@@ -471,6 +472,7 @@ function verifyBundledOpenClawRuntimeFiles(runtimeRoot, buildHint, assetBundles)
       'windows-runtime-preload.cjs',
       'gateway.asar',
       ...OPENCLAW_CLI_ROOT_FILES,
+      ...MANAGED_DOC_ENTRY_FILES,
       'docs/channels/index.md',
       'docs/gateway/config-channels.md',
       'docs/reference/templates/AGENTS.md',
@@ -1759,6 +1761,7 @@ async function verifyPackagedOpenClawRuntime(context, options = {}) {
         'cfmind/gateway-bundle.mjs',
         'cfmind/package.json',
         ...OPENCLAW_CLI_ROOT_FILES.map(name => `cfmind/${name}`),
+        ...MANAGED_DOC_ENTRY_FILES.map(name => `cfmind/${name}`),
         'cfmind/dist/entry.js',
         'cfmind/dist/entry.mjs',
         'cfmind/npm-shrinkwrap.json',
@@ -1794,6 +1797,12 @@ async function verifyPackagedOpenClawRuntime(context, options = {}) {
       );
       if (hasRetiredWidgetAssets)
         throw new Error('Packaged runtime includes retired Smart Canvas library assets');
+      verifyRequiredPathSet(
+        path.join(temporaryRoot, 'cfmind'),
+        MANAGED_DOC_ENTRY_FILES,
+        'Packaged Windows Agent documentation',
+        getOpenClawRuntimeBuildHint(resolveOpenClawRuntimeTargetId(context)),
+      );
       // Verify closed asset sets from the first extraction pass.
       verifyBundledExtensionAssets(assetBundles, path.join(temporaryRoot, 'cfmind'), { checkSources: false });
       // Discover companions from the actual archived bundle, then extract those
@@ -1859,6 +1868,12 @@ async function verifyPackagedOpenClawRuntime(context, options = {}) {
     const packagedRuntimeRoot = path.join(resourcesRoot, 'cfmind');
     if (existsSync(path.join(packagedRuntimeRoot, 'dist/extensions/smart-canvas/assets')))
       throw new Error('Packaged runtime includes retired Smart Canvas library assets');
+    verifyRequiredPathSet(
+      packagedRuntimeRoot,
+      MANAGED_DOC_ENTRY_FILES,
+      'Packaged Agent documentation',
+      getOpenClawRuntimeBuildHint(resolveOpenClawRuntimeTargetId(context)),
+    );
     verifyOpenClawPatchManifest(packagedRuntimeRoot, {
       repoRoot,
       expectedTarget: resolveOpenClawRuntimeTargetId(context),

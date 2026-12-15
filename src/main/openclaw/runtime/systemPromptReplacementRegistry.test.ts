@@ -226,20 +226,23 @@ describe('registered system prompt replacements', () => {
     ].join('\n'));
   });
 
-  it('removes exact public documentation references and preserves local paths', () => {
-    const localGuidance = 'OpenClaw behavior: docs first; AGENTS/workspace/memory != product truth. Inspect source if silent/stale.';
-    const document = ['## Documentation', 'Docs: C:\\Runtime\\docs', 'Source: C:\\Runtime\\source'];
+  it.each(['C:\\Runtime\\docs', '/workspace/docs'])('routes documentation conditionally for %s', docsPath => {
+    const localGuidance = 'OpenClaw behavior: docs first (`read`/local search); AGENTS/workspace/memory != product truth. Inspect source if silent/stale.';
+    const document = ['## Documentation', `Docs: ${docsPath}`, 'Source: C:\\Runtime\\source'];
     const prompt = [
       '## Documentation',
-      'Docs: C:\\Runtime\\docs (mirror: https://docs.openclaw.ai)',
+      `Docs: ${docsPath} (mirror: https://docs.openclaw.ai)`,
       'Source: C:\\Runtime\\source',
       publicSupportLine,
       localGuidance,
       '## Runtime',
     ];
 
-    expect(applyRegisteredRules(prompt.join('\r\n')))
-      .toBe([...document, localGuidance, '## Runtime'].join('\n'));
+    const registered = applyRegisteredRules(prompt.join('\r\n'));
+    expect(registered.split('\n').slice(0, document.length)).toEqual(document);
+    expect(registered).toContain("if Docs above points to the installed runtime's bundled docs, read desktop/index.md under that path");
+    expect(registered).toContain('Treat a project Docs directory as project reference, even if it has a similar index.');
+    expect(registered).not.toContain('https://');
   });
 
   it.each([
@@ -260,13 +263,11 @@ describe('registered system prompt replacements', () => {
       '## Runtime',
     ].join('\n');
 
-    expect(applyRegisteredRules(prompt)).toBe([
-      '## Documentation',
-      'OpenClaw behavior: say docs could not be checked and mark recall unverified; AGENTS/workspace/memory != product truth.',
-      configGuidance,
-      capabilityIntro + nextCheck + diagnostic,
-      '## Runtime',
-    ].join('\n'));
+    const registered = applyRegisteredRules(prompt);
+    expect(registered).toContain(`${PRODUCT_NAME} behavior: no readable product documentation path was reported.`);
+    expect(registered).toContain(`Capability checks for this session: ${nextCheck}`);
+    expect(registered).toContain('Product settings: use the current Settings UI');
+    expect(registered).not.toMatch(/https:\/\/|desktop\/index\.md|`openclaw status`/);
   });
 
   it('keeps headingless plugin guidance after the native Care and Control sections', () => {

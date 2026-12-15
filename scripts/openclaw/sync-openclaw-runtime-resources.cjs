@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { retireAppPlugins } = require('../plugins/retired-app-plugins.cjs');
+const { syncManagedDocs } = require('./sync-managed-docs.cjs');
 const {
   pruneExtensionDependencies,
   pruneRuntimeExtensions,
@@ -658,6 +659,7 @@ function syncOpenClawRuntimeResources(runtimeRoot, options = {}) {
   const docs = syncDocTemplates(repoRoot, resolvedRuntimeRoot, label);
   const channels = syncDocChannels(repoRoot, resolvedRuntimeRoot, label);
   const gatewayConfigChannels = syncGatewayConfigChannels(repoRoot, resolvedRuntimeRoot, label);
+  const managedDocs = syncManagedDocs(repoRoot, resolvedRuntimeRoot);
   const extensions = syncLocalExtensions(repoRoot, resolvedRuntimeRoot, label);
   const pruneStats = {
     extensionDirsRemoved: 0,
@@ -673,7 +675,7 @@ function syncOpenClawRuntimeResources(runtimeRoot, options = {}) {
 
   console.log(
     `[${label}] Runtime resources ready: ${docs.copiedFiles} doc templates, ` +
-      `${channels.copiedFiles} doc channels, ` +
+      `${channels.copiedFiles} doc channels, ${managedDocs} managed docs, ` +
       `${extensions.copied.length} local extensions, ` +
       `${pruneStats.extensionDirsRemoved} bundled extensions removed.`,
   );

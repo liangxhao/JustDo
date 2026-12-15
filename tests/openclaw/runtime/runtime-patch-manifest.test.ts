@@ -1084,7 +1084,7 @@ describe('OpenClaw runtime patch manifest', () => {
     );
   });
 
-  test('keeps host builds and installer/archive policies outside the native runtime recipe', () => {
+  test('keeps host builds, documentation and installer policies outside the native runtime recipe', () => {
     const { repoRoot, runtimeRoot } = createFixture();
     writeOpenClawPatchManifest(runtimeRoot, { repoRoot });
 
@@ -1093,6 +1093,8 @@ describe('OpenClaw runtime patch manifest', () => {
       'electron-builder.config.cjs',
       'scripts/packaging/electron-builder-hooks.cjs',
       'scripts/packaging/electron-builder-product-metadata.cjs',
+      'scripts/openclaw/sync-managed-docs.cjs',
+      'src/shared/integrations/agentCli.ts',
       'scripts/packaging/notarize.js',
       'scripts/packaging/prepare-windows-build.cjs',
       'scripts/packaging/application-license-assets.cjs',
@@ -1465,7 +1467,8 @@ describe('OpenClaw runtime patch manifest', () => {
       ({ includeCompanion: true, providerChange: 'none', nativeChange: 'none', bundledChange })),
     ...['valid', 'changed'].map(assetChange =>
       ({ includeCompanion: true, providerChange: 'none', nativeChange: 'none', assetChange })),
-  ].map(entry => ({ bundledChange: 'none', assetChange: 'absent', ...entry })))('checks archived proof: companion=$includeCompanion provider=$providerChange native=$nativeChange bundled=$bundledChange assets=$assetChange', async ({ includeCompanion, providerChange, nativeChange, bundledChange, assetChange }) => {
+    { includeCompanion: true, providerChange: 'none', nativeChange: 'none', missingDocs: true },
+  ].map(entry => ({ bundledChange: 'none', assetChange: 'absent', missingDocs: false, ...entry })))('checks archived proof: companion=$includeCompanion provider=$providerChange native=$nativeChange bundled=$bundledChange assets=$assetChange missingDocs=$missingDocs', async ({ includeCompanion, providerChange, nativeChange, bundledChange, assetChange, missingDocs }) => {
     const { repoRoot: repositoryRoot } = createFixture('v2026.12.10');
     const sourceLock = readOpenClawSourceLock(repositoryRoot, 'v2026.12.10');
     const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-packaged-patch-test-'));
@@ -1475,6 +1478,9 @@ describe('OpenClaw runtime patch manifest', () => {
     const resourcesRoot = path.join(appOutDir, 'resources');
     fs.mkdirSync(runtimeRoot, { recursive: true });
     fs.mkdirSync(resourcesRoot, { recursive: true });
+    fs.mkdirSync(path.join(runtimeRoot, 'docs/desktop'), { recursive: true });
+    fs.writeFileSync(path.join(runtimeRoot, 'docs/docs.json'), '{}\n');
+    if (!missingDocs) fs.writeFileSync(path.join(runtimeRoot, 'docs/desktop/index.md'), '# Desktop\n');
     if (assetChange !== 'absent') {
       const source = path.join(repositoryRoot, 'plugins/extensions/editor-fixture');
       fs.mkdirSync(source, { recursive: true });
@@ -1646,7 +1652,8 @@ describe('OpenClaw runtime patch manifest', () => {
         appOutDir,
         electronPlatformName: 'win32',
       }, { repoRoot: repositoryRoot });
-    if (bundledChange !== 'none') await expect(verification).rejects.toThrow(/bundled|Bundled|source artifacts/);
+    if (missingDocs) await expect(verification).rejects.toThrow('Missing: docs/desktop/index.md');
+    else if (bundledChange !== 'none') await expect(verification).rejects.toThrow(/bundled|Bundled|source artifacts/);
     else if (nativeChange === 'missing-proof' || nativeChange === 'wrong-contract') await expect(verification).rejects.toThrow(/selected-owner proof/);
     else if (nativeChange === 'owner-bytes') await expect(verification).rejects.toThrow(/owner bytes changed/);
     else if (!includeCompanion) await expect(verification).rejects.toThrow('dist/agents/archive-proof.worker.js');

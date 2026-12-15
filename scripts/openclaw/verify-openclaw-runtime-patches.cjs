@@ -26,8 +26,8 @@ const BUILD_RECIPE_FILES = [
   '.nvmrc',
   'package.json',
   'package-lock.json',
-  // Host compilation, installer policy and final archive assembly do not
-  // produce the prepared native runtime and have their own packaging checks.
+  // Host compilation, Agent doc publication, installer policy and archive
+  // assembly do not change the frozen native code and have their own checks.
   'scripts/openclaw/install-openclaw-runtime.cjs',
   'scripts/openclaw/openclaw-bundled-dependencies.cjs',
   'scripts/openclaw/openclaw-facade-runtime-patch.cjs',

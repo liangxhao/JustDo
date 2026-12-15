@@ -76,10 +76,15 @@ under `.agent-tasks/external-agent/development/`. See
 
 ## Runtime and plugin preparation
 
-`openclaw/sync-openclaw-runtime-resources.cjs` reads role templates and channel
-documentation from `resources/openclaw/docs/` and assembles them at the native
-runtime's `docs/` paths. These are runtime assets; repository design and feature
-documentation live in the root `docs/` directory.
+`openclaw/sync-openclaw-runtime-resources.cjs` publishes the agent documentation
+from `resources/openclaw/docs/` into the prepared runtime. The local `docs.json`
+and `desktop/index.md` direct agents to the desktop guides. Markdown overlays at
+existing native paths lead to the same product instructions. The assembly fills
+`{{productName}}` from `package.json` and `{{cliName}}` from the shared launcher
+naming function. Role templates and channel pages follow their existing copy
+paths. Repository design and feature documentation lives in the root `docs/`
+directory. See [runtime documentation](../docs/architecture/runtime-documentation.md)
+for the scope and upgrade checks.
 
 `openclaw/prune-openclaw-runtime.cjs` reads `plugins/extensions/prune-policy.json`
 to select the upstream OpenClaw extensions retained in the runtime. The policy is

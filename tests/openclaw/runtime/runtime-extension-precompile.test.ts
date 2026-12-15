@@ -33,12 +33,16 @@ function createFixture() {
   fs.mkdirSync(path.dirname(sourceDir), { recursive: true });
   fs.writeFileSync(
     path.join(repoRoot, 'package.json'),
-    JSON.stringify({ openclaw: { version: 'v2026.9.6' } }),
+    JSON.stringify({ productName: 'Example', openclaw: { version: 'v2026.9.6' } }),
   );
   for (const relative of ['reference/templates', 'channels', 'gateway']) {
     fs.mkdirSync(path.join(repoRoot, 'resources', 'openclaw', 'docs', relative), { recursive: true });
   }
   fs.writeFileSync(path.join(repoRoot, 'resources/openclaw/docs/gateway/config-channels.md'), 'fixture');
+  fs.writeFileSync(
+    path.join(repoRoot, 'resources/openclaw/docs/docs.json'),
+    JSON.stringify({ navigation: { groups: [] } }),
+  );
   fs.writeFileSync(
     path.join(repoRoot, 'plugins/extensions/prune-policy.json'),
     JSON.stringify({

@@ -1,0 +1,25 @@
+{
+  "name": "{{productName}}",
+  "description": "Local operating guides for agents running in {{productName}}.",
+  "navigation": {
+    "groups": [
+      {
+        "group": "Desktop operation",
+        "pages": [
+          "desktop/index",
+          "desktop/settings",
+          "desktop/skills",
+          "desktop/plugins-and-mcp",
+          "desktop/execution",
+          "desktop/workspace-and-chat",
+          "desktop/browser-workspace",
+          "desktop/chrome-extension",
+          "desktop/cli-and-acp",
+          "desktop/app-server",
+          "desktop/data-and-config",
+          "desktop/maintenance"
+        ]
+      }
+    ]
+  }
+}

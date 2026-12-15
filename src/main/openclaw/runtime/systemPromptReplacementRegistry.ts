@@ -62,9 +62,21 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
     },
     {
       id: 'remove-public-docs-fallback-guidance',
-      pattern: '^OpenClaw behavior: docs mirror first when web exists; GitHub source if silent/stale; AGENTS/workspace/memory != product truth\\.$',
+      pattern: '^(## Documentation\\n(?:Source: [^\\n]+\\n)?)OpenClaw behavior: (?:docs mirror first when web exists; GitHub source if silent/stale;|say docs could not be checked and mark recall unverified;) AGENTS/workspace/memory != product truth\\.$',
       flags: 'gm',
-      replacement: 'OpenClaw behavior: say docs could not be checked and mark recall unverified; AGENTS/workspace/memory != product truth.',
+      replacement: `$1${PRODUCT_NAME} behavior: no readable product documentation path was reported. Use current product settings and exposed capabilities. Say what you could not verify.`,
+    },
+    {
+      id: 'prefer-desktop-documentation',
+      pattern: '^(## Documentation\\nDocs: [^\\n]+\\n(?:Source: [^\\n]+\\n)?)OpenClaw behavior: docs first(?: \\(`[^`\\n]+`/local search\\))?; AGENTS/workspace/memory != product truth\\.(?: Inspect source if silent/stale\\.)?$',
+      flags: 'gm',
+      replacement: `$1${PRODUCT_NAME} behavior: if Docs above points to the installed runtime's bundled docs, read desktop/index.md under that path. Treat a project Docs directory as project reference, even if it has a similar index. If bundled docs are unavailable, use current product settings and exposed capabilities. Say what you could not verify.`,
+    },
+    {
+      id: 'prefer-desktop-settings',
+      pattern: '^Config (?:docs: docs/gateway/configuration\\(-reference\\)\\.md|fields: `gateway\\(config\\.schema\\.lookup\\)` when exposed, else docs/gateway/configuration\\(-reference\\)\\.md)\\.$',
+      flags: 'gm',
+      replacement: 'Product settings: use the current Settings UI and the desktop settings guide when readable. For native fields, use `gateway(config.schema.lookup)` when exposed. A schema field does not identify who manages its value.',
     },
     {
       id: 'remove-public-docs-index-after-session-status',
@@ -77,6 +89,12 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
       pattern: "^(Can't-do claims reflect session limits, not OpenClaw's: )check the docs index https://docs\\.openclaw\\.ai/llms\\.txt first\\.",
       flags: 'gm',
       replacement: '$1use local docs when available and say what could not be checked.',
+    },
+    {
+      id: 'describe-current-product-capabilities',
+      pattern: "^Can't-do claims reflect session limits, not OpenClaw's: ([^\\n]+?) Diagnose with `openclaw status` when possible\\.$",
+      flags: 'gm',
+      replacement: 'Capability checks for this session: $1 For product diagnostics, use the desktop maintenance guide when readable.',
     },
     {
       id: 'remove-care-section',

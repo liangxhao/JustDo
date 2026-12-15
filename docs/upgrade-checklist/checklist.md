@@ -53,6 +53,8 @@ canonical owner 的导出和字节身份；运行显式 `storage-relocation.nati
 - [ ] 为每项原有补丁或本地差异明确选择：原生已覆盖、移到应用层、移到普通插件、
       接受原生行为变化，或保留窄接线。删除时同步修改调用方、测试、构建清单和文档，
       写明用户影响；不能仅以「上游有类似功能」认定等价。
+- [ ] 按[随包 Agent 文档](../architecture/runtime-documentation.md)核对上游入口与现行产品行为。
+      从目标包中验证文档索引、相关旧路径、构建品牌和模型实际看到的 Documentation 段，覆盖正常会话、项目文档优先和沙箱不可读的情况。
 - [ ] 从未经修改的目标 npm 包重建。新版本创建自己的补丁目录与 source lock，
       重建 pristine contracts；不得修改版本号后沿用旧 anchor、迁移旧 vendor runtime，
       或添加历史/部分补丁形态的就地兼容。只允许当前精确形态的幂等。
