@@ -36,7 +36,7 @@ const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest
 fs.mkdirSync(path.join(root, 'build'), { recursive: true });
 const fixture = fs.mkdtempSync(path.join(root, 'build/brp-'));
 const workspace = path.join(fixture, 'workspace');
-const pluginRoot = path.join(fixture, 'runtime/dist/extensions/embedded-browser');
+const pluginRoot = path.join(fixture, 'runtime/dist/extensions/browser-control');
 for (const directory of [
   'h',
   'a',
@@ -262,7 +262,7 @@ async function main() {
   fs.writeFileSync(
     entry,
     [
-      `export { EmbeddedBrowserGatewayBridge } from ${JSON.stringify(path.join(sourceRoot, 'src/main/browser/embeddedBrowserGatewayBridge.ts'))};`,
+      `export { BrowserControlGatewayBridge } from ${JSON.stringify(path.join(sourceRoot, 'src/main/browser/browserControlGatewayBridge.ts'))};`,
       `export * from ${JSON.stringify(path.join(root, 'src/main/openclaw/runtime/launch/openclawLauncher.ts'))};`,
       `export { SHUTDOWN_BUDGET_MS } from ${JSON.stringify(path.join(root, 'src/shared/app/shutdownPolicy.ts'))};`,
     ].join('\n'),
@@ -275,7 +275,7 @@ async function main() {
     format: 'cjs',
   });
   lifecycle = require(path.join(fixture, 'main.cjs'));
-  fs.cpSync(path.join(sourceRoot, 'plugins/extensions/embedded-browser'), pluginRoot, {
+  fs.cpSync(path.join(sourceRoot, 'plugins/extensions/browser-control'), pluginRoot, {
     recursive: true,
   });
   await require('../../openclaw/precompile-openclaw-extensions.cjs').precompileOpenClawExtensions(
@@ -340,8 +340,8 @@ async function main() {
       browser: { enabled: true },
       plugins: {
         slots: { memory: 'none' },
-        allow: ['embedded-browser'],
-        entries: { browser: { enabled: false }, 'embedded-browser': { enabled: true } },
+        allow: ['browser-control'],
+        entries: { browser: { enabled: false }, 'browser-control': { enabled: true } },
       },
       logging: { file: path.join(fixture, 'state/gateway.log'), consoleLevel: 'debug' },
     }),
@@ -384,7 +384,7 @@ async function main() {
   const { GatewayClient } = await import(
     pathToFileURL(path.join(runtime, 'dist/plugin-sdk/gateway-runtime.js')).href
   );
-  bridge = new lifecycle.EmbeddedBrowserGatewayBridge({
+  bridge = new lifecycle.BrowserControlGatewayBridge({
     getDesktopSession: sessionKey =>
       sessionKey === key ? { id: 'browser-retry-fixture', cwd: workspace } : null,
     getScheduledTask: async () => null,
@@ -401,7 +401,7 @@ async function main() {
     releaseScope: (id, closePages) => report.releases.push({ id, closePages }),
     revokeAll() {},
     resolve: (requestId, response) =>
-      socket.request('embeddedBrowser.resolve', { requestId, ...response }),
+      socket.request('browserControl.resolve', { requestId, ...response }),
   });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(
@@ -426,7 +426,7 @@ async function main() {
         reject(error);
       },
       onEvent: event => {
-        if (event.event.startsWith('plugin.embedded-browser.')) {
+        if (event.event.startsWith('plugin.browser-control.')) {
           const value = event.payload;
           report.browserEvents.push({
             event: event.event,

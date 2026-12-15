@@ -76,7 +76,7 @@ fs.symlinkSync(
   path.join(root, 'node_modules/openclaw'),
   process.platform === 'win32' ? 'junction' : 'dir',
 );
-for (const id of ['embedded-browser', 'ask-user-question']) {
+for (const id of ['browser-control', 'ask-user-question']) {
   const directory = path.join(extensions, id);
   await mkdir(directory);
   await build({
@@ -331,10 +331,10 @@ await writeFile(
       },
     },
     plugins: {
-      allow: ['execution-tools-probe', 'embedded-browser', 'ask-user-question'],
+      allow: ['execution-tools-probe', 'browser-control', 'ask-user-question'],
       entries: {
         'execution-tools-probe': { enabled: true },
-        'embedded-browser': { enabled: true },
+        'browser-control': { enabled: true },
         'ask-user-question': { enabled: true },
       },
     },
@@ -469,9 +469,9 @@ try {
       )
         terminal.push(message.payload);
       if (message.event === 'exec.approval.requested') approvals.push(message.payload);
-      if (message.event === 'plugin.embedded-browser.requested') {
+      if (message.event === 'plugin.browser-control.requested') {
         browsers.push(message.payload);
-        void rpc('embeddedBrowser.resolve', {
+        void rpc('browserControl.resolve', {
           requestId: message.payload.requestId,
           ok: true,
           result: {

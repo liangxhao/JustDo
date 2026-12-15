@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import type { BrowserExecutionRun } from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import { getChromeAssistantDeliverables } from '../../shared/chrome/chromeExtensionDeliverables';
 import type { CoworkAttachmentPayload } from '../../shared/cowork/attachments';
 import { isMessageFileLinkTarget } from '../../shared/preview/messageFileLink';
@@ -34,6 +34,7 @@ import type {
 import {
   ChromeBrowserConnectionUnavailableError,
   type ChromeBrowserTarget,
+  ChromeBrowserTargetUnavailableError,
   ChromeBrowserTurns,
   isChromeBrowserConnectionUnavailable,
   isEmptyChromeTabList,
@@ -218,6 +219,7 @@ export class ChromeAppServerHub {
           pageRequestSent ||= dispatchedPage && !(command.action === 'tabs' && isEmptyChromeTabList(result));
           return result;
         } catch (error) {
+          if (error instanceof ChromeBrowserTargetUnavailableError) throw error;
           if (!(error instanceof ChromeBrowserConnectionUnavailableError)) {
             pageRequestSent ||= dispatchedPage;
             throw error;

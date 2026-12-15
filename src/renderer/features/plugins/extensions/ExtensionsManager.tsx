@@ -135,6 +135,11 @@ const getConfigurationVariable = (
 const isNumericConfigurationField = (field: OpenClawExtensionConfigurationField): boolean =>
   field.type === 'integer' || field.type === 'number';
 
+const getExtensionDescription = (extension: InstalledOpenClawExtension): string =>
+  extension.origin === 'bundled' && extension.id === OpenClawExtensionId.BROWSER_CONTROL
+    ? i18nService.t('browserControlExtensionDescription')
+    : extension.description;
+
 interface ExtensionsManagerProps extends PluginHubManagerProps {
   onOpenRuntime?: () => void;
   onManageSpeechModels?: (
@@ -352,14 +357,19 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
   const extensionActionBusy =
     localExtensionActionBusy ||
     Object.values(marketplace.operations).some(operation => operation.busy);
-  const filteredExtensions = extensions.filter(extension =>
-    marketplace.matchesInstalled(
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredExtensions = extensions.filter(extension => {
+    // Older prepared runtimes can still list the managed upstream package.
+    if (
+      extension.id === OpenClawExtensionId.BROWSER && extension.origin === 'bundled' && extension.managed
+    ) return false;
+    return marketplace.matchesInstalled(
       extension.id,
-      [extension.name, extension.id, extension.description].some(value =>
-        value.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+      [extension.name, extension.id, getExtensionDescription(extension)].some(value =>
+        value.toLowerCase().includes(normalizedSearch),
       ),
-    ),
-  );
+    );
+  });
   const groupedExtensions = useMemo(
     () => groupExtensionsByOwnership(filteredExtensions),
     [filteredExtensions],
@@ -799,7 +809,7 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
         artworkTone={artworkTone}
         title={extension.name}
         version={getExtensionVersion(extension)}
-        description={extension.description}
+        description={getExtensionDescription(extension)}
         actions={
           <>
             <InstalledMarketplaceAction
@@ -893,6 +903,8 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
       />
     );
   };
+
+  const selectedDescription = selectedExtension && getExtensionDescription(selectedExtension);
 
   return (
     <div className="space-y-4">
@@ -1037,10 +1049,10 @@ const ExtensionsManager: React.FC<ExtensionsManagerProps> = ({
               busy={savingConfiguration}
             />
             <div className={PLUGIN_DETAIL_BODY_CLASS_NAME}>
-              {selectedExtension.description && (
+              {selectedDescription && (
                 <PluginMarkdownDescription
                   className="text-[13px] leading-relaxed"
-                  content={selectedExtension.description}
+                  content={selectedDescription}
                 />
               )}
 

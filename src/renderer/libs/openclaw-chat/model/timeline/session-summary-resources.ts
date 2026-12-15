@@ -3,7 +3,7 @@ import { parseManagedOutgoingMediaSource } from '@shared/openclaw/assistantMedia
 import { OPENCLAW_NESTED_TOOL_CUSTOM_TYPE } from '@shared/openclaw/constants';
 import MarkdownIt from 'markdown-it';
 
-import { readBrowserPageSourceText } from '../../../../../../plugins/extensions/embedded-browser/browserPageSource';
+import { readBrowserPageSourceText } from '../../../../../../plugins/extensions/browser-control/browserPageSource';
 import { getTranscriptMedia, type RenderableAttachment } from '../../attachments';
 import { readCollapsedDeliveryArtifacts } from '../../pipeline/history-display-normalizer';
 import { normalizeMessage } from '../../pipeline/message-normalizer';

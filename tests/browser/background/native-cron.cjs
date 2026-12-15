@@ -147,8 +147,8 @@ process.on('message', message => {
   void (async () => {
     assert.ok(controller, 'Authenticated event arrived before the Main bridge was ready');
     const event = message.event;
-    if (event.event === 'plugin.embedded-browser.revoked') report.revocations.push(event.payload);
-    if (event.event === 'plugin.embedded-browser.requested') {
+    if (event.event === 'plugin.browser-control.revoked') report.revocations.push(event.payload);
+    if (event.event === 'plugin.browser-control.requested') {
       const { run, requestId, toolCallId, command, policy } = event.payload;
       assert.equal(run.trigger, 'cron');
       report.requests.push({
@@ -161,7 +161,7 @@ process.on('message', message => {
       });
     }
     controller.handleEvent(event);
-    if (event.event === 'plugin.embedded-browser.released') {
+    if (event.event === 'plugin.browser-control.released') {
       assert.equal(event.payload.reason, 'settled');
       assert.equal(event.payload.discardPages, false);
       assert.deepEqual(event.payload.run, report.requests[0].run);
@@ -215,7 +215,7 @@ app
       report.screenshot = { ...size, bytes: png.length, colors: colors.size, mode };
       fs.writeFileSync(path.join(artifactRoot, 'native-cron.png'), png);
     };
-    controller = new implementation.EmbeddedBrowserGatewayBridge({
+    controller = new implementation.BrowserControlGatewayBridge({
       getDesktopSession: () => null,
       isDesktopEmbeddedBrowserEnabled: () => scenario.embeddedEnabled,
       claimDesktopChrome: async (threadId, runId) => {
@@ -278,7 +278,7 @@ app
       revokeAll: () => browser.revokeBackgroundPages(),
       resolve: async (requestId, response) => {
         report.resolutions.push({ requestId, ok: response.ok });
-        return rpc('embeddedBrowser.resolve', { requestId, ...response });
+        return rpc('browserControl.resolve', { requestId, ...response });
       },
     });
     send({ type: 'ready' });

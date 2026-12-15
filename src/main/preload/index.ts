@@ -72,6 +72,7 @@ import {
   type BrowserAgentInteractionReady,
   type BrowserAgentInteractionState,
   type BrowserAgentSessionEvent,
+  type BrowserAgentTabIdentity,
   type BrowserAgentTabReference,
   type BrowserAgentTabRegistration,
   type BrowserClearDataRange,
@@ -578,6 +579,8 @@ contextBridge.exposeInMainWorld('electron', {
     ),
     registerAgentTab: (registration: BrowserAgentTabRegistration) =>
       ipcRenderer.send(BrowserIpc.AgentRegisterTab, registration),
+    rejectAgentTabAtCapacity: (reference: BrowserAgentTabIdentity) =>
+      ipcRenderer.send(BrowserIpc.AgentTabCapacityRejected, reference),
     unregisterAgentTab: (reference: BrowserAgentTabReference) =>
       ipcRenderer.send(BrowserIpc.AgentUnregisterTab, reference),
     setAgentActiveTab: (reference: BrowserAgentTabReference) =>
@@ -599,12 +602,6 @@ contextBridge.exposeInMainWorld('electron', {
         callback(data);
       ipcRenderer.on(BrowserIpc.AgentEnsureTab, handler);
       return () => ipcRenderer.removeListener(BrowserIpc.AgentEnsureTab, handler);
-    },
-    onAgentFocusTab: (callback: (event: BrowserAgentTabReference) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: BrowserAgentTabReference) =>
-        callback(data);
-      ipcRenderer.on(BrowserIpc.AgentFocusTab, handler);
-      return () => ipcRenderer.removeListener(BrowserIpc.AgentFocusTab, handler);
     },
     onAgentCloseTab: (callback: (event: BrowserAgentTabReference) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, data: BrowserAgentTabReference) =>

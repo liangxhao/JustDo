@@ -32,11 +32,6 @@ export const bundledOpenClawExtensions: readonly OpenClawExtensionDescriptor[] =
     buildEntry: () => ({ enabled: true, hooks: { allowConversationAccess: true } }),
   },
   {
-    id: OpenClawExtensionId.EMBEDDED_BROWSER,
-    // This provider owns the browser tool for both the built-in browser and Chrome.
-    buildEntry: () => ({ enabled: true }),
-  },
-  {
     id: OpenClawExtensionId.WINDOWS_NATIVE_SANDBOX,
     buildEntry: (_approvalTimeoutMinutes, windowsSandboxEnabled, sandboxNetworkEnabled) => ({
       enabled: windowsSandboxEnabled,

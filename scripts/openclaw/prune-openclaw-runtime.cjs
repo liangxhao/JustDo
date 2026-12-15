@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { retireAppPlugins } = require('../plugins/retired-app-plugins.cjs');
+const { prepareChromeRelay } = require('./prepare-chrome-relay.cjs');
 
 const REMOVE_OPTIONS = {
   recursive: true,
@@ -391,6 +392,10 @@ function pruneRuntimeExtensions(runtimeRoot, stats, options = {}) {
       `Unreviewed OpenClaw extension dirs found: ${unknown.join(', ')}. ` +
         `Update ${policy.policyPath} before pruning this runtime.`,
     );
+  }
+
+  if (!keep.has('browser') && entries.some(entry => entry.isDirectory() && entry.name === 'browser')) {
+    prepareChromeRelay(runtimeRoot);
   }
 
   for (const entry of entries) {

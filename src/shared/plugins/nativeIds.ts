@@ -16,7 +16,7 @@ export const OpenClawExtensionId = {
   OPENAI: 'openai',
   SMART_CANVAS: 'smart-canvas',
   TYPESAFE: 'typesafe',
-  EMBEDDED_BROWSER: 'embedded-browser',
+  BROWSER_CONTROL: 'browser-control',
   ACPX: 'acpx',
   STT_LOCAL_CLI: 'stt-local-cli',
   WINDOWS_NATIVE_SANDBOX: 'mxc',

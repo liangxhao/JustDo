@@ -36,7 +36,7 @@ service are documented in [speech model releases](../docs/features/speech/local-
 | `runtime/`                | Bundled Node, Git, Python and speech preparation; dependency fixes            |
 | `startup/`                | Browser-only rehearsal of startup presentations                               |
 | `test/`                   | Core test runner, its helpers and the workspace-window probe                  |
-| `test/browser/`           | Embedded-browser, widget-viewer and guest-window probes                       |
+| `test/browser/`           | Browser, widget-viewer and guest-window probes                       |
 | `test/openclaw/`          | Opt-in native runtime probes and prepared-SDK test profiles                   |
 | `test/plugin-management/` | Plugin marketplace, import UI and publication probes                          |
 | `test/plugin-host/`       | Generic SDK, Main/Browser loading and lifecycle boundary probes               |
@@ -475,7 +475,7 @@ Use `--baseline=<git-commit-hash>` to reproduce the earlier service's hide/show
 transition while confirming that the same page was never reloaded; source files
 are not replaced. This fixture does not mount the entire application or installer.
 
-The other `test/browser/` commands cover embedded-browser recording, intervention, PDF/sidebar display, background lifetimes, retries and cron. `test/workspace-window-probe.cjs` exercises workspace windows and uses the fixtures under `tests/workspace-window/`. Their names refer to the embedded browser; Chrome extension verification belongs to its plugin.
+The other `test/browser/` commands cover embedded browser recording, intervention, PDF/sidebar display, background lifetimes, retries and cron. `test/workspace-window-probe.cjs` exercises workspace windows and uses the fixtures under `tests/workspace-window/`. Their names refer to the embedded browser; Chrome extension verification belongs to its plugin.
 
 The production smoke test
 `node scripts/test/browser/browser-auth-transport-smoke.cjs` uses isolated packaged

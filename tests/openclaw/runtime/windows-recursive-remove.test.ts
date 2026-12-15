@@ -4,10 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { expect, test, vi } from 'vitest';
-import {
-  buildChromeExtensionPairingCommandArgs,
-  buildChromePairingCommandEnvironment,
-} from '../../../src/main/chrome/chromeExtensionPairing';
 
 const { ensureOpenClawGatewayBundleLauncher, ensureWindowsRuntimePreload } =
   require('../../../src/main/openclaw/runtime/openclawGatewayBundleLauncher.cjs');
@@ -170,35 +166,3 @@ test.skipIf(process.platform !== 'win32')('protects ESM, explicit-argv and neste
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 60_000);
-
-test.skipIf(process.platform !== 'win32')('browser pairing CLI preserves the runtime when its exit handler removes a plugin capture', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pairing-cleanup-中文 空格-'));
-  try {
-    const host = path.join(root, 'runtime');
-    const capture = path.join(root, 'capture');
-    fs.mkdirSync(host);
-    fs.mkdirSync(capture);
-    const sentinel = path.join(host, 'worker.js');
-    fs.writeFileSync(sentinel, 'runtime worker');
-    fs.symlinkSync(host, path.join(capture, 'openclaw'), 'junction');
-    const entry = path.join(root, 'openclaw.mjs');
-    fs.writeFileSync(entry, [
-      "import { rmSync } from 'node:fs';",
-      `process.once('exit', () => rmSync(${JSON.stringify(capture)}, { recursive: true, force: true }));`,
-      "console.log('pairing fixture completed');",
-    ].join('\n'));
-    const { preloadPath } = ensureWindowsRuntimePreload(host);
-    const env = buildChromePairingCommandEnvironment({
-      env: { ...process.env, NODE_OPTIONS: `--require="${preloadPath.replace(/\\/g, '/')}"` },
-      runtimeRoot: host, openclawEntry: entry, port: 0, token: '',
-    });
-    const output = execFileSync(require('electron'), buildChromeExtensionPairingCommandArgs(entry), {
-      env, encoding: 'utf8', windowsHide: true, timeout: 30_000,
-    });
-    expect(output).toContain('pairing fixture completed');
-    expect(fs.existsSync(capture)).toBe(false);
-    expect(fs.readFileSync(sentinel, 'utf8')).toBe('runtime worker');
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, 35_000);

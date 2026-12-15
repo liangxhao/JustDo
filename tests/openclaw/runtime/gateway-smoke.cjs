@@ -21,7 +21,7 @@ const { pathToFileURL } = require('node:url');
     'acpx',
     'ask-user-question',
     'automation-permission',
-    'embedded-browser',
+    'browser-control',
     'runtime-services',
     'code-mode-quickjs',
     'github',
@@ -102,7 +102,7 @@ const { pathToFileURL } = require('node:url');
       'acpx.agent.doctor',
       'askUserQuestion.list',
       'askUserQuestion.resolve',
-      'embeddedBrowser.resolve',
+      'browserControl.resolve',
     ])
       if (!methods.includes(method)) throw new Error('Missing method: ' + method);
     await client.request('health', {});

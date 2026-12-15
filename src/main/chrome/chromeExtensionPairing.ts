@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { requireOpenClawCliExecutable } from '../openclaw/runtime/launch/cliNodeRuntime';
@@ -6,61 +7,46 @@ import type { OpenClawCliEnvironment } from '../openclaw/runtime/openclawEngineM
 
 const execFileAsync = promisify(execFile);
 
-export const buildChromePairingCommandEnvironment = (
+export const chromeRelayRuntimeDirectory = (runtimeRoot: string): string =>
+  path.join(runtimeRoot, 'dist', 'chrome', 'relay');
+
+export const buildChromeRelayEnvironment = (
   cli: OpenClawCliEnvironment,
 ): NodeJS.ProcessEnv => ({
   ...cli.env,
   ELECTRON_RUN_AS_NODE: '1',
-  // The supported Electron Node runtime must not be respawned as electron.exe.
-  OPENCLAW_NO_RESPAWN: '1',
 });
 
-const OPENCLAW_ELECTRON_CLI_BOOTSTRAP =
-  "process.argv[0]='node';import(require('node:url').pathToFileURL(process.argv[1]).href)";
-
-export const buildChromeExtensionPairingCommandArgs = (
-  openclawEntry: string,
-): string[] => [
-  '-e',
-  OPENCLAW_ELECTRON_CLI_BOOTSTRAP,
-  openclawEntry,
-  'browser',
-  'extension',
-  'pair',
-  '--json',
-];
-
 export async function readChromeExtensionPairing(
-  buildCliEnvironment: () => Promise<OpenClawCliEnvironment>,
-  runPairCommand?: (cli: OpenClawCliEnvironment) => Promise<string>,
+  cli: OpenClawCliEnvironment,
+  browser: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<{ pairingString: string; relayPort: number }> {
   const invalid = () => new Error('OpenClaw returned an invalid Chrome extension pairing result.');
-  const cli = await buildCliEnvironment();
   let raw: string;
-  if (runPairCommand) {
-    raw = await runPairCommand(cli);
-  } else {
-    // A child-process error may contain stdout (the pairing secret). Never
-    // forward that error to the extension, Renderer or application logs.
-    try {
-      const result = await execFileAsync(
-        requireOpenClawCliExecutable(cli.env),
-        buildChromeExtensionPairingCommandArgs(cli.openclawEntry),
-        {
-          cwd: cli.runtimeRoot,
-          env: buildChromePairingCommandEnvironment(cli),
-          timeout: 15_000,
-          maxBuffer: 1024 * 1024,
-          windowsHide: true,
-          signal,
-        },
-      );
-      raw = result.stdout;
-    } catch {
-      signal?.throwIfAborted();
-      throw new Error('Chrome extension pairing is unavailable.');
-    }
+  try {
+    const pairing = execFileAsync(
+      requireOpenClawCliExecutable(cli.env),
+      [path.join(chromeRelayRuntimeDirectory(cli.runtimeRoot), 'pair.mjs')],
+      {
+        cwd: cli.runtimeRoot,
+        env: buildChromeRelayEnvironment(cli),
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+        signal,
+      },
+    );
+    // The child can exit before it reads the request. execFile reports that outcome.
+    pairing.child.stdin?.on('error', () => {}).end(JSON.stringify({
+      gateway: { mode: 'local', bind: 'loopback', port: cli.port },
+      browser,
+    }));
+    raw = (await pairing).stdout;
+  } catch {
+    // Child-process errors may include the pairing secret in stdout.
+    signal?.throwIfAborted();
+    throw new Error('Chrome extension pairing is unavailable.');
   }
   let value: unknown;
   try {

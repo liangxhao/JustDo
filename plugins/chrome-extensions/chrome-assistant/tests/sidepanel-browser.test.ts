@@ -758,11 +758,11 @@ test('claims the active shared tab for a desktop conversation without requiring 
   policy.listAccessibleTabs.mockResolvedValueOnce([]);
   const empty = await request(BROWSER_CLAIM_REQUEST);
   expect(await request(BROWSER_ACTION_REQUEST, { grant: empty.grant, command: { action: 'text' } }))
-    .toMatchObject({ ok: false, error: expect.stringContaining('Share an eligible Chrome tab') });
+    .toMatchObject({ ok: false, code: 'target-unavailable', error: expect.stringContaining('Share an eligible Chrome tab') });
   policy.listAccessibleTabs.mockResolvedValueOnce([tab, { ...tab, id: 43 }]);
   const unclear = await request(BROWSER_CLAIM_REQUEST);
   expect(await request(BROWSER_ACTION_REQUEST, { grant: unclear.grant, command: { action: 'text' } }))
-    .toMatchObject({ ok: false, error: expect.stringContaining('Select the shared Chrome tab') });
+    .toMatchObject({ ok: false, code: 'target-unavailable', error: expect.stringContaining('Select the shared Chrome tab') });
   expect(executeScript).not.toHaveBeenCalled();
 
   policy.listAccessibleTabs.mockResolvedValueOnce([tab, { ...tab, id: 43 }]);

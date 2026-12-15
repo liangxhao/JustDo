@@ -5,8 +5,9 @@ import path from 'node:path';
 
 import { expect, test, vi } from 'vitest';
 
-const { pruneExtensionDependencies, pruneRuntimeExtensions } =
+const { loadExtensionPrunePolicy, pruneExtensionDependencies, pruneRuntimeExtensions } =
   require('../../../scripts/openclaw/prune-openclaw-runtime.cjs') as {
+    loadExtensionPrunePolicy: (repoRoot: string) => { archiveExclusions: string[] };
     pruneExtensionDependencies: (extensionRoot: string) => unknown;
     pruneRuntimeExtensions: (
       runtimeRoot: string,
@@ -130,18 +131,17 @@ test('pruning keeps every file in an authenticated upstream bundled tree and its
   }
 });
 
-test('prunes public-cloud plugins while retaining local source replacements and extensions', () => {
+test('prunes upstream plugins while retaining local extensions and the Chrome relay', () => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const targetVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
     .openclaw.version.replace(/^v/u, '');
   const runtimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-plugin-prune-'));
   const extensionsRoot = path.join(runtimeRoot, 'dist', 'extensions');
-  const excluded = ['cloudflare', 'elevenlabs', 'kie', 'anthropic', 'github', 'x'];
+  const excluded = ['browser', 'cloudflare', 'elevenlabs', 'kie', 'anthropic', 'github', 'x'];
   const retained = [
     'knowledge',
     'memory-wiki',
     'openai',
-    'browser',
     'cua-computer',
     'tts-local-cli',
     'stt-local-cli',
@@ -154,6 +154,20 @@ test('prunes public-cloud plugins while retaining local source replacements and 
       fs.mkdirSync(extensionRoot, { recursive: true });
       fs.writeFileSync(path.join(extensionRoot, 'index.js'), 'export default {};');
     }
+    const dist = path.join(runtimeRoot, 'dist');
+    fs.writeFileSync(path.join(runtimeRoot, 'package.json'), '{"type":"module"}');
+    fs.writeFileSync(path.join(dist, 'extension-pairing-locked.mjs'), `
+      function buildBrowserExtensionPairing({ cfg }) {
+        return { pairingString: 'fixture-pairing', relayPort: cfg.gateway.port + 10 };
+      }
+      export { buildBrowserExtensionPairing as pair };
+    `);
+    fs.writeFileSync(path.join(extensionsRoot, 'browser', 'relay-daemon-entry.js'), `
+      import '../../relay-server-locked.mjs';
+    `);
+    fs.writeFileSync(path.join(dist, 'relay-server-locked.mjs'), `
+      process.stdout.write('relay ready');
+    `);
     const computerRoot = path.join(extensionsRoot, 'cua-computer');
     for (const id of ['knowledge', 'memory-wiki', 'openai', 'tts-local-cli']) {
       fs.writeFileSync(
@@ -176,10 +190,20 @@ test('prunes public-cloud plugins while retaining local source replacements and 
     const result = pruneRuntimeExtensions(runtimeRoot, stats, { repoRoot, label: 'test' });
     pruneExtensionDependencies(computerRoot);
 
+    expect(loadExtensionPrunePolicy(repoRoot).archiveExclusions).toContain('browser');
     expect(result.removed.sort()).toEqual([...excluded].sort());
     expect(stats.extensionDirsRemoved).toBe(excluded.length);
     expect(fs.readdirSync(extensionsRoot).sort()).toEqual([...retained].sort());
     expect(fs.readdirSync(nativeRoot).sort()).toEqual([...nativeFiles].sort());
+    expect(pruneRuntimeExtensions(runtimeRoot, stats, { repoRoot, label: 'test' }).removed).toEqual([]);
+    const relay = path.join(dist, 'chrome', 'relay');
+    const pairing = execFileSync(process.execPath, [path.join(relay, 'pair.mjs')], {
+      input: JSON.stringify({ gateway: { port: 42871 } }),
+      encoding: 'utf8',
+    });
+    expect(JSON.parse(pairing)).toEqual({ pairingString: 'fixture-pairing', relayPort: 42881 });
+    expect(execFileSync(process.execPath, [path.join(relay, 'relay-daemon-entry.js')], { encoding: 'utf8' }))
+      .toBe('relay ready');
     fs.writeFileSync(
       path.join(extensionsRoot, 'openai', 'package.json'),
       JSON.stringify({ version: targetVersion }),

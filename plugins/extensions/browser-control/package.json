@@ -1,5 +1,5 @@
 {
-  "name": "openclaw-embedded-browser",
+  "name": "openclaw-browser-control",
   "version": "1.0.0",
   "private": true,
   "type": "module",

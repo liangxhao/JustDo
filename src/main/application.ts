@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 
 import packageJson from '../../package.json';
+import { BROWSER_CONTROL_RESOLVE_METHOD } from '../../plugins/extensions/browser-control/browserExecutionContract';
 import { ACTIVITY_REPORTING_CONFIG } from '../config/activityReporting';
 import { APP_UPDATE_CONFIG } from '../config/appUpdate';
 import { BUILTIN_MODEL_PROVIDER_CONFIG } from '../config/builtinModels';
@@ -41,7 +42,6 @@ import {
   resolveBrowserDefaultTarget,
 } from '../shared/browser/browser';
 import { BrowserLinkTarget } from '../shared/browser/browserLinkOpening';
-import { EmbeddedBrowserGateway } from '../shared/browser/embeddedBrowser';
 import { buildCoworkSessionKey } from '../shared/cowork/sessionKey';
 import { SessionWorkspaceIpc } from '../shared/cowork/sessionWorkspace';
 import { CoworkSubagentDetailsIpc } from '../shared/cowork/subagentDetails';
@@ -73,8 +73,8 @@ import { LocalSpeechModelIpc } from '../shared/speech/localSpeechModels';
 import { normalizeLocalSpeechSettings } from '../shared/speech/localSpeechSettings';
 import { stopBrowserAuthenticationTransport } from './browser/authentication/browserAuthenticationTransport';
 import { BrowserAgentBridge } from './browser/browserAgentBridge';
+import { BrowserControlGatewayBridge } from './browser/browserControlGatewayBridge';
 import { resolveBrowserDesktopSession } from './browser/browserDesktopSession';
-import { EmbeddedBrowserGatewayBridge } from './browser/embeddedBrowserGatewayBridge';
 import { captureWebpageEmbedConnection } from './chat/embed/webpageEmbedConnection';
 import type { ChromeBrowserTarget } from './chrome/chromeBrowserTurns';
 import { ChromeExtensionChatController } from './chrome/chromeExtensionChatController';
@@ -1580,7 +1580,7 @@ const browserAgentBridge = new BrowserAgentBridge(
     },
   },
 );
-let embeddedBrowserGatewayBridge: EmbeddedBrowserGatewayBridge | null = null;
+let browserControlGatewayBridge: BrowserControlGatewayBridge | null = null;
 const chromeExtensionRelay = new ChromeExtensionRelay(() =>
   getOpenClawEngineManager().buildCliEnvironment(),
 );
@@ -1595,13 +1595,13 @@ const dailyChromeBrowser = new DailyChromeBrowser({
   },
 });
 
-const bindEmbeddedBrowserGateway = (): void => {
-  if (embeddedBrowserGatewayBridge) return;
+const bindBrowserControlGateway = (): void => {
+  if (browserControlGatewayBridge) return;
   const runtimeAdapter = getOpenClawRuntimeAdapter();
   if (!runtimeAdapter) {
     throw new Error('OpenClaw runtime adapter was not initialized with the Cowork router.');
   }
-  const bridge = new EmbeddedBrowserGatewayBridge({
+  const bridge = new BrowserControlGatewayBridge({
     getDesktopSession: sessionKey => resolveBrowserDesktopSession(getCoworkStore(), sessionKey),
     resolveExecutionSession: query => getAppPlugins().resolveExecutionSession(query),
     isNativeOnlyExecutionSource: nativeId => getAppPlugins().isNativeOnlyExecutionSource(nativeId),
@@ -1636,7 +1636,7 @@ const bindEmbeddedBrowserGateway = (): void => {
       browserAgentBridge.releaseExecutionScope(sessionId, closePages),
     revokeAll: () => browserAgentBridge.revokeBackgroundPages(),
     resolve: (requestId, response) =>
-      runtimeAdapter.requestGateway(EmbeddedBrowserGateway.RESOLVE, { requestId, ...response }),
+      runtimeAdapter.requestGateway(BROWSER_CONTROL_RESOLVE_METHOD, { requestId, ...response }),
   });
   runtimeAdapter.on('gatewayEvent', event => bridge.handleEvent(event));
   runtimeAdapter.on('gatewayDisconnected', () => {
@@ -1646,10 +1646,10 @@ const bindEmbeddedBrowserGateway = (): void => {
   runtimeAdapter.on('sessionDeleted', sessionId => bridge.deleteSession(sessionId));
   getAppPlugins().onExecutionSessionsChanged(metadataOnly => {
     void bridge.reconcileOwners(metadataOnly).catch(() => {
-      console.warn('[EmbeddedBrowserGatewayBridge] Failed to reconcile execution owners.');
+      console.warn('[BrowserControlGatewayBridge] Failed to reconcile execution owners.');
     });
   });
-  embeddedBrowserGatewayBridge = bridge;
+  browserControlGatewayBridge = bridge;
 };
 
 let lastReloadAt = 0;
@@ -2763,7 +2763,7 @@ if (agentBridgeArgv) {
       retireRemainingServices: () =>
         settleCleanupTasks([
           () => startupEnginePreparationController?.settle(),
-          () => embeddedBrowserGatewayBridge?.revoke(),
+          () => browserControlGatewayBridge?.revoke(),
           () => dailyChromeBrowser.dispose(),
           () => chromeExtensionRelay.dispose(),
           () => browserAgentBridge.stop(),
@@ -3314,7 +3314,7 @@ if (agentBridgeArgv) {
     if (appShutdown.isQuitting()) return;
 
     const coworkEngineRouter = getCoworkEngineRouter();
-    bindEmbeddedBrowserGateway();
+    bindBrowserControlGateway();
     disposeComputerOverlay = bindComputerOverlay(
       getOpenClawRuntimeAdapter()!,
       () =>

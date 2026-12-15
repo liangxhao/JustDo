@@ -342,7 +342,7 @@ export function useCoworkBrowserPanels({
       ) {
         return;
       }
-      if (event.targetId && event.ownerSessionId) {
+      if (event.ownerSessionId) {
         const existing = displayStatesRef.current[ownerSessionId]?.browserTabs.find(
           tab => tab.targetId === event.targetId,
         );
@@ -353,7 +353,7 @@ export function useCoworkBrowserPanels({
         )
           return;
       }
-      const tab = createBrowserPanelTab(event.url, {
+      const tab = createBrowserPanelTab(undefined, {
         targetId: event.targetId,
         customTitle: event.label,
         profile: event.profile,
@@ -376,17 +376,23 @@ export function useCoworkBrowserPanels({
       });
       // A mounted panel may reject creation at its capacity limit. Keep the
       // current selection and parent state aligned with its actual guests.
-      if (created === false) return;
+      if (created === false) {
+        window.electron.browser.rejectAgentTabAtCapacity({
+          sessionId: event.sessionId,
+          profile: event.profile,
+          targetId: event.targetId,
+        });
+        return;
+      }
       if (tab.resourceSessionId) {
         const pending = pendingResourceTargetsRef.current.get(ownerSessionId) ?? new Map();
         pending.set(tab.targetId, tab.resourceSessionId);
         pendingResourceTargetsRef.current.set(ownerSessionId, pending);
       }
       setSessionField(ownerSessionId, 'browserTabs', current => {
-        const existingTab = event.targetId
-          ? current.find(candidate => candidate.targetId === event.targetId)
-          : current[0];
-        return existingTab ? current : [...current, tab];
+        return current.some(candidate => candidate.targetId === event.targetId)
+          ? current
+          : [...current, tab];
       });
       setSessionField(ownerSessionId, 'hasBrowserPanelOpened', true);
       setSessionField(ownerSessionId, 'isBrowserPanelOpen', true);

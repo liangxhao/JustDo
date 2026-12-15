@@ -69,7 +69,7 @@ export function parseStagedBrowserScreenshotSource(source: unknown): string | nu
   if (fileUrl) decoded = decoded.replace(/^\/([a-z]:\/)/iu, '$1');
   if (!/^(?:\/(?!\/)|[a-z]:\/)/iu.test(decoded) || /[\x00-\x1f\x7f]/u.test(decoded))
     return null;
-  return /\/media\/outbound\/embedded-browser-screenshot---[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.(?:png|jpe?g)$/iu
+  return /\/media\/outbound\/browser-control-screenshot---[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.(?:png|jpe?g)$/iu
     .test(decoded) ? decoded : null;
 }
 

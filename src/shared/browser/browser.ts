@@ -27,7 +27,7 @@ export const BrowserIpc = {
   AgentUnregisterTab: 'browser:agentUnregisterTab',
   AgentSetActiveTab: 'browser:agentSetActiveTab',
   AgentEnsureTab: 'browser:agentEnsureTab',
-  AgentFocusTab: 'browser:agentFocusTab',
+  AgentTabCapacityRejected: 'browser:agentTabCapacityRejected',
   AgentCloseTab: 'browser:agentCloseTab',
   AgentInteractionState: 'browser:agentInteractionState',
   AgentInteractionReady: 'browser:agentInteractionReady',
@@ -51,6 +51,8 @@ export type BrowserAgentTabRegistration = {
   profile: BrowserAgentProfile;
 };
 
+export type BrowserAgentTabIdentity = Omit<BrowserAgentTabRegistration, 'webContentsId'>;
+
 export type BrowserAgentTabReference = Pick<
   BrowserAgentTabRegistration,
   'sessionId' | 'targetId'
@@ -65,13 +67,9 @@ export type BrowserAgentInteractionReady = BrowserAgentTabReference & {
   operationId: string;
 };
 
-export type BrowserAgentSessionEvent = {
-  sessionId: string;
+export type BrowserAgentSessionEvent = BrowserAgentTabIdentity & {
   ownerSessionId?: string;
-  url?: string;
-  targetId?: string;
   label?: string;
-  profile?: BrowserAgentProfile;
 };
 
 export type BrowserLocalHtmlPreviewResult =

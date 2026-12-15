@@ -141,7 +141,7 @@ export type TabWaiter = {
   resolve: (tab: RegisteredTab) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
-  targetId?: string;
+  targetId: string;
 };
 
 export type BrowserLogEntry = {

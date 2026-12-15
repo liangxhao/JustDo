@@ -4,27 +4,32 @@ import { createHash } from 'crypto';
 import path from 'path';
 
 import {
+  BROWSER_CONTROL_CANCELLED_EVENT,
+  BROWSER_CONTROL_RELEASED_EVENT,
+  BROWSER_CONTROL_REQUESTED_EVENT,
+  BROWSER_CONTROL_REVOKED_EVENT,
+  BROWSER_CONTROL_STOPPED_EVENT,
   type BrowserExecutionRun,
   type BrowserRequestedEvent,
   CHROME_BROWSER_INTENT,
-  EMBEDDED_BROWSER_CANCELLED_EVENT,
-  EMBEDDED_BROWSER_RELEASED_EVENT,
-  EMBEDDED_BROWSER_REQUESTED_EVENT,
-  EMBEDDED_BROWSER_REVOKED_EVENT,
-  EMBEDDED_BROWSER_STOPPED_EVENT,
   LAUNCH_BROWSER_ACTION,
   readBrowserCancelledEvent,
   readBrowserReleasedEvent,
   readBrowserRequestedEvent,
   readBrowserRevokedEvent,
-} from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+} from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import type { BrowserActionResult } from '../../shared/browser/browser';
 import { BrowserLinkTarget } from '../../shared/browser/browserLinkOpening';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import type { ExternalSessionMetadata } from '../../shared/integrations/externalSession';
 import { PayloadKind, SessionTarget } from '../../shared/scheduledTask/constants';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
-import { type ChromeBrowserExecution, type ChromeBrowserTarget,isEmptyChromeTabList } from '../chrome/chromeBrowserTurns';
+import {
+  type ChromeBrowserExecution,
+  type ChromeBrowserTarget,
+  ChromeBrowserTargetUnavailableError,
+  isEmptyChromeTabList,
+} from '../chrome/chromeBrowserTurns';
 import { type BrowserExecutionScope, normalizeNavigationUrl } from './agent/browserAgentProtocol';
 import { sanitizeBrowserUrl } from './data/browserDataSanitizers';
 
@@ -85,13 +90,14 @@ const sameScope = (left: BrowserExecutionScope, right: BrowserExecutionScope): b
 type ChromeTargetLease = {
   threadId: string;
   bound: boolean;
+  pageActionsInFlight: number;
   admissionRevision: number;
   controller: AbortController;
   target: Promise<ChromeBrowserTarget>;
 };
 
 /** The only adapter from authenticated plugin events to Main-owned browser resources. */
-export class EmbeddedBrowserGatewayBridge {
+export class BrowserControlGatewayBridge {
   private readonly pending = new Map<
     string,
     { event: BrowserRequestedEvent; controller: AbortController; desktopSessionId?: string }
@@ -136,11 +142,11 @@ export class EmbeddedBrowserGatewayBridge {
   constructor(private readonly options: Options) {}
 
   handleEvent(event: { event: string; payload?: unknown }): void {
-    if (event.event === EMBEDDED_BROWSER_STOPPED_EVENT) {
+    if (event.event === BROWSER_CONTROL_STOPPED_EVENT) {
       this.revoke();
       return;
     }
-    if (event.event === EMBEDDED_BROWSER_REVOKED_EVENT) {
+    if (event.event === BROWSER_CONTROL_REVOKED_EVENT) {
       const value = readBrowserRevokedEvent(event.payload);
       if (!value) return;
       const key = runKey(value.run);
@@ -158,7 +164,7 @@ export class EmbeddedBrowserGatewayBridge {
       this.retireAdmissions(value.run, value.admissionRevision);
       return;
     }
-    if (event.event === EMBEDDED_BROWSER_RELEASED_EVENT) {
+    if (event.event === BROWSER_CONTROL_RELEASED_EVENT) {
       const value = readBrowserReleasedEvent(event.payload);
       if (!value) return;
       const active = this.runs.get(runKey(value.run));
@@ -190,7 +196,7 @@ export class EmbeddedBrowserGatewayBridge {
       this.admissions.delete(runKey(value.run));
       return;
     }
-    if (event.event === EMBEDDED_BROWSER_CANCELLED_EVENT) {
+    if (event.event === BROWSER_CONTROL_CANCELLED_EVENT) {
       const value = readBrowserCancelledEvent(event.payload);
       const pending = value ? this.pending.get(value.requestId) : undefined;
       if (
@@ -204,7 +210,7 @@ export class EmbeddedBrowserGatewayBridge {
       }
       return;
     }
-    if (event.event !== EMBEDDED_BROWSER_REQUESTED_EVENT) return;
+    if (event.event !== BROWSER_CONTROL_REQUESTED_EVENT) return;
     const value = readBrowserRequestedEvent(event.payload);
     if (!value || this.pending.has(value.requestId) || this.completed.has(value.requestId)) return;
     const controller = new AbortController();
@@ -213,7 +219,7 @@ export class EmbeddedBrowserGatewayBridge {
     void this.dispatch(value, controller, generation)
       .catch(error => {
         console.warn(
-          '[EmbeddedBrowserGatewayBridge] Failed to deliver a browser response:',
+          '[BrowserControlGatewayBridge] Failed to deliver a browser response:',
           error instanceof Error ? error.name : 'Error',
         );
       })
@@ -544,7 +550,8 @@ export class EmbeddedBrowserGatewayBridge {
       const mayChooseBrowser = usesBrowserPreference && (scheduled || hasDesktopAuthority);
       const chromeThreadId = scheduled ? scope.sessionId : hasDesktopAuthority ? desktopChat?.id : undefined;
       let chromeTarget = this.chromeTargets.get(key);
-      const keepChrome = chromeTarget && (chromeTarget.bound || !mayChooseBrowser);
+      const keepChrome = chromeTarget &&
+        (chromeTarget.bound || chromeTarget.pageActionsInFlight > 0 || !mayChooseBrowser);
       const unboundStatus = action === 'status' && mayChooseBrowser && !keepChrome && !this.runs.has(key);
       if (keepChrome && browser === BrowserLinkTarget.Embedded)
         throw new Error('This browser task already owns a Chrome tab.');
@@ -561,37 +568,45 @@ export class EmbeddedBrowserGatewayBridge {
         if (this.runs.has(key)) {
           throw new Error('This browser task already owns a built-in browser scope. Start a new turn to use Chrome.');
         }
-        const listTabsWithoutBinding = action === 'tabs' && mayChooseBrowser;
-        const inspectWithoutBinding = unboundStatus || listTabsWithoutBinding;
         if (!chromeTarget) {
           const lifetime = new AbortController();
           chromeTarget = {
             threadId: chromeThreadId,
-            bound: !inspectWithoutBinding,
+            bound: false,
+            pageActionsInFlight: 0,
             admissionRevision: event.admissionRevision,
             controller: lifetime,
             target: claimChrome(chromeThreadId, JSON.stringify([key, event.admissionRevision]), lifetime.signal),
           };
           this.chromeTargets.set(key, chromeTarget);
-        } else if (!inspectWithoutBinding) {
-          // Reuse the inspection connection for a Chrome page action, including its CDP authorization.
-          chromeTarget.bound = true;
         }
-        let target: ChromeBrowserTarget;
+        const pageAction = action !== 'status' && action !== 'tabs';
+        if (pageAction) chromeTarget.pageActionsInFlight += 1;
         try {
-          target = await chromeTarget.target;
-        } catch (error) {
-          if (this.chromeTargets.get(key) === chromeTarget) this.releaseChromeTarget(key);
-          throw error;
+          const target = await chromeTarget.target.catch((error: unknown) => {
+            if (this.chromeTargets.get(key) === chromeTarget) this.releaseChromeTarget(key);
+            throw error;
+          });
+          assertCurrent();
+          const signal = AbortSignal.any([controller.signal, chromeTarget.controller.signal]);
+          signal.throwIfAborted();
+          let result: unknown;
+          try {
+            result = await target.execute(command, signal);
+          } catch (error) {
+            // A page action can have taken effect even when it didn't return a result.
+            if (pageAction && !(error instanceof ChromeBrowserTargetUnavailableError))
+              chromeTarget.bound = true;
+            throw error;
+          }
+          if (pageAction || (action === 'tabs' && !isEmptyChromeTabList(result)))
+            chromeTarget.bound = true;
+          signal.throwIfAborted();
+          assertCurrent();
+          await this.options.resolve(event.requestId, { ok: true, result });
+        } finally {
+          if (pageAction) chromeTarget.pageActionsInFlight -= 1;
         }
-        assertCurrent();
-        const signal = AbortSignal.any([controller.signal, chromeTarget.controller.signal]);
-        signal.throwIfAborted();
-        const result = await target.execute(command, signal);
-        signal.throwIfAborted();
-        assertCurrent();
-        if (listTabsWithoutBinding && !isEmptyChromeTabList(result)) chromeTarget.bound = true;
-        await this.options.resolve(event.requestId, { ok: true, result });
         return;
       }
       if (scheduled) command = { ...command, headless: true };

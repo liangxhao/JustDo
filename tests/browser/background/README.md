@@ -41,7 +41,7 @@ switching the active desktop application.
 
 The opt-in runner builds the production background host, CDP input transport,
 actions, shared session policy, `BrowserAgentBridge` and
-`EmbeddedBrowserGatewayBridge`. It launches one hidden Electron process against
+`BrowserControlGatewayBridge`. It launches one hidden Electron process against
 a synthetic loopback website. It creates no Gateway, opens no user profile and
 reads no transcript. All browser profiles are fresh fixture profiles.
 Reports, screenshots and a synthetic workspace containing Chinese and spaces
@@ -111,7 +111,7 @@ reaching UI and an unclaimed background download is cancelled. The fixture never
 replaces Electron's Session handlers with its own handlers.
 
 `main-path.cjs` sends explicitly synthetic
-`plugin.embedded-browser.requested` events with top-level native-run identity,
+`plugin.browser-control.requested` events with top-level native-run identity,
 `toolCallId` and filesystem policy. The real Main controller prepares the scope
 and calls the real browser bridge, host, actions and snapshot/screenshot
 implementations. Desktop-session and scheduled-task lookup and outbound resolve
@@ -184,7 +184,7 @@ Run the opt-in retry probe with a prepared runtime and its bundled Node:
 
 The probe verifies the selected frozen runtime and creates a fresh `build/brp-*`
 home, configuration, device identity, state, cache and workspace. It compiles the
-current embedded-browser plugin and the actual `EmbeddedBrowserGatewayBridge`.
+current browser-control plugin and the actual `BrowserControlGatewayBridge`.
 An authenticated Gateway connection starts one ordinary desktop conversation.
 The loopback model emits a browser `open`, returns one HTTP 503 after receiving
 its successful tool result, then emits `status` after the native same-model
@@ -204,6 +204,6 @@ and independently compiled current plugin/Main code are recorded separately;
 `strictCurrentSourceProof:false` does not claim a freshly rebuilt whole installer.
 
 For a before/after comparison, `--source-root <baseline-source>` can select a
-saved source tree containing `plugins/extensions/embedded-browser/` and
-`src/main/browser/embeddedBrowserGatewayBridge.ts`. It changes only those two
+saved source tree containing `plugins/extensions/browser-control/` and
+`src/main/browser/browserControlGatewayBridge.ts`. It changes only those two
 compiled probe inputs; the selected frozen native runtime remains read-only.

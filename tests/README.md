@@ -12,7 +12,7 @@ tooling, packaged resources and contracts that cross host/native/plugin boundari
 | `runtime/`                        | Bundled Node, Python, Git and local speech dependencies/artifacts                |
 | `tooling/`                        | Test runner/private SQLite, development launchers, ports and diagnostic scripts  |
 | `renderer/`                       | Renderer-wide presentation contracts                                             |
-| `browser/background/`             | Embedded-browser background/profile/cron Electron fixtures                       |
+| `browser/background/`             | Built-in browser background/profile/cron Electron fixtures                       |
 | `browser/recording/`              | Packaged browser preload recording fixtures                                      |
 | `workspace-window/`               | Real workspace-window, preload and UI fixtures                                   |
 | `mcp-apps/`                       | Generic MCP Apps Gateway, UI, navigation and workspace integration               |

@@ -263,6 +263,7 @@ function createFixture(version = 'v2026.6.11') {
     'openclaw-runtime-dev-lease.cjs',
     'openclaw-runtime-freeze.cjs',
     'openclaw-runtime-staging.cjs',
+    'prepare-chrome-relay.cjs',
     'patch-openclaw-runtime.cjs',
     'verify-openclaw-pristine-contracts.cjs',
     'verify-openclaw-runtime-patches.cjs',

@@ -228,7 +228,7 @@ while preserving the Gateway PID/connection, configuration/activation, session i
 history, assets and effective policy without npm-offline flags. A had registered retained
 hardlinks; B/C retained physical hardlinks. Actual Windows stage-lock recovery passed.
 Broader host regression retained one
-existing embedded-browser assertion failure.
+existing local browser-tool assertion failure.
 
 Limits: B/C registration persistence was not established. The private test Gateway required
 forced teardown after a 30-second shutdown timeout, so graceful shutdown was not established.

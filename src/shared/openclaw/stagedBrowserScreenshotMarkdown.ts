@@ -30,7 +30,7 @@ export function readStagedBrowserScreenshotMarkdown(message: unknown) {
           return value?.type === 'text' && typeof value.text === 'string' ? [value.text] : [];
         }).join('\n')
       : '';
-  if (!text.toLowerCase().includes('embedded-browser-screenshot---')) return [];
+  if (!text.toLowerCase().includes('browser-control-screenshot---')) return [];
   return markdown.parse(text, {}).flatMap(block => (block.children ?? []).flatMap(token => {
     if (token.type !== 'image') return [];
     const source = token.attrGet('src');

@@ -8,6 +8,7 @@ import type {
   InstalledOpenClawExtension,
 } from '@shared/plugins/extensions';
 import { getExtensionManagement } from '@shared/plugins/management';
+import { OpenClawExtensionId } from '@shared/plugins/nativeIds';
 import { PluginOperationStage } from '@shared/plugins/pluginOperation';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -94,17 +95,22 @@ vi.mock('@/features/plugins/marketplace/usePluginMarketplace', async importOrigi
   };
 });
 
-vi.mock('@/services/i18n', () => ({
-  i18nService: {
-    t: (key: string) =>
-      key === 'extensionDeleteSuccess'
-        ? 'Extension "{name}" deleted'
-        : key === 'pluginImportPartialSummary'
-          ? '{successCount} succeeded and {failureCount} failed.'
-          : key,
-    getLanguage: () => 'en',
-  },
-}));
+vi.mock('@/services/i18n', async () => {
+  const { pluginsTranslations } = await import('@/services/i18n/pluginsTranslations');
+  return {
+    i18nService: {
+      t: (key: string) => {
+        if (key === 'browserControlExtensionDescription')
+          return pluginsTranslations.en[key];
+        if (key === 'extensionDeleteSuccess') return 'Extension "{name}" deleted';
+        if (key === 'pluginImportPartialSummary')
+          return '{successCount} succeeded and {failureCount} failed.';
+        return key;
+      },
+      getLanguage: () => 'en',
+    },
+  };
+});
 
 const extension: InstalledOpenClawExtension = {
   id: 'sample-extension',
@@ -388,6 +394,57 @@ describe('ExtensionsManager extension toggle', () => {
     expect(screen.queryByText(extension.name)).toBeNull();
     fireEvent.change(screen.getByPlaceholderText('searchExtensions'), { target: { value: '' } });
     expect(screen.getByText(extension.name)).toBeTruthy();
+  });
+
+  test('shows one Browser Control card and toggles the browser-control plugin', async () => {
+    const browserControl = {
+      ...extension,
+      id: OpenClawExtensionId.BROWSER_CONTROL,
+      origin: 'bundled',
+      name: 'Browser Control',
+      enabled: true,
+      removable: false,
+    };
+    const upstreamBrowser = {
+      ...browserControl,
+      id: OpenClawExtensionId.BROWSER,
+      name: 'Upstream Browser',
+      managed: true,
+      canToggle: false,
+      enabled: false,
+    };
+    let enabled = true;
+    const setEnabled = vi.fn(async () => {
+      enabled = false;
+      return { success: true };
+    });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      value: {
+        extensions: {
+          list: vi.fn(async () => ({
+            success: true, extensions: [upstreamBrowser, { ...browserControl, enabled }],
+          })),
+          setEnabled,
+          onChanged: () => () => undefined,
+        },
+      },
+    });
+
+    render(<ExtensionsManager />);
+
+    const card = (await screen.findByText('Browser Control')).closest('article')!;
+    expect(screen.queryByText('Upstream Browser')).toBeNull();
+    expect(within(card).getByText(/Disabling this extension turns off both/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('searchExtensions'), { target: { value: 'Browser Control' } });
+    expect(screen.getByText('Browser Control')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('switch', { name: 'extensionDisable' }));
+    await waitFor(() => expect(setEnabled).toHaveBeenCalledWith(
+      { extensionId: OpenClawExtensionId.BROWSER_CONTROL, enabled: false }, expect.anything(),
+    ));
+    await screen.findByRole('switch', { name: 'extensionEnable' });
+    fireEvent.click(within(card).getByRole('button', { name: 'subtaskShowInfo: Browser Control' }));
+    expect(screen.getByRole('heading', { name: 'Browser Control' })).toBeTruthy();
   });
 
   test('loads extensions without a floating status card or a premature empty state', async () => {

@@ -10,29 +10,27 @@ const mediaStoreMocks = vi.hoisted(() => ({
 vi.mock('openclaw/plugin-sdk/media-store', () => ({
   saveMediaBuffer: mediaStoreMocks.saveMediaBuffer,
 }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
-  getSessionEntryAsync: async ({ sessionKey }: { sessionKey: string }) =>
-    mediaStoreMocks.entries.get(sessionKey),
-}));
-
 vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
   captureSessionEntryCurrentCheckAsync: async ({ sessionKey }: { sessionKey: string }) =>
     prepareTestSessionEntry(() => mediaStoreMocks.entries.get(sessionKey)),
 }));
 
 import {
+  BROWSER_CONTROL_CANCELLED_EVENT,
+  BROWSER_CONTROL_REQUESTED_EVENT,
+} from '../../../../plugins/extensions/browser-control/browserExecutionContract';
+import {
   BROWSER_CONTENT_NOTICE,
   BROWSER_PAGE_SOURCE_MAX_CHARS,
   readBrowserPageSourceText,
-} from '../../../../plugins/extensions/embedded-browser/browserPageSource';
+} from '../../../../plugins/extensions/browser-control/browserPageSource';
 import {
   BROWSER_ACT_KINDS,
   BROWSER_TOOL_ACTIONS,
   BrowserToolSchema,
-} from '../../../../plugins/extensions/embedded-browser/browserToolContract';
-import embeddedBrowserPlugin from '../../../../plugins/extensions/embedded-browser/index';
+} from '../../../../plugins/extensions/browser-control/browserToolContract';
+import browserControlPlugin from '../../../../plugins/extensions/browser-control/index';
 import { projectSessionSummaryResources } from '../../../renderer/libs/openclaw-chat/model/timeline/session-summary-resources';
-import { EmbeddedBrowserGateway } from '../../../shared/browser/embeddedBrowser';
 
 type ToolResult = {
   content: Array<{
@@ -79,7 +77,7 @@ const registrations = (emit = vi.fn(), start = true) => {
   let methodName = '';
   const logger = { warn: vi.fn() };
 
-  embeddedBrowserPlugin.register({
+  browserControlPlugin.register({
     on,
     runtime: { events: { onAgentEvent: () => () => undefined } },
     registerTool: (candidate: typeof nativeFactory) => {
@@ -152,8 +150,8 @@ beforeEach(() => {
   mediaStoreMocks.entries.clear();
   mediaStoreMocks.saveMediaBuffer.mockReset();
   mediaStoreMocks.saveMediaBuffer.mockResolvedValue({
-    id: 'embedded-browser-screenshot---test.png',
-    path: 'C:\\openclaw-media\\outbound\\embedded-browser-screenshot---test.png',
+    id: 'browser-control-screenshot---test.png',
+    path: 'C:\\openclaw-media\\outbound\\browser-control-screenshot---test.png',
     size: 3,
     contentType: 'image/png',
   });
@@ -163,22 +161,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('Embedded browser extension', () => {
+describe('Browser Control extension', () => {
   test('keeps Chrome profile selection hot while the native provider is disabled', () => {
-    expect(embeddedBrowserPlugin.reload.hotPrefixes).toEqual([
+    expect(browserControlPlugin.reload.hotPrefixes).toEqual([
       'browser.profiles',
       'browser.defaultProfile',
     ]);
   });
 
   test('declares the desktop event and resolve method contracts', () => {
-    expect(EmbeddedBrowserGateway).toEqual({
-      REQUESTED_EVENT: 'plugin.embedded-browser.requested',
-      CANCELLED_EVENT: 'plugin.embedded-browser.cancelled',
-      RESOLVE: 'embeddedBrowser.resolve',
-    });
+    expect(BROWSER_CONTROL_REQUESTED_EVENT).toBe('plugin.browser-control.requested');
+    expect(BROWSER_CONTROL_CANCELLED_EVENT).toBe('plugin.browser-control.cancelled');
     const registered = registrations();
-    expect(registered.methodName).toBe(EmbeddedBrowserGateway.RESOLVE);
+    expect(registered.methodName).toBe('browserControl.resolve');
     registered.service.stop();
   });
 
@@ -429,7 +424,7 @@ describe('Embedded browser extension', () => {
     const { emit, factory, gatewayMethod, service } = registrations();
     const tool = factory({ sessionKey: 'justdo:session-1' })!;
     const screenshot = Buffer.from('png');
-    const outboundPath = 'C:\\openclaw-media\\outbound\\embedded-browser-screenshot---test.png';
+    const outboundPath = 'C:\\openclaw-media\\outbound\\browser-control-screenshot---test.png';
 
     const pending = tool.execute('call-1', { action: 'screenshot', targetId: 'embedded-1' });
     const request = await requestedEnvelope(emit);
@@ -463,14 +458,16 @@ describe('Embedded browser extension', () => {
       'image/png',
       'outbound',
       5 * 1024 * 1024,
-      'embedded-browser-screenshot.png',
+      'browser-control-screenshot.png',
+      undefined,
+      { assertCommitAllowed: expect.any(Function) },
     );
     expect(result.content).toContainEqual(
       expect.objectContaining({ type: 'image', data: screenshot.toString('base64') }),
     );
     expect(result.content).toContainEqual({
       type: 'text',
-      text: expect.stringContaining(JSON.stringify(outboundPath)),
+      text: expect.stringContaining(`MEDIA: "${outboundPath.replaceAll('\\', '/')}"`),
     });
     expect(result.details).toMatchObject({
       media: { outbound: false },

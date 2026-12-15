@@ -141,6 +141,7 @@ export const pluginsTranslations = {
     extensionManagedCodeMode: '由设置 → 运行参数中的 Code Mode 开关控制使用',
     extensionManagedDecisionModels: '由设置 → 模型 → 决策模型管理',
     extensionManagedBrowser: '浏览器工具由应用管理',
+    browserControlExtensionDescription: '允许助手操作内置浏览器和 Chrome。关闭后同时停用这两种浏览器的助手操作。',
     extensionManagedComputer: '由设置 → 电脑操控管理',
     extensionManagedSandbox: '由任务执行模式和沙箱设置管理',
     extensionManagedExternalAgents: '应用基础组件，外部助手连接和权限由设置管理',
@@ -604,6 +605,8 @@ export const pluginsTranslations = {
     extensionManagedCodeMode: 'Usage is controlled by Code Mode in Settings → Runtime',
     extensionManagedDecisionModels: 'Managed in Settings → Models → Decision models',
     extensionManagedBrowser: 'The browser tool is managed by the application',
+    browserControlExtensionDescription:
+      'Lets the assistant control the built-in browser and Chrome. Disabling this extension turns off both.',
     extensionManagedComputer: 'Managed in Settings → Computer control',
     extensionManagedSandbox: 'Managed by the task execution mode and sandbox settings',
     extensionManagedExternalAgents:

@@ -24,7 +24,7 @@ export const getExtensionManagementLabel = (extension: InstalledOpenClawExtensio
     case OpenClawExtensionId.TYPESAFE:
       return i18nService.t('extensionManagedDecisionModels');
     case OpenClawExtensionId.BROWSER:
-    case OpenClawExtensionId.EMBEDDED_BROWSER:
+    case OpenClawExtensionId.BROWSER_CONTROL:
       return i18nService.t('extensionManagedBrowser');
     case OpenClawExtensionId.CUA_COMPUTER:
       return i18nService.t('extensionManagedComputer');

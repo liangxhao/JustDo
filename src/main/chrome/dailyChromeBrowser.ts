@@ -6,7 +6,7 @@ import { type CallToolResult, CallToolResultSchema } from '@modelcontextprotocol
 
 import { sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
 import { isAppServerRecord } from '../clients/appServer/protocol/appServerProtocol';
-import { describeChromeBrowserOutcome } from './chromeBrowserTurns';
+import { ChromeBrowserTargetUnavailableError, describeChromeBrowserOutcome } from './chromeBrowserTurns';
 
 interface DailyChromeBrowserDependencies {
   resolveRuntime: () => Promise<{ nodePath: string; entryPath: string }>;
@@ -324,9 +324,15 @@ export class DailyChromeBrowser {
       throw new Error('Daily Chrome supports status, tabs, open, text, snapshot, screenshot, navigate, and act.');
     }
     const request = command.action === 'act' ? readAct(command) : command;
-    const targetId = requiredString(request.targetId, 'the tab ID returned by open');
+    const targetId = typeof request.targetId === 'string' ? request.targetId : '';
     const pageId = run.targets.get(targetId);
-    if (pageId === undefined) throw new Error('Open a tab for this task in Chrome before trying to control it.');
+    if (pageId === undefined) {
+      throw new ChromeBrowserTargetUnavailableError(
+        !targetId.trim() && run.targets.size
+          ? 'Daily Chrome requires the tab ID returned by open.'
+          : 'Open a tab for this task in Chrome before trying to control it.',
+      );
+    }
     const action = command.action === 'act' ? actCall(request) : undefined;
     const url = command.action === 'navigate' ? readUrl(command) : undefined;
     if (command.selector !== undefined || command.frame !== undefined) {

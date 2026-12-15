@@ -7,7 +7,11 @@ import {
 } from '../agents/agentProjection';
 import { projectManagedOpenClawBrowserConfig } from '../configCompatibility';
 import { isRecord } from '../configShape';
-import { mergeOpenClawPluginConfig, mergeOpenClawSkillConfig } from '../plugins/pluginProjection';
+import {
+  applyDefaultOpenClawPluginEntries,
+  mergeOpenClawPluginConfig,
+  mergeOpenClawSkillConfig,
+} from '../plugins/pluginProjection';
 import {
   mergeManagedOpenClawToolDeny,
   mergeManagedOptionalToolPolicy,
@@ -400,10 +404,15 @@ export const buildLoginScopedOpenClawConfig = (
   const managedPluginEntries = isRecord(managedConfig.plugins) && isRecord(managedConfig.plugins.entries)
     ? managedConfig.plugins.entries
     : {};
+  const browserProviderId = OpenClawExtensionId.BROWSER_CONTROL;
+  const browserProviderEntry = managedPluginEntries[browserProviderId];
+  const existingPlugins = isRecord(canonicalExistingConfig.plugins) ? canonicalExistingConfig.plugins : {};
+  const pluginsWithDefaults = isRecord(browserProviderEntry)
+    ? applyDefaultOpenClawPluginEntries(existingPlugins, { [browserProviderId]: browserProviderEntry })
+    : existingPlugins;
   const authManagedPlugins = Object.fromEntries([
     OpenClawExtensionId.RUNTIME_SERVICES,
     OpenClawExtensionId.BROWSER,
-    OpenClawExtensionId.EMBEDDED_BROWSER,
   ].flatMap(id => {
     const entry = managedPluginEntries[id];
     return isRecord(entry) ? [[id, entry]] : [];
@@ -419,7 +428,7 @@ export const buildLoginScopedOpenClawConfig = (
     ...(Object.keys(authManagedPlugins).length
       ? {
           plugins: mergeOpenClawPluginConfig(
-            isRecord(canonicalExistingConfig.plugins) ? canonicalExistingConfig.plugins : {},
+            pluginsWithDefaults,
             authManagedPlugins,
           ),
         }

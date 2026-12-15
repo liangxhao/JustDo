@@ -155,6 +155,7 @@ type BrowserPanelPdfDetectedEvent =
 type BrowserPanelFaviconUpdatedEvent =
   import('../../shared/browser/browser').BrowserPanelFaviconUpdatedEvent;
 type BrowserAgentSessionEvent = import('../../shared/browser/browser').BrowserAgentSessionEvent;
+type BrowserAgentTabIdentity = import('../../shared/browser/browser').BrowserAgentTabIdentity;
 type BrowserAgentTabReference = import('../../shared/browser/browser').BrowserAgentTabReference;
 type BrowserAgentTabRegistration =
   import('../../shared/browser/browser').BrowserAgentTabRegistration;
@@ -518,6 +519,7 @@ interface IElectronAPI {
       callback: (event: BrowserPanelFaviconUpdatedEvent) => void,
     ) => () => void;
     registerAgentTab: (registration: BrowserAgentTabRegistration) => void;
+    rejectAgentTabAtCapacity: (reference: BrowserAgentTabIdentity) => void;
     unregisterAgentTab: (reference: BrowserAgentTabReference) => void;
     setAgentActiveTab: (reference: BrowserAgentTabReference) => void;
     setUserInteractionState: (state: BrowserAgentInteractionState) => void;
@@ -529,7 +531,6 @@ interface IElectronAPI {
       input: import('../../shared/browser/browserIntervention').BrowserInterventionRequest,
     ) => Promise<import('../../shared/browser/browserIntervention').BrowserInterventionResult>;
     onAgentEnsureTab: (callback: (event: BrowserAgentSessionEvent) => void) => () => void;
-    onAgentFocusTab: (callback: (event: BrowserAgentTabReference) => void) => () => void;
     onAgentCloseTab: (callback: (event: BrowserAgentTabReference) => void) => () => void;
     onAgentInteractionState: (
       callback: (event: BrowserAgentInteractionState) => void,

@@ -26,6 +26,31 @@ const MEMORY_PLUGIN_POLICY_IDS = new Set<string>([
 const hasPolicyListInclude = (value: unknown): boolean =>
   ownsConfigInclude(value) || (Array.isArray(value) && value.some(ownsConfigInclude));
 
+const isUpstreamBrowserPluginId = (id: unknown): boolean =>
+  typeof id === 'string' && normalizeOpenClawPluginPolicyId(id) === OpenClawExtensionId.BROWSER;
+
+/** Clean up runtime plugin policy after the upstream browser bundle is removed. */
+export const removeRetiredBrowserPluginPolicy = (
+  plugins: Record<string, unknown>,
+  availableExtensionIds: readonly string[] | null,
+): Record<string, unknown> => {
+  if (!availableExtensionIds || availableExtensionIds.some(isUpstreamBrowserPluginId)) return plugins;
+  const result = { ...plugins };
+  for (const key of ['entries', 'installs', 'slots'] as const) {
+    const values = plugins[key];
+    if (isRecord(values)) {
+      result[key] = Object.fromEntries(Object.entries(values).filter(([id, value]) =>
+        id === '$include' || !isUpstreamBrowserPluginId(key === 'slots' ? value : id),
+      ));
+    }
+  }
+  for (const key of ['allow', 'deny'] as const) {
+    const ids = plugins[key];
+    if (Array.isArray(ids)) result[key] = ids.filter(id => !isUpstreamBrowserPluginId(id));
+  }
+  return result;
+};
+
 export class LegacyPluginPromptPermissionError extends Error {}
 
 /** Canonicalize the old persisted grant before applying the current plugin policy. */
@@ -69,8 +94,12 @@ export const removeUnavailableOpenClawPluginRegistrations = (
   const mixedCasePolicyIds = new Set(availableExtensionIds
     .map(normalizeOpenClawPluginPolicyId)
     .filter(id => !availableIds.has(id)));
-  const isAvailablePolicyId = (id: string) =>
-    availableIds.has(id) || mixedCasePolicyIds.has(normalizeOpenClawPluginPolicyId(id));
+  // Keep authored Browser Control policy while its optional bundled files are absent.
+  // Registration and defaults still depend on the actual inventory.
+  const canRetainPolicyId = (id: string) =>
+    id === OpenClawExtensionId.BROWSER_CONTROL ||
+    availableIds.has(id) ||
+    mixedCasePolicyIds.has(normalizeOpenClawPluginPolicyId(id));
   const filterRegistrationRecord = (
     value: unknown,
     isAvailable: (id: string, entry: unknown) => boolean,
@@ -88,7 +117,7 @@ export const removeUnavailableOpenClawPluginRegistrations = (
       ...new Set(
         value.filter(
           (extensionId): extensionId is string =>
-            typeof extensionId === 'string' && isAvailablePolicyId(extensionId),
+            typeof extensionId === 'string' && canRetainPolicyId(extensionId),
         ),
       ),
     ];
@@ -96,7 +125,7 @@ export const removeUnavailableOpenClawPluginRegistrations = (
   };
 
   const entries = filterRegistrationRecord(plugins.entries, (id, entry) => {
-    if (isAvailablePolicyId(id)) return true;
+    if (canRetainPolicyId(id)) return true;
     const policyId = normalizeOpenClawPluginPolicyId(id);
     return MEMORY_PLUGIN_POLICY_IDS.has(policyId) && availableIds.has(policyId) && ownsConfigInclude(entry);
   });
@@ -165,9 +194,13 @@ export const mergeOpenClawPluginConfig = (
         ...managedIds,
       ])
     : existingRegistrations;
+  const sourceEntries = isRecord(sourcePlugins.entries) ? sourcePlugins.entries : {};
+  const retainedEntries = Object.hasOwn(managedEntries, OpenClawExtensionId.BROWSER)
+    ? Object.fromEntries(Object.entries(sourceEntries).filter(([id]) => !isUpstreamBrowserPluginId(id)))
+    : sourceEntries;
   const mergedEntries = Object.fromEntries(
     Object.entries({
-      ...(isRecord(sourcePlugins.entries) ? sourcePlugins.entries : {}),
+      ...retainedEntries,
       ...managedEntries,
     }).map(([pluginId, value]) => {
       if (APPLICATION_CAPABILITY_PLUGIN_IDS.some(id => id === pluginId) && isRecord(value)) {
@@ -258,12 +291,13 @@ export const mergeOpenClawPluginConfig = (
     : shouldPinInstalledExtensions
       ? [...new Set([...trustedIds, ...managedIds])]
       : null;
-  // Refreshing local speech parameters must not admit a plugin excluded by
-  // an existing restrictive allowlist. Extension-page enablement owns that change.
+  // Keep Browser Control and local speech excluded by existing restrictive allowlists.
   const allow = existingAllow?.length
     ? projectedAllow?.filter(
         id =>
-          (id !== OpenClawExtensionId.STT_LOCAL_CLI && id !== LOCAL_TTS_PROVIDER_ID) ||
+          (id !== OpenClawExtensionId.BROWSER_CONTROL &&
+            id !== OpenClawExtensionId.STT_LOCAL_CLI &&
+            id !== LOCAL_TTS_PROVIDER_ID) ||
           existingAllow.includes(id),
       )
     : projectedAllow;
@@ -424,6 +458,7 @@ export const buildDefaultOpenClawPluginEntries = (
     [
       ...Object.entries(appPolicies).map(([id, policy]) => [id, policy.defaultEnabled] as const),
       ...([
+        [OpenClawExtensionId.BROWSER_CONTROL, true],
         [OpenClawExtensionId.WORKBOARD, false],
         [OpenClawExtensionId.SMART_CANVAS, true],
         // Native desktop control requires explicit opt-in, preserved across syncs.
@@ -436,6 +471,7 @@ export const buildDefaultOpenClawPluginEntries = (
     ]
       .filter(([id]) => {
         if (!isAvailable(id)) return false;
+        if (id === OpenClawExtensionId.BROWSER_CONTROL && policyIncluded) return false;
         if (id === OpenClawExtensionId.MEMORY_CORE && entryIncluded(id)) return false;
         if (id === OpenClawExtensionId.MEMORY_WIKI || id === OpenClawExtensionId.KNOWLEDGE) {
           // An included config can already own the memory slot or its enablement.
@@ -491,7 +527,9 @@ export const buildManagedBundledExtensionEntries = (
   isAvailable: (id: string) => boolean,
 ): Record<string, Record<string, unknown>> => {
   return {
-    [OpenClawExtensionId.BROWSER]: { enabled: false },
+    ...(isAvailable(OpenClawExtensionId.BROWSER)
+      ? { [OpenClawExtensionId.BROWSER]: { enabled: false } }
+      : {}),
     ...buildManagedCapabilityPluginEntries(isAvailable),
     ...buildBundledExtensionEntries(
       isAvailable,

@@ -81,6 +81,8 @@ helper 文件名为 `<productName>-chrome-extension-native-host.exe`，保留产
 
 自动化 relay 负责控制已授权网页。Automatic connection 通过同一个产品 Native host 发现 app-server，再经独立的 `chrome/extension/pair` 方法取得锁定运行时生成的本地 Gateway 配对信息。它复用发现与鉴权，不调用聊天 Controller，也不新建线程或发送消息。配对仍由上游原生状态机应用，Disconnect 可撤销迟到结果，手动配对不能被自动结果覆盖。重新配对 relay 不会修复 Native host 发现失败。
 
+桌面会话通过扩展控制 Chrome 时，如果派发前没有可选的共享标签页，扩展返回 `target-unavailable`。Main 据此允许本轮重新选择浏览器。已派发或结果未知的页面操作保留原目标。
+
 扩展设置页独立于上游 relay 基线，固定使用英文。界面品牌从产品元数据注入，扩展图标复用应用图标。
 
 ## 3. 当前协议子集

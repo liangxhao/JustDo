@@ -3,15 +3,16 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import {
+  APP_EXECUTION_SOURCE_BINDING,
   type AppExecutionSourceBinding,
   createAppExecutionSourceBindings,
   readAppExecutionSourceBinding,
 } from '@app-plugin/sdk/execution-source';
 import type { OpenClawPluginApi, OpenClawPluginGatewayEvents } from 'openclaw/plugin-sdk/core';
 import { captureSessionEntryCurrentCheckAsync } from 'openclaw/plugin-sdk/session-binding-runtime';
-import { getSessionEntryAsync } from 'openclaw/plugin-sdk/session-store-runtime';
 
 import {
+  BROWSER_CONTROL_RESOLVE_METHOD,
   BROWSER_TOOL_NAME as TOOL_NAME,
   type BrowserExecutionRun,
   type BrowserReleasedEvent,
@@ -32,10 +33,9 @@ import {
   BrowserToolOutputSchema,
   BrowserToolSchema,
   describeBrowserCapabilities,
-  describeEmbeddedBrowserTool,
+  describeBrowserControlTool,
 } from './browserToolContract.js';
 
-const RESOLVE_METHOD = 'embeddedBrowser.resolve';
 const REQUEST_TIMEOUT_MS = 125_000;
 const SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
 const SCREENSHOT_MAX_BASE64_LENGTH = Math.ceil(SCREENSHOT_MAX_BYTES / 3) * 4 + 4;
@@ -152,7 +152,7 @@ const stageScreenshotForSharing = async (
       image.mimeType,
       'outbound',
       SCREENSHOT_MAX_BYTES,
-      `embedded-browser-screenshot.${extension}`,
+      `browser-control-screenshot.${extension}`,
       undefined,
       { assertCommitAllowed: assertCurrent },
     );
@@ -245,12 +245,13 @@ const appendPageSource = (
     : content;
 };
 
-class EmbeddedBrowserRequestManager {
+class BrowserControlRequestManager {
   private readonly pending = new Map<string, PendingRequest>();
   readonly admission = new BrowserRunAdmission(
     sessionKey => captureSessionEntryCurrentCheckAsync({
       agentId: /^agent:([^:]+):/u.exec(sessionKey)?.[1] ?? 'main',
       sessionKey,
+      fields: ['pluginOwnerId'],
     }),
     event => this.publishRelease(event),
     event => this.publishRevocation(event),
@@ -290,7 +291,7 @@ class EmbeddedBrowserRequestManager {
       this.gatewayEventEmitter.emit('stopped', {}, { scope: 'operator.read' });
     } catch (error) {
       this.gatewayEventEmitter.logger.warn(
-        `[embedded-browser] failed to publish service stop: ${String(error)}`,
+        `[browser-control] failed to publish service stop: ${String(error)}`,
       );
     }
     this.gatewayEventEmitter = null;
@@ -401,7 +402,7 @@ class EmbeddedBrowserRequestManager {
       );
     } catch (error) {
       this.gatewayEventEmitter?.logger.warn(
-        `[embedded-browser] failed to publish cancellation: ${String(error)}`,
+        `[browser-control] failed to publish cancellation: ${String(error)}`,
       );
     } finally {
       this.settle(requestId, response);
@@ -447,7 +448,7 @@ class EmbeddedBrowserRequestManager {
       this.gatewayEventEmitter?.emit('revoked', event, { scope: 'operator.read' });
     } catch (error) {
       this.gatewayEventEmitter?.logger.warn(
-        `[embedded-browser] failed to publish effect revocation: ${String(error)}`,
+        `[browser-control] failed to publish effect revocation: ${String(error)}`,
       );
     }
   }
@@ -460,31 +461,29 @@ class EmbeddedBrowserRequestManager {
       this.gatewayEventEmitter?.emit('released', event, { scope: 'operator.read' });
     } catch (error) {
       this.gatewayEventEmitter?.logger.warn(
-        `[embedded-browser] failed to publish resource release: ${String(error)}`,
+        `[browser-control] failed to publish resource release: ${String(error)}`,
       );
     }
   }
 }
 
-const SHARED_MANAGER_KEY = Symbol.for('embedded-browser.request-manager');
+const SHARED_MANAGER_KEY = Symbol.for('browser-control.request-manager');
 
-type EmbeddedBrowserGlobal = typeof globalThis & {
-  [SHARED_MANAGER_KEY]?: EmbeddedBrowserRequestManager;
+type BrowserControlGlobal = typeof globalThis & {
+  [SHARED_MANAGER_KEY]?: BrowserControlRequestManager;
 };
 
-const getSharedManager = (): EmbeddedBrowserRequestManager => {
-  const shared = globalThis as EmbeddedBrowserGlobal;
-  shared[SHARED_MANAGER_KEY] ??= new EmbeddedBrowserRequestManager();
+const getSharedManager = (): BrowserControlRequestManager => {
+  const shared = globalThis as BrowserControlGlobal;
+  shared[SHARED_MANAGER_KEY] ??= new BrowserControlRequestManager();
   return shared[SHARED_MANAGER_KEY];
 };
 
 const plugin = {
-  id: 'embedded-browser',
-  name: 'Embedded Browser',
-  description: 'Controls the live desktop browser panel.',
-  // The native provider is disabled while this plugin owns the browser tool.
-  // Keep mode-controlled profile edits hot on the return trip to Chrome too;
-  // plugins.entries changes replace the tools, hooks and services together.
+  id: 'browser-control',
+  name: 'Browser Control',
+  description: 'Lets the assistant control the built-in browser and Chrome. Disabling this extension turns off both.',
+  // Apply Chrome profile changes without restarting Gateway.
   reload: {
     hotPrefixes: ['browser.profiles', 'browser.defaultProfile'],
   },
@@ -493,10 +492,10 @@ const plugin = {
     // different plugin registry instances. Keep their request transport shared
     // within the Gateway process so every prepared tool reaches the live service.
     const manager = getSharedManager();
-    const serviceOwner = Symbol('embedded-browser-service');
+    const serviceOwner = Symbol('browser-control-service');
 
     api.registerService({
-      id: 'embedded-browser',
+      id: 'browser-control',
       start(ctx) {
         if (!ctx.gatewayEvents) throw new Error('Embedded browser requires plugin Gateway events.');
         manager.setGatewayEventEmitter(
@@ -540,7 +539,7 @@ const plugin = {
     });
 
     api.registerGatewayMethod(
-      RESOLVE_METHOD,
+      BROWSER_CONTROL_RESOLVE_METHOD,
       ({ params, respond }) => {
         try {
           const requestId = readString(params.requestId);
@@ -576,7 +575,7 @@ const plugin = {
             name: TOOL_NAME,
             label: 'Browser',
             resultContentSource: 'network',
-            description: describeEmbeddedBrowserTool(),
+            description: describeBrowserControlTool(),
             parameters: BrowserToolSchema,
             outputSchema: BrowserToolOutputSchema,
             async execute(toolCallId: string, params: unknown, signal?: AbortSignal) {
@@ -600,7 +599,7 @@ const plugin = {
                 );
                 if (
                   context.toolBindings &&
-                  Object.hasOwn(context.toolBindings, 'executionSource') &&
+                  Object.hasOwn(context.toolBindings, APP_EXECUTION_SOURCE_BINDING) &&
                   !executionSource
                 )
                   throw new Error('The execution source binding is no longer current.');
@@ -616,7 +615,8 @@ const plugin = {
                   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
                 };
                 if (
-                  context.fsPolicy?.root &&
+                  context.fsPolicy?.workspaceOnly === true &&
+                  context.fsPolicy.root &&
                   (!context.workspaceDir ||
                     !path.isAbsolute(context.fsPolicy.root) ||
                     normalizeRoot(context.fsPolicy.root) !== normalizeRoot(context.workspaceDir))
@@ -650,23 +650,14 @@ const plugin = {
                   delete input[key];
                 if (input.headless !== undefined && typeof input.headless !== 'boolean')
                   throw new Error('headless must be a boolean.');
-                if (!executionSource) {
-                  const entry = await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' });
-                  if (
-                    !entry ||
-                    entry.sessionId !== sessionId ||
-                    (entry.lifecycleRevision ?? null) !== sourceIdentity.lifecycleRevision
-                  )
-                    throw new Error('The native browser incarnation is no longer current.');
-                  if (entry.pluginOwnerId)
-                    executionSource = readAppExecutionSourceBinding(
-                      createAppExecutionSourceBindings({
-                        ...sourceIdentity,
-                        ownerPluginId: entry.pluginOwnerId,
-                      }),
-                      sourceIdentity,
-                    );
-                }
+                if (!executionSource && call.nativeOwnerPluginId)
+                  executionSource = readAppExecutionSourceBinding(
+                    createAppExecutionSourceBindings({
+                      ...sourceIdentity,
+                      ownerPluginId: call.nativeOwnerPluginId,
+                    }),
+                    sourceIdentity,
+                  );
                 const deviceName =
                   readString(input.action) === 'emulate' ? readString(input.device) : '';
                 const deviceDescriptor = deviceName

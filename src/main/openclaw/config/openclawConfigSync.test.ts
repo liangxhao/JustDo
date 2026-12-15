@@ -1440,7 +1440,7 @@ describe('optional agent-team configuration', () => {
     });
     expect(existing).toEqual(original);
   });
-  test('projects managed browser ownership and launch guard during auth-only sync', () => {
+  test('keeps the browser control choice and plugin allowlist during auth-only sync', () => {
     const result = buildLoginScopedOpenClawConfig(
       {
         plugins: {
@@ -1448,7 +1448,8 @@ describe('optional agent-team configuration', () => {
           entries: {
             'agent-team': { enabled: false },
             browser: { enabled: true },
-            'embedded-browser': { enabled: false },
+            'browser ': { enabled: true },
+            'browser-control': { enabled: false },
             'runtime-services': {
               enabled: false,
               hooks: { allowConversationAccess: false, allowPromptInjection: false },
@@ -1461,24 +1462,25 @@ describe('optional agent-team configuration', () => {
           entries: {
             'agent-team': { enabled: true },
             browser: { enabled: false },
-            'embedded-browser': { enabled: true },
+            'browser-control': { enabled: true },
             'runtime-services': { enabled: true },
           },
         },
       },
     );
     expect(result.plugins).toMatchObject({
-      allow: ['agent-team', 'runtime-services', 'browser', 'embedded-browser'],
+      allow: ['agent-team', 'runtime-services', 'browser'],
       entries: {
         'agent-team': { enabled: false },
         browser: { enabled: false },
-        'embedded-browser': { enabled: true },
+        'browser-control': { enabled: false },
         'runtime-services': {
           enabled: true,
           hooks: { allowConversationAccess: true, allowPromptInjection: false },
         },
       },
     });
+    expect(result.plugins).not.toHaveProperty(['entries', 'browser ']);
   });
 
   test.each([true, false])('preserves the user enabled=%s choice during config sync', enabled => {

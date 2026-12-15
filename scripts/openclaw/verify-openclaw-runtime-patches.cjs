@@ -35,6 +35,7 @@ const BUILD_RECIPE_FILES = [
   'scripts/openclaw/openclaw-runtime-freeze.cjs',
   'scripts/openclaw/openclaw-runtime-companions.cjs',
   'scripts/openclaw/openclaw-runtime-staging.cjs',
+  'scripts/openclaw/prepare-chrome-relay.cjs',
   'scripts/openclaw/patch-openclaw-runtime.cjs',
   'scripts/openclaw/openclaw-patch-dependencies.cjs',
   'scripts/openclaw/verify-openclaw-pristine-contracts.cjs',

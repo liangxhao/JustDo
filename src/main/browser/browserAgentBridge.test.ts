@@ -800,9 +800,6 @@ test('lists and logically focuses only registered live guests while redacting se
       targetId: 'embedded-1',
     }),
   ).resolves.toMatchObject({ targetId: 'embedded-1' });
-  expect(sendToRenderer.mock.calls.some(([channel]) => channel === BrowserIpc.AgentFocusTab)).toBe(
-    false,
-  );
 });
 
 test('keeps imported-profile tabs isolated from the default embedded profile', async () => {

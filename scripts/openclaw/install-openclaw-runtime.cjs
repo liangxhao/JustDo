@@ -20,6 +20,7 @@ const { syncBundledSkills } = require('../plugins/sync-bundled-skills.cjs');
 const { prepareNodeRuntime, copyNodeRuntime } = require('../runtime/setup-node-runtime.cjs');
 const { patchOpenClawRuntime } = require('./patch-openclaw-runtime.cjs');
 const { loadExtensionPrunePolicy } = require('./prune-openclaw-runtime.cjs');
+const { prepareChromeRelay } = require('./prepare-chrome-relay.cjs');
 const { patchFacadeRuntime } = require('./openclaw-facade-runtime-patch.cjs');
 const { decideRuntimeInstall } = require('./openclaw-runtime-freeze.cjs');
 const {
@@ -500,6 +501,7 @@ async function packGatewayAsar(electronRoot, runtimeRoot) {
 
   try {
     fs.mkdirSync(stageRoot, { recursive: true });
+    prepareChromeRelay(runtimeRoot);
 
     // Keep the complete public CLI bootstrap inside the archive. The Gateway
     // bundle is a dedicated entry point and cannot serve arbitrary CLI commands.

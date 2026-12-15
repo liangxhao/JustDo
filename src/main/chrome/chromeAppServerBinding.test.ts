@@ -9,6 +9,7 @@ import { AppServerNotificationMethod } from '../clients/appServer/protocol/appSe
 import { ChromeAppServerHub } from './chromeAppServerBinding';
 import { ChromeAppServerMethod, ChromeAppServerNotificationMethod } from './chromeAppServerProtocol';
 import type { ChromeExtensionChatApi, ChromeExtensionTurnState } from './chromeAppServerTypes';
+import { ChromeBrowserTargetUnavailableError } from './chromeBrowserTurns';
 
 const hubs: ChromeAppServerHub[] = [];
 afterEach(async () => {
@@ -351,6 +352,7 @@ describe('browser app-server observation lifecycle', () => {
     const relayReply = deferred<{ ok: false; code: string }>();
     const request = vi.fn<NonNullable<AppServerConnectionContext['request']>>()
       .mockResolvedValueOnce({ ok: true, grant: 'desktop-grant' })
+      .mockResolvedValueOnce({ ok: false, code: 'target-unavailable', error: 'Share an eligible Chrome tab.' })
       .mockReturnValueOnce(relayReply.promise);
     const peer = f.connect(request, 'browser-web-launch-background');
     const register = peer.binding.extensions![ChromeAppServerMethod.BrowserRegister];
@@ -361,6 +363,8 @@ describe('browser app-server observation lifecycle', () => {
     const target = await f.hub.claimDesktopBrowser('one', signal, createDailyTarget);
     const open = { action: 'open', url: 'https://example.test/' };
 
+    await expect(target!.execute({ action: 'snapshot' }, signal)).rejects.toBeInstanceOf(ChromeBrowserTargetUnavailableError);
+    expect(createDailyTarget).not.toHaveBeenCalled();
     const result = target!.execute(open, signal);
     expect(createDailyTarget).not.toHaveBeenCalled();
     await register({ connected: false });

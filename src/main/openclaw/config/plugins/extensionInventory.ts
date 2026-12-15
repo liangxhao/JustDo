@@ -184,6 +184,7 @@ export const isUserToggleableBundledPlugin = (
   appPolicies: Record<string, { defaultEnabled: boolean; userToggleable: boolean }> = {},
 ): boolean =>
   appPolicies[pluginId]?.userToggleable === true ||
+  pluginId === OpenClawExtensionId.BROWSER_CONTROL ||
   pluginId === OpenClawExtensionId.MEMORY_CORE ||
   pluginId === OpenClawExtensionId.WORKBOARD ||
   pluginId === OpenClawExtensionId.SMART_CANVAS ||

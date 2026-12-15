@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ChromeBrowserTargetUnavailableError } from './chromeBrowserTurns';
 import { DailyChromeBrowser } from './dailyChromeBrowser';
 
 const mcp = vi.hoisted(() => ({ connect: vi.fn(), callTool: vi.fn(), close: vi.fn(), transport: vi.fn() }));
@@ -86,7 +87,8 @@ describe('DailyChromeBrowser', () => {
     await expect(command({ action: 'tabs' })).resolves.toMatchObject({
       tabCount: 1, tabs: [{ url: taskTab.url, targetId: opened.targetId }],
     });
-    await expect(command({ action: 'snapshot', targetId: opened.targetId }, otherRunId)).rejects.toThrow('Open a tab for this task');
+    await expect(command({ action: 'snapshot', targetId: opened.targetId }, otherRunId))
+      .rejects.toBeInstanceOf(ChromeBrowserTargetUnavailableError);
     await command({
       action: 'act',
       request: { kind: 'click', ref: '5_2', targetId: opened.targetId, button: 'left', modifiers: [] },

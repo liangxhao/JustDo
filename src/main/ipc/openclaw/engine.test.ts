@@ -139,7 +139,7 @@ describe('OpenClaw assistant media bridge', () => {
 
   test('loads a staged browser screenshot through the session Gateway and rejects other roots', async () => {
     const stateDir = path.resolve('media-fixture-state#QA');
-    const name = 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png';
+    const name = 'browser-control-screenshot---12345678-1234-4123-8123-123456789abc.png';
     const outbound = path.join(stateDir, 'media', 'outbound');
     const screenshot = path.join(outbound, name);
     const manager = {

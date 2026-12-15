@@ -95,7 +95,7 @@ describe('conversation image reads', () => {
     directories.push(cwd);
     const outbound = path.join(cwd, '账户#QA', 'media', 'outbound');
     await mkdir(outbound, { recursive: true });
-    const screenshot = path.join(outbound, 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png');
+    const screenshot = path.join(outbound, 'browser-control-screenshot---12345678-1234-4123-8123-123456789abc.png');
     await writeFile(screenshot, 'test-image');
     for (const source of [
       encodeURI(screenshot).replaceAll('#', '%23'),

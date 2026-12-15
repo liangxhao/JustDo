@@ -139,7 +139,9 @@ OpenAI Provider 和 QuickJS Code Mode 是应用托管适配器，通用插件入
 保留其他配置和权限。模型、图像及语音功能仍由各自设置与凭据控制；Code Mode 是否使用由运行参数控制。
 
 Document Extraction 和 Web Readability Extraction 保持上游默认启用，允许用户关闭；
-协作、记忆和本地语音可选插件继续保留用户明确禁用状态。TypeSafe 仅在决策模型设置具有有效默认选择时托管；
+协作、记忆和本地语音可选插件继续保留用户明确禁用状态。「Browser Control」的原生扩展 ID 为 `browser-control`，是桌面 Gateway 的 `browser` 工具唯一提供方。默认启用，完整、最小及登录范围的配置同步保留用户的明确启停。Browser Control 缺失时，仍可同步模型配置和启动普通会话。运行时组装从锁定的 OpenClaw 包中保留 Chrome 配对和本地中继入口，裁掉上游 `browser` 扩展目录。
+
+TypeSafe 仅在决策模型设置具有有效默认选择时托管。
 没有默认选择时，扩展页可手动配置和启停，后续同步保留这些原生设置。取消默认保留扩展当前配置和开关，
 只撤销此前确切投影的原生默认引用，不按模型名称推测来源。首次接管失败通过显式回滚上下文恢复最新手动快照。
 

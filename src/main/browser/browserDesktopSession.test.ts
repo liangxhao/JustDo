@@ -3,12 +3,12 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { EMBEDDED_BROWSER_REQUESTED_EVENT } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import { BROWSER_CONTROL_REQUESTED_EVENT } from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import { buildCoworkSessionKey } from '../../shared/cowork/sessionKey';
 import { CoworkStore } from '../data/coworkStore';
 import { SqliteStore } from '../data/sqliteStore';
+import { BrowserControlGatewayBridge } from './browserControlGatewayBridge';
 import { resolveBrowserDesktopSession } from './browserDesktopSession';
-import { EmbeddedBrowserGatewayBridge } from './embeddedBrowserGatewayBridge';
 
 vi.mock('electron', () => ({ app: {} }));
 
@@ -38,7 +38,7 @@ describe('desktop browser session ownership', () => {
       expect(resolveBrowserDesktopSession(store, sessionKey)?.id).toBe(session.id);
       const execute = vi.fn(async () => ({ ok: true }));
       const resolve = vi.fn(async () => undefined);
-      const bridge = new EmbeddedBrowserGatewayBridge({
+      const bridge = new BrowserControlGatewayBridge({
         getDesktopSession: key => resolveBrowserDesktopSession(store, key),
         getScheduledTask: async () => null,
         execute,
@@ -48,7 +48,7 @@ describe('desktop browser session ownership', () => {
       });
 
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_REQUESTED_EVENT,
+        event: BROWSER_CONTROL_REQUESTED_EVENT,
         payload: {
           requestId: 'request-1',
           sessionKey,

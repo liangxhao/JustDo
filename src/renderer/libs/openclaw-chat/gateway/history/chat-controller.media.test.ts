@@ -38,7 +38,7 @@ test.each([
   ]);
 });
 
-const stagedScreenshotName = 'embedded-browser-screenshot---12345678-1234-4123-8123-123456789abc.png';
+const stagedScreenshotName = 'browser-control-screenshot---12345678-1234-4123-8123-123456789abc.png';
 
 test.each([
   ['Windows path', 'C:\\Users\\fixture\\state\\media\\outbound\\' + stagedScreenshotName],

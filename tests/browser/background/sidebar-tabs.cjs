@@ -16,7 +16,6 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
     commands: [],
     commandFocus: [],
     screenshots: [],
-    focusRequests: [],
     nativeKeyEvents: [],
     hoverDelivery: [],
     guestFocusEvents: [],
@@ -31,7 +30,6 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
   const preload = path.join(output, 'sidebar-preload.cjs');
   const inbound = [
     BrowserIpc.AgentEnsureTab,
-    BrowserIpc.AgentFocusTab,
     BrowserIpc.AgentCloseTab,
     BrowserIpc.AgentInteractionState,
   ];
@@ -129,10 +127,7 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
     );
   });
   const bridge = new implementation.BrowserAgentBridge(
-    (channel, value) => {
-      if (channel === BrowserIpc.AgentFocusTab) observations.focusRequests.push(value);
-      carrier.webContents.send(channel, value);
-    },
+    (channel, value) => carrier.webContents.send(channel, value),
     id => id === carrier.webContents.id,
     () => workspace,
     true,
@@ -142,7 +137,7 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
     'utf8',
   );
   const script = `${focusImplementation}\nconst ipc=${JSON.stringify(BrowserIpc)},partition=${JSON.stringify(implementation.browserPartitionForProfile('embedded'))};
-    const state=window.fixture={active:'X',tabs:[],busy:[],focusRequests:0,focusEvents:[]};
+    const state=window.fixture={active:'X',tabs:[],busy:[],focusEvents:[]};
     const focusBinding=BrowserPanelFocus.retainBrowserPanelFocus(document,document);
     const panel=document.getElementById('browser-panel'),workspace=document.getElementById('workspace-content'),x=document.getElementById('X');
     function show(target){
@@ -179,9 +174,8 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
           tab.webContentsId=view.getWebContentsId();window.sidebarProbe.send(ipc.AgentRegisterTab,tab);
         };
         for(const name of ['did-attach','did-start-loading','dom-ready'])view.addEventListener(name,register);
-        state.tabs.push(tab);view.src=value.url||'about:blank';panel.append(view);
-      }else if(channel===ipc.AgentFocusTab){state.focusRequests++;show(value.targetId);}
-      else if(channel===ipc.AgentCloseTab){
+        state.tabs.push(tab);view.src='about:blank';panel.append(view);
+      }else if(channel===ipc.AgentCloseTab){
         const tab=state.tabs.find(tab=>tab.targetId===value.targetId&&tab.sessionId===value.sessionId);
         if(!tab)return;window.sidebarProbe.send(ipc.AgentUnregisterTab,tab);focusBinding.unregisterGuest(document.getElementById(tab.targetId));document.getElementById(tab.targetId).remove();
         state.tabs=state.tabs.filter(item=>item!==tab);if(state.active===tab.targetId)show('X');
@@ -282,14 +276,13 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
     }
   };
   const assertSelection = async (targetId, label, requireUserFocus = false) => {
-    const snapshot = await read(`({active:fixture.active,focusRequests:fixture.focusRequests,
+    const snapshot = await read(`({active:fixture.active,
       focused:document.activeElement?.id,draft:document.getElementById('user-draft').value,
       panelDisplay:getComputedStyle(document.getElementById('browser-panel')).display,
       panelVisibility:getComputedStyle(document.getElementById('browser-panel')).visibility,
       focusEvents:fixture.focusEvents})`);
     observations.selectionChecks.push({ label, ...snapshot });
     assert.equal(snapshot.active, targetId, `${label}: selected sidebar Tab changed`);
-    assert.equal(snapshot.focusRequests, 0, `${label}: Agent requested foreground selection`);
     assert.equal(snapshot.draft, 'keep user draft');
     if (requireUserFocus)
       assert.equal(snapshot.focused, 'user-draft', `${label}: user draft lost focus`);
@@ -558,7 +551,6 @@ exports.run = async ({ implementation, output, runRoot, url, report, checked, bo
     await until(() => guestC.isDestroyed(), 'C close destroys only its own webview');
     assert.equal(guestB.isDestroyed(), false);
     await assertSelection(b.targetId, 'C closes without disturbing visible B');
-    assert.deepEqual(observations.focusRequests, []);
     assert.deepEqual(
       observations.inputProtocol,
       [],

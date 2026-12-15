@@ -58,7 +58,7 @@ Windows Electron 开发版可从「设置 → 应用管理 → 关于与帮助 �
 npm run openclaw:runtime:host
 ```
 
-增删声明 `bundledAssets` 的内置扩展会改变 runtime 构建配方。开发准备遇到旧配方的冻结快照时，从锁定的原始包完整重建。PowerShell：
+运行时资源布局变化或增删声明 `bundledAssets` 的内置扩展都会改变 runtime 构建配方。开发准备遇到旧配方的冻结快照时，从锁定的原始包完整重建。PowerShell：
 
 ```powershell
 $env:OPENCLAW_FORCE_INSTALL = '1'

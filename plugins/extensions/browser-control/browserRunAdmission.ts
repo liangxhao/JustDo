@@ -10,7 +10,7 @@ const MAX_RUNS = 4_096;
 const MAX_CALLS = 8_192;
 const UNAVAILABLE = 'The browser call has no current native execution authority.';
 
-type NativeEntry = { sessionId?: string; lifecycleRevision?: string };
+type NativeEntry = { sessionId?: string; lifecycleRevision?: string; pluginOwnerId?: string };
 type PreparedEntry = {
   entry: NativeEntry | undefined;
   source(): void;
@@ -32,6 +32,7 @@ type ToolContext = {
 type Run = {
   identity: BrowserExecutionRun & { lifecycleRevision: string | null };
   admissionRevision: number;
+  nativeOwnerPluginId?: string;
   usedCallIds: Set<string>;
   cancellationListeners: Map<AbortSignal, () => void>;
   prepared?: Pick<PreparedEntry, 'source' | 'release'>;
@@ -47,6 +48,7 @@ type Call = {
 export type AdmittedBrowserCall = {
   run: BrowserExecutionRun;
   admissionRevision: number;
+  nativeOwnerPluginId?: string;
   toolCallId: string;
   requesterDeviceId?: string;
   signal?: AbortSignal;
@@ -167,6 +169,7 @@ export class BrowserRunAdmission {
       this.runs.set(key, {
         identity,
         admissionRevision,
+        nativeOwnerPluginId: entry.pluginOwnerId,
         // A new authorized attempt must never replay an earlier invocation.
         usedCallIds: previous?.usedCallIds ?? new Set(),
         cancellationListeners: new Map(),
@@ -229,6 +232,7 @@ export class BrowserRunAdmission {
     return {
       run: call.run.identity,
       admissionRevision: call.run.admissionRevision,
+      nativeOwnerPluginId: call.run.nativeOwnerPluginId,
       toolCallId,
       requesterDeviceId: call.requesterDeviceId,
       signal: call.signal,

@@ -96,7 +96,7 @@ Electron 的 offscreen 文档描述的是绘制输出方式，不能据此推导
 
 - 后续 Chrome 动作扩展需独立验证调用身份、取消和排空。
 - 前台仍由 `BrowserPanel.tsx` 的 webview 管理，后台为 `backgroundBrowserHost.ts` 的离屏 BrowserWindow；统一 WCV、同实例展示与接管仍待实现。工作区已有 WCV 只承载侧栏壳，不代表真实网页已迁移。
-- exact-run/toolCall、v2 live guard、prepare/commit/取消撤权和[定时任务浏览器准入](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)已经实现（`browserRunAdmission.ts`、`embeddedBrowserGatewayBridge.ts`）。剩余是迁移后的通道、身份、未知回执与 Chrome 分支证明，不重建旧桥。
+- exact-run/toolCall、v2 live guard、prepare/commit/取消撤权和[定时任务浏览器准入](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)已经实现（`browserRunAdmission.ts`、`browserControlGatewayBridge.ts`）。剩余是迁移后的通道、身份、未知回执与 Chrome 分支证明，不重建旧桥。
 
 统一页面 registry 和 presentation lease 仍是候选设计。
 全运行终态、ACK、final 与 idle 的边界继续遵循[引擎](../architecture/05-agent-engine.md)；只读任务不因迁移自动获得浏览器权限。

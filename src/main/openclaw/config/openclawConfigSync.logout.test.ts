@@ -51,16 +51,21 @@ vi.mock('../runtime/launch/electronNodeRuntime', () => ({
 
 // Config projection tests must not depend on the developer runtime being installed or
 // replaced concurrently. Inventory discovery has its own filesystem tests.
-const optionalInventory = vi.hoisted(() => ({ computerAvailable: false, memoryAvailable: false }));
+const optionalInventory = vi.hoisted(() => ({
+  browserAvailable: true,
+  browserControlAvailable: true,
+  computerAvailable: false,
+  memoryAvailable: false,
+}));
 vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal => {
   const actual =
     await importOriginal<typeof import('../../plugins/extensions/openclawLocalExtensions')>();
   // Source plugins remain fixed in this file; fixture installation paths stay real.
   const localInventory = actual.inspectLocalOpenClawExtensions();
-  const localIds = new Set(localInventory.ids);
+  const localIds = () => localInventory.ids.filter(id =>
+    id !== 'browser-control' || optionalInventory.browserControlAvailable,
+  );
   const bundledIds = [
-    'browser',
-    'embedded-browser',
     'workboard',
     'skill-workshop',
     'memory-core',
@@ -74,6 +79,8 @@ vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal
   ];
   const inventory = () => [
     ...bundledIds,
+    ...(optionalInventory.browserAvailable ? ['browser'] : []),
+    ...(optionalInventory.browserControlAvailable ? ['browser-control'] : []),
     ...(optionalInventory.computerAvailable ? ['cua-computer'] : []),
     ...(optionalInventory.memoryAvailable ? ['knowledge', 'memory-wiki'] : []),
   ];
@@ -81,10 +88,10 @@ vi.mock('../../plugins/extensions/openclawLocalExtensions', async importOriginal
     ...actual,
     listBundledOpenClawExtensionIds: () => inventory(),
     inspectBundledOpenClawExtensions: vi.fn(() => ({ complete: true, ids: inventory() })),
-    listLocalOpenClawExtensionIds: () => [...localInventory.ids],
-    inspectLocalOpenClawExtensions: vi.fn(() => ({ ...localInventory, ids: [...localInventory.ids] })),
+    listLocalOpenClawExtensionIds: localIds,
+    inspectLocalOpenClawExtensions: vi.fn(() => ({ ...localInventory, ids: localIds() })),
     hasBundledOpenClawExtension: (id: string) =>
-      inventory().includes(id) || localIds.has(id),
+      inventory().includes(id) || localIds().includes(id),
   };
 });
 
@@ -1037,13 +1044,15 @@ test('rejects a selected embedding endpoint with credentials in its URL', () => 
   expect(fs.existsSync(fixture.configPath)).toBe(false);
 });
 
-test('keeps both browser providers under application ownership', () => {
-  expect(listManagedOpenClawPluginIds()).toEqual(
-    expect.arrayContaining(['browser', 'embedded-browser']),
-  );
+test('lets users toggle Browser Control while keeping the upstream browser plugin managed', () => {
+  const managed = listManagedOpenClawPluginIds(appNativePolicies);
+  expect(managed).toContain('browser');
+  expect(managed).not.toContain('browser-control');
 });
 
 afterEach(() => {
+  optionalInventory.browserAvailable = true;
+  optionalInventory.browserControlAvailable = true;
   optionalInventory.computerAvailable = false;
   optionalInventory.memoryAvailable = false;
   vi.restoreAllMocks();
@@ -2869,7 +2878,6 @@ describe('OpenClaw auth logout config sync', () => {
       'acpx',
       'automation-permission',
       'runtime-services',
-      'embedded-browser',
       'mxc',
     ].sort());
     expect(config.plugins.deny).toBeUndefined();
@@ -2879,7 +2887,7 @@ describe('OpenClaw auth logout config sync', () => {
     });
     expect(config.plugins.entries['unavailable-extension']).toBeUndefined();
     expect(config.plugins.entries.browser).toEqual({ enabled: false });
-    expect(config.plugins.entries['embedded-browser']).toMatchObject({ enabled: true });
+    expect(config.plugins.entries['browser-control']).toMatchObject({ enabled: true });
   });
 
   test('preserves discoverable custom plugins while removing stale registrations', async () => {
@@ -2985,7 +2993,6 @@ describe('OpenClaw auth logout config sync', () => {
       'ask-user-question',
       'automation-permission',
       'runtime-services',
-      'embedded-browser',
       'mxc',
     ].sort());
     expect(config.plugins.deny).toBeUndefined();
@@ -3049,7 +3056,7 @@ describe('OpenClaw auth logout config sync', () => {
       expect(config.browser.profiles.chrome.driver).toBe('extension');
       expect(config.browser.profiles.user).toBeUndefined();
       expect(config.plugins.entries.browser).toEqual({ enabled: false });
-      expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: true });
+      expect(config.plugins.entries['browser-control']).toEqual({ enabled: true });
       expect(config.tools.deny).not.toContain('browser');
     },
   );
@@ -3074,7 +3081,7 @@ describe('OpenClaw auth logout config sync', () => {
     { configured: false, legacyBrowserPolicy: 'group:openclaw' },
     { configured: false, legacyBrowserPolicy: undefined },
   ])(
-    'keeps native profiles and browser tool policy on startup and auth sync (configured=$configured, policy=$legacyBrowserPolicy)',
+    'preserves the browser control toggle and native profiles on startup and auth sync (configured=$configured, policy=$legacyBrowserPolicy)',
     ({ configured, legacyBrowserPolicy }) => {
       const customProfiles = {
         work: { cdpPort: 19001 },
@@ -3087,27 +3094,150 @@ describe('OpenClaw auth logout config sync', () => {
       };
       const fixture = createConfigurationFixture(configured, 'local', {
         browser: { defaultProfile: 'user', profiles: customProfiles },
-        plugins: { entries: { browser: { enabled: true }, 'embedded-browser': { enabled: false } } },
+        plugins: { entries: { browser: { enabled: true }, 'browser-control': { enabled: false } } },
         tools: legacyBrowserPolicy
           ? { allow: ['read', legacyBrowserPolicy], deny: [legacyBrowserPolicy] }
           : { allow: ['read'] },
       });
+      for (const enabled of [false, true]) {
+        const edited = fixture.read();
+        edited.plugins.entries['browser-control'].enabled = enabled;
+        fs.writeFileSync(fixture.configPath, JSON.stringify(edited));
+
+        for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+          expect(fixture.sync.sync(reason).ok).toBe(true);
+          const config = fixture.read();
+          expect(config.browser).toMatchObject({
+            enabled: true,
+            defaultProfile: 'user',
+            extensionRelay: { allowLegacyAuth: false },
+            profiles: customProfiles,
+          });
+          expect(config.plugins.entries.browser).toEqual({ enabled: false });
+          expect(config.plugins.entries['browser-control']).toEqual({ enabled });
+          const originalBrowserRules = legacyBrowserPolicy ? [legacyBrowserPolicy] : [];
+          expect(config.tools.allow).toEqual(['read', ...originalBrowserRules, 'decision_evaluate']);
+          expect(config.tools.deny).toEqual([
+            ...OPENCLAW_MANAGED_TOOL_DENY, ...originalBrowserRules, 'computer',
+          ]);
+        }
+      }
+    },
+  );
+
+  test.each([true, false])(
+    'keeps browser control excluded by an existing allowlist (configured=%s)',
+    configured => {
+      const fixture = createConfigurationFixture(configured, 'local', {
+        plugins: { allow: ['agent-team'] },
+      });
+      for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+        expect(fixture.sync.sync(reason).ok).toBe(true);
+        const { plugins } = fixture.read();
+        expect(plugins.allow).toContain('agent-team');
+        expect(plugins.allow).not.toContain('browser-control');
+        expect(plugins.entries.browser).toEqual({ enabled: false });
+      }
+    },
+  );
+
+  test.each([true, false])(
+    'lets included configuration own the browser control toggle (configured=%s)',
+    configured => {
+      const fixture = createConfigurationFixture(configured, 'local', {
+        plugins: { entries: { $include: 'extensions.json' } },
+      });
+      const includedPath = path.join(fixture.stateDir, 'extensions.json');
+      fs.writeFileSync(includedPath, JSON.stringify({ 'browser-control': { enabled: false } }));
+
+      for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+        expect(fixture.sync.sync(reason).ok).toBe(true);
+        const { plugins } = fixture.read();
+        expect(plugins.entries.$include).toBe('extensions.json');
+        expect(plugins.entries['browser-control']).toBeUndefined();
+        expect(plugins.entries.browser).toEqual({ enabled: false });
+      }
+      expect(JSON.parse(fs.readFileSync(includedPath, 'utf8'))).toEqual({
+        'browser-control': { enabled: false },
+      });
+    },
+  );
+
+  test.each([true, false])(
+    'publishes ordinary Gateway config when Browser Control is unavailable (configured=%s)',
+    configured => {
+      optionalInventory.browserAvailable = false;
+      optionalInventory.browserControlAvailable = false;
+      const fixture = createConfigurationFixture(configured);
+
       for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
         expect(fixture.sync.sync(reason).ok).toBe(true);
         const config = fixture.read();
-        expect(config.browser).toMatchObject({
-          enabled: true,
-          defaultProfile: 'user',
-          extensionRelay: { allowLegacyAuth: false },
-          profiles: customProfiles,
+        expect(config.gateway.mode).toBe('local');
+        expect(config.plugins.entries).toMatchObject({ 'runtime-services': { enabled: true } });
+        expect(config.plugins.entries).not.toHaveProperty('browser-control');
+        expect(config.plugins.entries).not.toHaveProperty('browser');
+        if (configured) expect(config.agents.defaults.model.primary).toBe('internal/internal-model');
+      }
+    },
+  );
+
+  test.each([true, false])(
+    'keeps the Browser Control policy when a missing bundle is restored (configured=%s)',
+    configured => {
+      const fixture = createConfigurationFixture(configured, 'local', {
+        plugins: {
+          entries: { 'browser-control': { enabled: false } },
+          allow: ['agent-team', 'browser-control'],
+          deny: ['browser-control'],
+        },
+      });
+
+      for (const available of [true, false, true]) {
+        optionalInventory.browserControlAvailable = available;
+        for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+          expect(fixture.sync.sync(reason).ok).toBe(true);
+          const { plugins } = fixture.read();
+          expect(plugins.entries['browser-control']).toEqual({ enabled: false });
+          expect(plugins.allow).toContain('browser-control');
+          expect(plugins.deny).toContain('browser-control');
+        }
+      }
+    },
+  );
+
+  test.each([true, false])(
+    'removes stale upstream browser plugin policy when the runtime omits it (configured=%s)',
+    configured => {
+      optionalInventory.browserAvailable = false;
+      const existing = {
+        browser: { profiles: { custom: { cdpPort: 19001 } } },
+        plugins: {
+          allow: ['Browser ', 'browser-control', 'agent-team'],
+          deny: [' BROWSER', 'agent-team'],
+          entries: {
+            'Browser ': { enabled: false },
+            'browser-control': { enabled: false },
+            'agent-team': { enabled: false },
+          },
+        },
+      };
+      const fixture = createConfigurationFixture(configured, 'local', existing);
+
+      for (const reason of [BuiltinModelSyncReason.AuthLogin, 'startup']) {
+        expect(fixture.sync.sync(reason).ok).toBe(true);
+        const config = fixture.read();
+        expect(config.plugins.allow).toContain('agent-team');
+        expect(config.plugins.allow).toContain('browser-control');
+        expect(config.plugins.allow.some((id: string) => id.trim().toLowerCase() === 'browser')).toBe(false);
+        expect(config.plugins.deny).toEqual(['agent-team']);
+        expect(config.plugins.entries).toMatchObject({
+          'browser-control': { enabled: false },
+          'agent-team': { enabled: false },
         });
-        expect(config.plugins.entries.browser).toEqual({ enabled: false });
-        expect(config.plugins.entries['embedded-browser']).toEqual({ enabled: true });
-        const originalBrowserRules = legacyBrowserPolicy ? [legacyBrowserPolicy] : [];
-        expect(config.tools.allow).toEqual(['read', ...originalBrowserRules, 'decision_evaluate']);
-        expect(config.tools.deny).toEqual([
-          ...OPENCLAW_MANAGED_TOOL_DENY, ...originalBrowserRules, 'computer',
-        ]);
+        expect(config.plugins.entries).not.toHaveProperty('Browser ');
+        expect(config.plugins.entries).not.toHaveProperty('browser');
+        expect(config.browser.profiles.custom).toEqual({ cdpPort: 19001 });
       }
     },
   );
@@ -3174,7 +3304,7 @@ describe('OpenClaw auth logout config sync', () => {
       'ask-user-question',
       'automation-permission',
       'runtime-services',
-      'embedded-browser',
+      'browser-control',
       'mxc',
       'stt-local-cli',
       'tts-local-cli',

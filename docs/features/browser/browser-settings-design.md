@@ -36,10 +36,12 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 
 ### Agent 工具与 Chrome 连接
 
-模型使用现有 `browser` 工具。普通桌面和定时任务的网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。应用浏览器插件是 Gateway 中该工具的唯一提供方，定时任务沿用原有的工具权限。
+模型使用现有 `browser` 工具。普通桌面和定时任务的网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。Gateway 的 `browser` 由插件中心的「Browser Control」单独提供，适用于普通对话、定时任务和 Chrome 侧栏。该扩展默认开启，关闭后助手无法通过该工具操作内置浏览器或 Chrome。扩展开启时，设置页的内置浏览器开关决定选路。手动浏览和 Chrome 侧栏对话各自可用。
+
+Chrome 的本地配对和中继由 Main 启动。应用组装时从锁定的 OpenClaw 包保留对应入口，沿用本地中继协议和已有配对凭据。扩展页关闭「Browser Control」后，设置页仍可测试 Chrome 连接，Chrome 侧栏也可以继续聊天。
 用户设置仅保存在应用配置，不触发改写 Gateway 浏览器 profile 或重启。
 
-桌面对话和定时任务查询状态、得到空的 Chrome 标签列表或在派发前遇到无效 Chrome 地址后，仍可选择本轮浏览器。继续使用 Chrome 时复用同轮查询连接。确定改用内置浏览器时，释放尚未绑定页面的 Chrome 连接。
+桌面对话和定时任务查询状态、得到空的 Chrome 标签列表，或确认 Chrome 因缺少目标标签页或地址无效而未执行操作后，仍可选择本轮浏览器。继续使用 Chrome 时复用同轮查询连接。确定改用内置浏览器时，释放尚未绑定页面的 Chrome 连接。
 
 桌面对话和定时任务选择 Chrome 后，已连接的扩展优先。「打开网页」会创建任务标签，保留用户原来的页面。操作已有网页时，多个标签已共享则选择最近聚焦 Chrome 窗口中的活动共享标签。扩展使用 Tab Access 已授权的调试连接访问共享标签。扩展连接不可用时，尚未绑定扩展页面的任务可使用日常 Chrome。扩展在首个页面请求中明确回复尚未派发且连接不可用时，新开页面的请求也可转入日常 Chrome。已使用的页面引用继续绑定原连接，结果未知的操作先核对页面。操作已有网页但尚无明确共享目标时，工具把原因返回给 Agent。
 桌面扩展为本轮新建的任务标签在刷新或跳转后，只要原窗口、标签和共享权限持续有效，就能通过 `tabs`、`snapshot` 或 `text` 读取新页面。继续点击或输入前需要重新获取快照。此前已共享的用户页面和侧栏页面仍按原文档授权。
@@ -140,7 +142,7 @@ Agent 的容量错误保留工具失败语义，并返回当前上限、占用�
 ```mermaid
 flowchart LR
   User[用户输入] --> Guest[真实 Chromium guest]
-  Agent[browser 工具] --> Plugin[embedded-browser]
+  Agent[browser 工具] --> Plugin[browser-control]
   Plugin --> Main[Main 动作与所有权校验]
   Main --> Guest
   UI[任务 / Tab / profile] --> Register[注册 target 与 webContents]
@@ -588,7 +590,7 @@ Automatic connection 点击后立即显示连接进度，失败提示允许重�
 
 ## 9. 故障与后续范围
 
-Agent 请求新标签时，`AgentEnsureTab` 在当前任务已挂载的 `BrowserPanel` 上调用 `openTab`，保留 Main 分配的 targetId 与 profile。`initialTabs` 只初始化空面板；已挂载面板不能靠修改外层标签列表创建 guest。重复 targetId 不重复创建，容量限制拒绝时也不改变外层选择和目标列表，否则 Main 会等待不存在的目标注册直到超时。
+Agent 请求新标签时，`AgentEnsureTab` 在当前任务已挂载的 `BrowserPanel` 上调用 `openTab`，保留 Main 分配的 targetId 与 profile。`initialTabs` 只初始化空面板；已挂载面板不能靠修改外层标签列表创建 guest。重复 targetId 复用已创建的标签。面板达到容量时，Renderer 保留现有标签和选择，将拒绝回执发给 Main，当前工具调用立即收到容量提示。
 
 | 症状                          | 优先核对                                      |
 | ----------------------------- | --------------------------------------------- |

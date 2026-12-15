@@ -3,13 +3,13 @@ import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  EMBEDDED_BROWSER_CANCELLED_EVENT,
-  EMBEDDED_BROWSER_RELEASED_EVENT,
-  EMBEDDED_BROWSER_REQUESTED_EVENT,
-  EMBEDDED_BROWSER_REVOKED_EVENT,
-  EMBEDDED_BROWSER_STOPPED_EVENT,
-} from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
-import embeddedBrowserPlugin from '../../../plugins/extensions/embedded-browser/index';
+  BROWSER_CONTROL_CANCELLED_EVENT,
+  BROWSER_CONTROL_RELEASED_EVENT,
+  BROWSER_CONTROL_REQUESTED_EVENT,
+  BROWSER_CONTROL_REVOKED_EVENT,
+  BROWSER_CONTROL_STOPPED_EVENT,
+} from '../../../plugins/extensions/browser-control/browserExecutionContract';
+import browserControlPlugin from '../../../plugins/extensions/browser-control/index';
 import { prepareTestSessionEntry } from '../../../tests/plugins/host/prepareTestSessionEntry';
 import { resolveBrowserDefaultTarget } from '../../shared/browser/browser';
 import { BrowserLinkTarget } from '../../shared/browser/browserLinkOpening';
@@ -20,9 +20,13 @@ import {
   ExternalSessionStatus,
 } from '../../shared/integrations/externalSession';
 import type { ScheduledTask } from '../../shared/scheduledTask/types';
-import type { ChromeBrowserExecution, ChromeBrowserTarget } from '../chrome/chromeBrowserTurns';
+import {
+  type ChromeBrowserExecution,
+  type ChromeBrowserTarget,
+  ChromeBrowserTargetUnavailableError,
+} from '../chrome/chromeBrowserTurns';
 import { mapGatewayJob } from '../scheduler/cronJobService';
-import { EmbeddedBrowserGatewayBridge } from './embeddedBrowserGatewayBridge';
+import { BrowserControlGatewayBridge } from './browserControlGatewayBridge';
 
 const nativeSdk = vi.hoisted(() => ({ getSessionEntry: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
@@ -67,7 +71,7 @@ const request = (
   command: Record<string, unknown> = { action: 'open', url: 'https://example.com' },
   admissionRevision = 1,
 ) => ({
-  event: EMBEDDED_BROWSER_REQUESTED_EVENT,
+  event: BROWSER_CONTROL_REQUESTED_EVENT,
   payload: {
     requestId,
     run,
@@ -117,7 +121,7 @@ const setup = () => {
     revokeAll: vi.fn(),
     resolve: vi.fn(async (_id: string, _response: Record<string, unknown>) => undefined),
   };
-  return { options, bridge: new EmbeddedBrowserGatewayBridge(options) };
+  return { options, bridge: new BrowserControlGatewayBridge(options) };
 };
 
 describe('authenticated embedded browser Gateway boundary', () => {
@@ -191,6 +195,35 @@ describe('authenticated embedded browser Gateway boundary', () => {
   });
 
   it.each([
+    { error: new ChromeBrowserTargetUnavailableError('Share an eligible Chrome tab.'), canSwitch: true },
+    { error: new Error('Chrome did not confirm the action.'), canSwitch: false },
+  ])('allows switching after a failed Chrome action only when it reached no page ($canSwitch)', async ({ error, canSwitch }) => {
+    const { options, bridge } = setup();
+    const pending = Promise.withResolvers<unknown>();
+    const close = vi.fn();
+    const execute = vi.fn(() => pending.promise);
+    options.claimDesktopChrome.mockResolvedValue({ execute, close });
+    const embedded = { action: 'open', browser: 'embedded', url: 'https://example.test/' };
+    const rejected = { ok: false, error: 'This browser task already owns a Chrome tab.' };
+
+    bridge.handleEvent(desktopRequest('chrome-execute', { action: 'snapshot', browser: 'chrome' }));
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    bridge.handleEvent(desktopRequest('concurrent-switch', embedded));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('concurrent-switch', rejected));
+    pending.reject(error);
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'chrome-execute', { ok: false, error: error.message },
+    ));
+
+    bridge.handleEvent(desktopRequest('later-switch', embedded));
+    await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith(
+      'later-switch', canSwitch ? { ok: true, result: { ok: true } } : rejected,
+    ));
+    expect(options.execute).toHaveBeenCalledTimes(Number(canSwitch));
+    expect(close).toHaveBeenCalledTimes(Number(canSwitch));
+  });
+
+  it.each([
     { action: 'status', result: { running: true } },
     { action: 'tabs', result: { tabs: [], tabCount: 0 } },
   ])('reuses and retains Chrome authorization for a page action concurrent with $action', async ({ action, result }) => {
@@ -257,7 +290,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     expect(options.claimDesktopChrome).toHaveBeenCalledOnce();
     expect(options.execute).not.toHaveBeenCalled();
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'settled', discardPages: false },
     });
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
@@ -418,7 +451,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -461,7 +494,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     );
     const reconciling = bridge.reconcileOwners(true);
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -497,7 +530,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     );
     const reconciling = bridge.reconcileOwners(true);
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -526,7 +559,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(userRun, 'older-native-run'));
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -539,7 +572,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     const scope = options.execute.mock.calls[1][3] as { sessionId: string };
     options.releaseScope.mockClear();
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -566,7 +599,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -582,7 +615,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(nextRun, 'before-owner-deletion'));
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledTimes(2));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: nextRun,
         reason: 'settled',
@@ -606,7 +639,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -656,7 +689,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     const originalScope = options.execute.mock.calls[0][3] as { sessionId: string };
     const siblingSignal = options.execute.mock.calls[1][2];
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: userRun, admissionRevision: 1 },
     });
     expect(options.releaseScope).toHaveBeenCalledExactlyOnceWith(originalScope.sessionId, false);
@@ -681,7 +714,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     const latestSignal = options.execute.mock.calls[2][2];
     options.releaseScope.mockClear();
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'revoked', discardPages: true },
     });
     expect(options.releaseScope).not.toHaveBeenCalled();
@@ -701,7 +734,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: userRun,
         reason: 'settled',
@@ -734,7 +767,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalledOnce());
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: userRun, admissionRevision: 1 },
     });
     options.releaseScope.mockClear();
@@ -1145,7 +1178,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     for (const scope of [firstScope, secondScope])
       expect(scope).toMatchObject({ ownerSessionId: 'organizer-chat' });
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'revoked', discardPages: true },
     });
     expect(options.execute.mock.calls[0][2].aborted).toBe(true);
@@ -1173,7 +1206,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
       bridge.handleEvent(request(run, `closed-${index}`, { action: 'open', headless: true }));
       await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(index + 1));
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_RELEASED_EVENT,
+        event: BROWSER_CONTROL_RELEASED_EVENT,
         payload: { run, reason: 'settled', discardPages: false },
       });
     }
@@ -1200,7 +1233,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(retained, 'foreground', { action: 'open' }));
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(5));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: retained, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenLastCalledWith(
@@ -1429,7 +1462,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     expect(options.execute.mock.calls[0][3]).toMatchObject({ headlessOnly: true, workspaceDir });
     expect(options.execute.mock.calls[0][3]).not.toHaveProperty('ownerSessionId');
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenCalledWith(
@@ -1452,7 +1485,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalled());
     const scopeId = (options.execute.mock.calls[0][3] as { sessionId: string }).sessionId;
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenLastCalledWith(scopeId, false);
@@ -1663,7 +1696,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     expect(options.getSidePanelExecution).not.toHaveBeenCalled();
 
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT, payload: { run: cronRun, reason: 'settled', discardPages: false },
+      event: BROWSER_CONTROL_RELEASED_EVENT, payload: { run: cronRun, reason: 'settled', discardPages: false },
     });
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
   });
@@ -1774,7 +1807,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
   it('rejects missing transport identity, unavailable mapping and mismatched workspace', async () => {
     const { options, bridge } = setup();
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REQUESTED_EVENT,
+      event: BROWSER_CONTROL_REQUESTED_EVENT,
       payload: { requestId: 'forged', sessionKey: userRun.sessionKey, command: { action: 'open' } },
     });
     expect(options.execute).not.toHaveBeenCalled();
@@ -1831,11 +1864,11 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.execute).toHaveBeenCalled());
     const signal = options.execute.mock.calls[0][2];
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_CANCELLED_EVENT,
+      event: BROWSER_CONTROL_CANCELLED_EVENT,
       payload: { ...event.payload, run: { ...userRun, runId: 'other-run' } },
     });
     expect(signal.aborted).toBe(false);
-    bridge.handleEvent({ event: EMBEDDED_BROWSER_CANCELLED_EVENT, payload: event.payload });
+    bridge.handleEvent({ event: BROWSER_CONTROL_CANCELLED_EVENT, payload: event.payload });
     expect(signal.aborted).toBe(true);
     expect(options.resolve).not.toHaveBeenCalled();
   });
@@ -1851,7 +1884,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     );
     bridge.handleEvent(request(cronRun));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: cronRun, reason: 'settled', discardPages: false },
     });
     finish({
@@ -1870,12 +1903,12 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(cronRun, 'cron'));
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(2));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenCalledWith('conversation', false);
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: cronRun, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenCalledWith(expect.stringMatching(/^browser-run:/), true);
@@ -1895,13 +1928,13 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledWith('inspection-status', { ok: true, result: { ok: true } }));
 
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: inspectionRun, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).not.toHaveBeenCalled();
 
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'settled', discardPages: false },
     });
     expect(options.releaseScope).toHaveBeenCalledExactlyOnceWith('conversation', false);
@@ -1914,7 +1947,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     const signal = options.execute.mock.calls[0][2];
     expect(signal.aborted).toBe(false);
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'settled', discardPages: false },
     });
     expect(signal.aborted).toBe(true);
@@ -1929,7 +1962,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
       const signal = options.execute.mock.calls[0][2];
 
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_REVOKED_EVENT,
+        event: BROWSER_CONTROL_REVOKED_EVENT,
         payload: { run: userRun, admissionRevision: 1 },
       });
 
@@ -1939,13 +1972,13 @@ describe('authenticated embedded browser Gateway boundary', () => {
       await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(2));
       expect(options.execute).toHaveBeenCalledTimes(1);
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_REVOKED_EVENT,
+        event: BROWSER_CONTROL_REVOKED_EVENT,
         payload: { run: userRun, admissionRevision: 1 },
       });
       expect(options.releaseScope).toHaveBeenCalledTimes(1);
 
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_RELEASED_EVENT,
+        event: BROWSER_CONTROL_RELEASED_EVENT,
         payload: { run: userRun, reason: 'settled', discardPages },
       });
 
@@ -1961,7 +1994,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(cronRun));
 
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: cronRun, admissionRevision: 1 },
     });
     finish({
@@ -1989,7 +2022,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(1));
     const retiredSignal = options.execute.mock.calls[0][2];
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: userRun, admissionRevision: 1 },
     });
 
@@ -2038,7 +2071,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request(userRun, 'delayed-old-source'));
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: userRun, admissionRevision: 1 },
     });
     bridge.handleEvent(request(userRun, 'delegated-renewed', { action: 'status' }, 2));
@@ -2083,7 +2116,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(1));
     const scope = options.execute.mock.calls[0][3] as { sessionId: string };
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run, admissionRevision: 1 },
     });
     expect(options.execute.mock.calls[0][2].aborted).toBe(true);
@@ -2124,11 +2157,11 @@ describe('authenticated embedded browser Gateway boundary', () => {
     expect(options.releaseScope).toHaveBeenCalledExactlyOnceWith('conversation', false);
     bridge.handleEvent(request(userRun, 'delayed-old-request'));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: userRun, admissionRevision: 1 },
     });
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_CANCELLED_EVENT,
+      event: BROWSER_CONTROL_CANCELLED_EVENT,
       payload: { ...current.payload, admissionRevision: 1 },
     });
     await vi.waitFor(() =>
@@ -2172,7 +2205,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     finishRetired(mapGatewayJob(gatewayJob));
     await new Promise(resolve => setImmediate(resolve));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_REVOKED_EVENT,
+      event: BROWSER_CONTROL_REVOKED_EVENT,
       payload: { run: cronRun, admissionRevision: 1 },
     });
 
@@ -2189,10 +2222,10 @@ describe('authenticated embedded browser Gateway boundary', () => {
       bridge.handleEvent(request());
       await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(1));
       if (reason === 'service-stopped')
-        bridge.handleEvent({ event: EMBEDDED_BROWSER_STOPPED_EVENT });
+        bridge.handleEvent({ event: BROWSER_CONTROL_STOPPED_EVENT });
       else
         bridge.handleEvent({
-          event: EMBEDDED_BROWSER_RELEASED_EVENT,
+          event: BROWSER_CONTROL_RELEASED_EVENT,
           payload: { run: userRun, reason: 'settled', discardPages: false },
         });
 
@@ -2208,7 +2241,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     },
   );
 
-  it.each([EMBEDDED_BROWSER_REVOKED_EVENT, EMBEDDED_BROWSER_RELEASED_EVENT])(
+  it.each([BROWSER_CONTROL_REVOKED_EVENT, BROWSER_CONTROL_RELEASED_EVENT])(
     'ignores conflicting full identity during native job preparation: %s',
     async event => {
       const { options, bridge } = setup();
@@ -2245,7 +2278,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     const signal = options.execute.mock.calls[0][2];
 
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: {
         run: { ...userRun, workspaceDir: path.resolve('foreign') },
         reason: 'revoked',
@@ -2273,7 +2306,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
       else if (reason === 'disconnected') bridge.revoke();
       else
         bridge.handleEvent({
-          event: EMBEDDED_BROWSER_RELEASED_EVENT,
+          event: BROWSER_CONTROL_RELEASED_EVENT,
           payload: { run: userRun, reason, discardPages: reason === 'revoked' },
         });
       expect(signals.every(signal => signal.aborted)).toBe(true);
@@ -2321,7 +2354,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
       expect(options.releaseScope).not.toHaveBeenCalled();
       expect(signal.aborted).toBe(false);
       bridge.handleEvent({
-        event: EMBEDDED_BROWSER_RELEASED_EVENT,
+        event: BROWSER_CONTROL_RELEASED_EVENT,
         payload: { run: userRun, reason: 'settled', discardPages: false },
       });
       expect(signal.aborted).toBe(true);
@@ -2333,7 +2366,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     bridge.handleEvent(request());
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalledTimes(1));
     bridge.handleEvent({
-      event: EMBEDDED_BROWSER_RELEASED_EVENT,
+      event: BROWSER_CONTROL_RELEASED_EVENT,
       payload: { run: userRun, reason: 'settled', discardPages: false },
     });
     options.releaseScope.mockClear();
@@ -2348,7 +2381,7 @@ describe('authenticated embedded browser Gateway boundary', () => {
     await vi.waitFor(() => expect(options.resolve).toHaveBeenCalled());
     bridge.deleteSession('conversation');
     expect(options.releaseScope).toHaveBeenCalledWith('conversation', true);
-    bridge.handleEvent({ event: EMBEDDED_BROWSER_STOPPED_EVENT });
+    bridge.handleEvent({ event: BROWSER_CONTROL_STOPPED_EVENT });
     expect(options.revokeAll).toHaveBeenCalledTimes(1);
     bridge.revoke();
     expect(options.revokeAll).toHaveBeenCalledTimes(2);
@@ -2411,12 +2444,12 @@ describe('plugin to Main browser execution', () => {
       return { ok: true, armed: true };
     });
     options.resolve.mockImplementation(async (requestId, response) => {
-      methods.get('embeddedBrowser.resolve')!({
+      methods.get('browserControl.resolve')!({
         params: { requestId, ...response },
         respond() {},
       });
     });
-    embeddedBrowserPlugin.register({
+    browserControlPlugin.register({
       logger: { warn: vi.fn() },
       on(name: string, handler: HookHandler) {
         hooks.set(name, handler);
@@ -2438,12 +2471,12 @@ describe('plugin to Main browser execution', () => {
           },
         },
       },
-    } as unknown as Parameters<typeof embeddedBrowserPlugin.register>[0]);
+    } as unknown as Parameters<typeof browserControlPlugin.register>[0]);
     service.start({
       gatewayEvents: {
         emit(name: string, payload: unknown) {
           emitted.push({ name, payload });
-          bridge.handleEvent({ event: `plugin.embedded-browser.${name}`, payload });
+          bridge.handleEvent({ event: `plugin.browser-control.${name}`, payload });
         },
       },
     });

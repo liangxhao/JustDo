@@ -9,11 +9,12 @@ export const CHROME_BROWSER_INTENT = 'chrome';
 export const BROWSER_TOOL_NAME = 'browser';
 export const LAUNCH_BROWSER_ACTION = 'launch';
 
-export const EMBEDDED_BROWSER_REQUESTED_EVENT = 'plugin.embedded-browser.requested';
-export const EMBEDDED_BROWSER_CANCELLED_EVENT = 'plugin.embedded-browser.cancelled';
-export const EMBEDDED_BROWSER_REVOKED_EVENT = 'plugin.embedded-browser.revoked';
-export const EMBEDDED_BROWSER_RELEASED_EVENT = 'plugin.embedded-browser.released';
-export const EMBEDDED_BROWSER_STOPPED_EVENT = 'plugin.embedded-browser.stopped';
+export const BROWSER_CONTROL_RESOLVE_METHOD = 'browserControl.resolve';
+export const BROWSER_CONTROL_REQUESTED_EVENT = 'plugin.browser-control.requested';
+export const BROWSER_CONTROL_CANCELLED_EVENT = 'plugin.browser-control.cancelled';
+export const BROWSER_CONTROL_REVOKED_EVENT = 'plugin.browser-control.revoked';
+export const BROWSER_CONTROL_RELEASED_EVENT = 'plugin.browser-control.released';
+export const BROWSER_CONTROL_STOPPED_EVENT = 'plugin.browser-control.stopped';
 
 export type BrowserExecutionRun = {
   sessionKey: string;

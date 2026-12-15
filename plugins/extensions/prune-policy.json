@@ -5,7 +5,6 @@
   "description": "Version-scoped allowlist for OpenClaw-managed bundled extensions. Every upstream extension must be declared in keep or remove; unknown extensions fail pruning for review. JustDo-owned custom extensions are protected separately.",
   "keep": [
     "active-memory",
-    "browser",
     "cua-computer",
     "document-extract",
     "llm-task",
@@ -19,6 +18,12 @@
     "code-mode-quickjs"
   ],
   "remove": [
+    {
+      "category": "browser-control-replacement",
+      "excludeFromGatewayArchive": true,
+      "reason": "Browser Control owns the assistant tool. The required Chrome extension pairing and relay are staged independently of the upstream plugin.",
+      "extensions": ["browser"]
+    },
     {
       "category": "unused-work-journal",
       "excludeFromGatewayArchive": true,

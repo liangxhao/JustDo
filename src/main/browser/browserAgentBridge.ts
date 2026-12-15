@@ -357,12 +357,18 @@ export class BrowserAgentBridge {
         this.tabHandlesBySession.set(scopeId, handles);
       }
       this.tabWaiters.get(scopeId)?.forEach(waiter => {
-        if (waiter.targetId && waiter.targetId !== tab.targetId) return;
-        clearTimeout(waiter.timer);
-        waiter.resolve(tab);
+        if (waiter.targetId === tab.targetId) waiter.resolve(tab);
       });
-      const remainingWaiters = this.tabWaiters.get(scopeId);
-      if (!remainingWaiters?.size) this.tabWaiters.delete(scopeId);
+    });
+    ipcMain.on(BrowserIpc.AgentTabCapacityRejected, (event, value: unknown) => {
+      if (!this.isTrustedIpcSender(event)) return;
+      const reference = this.parseReference(value);
+      if (!reference?.profile) return;
+      const waiters = this.tabWaiters.get(browserScopeId(reference.sessionId, reference.profile));
+      const waiter = [...(waiters ?? [])].find(candidate => candidate.targetId === reference.targetId);
+      waiter?.reject(new Error(
+        'The embedded browser panel is at its tab limit. Reuse an open tab or close an unneeded tab before opening another.',
+      ));
     });
     ipcMain.on(BrowserIpc.AgentUnregisterTab, (event, value: unknown) => {
       if (!this.isTrustedIpcSender(event)) return;
@@ -1158,15 +1164,13 @@ export class BrowserAgentBridge {
     profile: BrowserAgentProfile,
     signal?: AbortSignal,
     options: {
-      initialUrl?: string;
-      targetId?: string;
       label?: string;
       forceNew?: boolean;
       headless?: boolean;
       assertCurrent?: () => void;
       ownerSessionId?: string;
     } = {},
-  ): Promise<RegisteredTab> {
+  ): Promise<{ tab: RegisteredTab; created: boolean }> {
     const ownerSessionId =
       options.ownerSessionId ?? this.executionScopes.get(rendererSessionId)?.ownerSessionId;
     signal?.throwIfAborted();
@@ -1178,11 +1182,8 @@ export class BrowserAgentBridge {
     signal?.throwIfAborted();
     const existing = options.forceNew
       ? null
-      : this.resolveTab(scopeId, options.targetId, options.headless === true);
-    if (existing) return existing;
-    if (options.targetId && !options.forceNew) {
-      throw new Error(`Browser tab not found: ${options.targetId}`);
-    }
+      : this.resolveTab(scopeId, undefined, options.headless === true);
+    if (existing) return { tab: existing, created: false };
     const maximumTabs = normalizeBrowserTabLimit(this.getBrowserTabLimit());
     let occupiedTabs = this.pendingBackgroundTabs.get(rendererSessionId) ?? 0;
     for (const candidateProfile of this.profiles) {
@@ -1203,7 +1204,7 @@ export class BrowserAgentBridge {
       );
     }
 
-    const requestedTargetId = options.targetId ?? `embedded-${randomUUID()}`;
+    const requestedTargetId = `embedded-${randomUUID()}`;
 
     if (options.headless) {
       this.pendingBackgroundTabs.set(
@@ -1247,7 +1248,7 @@ export class BrowserAgentBridge {
         await this.enableDebuggerDomains(tab, guest);
         signal?.throwIfAborted();
         options.assertCurrent?.();
-        return tab;
+        return { tab, created: true };
       } catch (error) {
         if (guest) this.backgroundHost.close(guest.id);
         throw error;
@@ -1259,9 +1260,7 @@ export class BrowserAgentBridge {
     }
 
     const tab = await new Promise<RegisteredTab>((resolve, reject) => {
-      const existingWaiters = this.tabWaiters.get(scopeId);
-      const waiters = existingWaiters ?? new Set();
-      const shouldRequestTab = ![...waiters].some(waiter => waiter.targetId === requestedTargetId);
+      const waiters = this.tabWaiters.get(scopeId) ?? new Set();
       const waiter = {} as TabWaiter;
       const cleanup = () => {
         clearTimeout(waiter.timer);
@@ -1271,12 +1270,7 @@ export class BrowserAgentBridge {
           this.tabWaiters.delete(scopeId);
       };
       const closeUnclaimedTarget = () => {
-        if (
-          ownerSessionId &&
-          ![...(this.tabWaiters.get(scopeId) ?? [])].some(
-            candidate => candidate.targetId === requestedTargetId,
-          )
-        )
+        if (ownerSessionId)
           // The scope may already have been released, or a successor may own
           // its resource ID. Route cleanup with the original display identity.
           this.deliverToRenderer(BrowserIpc.AgentCloseTab, {
@@ -1315,24 +1309,44 @@ export class BrowserAgentBridge {
         handleAbort();
         return;
       }
-      if (shouldRequestTab) {
-        console.info(
-          `[BrowserAgentBridge] Requesting embedded browser tab (session=${rendererSessionId}, profile=${profile}, target=${requestedTargetId}, hasInitialUrl=${Boolean(options.initialUrl)})`,
-        );
-        this.sendToRenderer(BrowserIpc.AgentEnsureTab, {
-          sessionId: rendererSessionId,
-          profile,
-          targetId: requestedTargetId,
-          ...(options.initialUrl ? { url: options.initialUrl } : {}),
-          ...(options.label ? { label: options.label } : {}),
-        });
-      }
+      console.info(
+        `[BrowserAgentBridge] Requesting embedded browser tab (session=${rendererSessionId}, profile=${profile}, target=${requestedTargetId})`,
+      );
+      this.sendToRenderer(BrowserIpc.AgentEnsureTab, {
+        sessionId: rendererSessionId,
+        profile,
+        targetId: requestedTargetId,
+        ...(options.label ? { label: options.label } : {}),
+      });
     });
     const guest = this.resolveRegisteredGuest(tab);
     await waitForBrowserGuestReady(guest, signal);
     signal?.throwIfAborted();
     options.assertCurrent?.();
-    return this.requireCurrentRegisteredGuest(tab, guest);
+    return { tab: this.requireCurrentRegisteredGuest(tab, guest), created: true };
+  }
+
+  private async runInitialPageAction<T>(
+    tab: RegisteredTab,
+    created: boolean,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    if (!created || !tab.headless) return action();
+    const rejectAuthBlockedPage = () => {
+      const failure = this.backgroundHost.getFailure(tab.webContentsId);
+      if (!failure) return;
+      this.backgroundHost.close(tab.webContentsId);
+      throw new Error(failure);
+    };
+    let result: T;
+    try {
+      result = await action();
+    } catch (error) {
+      rejectAuthBlockedPage();
+      throw error;
+    }
+    rejectAuthBlockedPage();
+    return result;
   }
 
   private async execute(
@@ -1464,9 +1478,11 @@ export class BrowserAgentBridge {
               assertActive();
               return operation();
             });
+      const canAccessGuestUrl = (guest: Electron.WebContents): boolean =>
+        executionScope?.allowLocalFiles !== false || !/^file:/iu.test(guest.getURL());
       const resolveGuest = (tab: RegisteredTab): Electron.WebContents => {
         const guest = this.resolveRegisteredGuest(tab);
-        if (executionScope?.allowLocalFiles === false && /^file:/iu.test(guest.getURL())) {
+        if (!canAccessGuestUrl(guest)) {
           throw new Error('Local file pages are unavailable under this browser filesystem policy.');
         }
         if (executionScope?.allowLocalFiles === false && !fileNavigationGuards.has(guest.id)) {
@@ -1491,8 +1507,7 @@ export class BrowserAgentBridge {
         return guest;
       };
 
-      const describeTab = (tab: RegisteredTab) => {
-        const guest = resolveGuest(tab);
+      const describeTab = (tab: RegisteredTab, guest: Electron.WebContents) => {
         const label = [...(this.labelsBySession.get(scopeId)?.entries() ?? [])].find(
           ([, targetId]) => targetId === tab.targetId,
         )?.[0];
@@ -1508,8 +1523,14 @@ export class BrowserAgentBridge {
           headless: tab.headless === true,
         };
       };
+      const listInspectableTabs = (pageScope: string) =>
+        this.listLiveTabs(pageScope).flatMap(tab => {
+          if (tab.headless && this.backgroundHost.getFailure(tab.webContentsId)) return [];
+          const guest = webContents.fromId(tab.webContentsId);
+          return guest && canAccessGuestUrl(guest) ? [{ tab, guest }] : [];
+        });
       const tabListResult = () => {
-        const tabs = this.listLiveTabs(scopeId).map(describeTab);
+        const tabs = listInspectableTabs(scopeId).map(({ tab, guest }) => describeTab(tab, guest));
         return {
           ok: true,
           profile,
@@ -1519,7 +1540,9 @@ export class BrowserAgentBridge {
         };
       };
 
-      const statusResult = (): Record<string, unknown> => ({
+      const statusResult = (
+        tabCount = listInspectableTabs(scopeId).length,
+      ): Record<string, unknown> => ({
         enabled: true,
         running: this.startedSessions.has(scopeId),
         profile,
@@ -1527,7 +1550,7 @@ export class BrowserAgentBridge {
         transport: 'cdp' as const,
         cdpReady: this.startedSessions.has(scopeId),
         cdpHttp: false,
-        pageReady: this.listLiveTabs(scopeId).length > 0,
+        pageReady: tabCount > 0,
         pid: process.pid,
         cdpPort: null,
         cdpUrl: null,
@@ -1544,9 +1567,9 @@ export class BrowserAgentBridge {
       });
 
       if (command.action === 'doctor' || command.action === 'status') {
-        const tabs = tabListResult();
-        const status = statusResult();
-        if (command.action === 'status') return { ...status, tabCount: tabs.tabCount };
+        const tabCount = listInspectableTabs(scopeId).length;
+        const status = statusResult(tabCount);
+        if (command.action === 'status') return { ...status, tabCount };
         return {
           ok: true,
           profile,
@@ -1567,10 +1590,10 @@ export class BrowserAgentBridge {
             {
               id: 'embedded-page',
               label: 'Embedded browser page',
-              status: tabs.tabCount > 0 ? 'pass' : 'info',
+              status: tabCount > 0 ? 'pass' : 'info',
               summary:
-                tabs.tabCount > 0
-                  ? `${tabs.tabCount} live page${tabs.tabCount === 1 ? '' : 's'}`
+                tabCount > 0
+                  ? `${tabCount} live page${tabCount === 1 ? '' : 's'}`
                   : 'No page is open; the first page will be created lazily.',
             },
           ],
@@ -1621,7 +1644,7 @@ export class BrowserAgentBridge {
             cdpUrl: null as string | null,
             color: profileName === EMBEDDED_PROFILE ? EMBEDDED_PROFILE_COLOR : '#7c3aed',
             running: this.startedSessions.has(browserScopeId(sessionId, profileName)),
-            tabCount: this.listLiveTabs(browserScopeId(sessionId, profileName)).length,
+            tabCount: listInspectableTabs(browserScopeId(sessionId, profileName)).length,
             isDefault: profileName === EMBEDDED_PROFILE,
             isRemote: false,
           })),
@@ -1709,13 +1732,12 @@ export class BrowserAgentBridge {
         const url = await normalizeNavigationUrl(command.targetUrl ?? command.url);
         const label = command.label?.trim();
         const open = () => withPanelLease(async () => {
-          const tab = await this.getActiveTab(
+          const { tab, created } = await this.getActiveTab(
             scopeId,
             sessionId,
             profile,
             operationController.signal,
             {
-              targetId: `embedded-${randomUUID()}`,
               ...(label ? { label } : {}),
               forceNew: true,
               headless,
@@ -1723,7 +1745,7 @@ export class BrowserAgentBridge {
               ownerSessionId: executionScope?.ownerSessionId,
             },
           );
-          return this.enqueue(tab.webContentsId, async () => {
+          const openPage = async () => {
             assertActive();
             if (!headless) {
               this.assertNoRecording(profile);
@@ -1744,8 +1766,9 @@ export class BrowserAgentBridge {
             assertActive();
             this.requireCurrentRegisteredGuest(tab, guest);
             this.activeTargets.set(scopeId, { targetId: tab.targetId });
-            return { ok: true, ...describeTab(tab) };
-          });
+            return { ok: true, ...describeTab(tab, resolveGuest(tab)) };
+          };
+          return this.enqueue(tab.webContentsId, () => this.runInitialPageAction(tab, created, openPage));
         });
         return this.withOpenTabLabel(scopeId, label, open);
       }
@@ -1756,10 +1779,11 @@ export class BrowserAgentBridge {
           throw new Error(targetId ? `Browser tab not found: ${targetId}` : 'No browser tab.');
         if (command.action === 'focus') {
           return withPanelLease(() => {
+            const guest = resolveGuest(tab);
             // Tool focus chooses this execution's default target. Presentation
             // stays with the user even when several executions share a sidebar.
             this.activeTargets.set(scopeId, { targetId: tab.targetId, explicitlyFocused: true });
-            return { ok: true, ...describeTab(tab) };
+            return { ok: true, ...describeTab(tab, guest) };
           });
         }
         return withPanelLease(() => {
@@ -1774,7 +1798,7 @@ export class BrowserAgentBridge {
       if (!tab && targetId) throw new Error(`Browser tab not found: ${targetId}`);
       if (!tab && command.action === 'navigate') {
         return withPanelLease(async () => {
-          const createdTab = await this.getActiveTab(
+          const { tab: target, created } = await this.getActiveTab(
             scopeId,
             sessionId,
             profile,
@@ -1785,49 +1809,39 @@ export class BrowserAgentBridge {
               ownerSessionId: executionScope?.ownerSessionId,
             },
           );
-          return this.enqueue(createdTab.webContentsId, async () => {
-            const guest = resolveGuest(createdTab);
+          const navigatePage = async () => {
+            const guest = resolveGuest(target);
             activeGuest = guest;
-            activeGuestId = createdTab.webContentsId;
+            activeGuestId = target.webContentsId;
             return this.executeOnGuest(
               command,
-              createdTab,
+              target,
               guest,
               assertActive,
               sessionId,
               profile,
               operationController.signal,
             );
-          });
+          };
+          return this.enqueue(target.webContentsId, () => this.runInitialPageAction(target, created, navigatePage));
         });
       }
       if (!tab) throw new Error('No browser tab is open. Use action=open first.');
-      const lockedTabs = this.listLiveTabs(scopeId).filter(candidate =>
-        this.userInteractionLocks.has(candidate.webContentsId),
-      );
-      if (lockedTabs.length && !this.userInteractionLocks.has(tab.webContentsId)) {
-        throw new Error('The user is annotating another browser tab. Retry after they finish.');
-      }
-      if (
-        this.userInteractionLocks.has(tab.webContentsId) &&
-        !USER_LOCK_READ_ACTIONS.has(command.action)
-      ) {
-        throw new Error('The user is annotating the browser. Retry after they finish.');
-      }
-      return this.enqueue(tab.webContentsId, async () => {
-        if (cancelled) throw new Error('Browser command timed out.');
-        const queuedLockedTabs = this.listLiveTabs(scopeId).filter(candidate =>
-          this.userInteractionLocks.has(candidate.webContentsId),
-        );
-        if (queuedLockedTabs.length && !this.userInteractionLocks.has(tab.webContentsId)) {
-          throw new Error('The user is annotating another browser tab. Retry after they finish.');
-        }
-        if (
-          this.userInteractionLocks.has(tab.webContentsId) &&
-          !USER_LOCK_READ_ACTIONS.has(command.action)
-        ) {
+      const assertUserInteractionAllowsCommand = () => {
+        if (USER_LOCK_READ_ACTIONS.has(command.action)) return;
+        if (this.userInteractionLocks.has(tab.webContentsId)) {
           throw new Error('The user is annotating the browser. Retry after they finish.');
         }
+        if (this.listLiveTabs(scopeId).some(candidate =>
+          this.userInteractionLocks.has(candidate.webContentsId),
+        )) {
+          throw new Error('The user is annotating another browser tab. Retry after they finish.');
+        }
+      };
+      assertUserInteractionAllowsCommand();
+      return this.enqueue(tab.webContentsId, async () => {
+        if (cancelled) throw new Error('Browser command timed out.');
+        assertUserInteractionAllowsCommand();
         const guest = resolveGuest(tab);
         activeGuest = guest;
         activeGuestId = tab.webContentsId;

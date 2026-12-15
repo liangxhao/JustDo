@@ -61,7 +61,6 @@ test.each([BrowserLinkTarget.Embedded, BrowserLinkTarget.Chrome])(
 
           onAgentEnsureTab: () => vi.fn(),
           onAgentInteractionState: () => vi.fn(),
-          onAgentFocusTab: () => vi.fn(),
           onAgentCloseTab: () => vi.fn(),
         },
       },
@@ -124,16 +123,17 @@ test.each([
   type Options = Parameters<typeof useCoworkBrowserPanels>[0];
   type Ensure = Parameters<Window['electron']['browser']['onAgentEnsureTab']>[0];
   let ensure!: Ensure;
+  const rejectAgentTabAtCapacity = vi.fn();
   Object.defineProperty(window, 'electron', {
     configurable: true,
     value: {
       browser: {
+        rejectAgentTabAtCapacity,
         onAgentEnsureTab: (callback: Ensure) => {
           ensure = callback;
           return vi.fn();
         },
         onAgentInteractionState: () => vi.fn(),
-        onAgentFocusTab: () => vi.fn(),
         onAgentCloseTab: () => vi.fn(),
       },
     },
@@ -191,10 +191,16 @@ test.each([
     });
   else expect(openTab).not.toHaveBeenCalled();
   if (mounted && !accepted) {
+    expect(rejectAgentTabAtCapacity).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'session',
+      targetId: 'requested',
+      profile: 'embedded',
+    });
     expect(setSessionField).not.toHaveBeenCalled();
     expect(options.setIsDisplayPanelOpen).not.toHaveBeenCalled();
     return;
   }
+  expect(rejectAgentTabAtCapacity).not.toHaveBeenCalled();
   const update = setSessionField.mock.calls.find(call => call[1] === 'browserTabs')![2];
   expect(update([])).toEqual([expect.objectContaining({ targetId: 'requested' })]);
   expect(setSessionField).toHaveBeenCalledWith('session', 'hasBrowserPanelOpened', true);
@@ -220,7 +226,6 @@ function createOptions(overrides: Partial<Options> = {}): Options {
       browser: {
         onAgentEnsureTab: () => vi.fn(),
         onAgentInteractionState: () => vi.fn(),
-        onAgentFocusTab: vi.fn(() => vi.fn()),
         onAgentCloseTab: () => vi.fn(),
       },
     },
@@ -290,7 +295,7 @@ test.each([
       result.current.setters.setPreferredDisplayTabId('app:agent-team:team');
       result.current.setters.setIsWorkspaceFilesOpen(true);
     });
-    act(() => ensure({ sessionId, ownerSessionId, targetId: 'new-page', label: 'Main Agent' }));
+    act(() => ensure({ sessionId, ownerSessionId, targetId: 'new-page', label: 'Main Agent', profile: 'embedded' }));
     const owner = ownerSessionId ?? sessionId;
     expect(result.current.states[owner].browserTabs).toEqual([
       expect.objectContaining({ targetId: 'new-page' }),
@@ -304,7 +309,7 @@ test.each([
 
     if (!reveal) return;
     act(() => result.current.setters.setIsDisplayPanelOpen(false));
-    act(() => ensure({ sessionId, targetId: 'second-page' }));
+    act(() => ensure({ sessionId, targetId: 'second-page', profile: 'embedded' }));
     expect(result.current.state.browserTabs.map(tab => tab.targetId)).toEqual([
       'new-page',
       'second-page',
@@ -346,7 +351,7 @@ test('does not reveal an old conversation page while switching, before listeners
       useCoworkBrowserPanels(props);
       useLayoutEffect(() => {
         if (props.displaySessionKey === 'other-session') {
-          ensure({ sessionId: 'session', targetId: 'late-page' });
+          ensure({ sessionId: 'session', targetId: 'late-page', profile: 'embedded' });
         }
       }, [props.displaySessionKey]);
     },
@@ -487,7 +492,6 @@ test('routes sibling execution resources into their owner sidebar without changi
   expect(options.handleBrowserTargetChange).not.toHaveBeenCalled();
   expect(options.setIsDisplayPanelOpen).not.toHaveBeenCalled();
   expect(options.setIsWorkspaceFilesOpen).not.toHaveBeenCalled();
-  expect(window.electron.browser.onAgentFocusTab).not.toHaveBeenCalled();
   act(() => close({ sessionId: 'child-a', ownerSessionId: 'owner', targetId: 'page-a' }));
   expect(closeTab).toHaveBeenCalledExactlyOnceWith('page-a', {
     resourceSessionId: 'child-a',
@@ -518,7 +522,7 @@ test('does not clear another resource selection when its panel is not mounted', 
     return vi.fn();
   });
   renderHook(() => useCoworkBrowserPanels(options));
-  act(() => ensure({ sessionId: 'child-a', ownerSessionId: 'owner', targetId: 'page-a' }));
+  act(() => ensure({ sessionId: 'child-a', ownerSessionId: 'owner', targetId: 'page-a', profile: 'embedded' }));
   setSessionField.mockClear();
   act(() => close({ sessionId: 'child-b', ownerSessionId: 'owner', targetId: 'page-a' }));
   expect(setSessionField).not.toHaveBeenCalled();
@@ -575,8 +579,8 @@ test('retains the actual group selection, sidebar visibility and file tree acros
     result.current.setters.setIsWorkspaceFilesOpen(true);
   });
   act(() => {
-    ensure({ sessionId: 'child-b', ownerSessionId: 'owner', targetId: 'b' });
-    ensure({ sessionId: 'child-c', ownerSessionId: 'owner', targetId: 'c' });
+    ensure({ sessionId: 'child-b', ownerSessionId: 'owner', targetId: 'b', profile: 'embedded' });
+    ensure({ sessionId: 'child-c', ownerSessionId: 'owner', targetId: 'c', profile: 'embedded' });
   });
   expect(result.current.state.browserTabs.map(tab => tab.targetId)).toEqual(['b', 'c']);
   expect(result.current.state.preferredDisplayTabId).toBe('app:agent-team:team');
@@ -1211,7 +1215,6 @@ test('a direct HTML message action opens only in its receiving workspace', async
         createLocalHtmlPreview,
         onAgentEnsureTab: () => vi.fn(),
         onAgentInteractionState: () => vi.fn(),
-        onAgentFocusTab: () => vi.fn(),
         onAgentCloseTab: () => vi.fn(),
       },
     },

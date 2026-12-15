@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,7 +9,11 @@ import JSON5 from 'json5';
 import { isRecord } from '../openclaw/config/configShape';
 import { requireOpenClawCliExecutable } from '../openclaw/runtime/launch/cliNodeRuntime';
 import type { OpenClawCliEnvironment } from '../openclaw/runtime/openclawEngineManager';
-import { buildChromePairingCommandEnvironment, readChromeExtensionPairing } from './chromeExtensionPairing';
+import {
+  buildChromeRelayEnvironment,
+  chromeRelayRuntimeDirectory,
+  readChromeExtensionPairing,
+} from './chromeExtensionPairing';
 
 type RelayPairing = Awaited<ReturnType<typeof readChromeExtensionPairing>>;
 
@@ -31,7 +35,6 @@ function projectPairingBrowserConfig(browser: Record<string, unknown>) {
   const profiles = isRecord(browser.profiles) ? browser.profiles : {};
   return {
     cdpUrl: portUrl(browser.cdpUrl),
-    extensionRelay: { allowLegacyAuth: false },
     profiles: Object.fromEntries(Object.entries(profiles).filter((entry): entry is [string, Record<string, unknown>] =>
       isRecord(entry[1]),
     ).map(([name, profile]) => [name, {
@@ -42,7 +45,7 @@ function projectPairingBrowserConfig(browser: Record<string, unknown>) {
   };
 }
 
-/** Runs the stock bundled relay outside Gateway's plugin registry. */
+/** Owns the local Chrome relay process independently of Gateway plugin activation. */
 export class ChromeExtensionRelay {
   private readonly lifetime = new AbortController();
   private pending: Promise<RelayPairing> | undefined;
@@ -79,28 +82,7 @@ export class ChromeExtensionRelay {
     const browser = isRecord(source) && isRecord(source.browser) ? source.browser : {};
     if (browser.enabled === false) throw new Error('The local Chrome extension relay is disabled.');
 
-    // The public pairing command is only exposed when the browser plugin is
-    // enabled. Give that one CLI process a private config, while sharing the
-    // native credential directory with the installed relay and old pairings.
-    const scratch = await mkdtemp(path.join(stateDir, 'chrome-relay-pairing-'));
-    const pairingConfig = path.join(scratch, 'openclaw.json');
-    let pairing: RelayPairing;
-    try {
-      await writeFile(pairingConfig, JSON.stringify({
-        update: { checkOnStart: false, auto: { enabled: false } },
-        gateway: { mode: 'local', bind: 'loopback', port: cli.port },
-        browser: projectPairingBrowserConfig(browser),
-        plugins: { entries: { browser: { enabled: true } }, slots: { memory: 'none' } },
-      }), { mode: 0o600, flag: 'wx' });
-      signal.throwIfAborted();
-      pairing = await readChromeExtensionPairing(async () => ({
-        ...cli,
-        env: { ...cli.env, OPENCLAW_CONFIG_PATH: pairingConfig },
-      }), undefined, signal);
-    } finally {
-      await unlink(pairingConfig).catch((): void => {});
-      await rmdir(scratch).catch((): void => {});
-    }
+    const pairing = await readChromeExtensionPairing(cli, projectPairingBrowserConfig(browser), signal);
     signal.throwIfAborted();
     await this.ensureRelay(cli, pairing.relayPort, signal);
     return pairing;
@@ -111,12 +93,12 @@ export class ChromeExtensionRelay {
     signal.throwIfAborted();
     if (this.owned) return;
     const child = spawn(requireOpenClawCliExecutable(cli.env), [
-      path.join(cli.runtimeRoot, 'dist', 'extensions', 'browser', 'relay-daemon-entry.js'),
+      path.join(chromeRelayRuntimeDirectory(cli.runtimeRoot), 'relay-daemon-entry.js'),
       '--port', String(port),
     ], {
       cwd: cli.runtimeRoot,
       env: {
-        ...buildChromePairingCommandEnvironment(cli),
+        ...buildChromeRelayEnvironment(cli),
         OPENCLAW_LOG_LEVEL: 'info',
         NO_COLOR: '1',
         FORCE_COLOR: '0',

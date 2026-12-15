@@ -437,7 +437,7 @@ async function main() {
     [
       ['BackgroundBrowserHost', 'src/main/browser/backgroundBrowserHost.ts'],
       ['BrowserAgentBridge', 'src/main/browser/browserAgentBridge.ts'],
-      ['EmbeddedBrowserGatewayBridge', 'src/main/browser/embeddedBrowserGatewayBridge.ts'],
+      ['BrowserControlGatewayBridge', 'src/main/browser/browserControlGatewayBridge.ts'],
       ['DailyChromeBrowser', 'src/main/chrome/dailyChromeBrowser.ts'],
       ['mapGatewayJob', 'src/main/scheduler/cronJobService.ts'],
       ['applyBrowserProxyPreference', 'src/main/core/network/systemProxyPreference.ts'],
@@ -470,8 +470,8 @@ async function main() {
   });
   lifecycle = require(path.join(fixture, 'lifecycle.cjs'));
   report.shutdownBudget = lifecycle.SHUTDOWN_BUDGET_MS;
-  const pluginRoot = path.join(fixture, 'runtime/dist/extensions/embedded-browser');
-  fs.cpSync(path.join(root, 'plugins/extensions/embedded-browser'), pluginRoot, {
+  const pluginRoot = path.join(fixture, 'runtime/dist/extensions/browser-control');
+  fs.cpSync(path.join(root, 'plugins/extensions/browser-control'), pluginRoot, {
     recursive: true,
   });
   await require('../../openclaw/precompile-openclaw-extensions.cjs').precompileOpenClawExtensions(
@@ -479,7 +479,7 @@ async function main() {
     { required: true },
   );
   report.pluginSourceSha256 = sha256(
-    path.join(root, 'plugins/extensions/embedded-browser/index.ts'),
+    path.join(root, 'plugins/extensions/browser-control/index.ts'),
   );
   report.pluginBundleSha256 = sha256(path.join(pluginRoot, 'index.js'));
   const sitePort = await listen(site);
@@ -543,8 +543,8 @@ async function main() {
     browser: { enabled: true },
     plugins: {
       slots: { memory: 'none' },
-      allow: ['embedded-browser'],
-      entries: { browser: { enabled: false }, 'embedded-browser': { enabled: true } },
+      allow: ['browser-control'],
+      entries: { browser: { enabled: false }, 'browser-control': { enabled: true } },
     },
     logging: { file: path.join(fixture, 'state/gateway.log'), consoleLevel: 'debug' },
   };
@@ -617,7 +617,7 @@ async function main() {
       },
       onEvent: event => {
         if (event.event === 'cron') report.cronEvents.push(event.payload);
-        if (event.event.startsWith('plugin.embedded-browser.')) {
+        if (event.event.startsWith('plugin.browser-control.')) {
           const payload = event.payload;
           report.browserEvents.push({
             event: event.event,
@@ -655,7 +655,7 @@ async function main() {
   }, 'native sidecars readiness');
   const catalog = await rpc('plugins.list', {});
   assert.equal(
-    catalog.plugins.find(plugin => plugin.id === 'embedded-browser')?.runtime?.state,
+    catalog.plugins.find(plugin => plugin.id === 'browser-control')?.runtime?.state,
     'active',
   );
   const electronPath = require('electron');
@@ -687,7 +687,7 @@ async function main() {
       if (message.code !== 0) failure ??= new Error('Electron native cron checks failed');
     }
     if (message.type === 'rpc') {
-      if (!['cron.get', 'embeddedBrowser.resolve'].includes(message.method)) {
+      if (!['cron.get', 'browserControl.resolve'].includes(message.method)) {
         failure = new Error('Unexpected child RPC');
         return;
       }

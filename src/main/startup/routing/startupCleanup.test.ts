@@ -62,7 +62,9 @@ test.each([false, true, 'admission', 'integrations', 'plugins', 'development-ass
     disposeMcpAppResourcePreviews: () => {},
     stopBrowserAuthenticationTransport: async () => {},
     browserAgentBridge: { stop: async () => { calls.push('browser-bridge'); } },
-    embeddedBrowserGatewayBridge: { revoke: () => { calls.push('browser-routing'); } },
+    browserControlGatewayBridge: { revoke: () => { calls.push('browser-routing'); } },
+    dailyChromeBrowser: { dispose: async () => { calls.push('daily-chrome'); } },
+    chromeExtensionRelay: { dispose: async () => { calls.push('chrome-relay'); } },
     outboundHeaderProxy: undefined,
     getStore: () => { throw new Error('Cleanup must never initialize a Store'); },
   };
@@ -73,7 +75,8 @@ test.each([false, true, 'admission', 'integrations', 'plugins', 'development-ass
   expect(owner.admitted()).toBe(false);
   expect(calls[0]).toBe('block-gateway');
   expect(calls).toEqual(['block-gateway', 'startup-confirmation', 'app-server', 'history', 'native', 'profile-isolation', 'backup-cleanup', 'plugins', 'development-assets',
-    'credentials', 'tray', 'scheduler', 'stop-gateway', ...(rejects === 'gateway' ? [] : ['plugin-writes']), 'browser-routing', 'browser-bridge', ...(rejects ? [] : ['product-db'])]);
+    'credentials', 'tray', 'scheduler', 'stop-gateway', ...(rejects === 'gateway' ? [] : ['plugin-writes']),
+    'browser-routing', 'daily-chrome', 'chrome-relay', 'browser-bridge', ...(rejects ? [] : ['product-db'])]);
   expect(closeStore).toHaveBeenCalledTimes(rejects ? 0 : 1);
   if (rejects) expect(console.error).toHaveBeenCalledWith(
     expect.stringContaining('retirement remains unconfirmed'),

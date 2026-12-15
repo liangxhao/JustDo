@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import type { BrowserExecutionRun } from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import { AppServerConnection } from '../clients/appServer/protocol/appServerConnection';
 import { AppServerWebSocketServer } from '../clients/appServer/protocol/appServerWebSocketServer';
 import { ChromeAppServerHub } from './chromeAppServerBinding';

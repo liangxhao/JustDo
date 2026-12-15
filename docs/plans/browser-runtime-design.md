@@ -73,7 +73,7 @@ flowchart LR
 
 Chrome 门面通过受信扩展连接和随包 MCP 提供窄动作。下文保留公开 `browser.request` 候选的实测边界，作为扩大动作覆盖时的技术记录。
 
-既有 plugins/extensions/embedded-browser 可作为兼容插件 ID 保留，内部收敛为门面及内置/native 两个适配模块；也可在实现时按现有插件管理契约命名，不能为改名复制第二套工具注册。插件不 import 应用 src，Main 通过认证窄 RPC 协作。
+由 `plugins/extensions/browser-control/` 注册唯一的 `browser` 工具，Main 按会话来源和授权路由到内置浏览器或 Chrome。插件通过认证的 RPC 与 Main 协作。
 
 ## 身份与授权模型
 
@@ -432,7 +432,7 @@ G4 只回归现有链路：并发发送、停止/迟到事件、长正文截断�
 | 动作/观察  | `browserAgentBridge.ts`、`agent/browserAgentActions.ts`、拟 `browserInputTransport.ts`                | 删除 Renderer 建页依赖、CDP 输入、refs/viewport、最终检查                       |
 | guest 事件 | `browserGuestPreload.ts`、`browser/recording/`                                                        | 取代 sendToHost、保留检查/录制/凭据确认                                         |
 | 窗口集成   | `core/window/workspaceWindowManager.ts`、workspace surfaces、`mainWindowFactory.ts`                   | 浏览器 native 组、overlay、clip/occlusion、公共安全策略                         |
-| 插件       | `plugins/extensions/embedded-browser/`                                                                | 单一 browser 门面、内置/native 适配、公开 RPC 白名单、v2 准入与动作契约测试 |
+| 插件       | `plugins/extensions/browser-control/`                                                                | 单一 browser 门面、内置/native 适配、公开 RPC 白名单、v2 准入与动作契约测试 |
 | 可信策略   | `plugins/extensions/runtime-services/` 浏览器域                                                       | 公开 hooks、run admission、错后端拒绝、取消/清理；入口保持薄                    |
 | 配置/权限  | config/plugins/pluginProjection.ts、policies/executionPolicyProjection.ts                            | 双插件服务启用、标准 browser deny 遮蔽、权限来源/新名过渡及动作分类             |
 | Renderer   | `features/browser/BrowserPanel.tsx`、`features/cowork/components/display/`                            | metadata 投影、typed UI 操作、bounds、观察/接管；删除真实 webview 生命周期      |

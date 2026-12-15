@@ -191,7 +191,11 @@ export function createDesktopBrowserAuthority({
           const target = targetId !== undefined
             ? entry.targets.get(targetId)
             : entry.selected.locator && await reserve(entry.selected.locator);
-          if (!target) return failure(targetId === undefined ? entry.selected.error : 'Choose a Chrome tab from this task.');
+          if (!target) {
+            return targetId === undefined
+              ? failure(entry.selected.error, 'target-unavailable')
+              : failure('Choose a Chrome tab from this task.');
+          }
           return await execute(target, command);
         } finally {
           entry.busy = false;

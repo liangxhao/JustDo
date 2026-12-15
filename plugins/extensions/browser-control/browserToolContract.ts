@@ -411,7 +411,7 @@ export const BrowserToolOutputSchema = Type.Object(
   { additionalProperties: true },
 );
 
-export const describeEmbeddedBrowserTool = (): string =>
+export const describeBrowserControlTool = (): string =>
   [
     'Use browser to open, read, and interact with web pages. Desktop chats and scheduled tasks use the browser selected in Settings when browser is omitted. Use browser=embedded or browser=chrome only when the user explicitly requests it. Scheduled tasks that use the built-in browser run headless automatically.',
     'In a Chrome side-panel chat use the current tab and omit browser. In desktop chats or scheduled tasks, use action=launch with browser=chrome to open Chrome without further automation.',

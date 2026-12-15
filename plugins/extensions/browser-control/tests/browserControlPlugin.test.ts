@@ -6,10 +6,9 @@ import type { BrowserExecutionRun } from '../browserExecutionContract';
 import { BrowserToolSchema } from '../browserToolContract';
 import plugin from '../index';
 
-const sdk = vi.hoisted(() => ({ session: vi.fn(), readSession: vi.fn(), saveMedia: vi.fn() }));
-vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({ getSessionEntryAsync: sdk.readSession }));
+const sdk = vi.hoisted(() => ({ session: vi.fn(), captureSession: vi.fn(), saveMedia: vi.fn() }));
 vi.mock('openclaw/plugin-sdk/session-binding-runtime', () => ({
-  captureSessionEntryCurrentCheckAsync: async () => prepareTestSessionEntry(sdk.session),
+  captureSessionEntryCurrentCheckAsync: sdk.captureSession,
 }));
 vi.mock('openclaw/plugin-sdk/media-store', () => ({ saveMediaBuffer: sdk.saveMedia }));
 
@@ -40,7 +39,22 @@ function fixture(
     ...(trigger === 'cron' ? { jobId: 'job' } : {}),
   };
   sdk.session.mockReturnValue({ sessionId: run.sessionId, lifecycleRevision: 'one' });
-  sdk.readSession.mockClear().mockImplementation(async () => sdk.session());
+  sdk.captureSession.mockReset().mockImplementation(async ({ fields }: { fields: string[] }) => {
+    const prepared = prepareTestSessionEntry<{
+      sessionId: string;
+      lifecycleRevision: string;
+      pluginOwnerId?: string;
+    }>(sdk.session);
+    return {
+      ...prepared,
+      source() {
+        prepared.source();
+        if (fields.includes('pluginOwnerId') &&
+            sdk.session()?.pluginOwnerId !== prepared.entry?.pluginOwnerId)
+          throw new Error('Native plugin owner changed.');
+      },
+    };
+  });
   sdk.saveMedia.mockResolvedValue({ path: 'E:\\media\\outbound.png' });
   const hooks = new Map<string, { handler: (...args: any[]) => any; options: any }>();
   const methods = new Map<string, (...args: any[]) => any>();
@@ -78,7 +92,7 @@ function fixture(
   const respond = vi.fn();
   const emit = vi.fn((name: string, event: any) => {
     if (name === 'requested' && autoResponse) {
-      methods.get('embeddedBrowser.resolve')!({
+      methods.get('browserControl.resolve')!({
         params: { requestId: event.requestId, ok: true, result: response },
         respond,
       });
@@ -125,7 +139,7 @@ function fixture(
       response = value;
     },
     respondWithError: (requestId: string, error: string) => {
-      methods.get('embeddedBrowser.resolve')!({ params: { requestId, ok: false, error }, respond });
+      methods.get('browserControl.resolve')!({ params: { requestId, ok: false, error }, respond });
     },
     requested: () =>
       emit.mock.calls.filter(([name]) => name === 'requested').map(([, event]) => event),
@@ -170,7 +184,7 @@ describe('embedded browser trusted execution integration', () => {
     expect(f.requested()[0].command.action).toBe('open');
   });
 
-  it('uses the current Native plugin owner for service-created workers before any browser call was claimed', async () => {
+  it('reuses the retained native owner across service-created worker calls and rejects an owner change', async () => {
     const sessionKey = 'agent:worker:subagent:workflow-node';
     const f = fixture('user', true, {}, sessionKey);
     sdk.session.mockReturnValue({
@@ -189,7 +203,25 @@ describe('embedded browser trusted execution integration', () => {
       lifecycleRevision: 'one',
     });
     expect(f.requested()[0].command).not.toHaveProperty('ownerPluginId');
-    expect(sdk.readSession).toHaveBeenCalledOnce();
+    f.prepare('next');
+    await f.tool.execute('next', { action: 'tabs', headless: true });
+    expect(f.requested()[1].executionSource).toEqual(f.requested()[0].executionSource);
+    expect(sdk.captureSession).toHaveBeenCalledExactlyOnceWith({
+      agentId: 'worker',
+      sessionKey,
+      fields: ['pluginOwnerId'],
+    });
+
+    expect(f.prepare('stale-owner')).toBeUndefined();
+    sdk.session.mockReturnValue({
+      sessionId: f.run.sessionId,
+      lifecycleRevision: 'one',
+      pluginOwnerId: 'agent-team',
+    });
+    expect(await f.tool.execute('stale-owner', { action: 'tabs', headless: true })).toMatchObject({
+      isError: true,
+    });
+    expect(f.requested()).toHaveLength(2);
   });
   it('forwards only the exact initiator binding and rejects a retained foreign incarnation', async () => {
     const sessionKey = 'agent:worker:agent-team:group:room';
@@ -213,7 +245,6 @@ describe('embedded browser trusted execution integration', () => {
       run: { sessionKey, sessionId: 'native-session', lifecycleRevision: 'one' },
     });
     expect(f.requested()[0].command).not.toHaveProperty('executionSource');
-    expect(sdk.readSession).not.toHaveBeenCalled();
     const stale = fixture(
       'user',
       true,
@@ -233,7 +264,6 @@ describe('embedded browser trusted execution integration', () => {
       isError: true,
     });
     expect(stale.requested()).toHaveLength(0);
-    expect(sdk.readSession).not.toHaveBeenCalled();
   });
   it('keeps one browser tool and foreground schema default, with post-policy and v2 guards', async () => {
     const f = fixture();
@@ -365,6 +395,20 @@ describe('embedded browser trusted execution integration', () => {
     expect(f.emit.mock.calls.filter(([name]) => name === 'requested')).toEqual([]);
   });
 
+  it('accepts an unrestricted browser request when the native root differs from the workspace', async () => {
+    const f = fixture('user', true, {
+      fsPolicy: { workspaceOnly: false, root: 'E:\\different-root' },
+    });
+    await f.prompt();
+    f.prepare();
+    const result = await f.tool.execute('call', { action: 'open', url: 'https://example.test/' });
+    expect(result.isError).toBeUndefined();
+    expect(f.requested()).toMatchObject([{
+      policy: { allowLocalFiles: true },
+      command: { action: 'open', url: 'https://example.test/' },
+    }]);
+  });
+
   it('projects the trusted workspace-only policy and strips a model-supplied policy override', async () => {
     const f = fixture('user', true, {
       fsPolicy: { workspaceOnly: true, root: 'E:\\workspace\\task' },
@@ -418,7 +462,7 @@ describe('embedded browser trusted execution integration', () => {
     expect(result.details.media).toBeUndefined();
     expect(sdk.saveMedia).toHaveBeenLastCalledWith(
       Buffer.from(image.data, 'base64'), image.mimeType, 'outbound', expect.any(Number),
-      'embedded-browser-screenshot.png', undefined, { assertCommitAllowed: expect.any(Function) },
+      'browser-control-screenshot.png', undefined, { assertCommitAllowed: expect.any(Function) },
     );
   });
 

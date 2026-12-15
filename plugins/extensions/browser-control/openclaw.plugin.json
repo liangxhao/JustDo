@@ -1,7 +1,8 @@
 {
-  "id": "embedded-browser",
-  "name": "Embedded Browser",
-  "description": "Controls the live browser panel in the desktop application.",
+  "id": "browser-control",
+  "name": "Browser Control",
+  "description": "Lets the assistant control the built-in browser and Chrome. Disabling this extension turns off both.",
+  "enabledByDefault": true,
   "activation": {
     "onStartup": false,
     "onCapabilities": ["tool"]

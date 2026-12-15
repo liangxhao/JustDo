@@ -1,4 +1,4 @@
-import type { BrowserExecutionRun } from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+import type { BrowserExecutionRun } from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import { sanitizeBrowserHistoryUrl, sanitizeBrowserUrl } from '../browser/data/browserDataSanitizers';
 import type { AppServerConnectionContext } from '../clients/appServer/protocol/appServerProtocol';
 import { isAppServerRecord } from '../clients/appServer/protocol/appServerProtocol';
@@ -16,6 +16,9 @@ export type ChromeBrowserTarget = {
 };
 
 export class ChromeBrowserConnectionUnavailableError extends Error {}
+
+/** The adapter could not select a page and did not execute the command. */
+export class ChromeBrowserTargetUnavailableError extends Error {}
 
 export const isChromeBrowserConnectionUnavailable = (
   value: unknown,
@@ -76,6 +79,10 @@ export async function requestChromeBrowserAction(
   if (isChromeBrowserConnectionUnavailable(response)) {
     throw new ChromeBrowserConnectionUnavailableError(typeof response.error === 'string'
       ? response.error : 'The Chrome extension connection is unavailable.');
+  }
+  if (isAppServerRecord(response) && response.ok === false && response.code === 'target-unavailable') {
+    throw new ChromeBrowserTargetUnavailableError(typeof response.error === 'string'
+      ? response.error : 'There is no shared Chrome page for this task.');
   }
   if (!response || typeof response !== 'object' || !('ok' in response))
     throw new Error('The Chrome extension returned an invalid browser response.');

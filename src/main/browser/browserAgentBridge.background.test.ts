@@ -481,6 +481,38 @@ test('closing a background page destroys its owned host and sends no Renderer cl
   await expect(execute({ action: 'focus', targetId: page.targetId })).rejects.toThrow('not found');
 });
 
+test.each([
+  { action: 'open', loadRejects: true },
+  { action: 'open', loadRejects: false },
+  { action: 'navigate', loadRejects: true },
+  { action: 'navigate', loadRejects: false },
+])(
+  'frees capacity after initial background $action hits authentication (load rejects=$loadRejects)',
+  async ({ action, loadRejects }) => {
+    bridge = new BrowserAgentBridge(send, id => id === 1, () => null, false, undefined, () => 1);
+    bridge.registerIpc();
+    const blocked = guest(true);
+    const authError = 'Background browser HTTP authentication requires an interactive session.';
+    state.host.create.mockResolvedValueOnce(blocked);
+    blocked.loadURL.mockImplementationOnce(async () => {
+      state.host.getFailure.mockImplementation(id => id === blocked.id ? authError : null);
+      if (loadRejects) throw new Error('ERR_ABORTED');
+    });
+
+    await expect(execute({
+      action,
+      url: 'https://example.com/private',
+      headless: true,
+    })).rejects.toThrow(authError);
+    expect(state.host.close).toHaveBeenCalledExactlyOnceWith(blocked.id);
+    await expect(execute({
+      action: 'open',
+      url: 'https://example.com/next',
+      headless: true,
+    })).resolves.toMatchObject({ url: 'https://example.com/next', headless: true });
+  },
+);
+
 test('background lifecycle cleanup clears owned scopes without closing sidebar pages', async () => {
   await execute({ action: 'open', url: 'https://example.com' });
   const page = (await execute({
@@ -583,6 +615,71 @@ test('workspace-only policy refuses an existing file document before browser eva
     ),
   ).rejects.toThrow('Local file pages');
   expect(contents.debugger.sendCommand).not.toHaveBeenCalled();
+});
+
+test('reports permitted browser tabs alongside retained local and auth-blocked pages', async () => {
+  await execute({ action: 'open', url: 'https://example.com' });
+  const web = (await execute({
+    action: 'open',
+    url: 'https://example.com/web',
+  })) as PageResult;
+  await getGuest(20).loadURL('file:///outside/private.html');
+  const authBlocked = (await execute({
+    action: 'open',
+    url: 'https://example.com/private',
+    headless: true,
+  })) as PageResult;
+  const authError = 'Background browser HTTP authentication requires an interactive session.';
+  state.host.getFailure.mockImplementation(id => id === 22 ? authError : null);
+  const restricted = (command: Record<string, unknown>) =>
+    bridge.executeCommand(
+      'agent:main:justdo:conversation',
+      command,
+      undefined,
+      { ...scope('restricted'), allowLocalFiles: false },
+    );
+
+  await expect(restricted({ action: 'status' })).resolves.toMatchObject({
+    pageReady: true,
+    tabCount: 1,
+  });
+  await expect(restricted({ action: 'tabs' })).resolves.toMatchObject({
+    tabCount: 1,
+    tabs: [{ targetId: web.targetId, url: 'https://example.com/web' }],
+  });
+  await expect(execute({ action: 'tabs' }, 'unrestricted')).resolves.toMatchObject({ tabCount: 2 });
+  await expect(restricted({ action: 'snapshot', targetId: authBlocked.targetId })).rejects.toThrow(authError);
+  expect(state.host.close).not.toHaveBeenCalled();
+});
+
+test('keeps sibling pages readable during annotation without permitting navigation', async () => {
+  const annotated = (await execute({
+    action: 'open',
+    url: 'https://example.com/annotated',
+  })) as PageResult;
+  const sibling = (await execute({
+    action: 'open',
+    url: 'https://example.com/sibling',
+  })) as PageResult;
+  state.handlers.get(BrowserIpc.UserInteractionState)?.(event(), {
+    sessionId: 'conversation',
+    targetId: annotated.targetId,
+    profile: 'embedded',
+    busy: true,
+  });
+
+  await expect(execute({ action: 'text', targetId: annotated.targetId })).resolves.toMatchObject({
+    details: { targetId: annotated.targetId, url: 'https://example.com/annotated' },
+  });
+  await expect(execute({ action: 'text', targetId: sibling.targetId })).resolves.toMatchObject({
+    details: { targetId: sibling.targetId, url: 'https://example.com/sibling' },
+  });
+  await expect(execute({
+    action: 'navigate',
+    targetId: sibling.targetId,
+    url: 'https://example.com/new',
+  })).rejects.toThrow('user is annotating');
+  expect(getGuest(21).loadURL).toHaveBeenCalledExactlyOnceWith('https://example.com/sibling');
 });
 
 test('workspace-only execution blocks a page-triggered local navigation and removes temporary guards', async () => {

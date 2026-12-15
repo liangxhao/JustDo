@@ -43,9 +43,9 @@ vi.mock('electron', () => ({
 }));
 
 import {
-  EMBEDDED_BROWSER_RELEASED_EVENT,
-  EMBEDDED_BROWSER_REQUESTED_EVENT,
-} from '../../../plugins/extensions/embedded-browser/browserExecutionContract';
+  BROWSER_CONTROL_RELEASED_EVENT,
+  BROWSER_CONTROL_REQUESTED_EVENT,
+} from '../../../plugins/extensions/browser-control/browserExecutionContract';
 import { BROWSER_AGENT_PANEL_TARGET_ID, BrowserIpc } from '../../shared/browser/browser';
 import {
   BrowserInterventionIpc,
@@ -54,7 +54,7 @@ import {
 import { BrowserRecordingChannel } from '../../shared/browser/browserRecording';
 import { ENSURE_TAB_TIMEOUT_MS } from './agent/browserAgentProtocol';
 import { BrowserAgentBridge } from './browserAgentBridge';
-import { EmbeddedBrowserGatewayBridge } from './embeddedBrowserGatewayBridge';
+import { BrowserControlGatewayBridge } from './browserControlGatewayBridge';
 
 let bridge: BrowserAgentBridge | null = null;
 
@@ -424,7 +424,7 @@ test('parent terminal page cleanup leaves independent child pages live while own
   const execute = vi.fn(browser.executeCommand.bind(browser));
   const releaseScope = vi.fn(browser.releaseExecutionScope.bind(browser));
   const resolve = vi.fn(async () => undefined);
-  const gateway = new EmbeddedBrowserGatewayBridge({
+  const gateway = new BrowserControlGatewayBridge({
     getDesktopSession: key =>
       key === parent.sessionKey
         ? {
@@ -450,7 +450,7 @@ test('parent terminal page cleanup leaves independent child pages live while own
     resolve,
   });
   const request = (run: typeof parent, requestId: string, command: Record<string, unknown>) => ({
-    event: EMBEDDED_BROWSER_REQUESTED_EVENT,
+    event: BROWSER_CONTROL_REQUESTED_EVENT,
     payload: {
       requestId,
       sessionKey: run.sessionKey,
@@ -507,7 +507,7 @@ test('parent terminal page cleanup leaves independent child pages live while own
   }
 
   gateway.handleEvent({
-    event: EMBEDDED_BROWSER_RELEASED_EVENT,
+    event: BROWSER_CONTROL_RELEASED_EVENT,
     payload: { run: parent, reason: 'settled', discardPages: true },
   });
   expect(releaseScope).toHaveBeenCalledWith('product-owner', true);
@@ -588,58 +588,49 @@ test.each(['abort', 'timeout'] as const)(
   },
 );
 
-test('keeps a shared pending target until its last caller cancels and leaves other targets waiting', async () => {
+test('reports panel capacity only to the matching delegated tab request', async () => {
   const send = vi.fn();
-  bridge = new BrowserAgentBridge(
-    send,
-    () => true,
-    () => null,
-  );
-  const tabs = bridge as unknown as {
-    getActiveTab(
-      scopeId: string,
-      sessionId: string,
-      profile: 'embedded',
-      signal: AbortSignal,
-      options: { targetId: string; forceNew: boolean; ownerSessionId: string },
-    ): Promise<unknown>;
-  };
-  const controllers = [new AbortController(), new AbortController(), new AbortController()];
-  const pending = controllers.map((controller, index) =>
-    tabs
-      .getActiveTab('pending-resource', 'pending-resource', 'embedded', controller.signal, {
-        targetId: index < 2 ? 'shared-target' : 'other-target',
-        forceNew: true,
-        ownerSessionId: 'original-owner',
-      })
-      .then(
-        () => null,
-        error => error,
-      ),
-  );
-  await vi.waitFor(() =>
-    expect(
-      send.mock.calls.filter(([channel]) => channel === BrowserIpc.AgentEnsureTab),
-    ).toHaveLength(2),
-  );
-  controllers[0].abort();
-  await pending[0];
-  expect(send.mock.calls.some(([channel]) => channel === BrowserIpc.AgentCloseTab)).toBe(false);
-
-  controllers[1].abort();
-  await pending[1];
-  expect(send.mock.calls.filter(([channel]) => channel === BrowserIpc.AgentCloseTab)).toEqual([
-    [
-      BrowserIpc.AgentCloseTab,
+  bridge = new BrowserAgentBridge(send, id => id === 10);
+  bridge.registerIpc();
+  const outcome = vi.fn();
+  const pending = bridge
+    .executeCommand(
+      'agent:worker:subagent:pending',
+      { action: 'open', url: 'https://example.test/' },
+      undefined,
       {
         sessionId: 'pending-resource',
         ownerSessionId: 'original-owner',
-        targetId: 'shared-target',
+        runId: 'pending-run',
+        workspaceDir: process.cwd(),
+        headlessOnly: false,
       },
-    ],
-  ]);
-  controllers[2].abort();
-  await pending[2];
+    )
+    .then(outcome, outcome);
+  await vi.waitFor(() =>
+    expect(send).toHaveBeenCalledWith(
+      BrowserIpc.AgentEnsureTab,
+      expect.objectContaining({ sessionId: 'pending-resource', ownerSessionId: 'original-owner' }),
+    ),
+  );
+  const { sessionId, targetId, profile } = send.mock.calls.find(([channel]) =>
+    channel === BrowserIpc.AgentEnsureTab,
+  )![1];
+  const receipt = { sessionId, targetId, profile };
+  const reject = electron.handlers.get(BrowserIpc.AgentTabCapacityRejected)!;
+  reject({ ...trustedEvent(), senderFrame: { processId: 2, routingId: -1 } }, receipt);
+  reject(trustedEvent(), { ...receipt, sessionId: 'original-owner' });
+  reject(trustedEvent(), { ...receipt, profile: 'imported' });
+  reject(trustedEvent(), { ...receipt, targetId: 'different-page' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(outcome).not.toHaveBeenCalled();
+
+  reject(trustedEvent(), receipt);
+  await pending;
+  expect(outcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    message: expect.stringContaining('tab limit'),
+  }));
+  expect(send).not.toHaveBeenCalledWith(BrowserIpc.AgentCloseTab, expect.anything());
 });
 
 test('rechecks a delegated plugin epoch after the renderer ACK before creating a page', async () => {
@@ -716,6 +707,7 @@ test('keeps a shared panel lock ready when the first concurrent caller is cancel
       hostWebContents: { id: 10 },
       getTitle: () => targetId,
       getURL: () => `https://example.com/${targetId}`,
+      focus: vi.fn(),
       loadURL: vi.fn().mockResolvedValue(undefined),
       executeJavaScriptInIsolatedWorld: vi.fn().mockResolvedValue({
         title: targetId,
@@ -746,7 +738,6 @@ test('keeps a shared panel lock ready when the first concurrent caller is cancel
       ),
     ).toHaveLength(1),
   );
-  expect(sendToRenderer).not.toHaveBeenCalledWith(BrowserIpc.AgentFocusTab, expect.anything());
   firstController.abort(new Error('cancel first'));
   await expect(first).rejects.toThrow('Browser request was cancelled');
 
@@ -764,7 +755,8 @@ test('keeps a shared panel lock ready when the first concurrent caller is cancel
   });
 
   await expect(second).resolves.toMatchObject({ ok: true, targetId: 'embedded-2' });
-  expect(sendToRenderer).not.toHaveBeenCalledWith(BrowserIpc.AgentFocusTab, expect.anything());
+  expect(electron.guests.get(7)?.focus).not.toHaveBeenCalled();
+  expect(electron.guests.get(8)?.focus).not.toHaveBeenCalled();
   sendToRenderer.mockImplementation((channel, state) => {
     if (channel === BrowserIpc.AgentInteractionState && state.busy)
       queueMicrotask(() =>
@@ -896,7 +888,6 @@ test('routes concurrent sibling keyboard input to separate guests without select
     expect(child.focus).not.toHaveBeenCalled();
     expect(bridge.isAutomatingGuest(7 + index)).toBe(false);
   }
-  expect(send).not.toHaveBeenCalledWith(BrowserIpc.AgentFocusTab, expect.anything());
   expect(send).not.toHaveBeenCalledWith(BrowserIpc.AgentEnsureTab, expect.anything());
 
   // Annotation is a per-resource veto; a sibling sharing its display owner keeps working.

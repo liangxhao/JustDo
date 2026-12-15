@@ -70,7 +70,6 @@ import {
 } from './configCompatibility';
 import { ensureDir, isRecord, ownsConfigInclude, sortJsonValue } from './configShape';
 import {
-  buildMissingEmbeddedBrowserResult,
   buildVerifiedConfigSyncResult,
   hasOpenClawConfigChanged,
   type OpenClawConfigSyncResult,
@@ -144,6 +143,7 @@ import {
   mergeOpenClawSkillConfig,
   migrateLegacyPluginPromptPermissions,
   projectManagedSkillWorkshopConfig,
+  removeRetiredBrowserPluginPolicy,
 } from './plugins/pluginProjection';
 import { withComputerControlPolicy } from './policies/computerControlConfig';
 import {
@@ -989,6 +989,9 @@ export class OpenClawConfigSync {
       }),
       { workspace: workspaceInventory, sources: extensionSources },
     );
+    if (isRecord(config.plugins)) {
+      config.plugins = removeRetiredBrowserPluginPolicy(config.plugins, availableExtensionIds);
+    }
     if (this.nativeVideoSelection && availableExtensionIds === null && previousConfig) {
       captureNativeVideoConfiguration(previousConfig)(config);
     }
@@ -1204,9 +1207,6 @@ export class OpenClawConfigSync {
       id => !isUserToggleableBundledPlugin(id, appPolicies) && isBundledAvailable(id),
     );
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
-    if (!isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)) {
-      return buildMissingEmbeddedBrowserResult(configPath);
-    }
     const externalAgentSettings = this.getExternalAgentSettings();
     const mcpServerRecords = this.getMcpServers?.() ?? [];
     const localTtsConfig = this.getLocalTtsConfig();
@@ -1686,9 +1686,6 @@ export class OpenClawConfigSync {
     seedMainRoleFiles(this.engineManager.getStateDir(), this.engineManager.getRuntimeRoot?.());
     const agentRuntimeSettings = this.getAgentRuntimeSettings();
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
-    if (!isBundledAvailable(OpenClawExtensionId.EMBEDDED_BROWSER)) {
-      return buildMissingEmbeddedBrowserResult(configPath);
-    }
     const externalAgentSettings = this.getExternalAgentSettings();
     const mcpServerRecords = this.getMcpServers?.() ?? [];
     const hookConfig = buildOpenClawHookConfig(this.getHooks?.() ?? []);

@@ -109,13 +109,3 @@ export const buildVerifiedConfigSyncResult = (
     }),
   };
 };
-
-export const buildMissingEmbeddedBrowserResult = (
-  configPath: string,
-): OpenClawConfigSyncResult => ({
-  ok: false,
-  changed: false,
-  configChanged: false,
-  configPath,
-  error: 'The bundled embedded browser provider is unavailable.',
-});

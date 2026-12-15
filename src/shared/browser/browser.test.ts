@@ -73,7 +73,7 @@ describe('normalizeBrowserMode', () => {
     expect(normalizeBrowserMode(BrowserMode.Extension)).toBe(BrowserMode.Extension);
   });
 
-  test('keeps an explicit embedded-browser selection', () => {
+  test('keeps an explicit built-in browser selection', () => {
     expect(normalizeBrowserMode(BrowserMode.Embedded)).toBe(BrowserMode.Embedded);
   });
 });

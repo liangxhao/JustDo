@@ -8,9 +8,9 @@ const { BrowserWindow, nativeImage } = require('electron');
 const sharedProfile = require('./shared-profile.cjs');
 const pendingUpload = require('./pending-upload.cjs');
 
-const REQUESTED = 'plugin.embedded-browser.requested';
-const CANCELLED = 'plugin.embedded-browser.cancelled';
-const RELEASED = 'plugin.embedded-browser.released';
+const REQUESTED = 'plugin.browser-control.requested';
+const CANCELLED = 'plugin.browser-control.cancelled';
+const RELEASED = 'plugin.browser-control.released';
 
 // Only ingress/egress records and metadata lookups are synthetic. All executions
 // use the production controller, BrowserAgentBridge, actions and native guest.
@@ -84,7 +84,7 @@ exports.run = async function run({
     undefined,
     mainHost,
   );
-  const controller = new implementation.EmbeddedBrowserGatewayBridge({
+  const controller = new implementation.BrowserControlGatewayBridge({
     getDesktopSession: key =>
       key === desktopRun.sessionKey
         ? {
