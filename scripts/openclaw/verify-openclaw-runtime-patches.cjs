@@ -463,28 +463,35 @@ function listBuildRecipeFiles(repoRoot) {
         .map(entry => path.join(entry.parentPath, entry.name))
         .sort()
     : [];
-  // These extensions inline the pure speech contract before relocation. Keep
-  // their complete production input trees in the same proof as the replacement.
+  const extensionsRoot = path.join(repoRoot, 'plugins/extensions');
+  const nativeReplacementRoots = fs.existsSync(extensionsRoot)
+    ? fs.readdirSync(extensionsRoot, { withFileTypes: true })
+        .filter(entry => {
+          if (!entry.isDirectory()) return false;
+          const packagePath = path.join(extensionsRoot, entry.name, 'package.json');
+          return fs.existsSync(packagePath) &&
+            readJsonFile(packagePath, 'extension package').openclaw?.runtimeBundled === true;
+        })
+        .map(entry => path.join('plugins/extensions', entry.name))
+        .sort()
+    : [];
+  // Bind local native replacements and the shared speech sources to the prepared runtime.
   const sourceFiles = [
-    'plugins/extensions/openai',
+    ...nativeReplacementRoots,
     'plugins/sdk/speech-protocols',
     'plugins/extensions/stt-local-cli',
-    'plugins/extensions/tts-local-cli',
   ].flatMap(relativeRoot => {
     const sourceRoot = path.join(repoRoot, relativeRoot);
     return fs.existsSync(sourceRoot)
       ? fs
           .readdirSync(sourceRoot, { recursive: true, withFileTypes: true })
-          .filter(
-            entry =>
-              entry.isFile() &&
-              !path
-                .relative(sourceRoot, entry.parentPath)
-                .split(path.sep)
-                .some(part => ['node_modules', 'tests'].includes(part)) &&
+          .filter(entry => {
+            const directories = path.relative(sourceRoot, entry.parentPath).split(path.sep);
+            return entry.isFile() &&
+              !directories.some(part => ['node_modules', 'tests'].includes(part)) &&
               !entry.name.includes('.test.') &&
-              !entry.name.endsWith('.md'),
-          )
+              (!entry.name.endsWith('.md') || ['skills', 'fixtures'].includes(directories[0]));
+          })
           .map(entry => path.join(entry.parentPath, entry.name))
           .sort()
       : [];

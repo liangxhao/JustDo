@@ -125,8 +125,41 @@ describe('registered system prompt replacements', () => {
     ].join('\n');
 
     expect(applyRegisteredRules(prompt)).toBe(prompt.replace(nativeGuidance,
-      '`[embed ...]` renders inline bubbles on Control UI/webchat only. Quote attributes and use hosted Canvas refs/URLs, supported YouTube URLs or viewer-permitted HTTP(S) webpage URLs. Use regular links elsewhere. Never use file://, local filesystem paths or arbitrary loopback URLs.',
+      '`[embed ...]` is for Control UI/webchat. Quote attributes. Use hosted Canvas refs/URLs, supported YouTube, or viewer-permitted HTTP(S). Use regular links elsewhere. No file://, local paths, or arbitrary loopback URLs.',
     ));
+  });
+
+  it('shortens WebChat delivery guidance while keeping attachment, HTML, and reply contracts', () => {
+    const localHtml = '- Local HTML reports: publish the final file with `message(action=send, media=<path>)` to this conversation; omit target. Read permission is still required. `MEDIA:` does not authorize arbitrary HTML publication.';
+    const native = [
+      '## Assistant Output Directives',
+      '- Media attachment: own line `MEDIA:<path-or-url>` per item; path is not prose.',
+      localHtml,
+      '- Directive starts line, plain text, outside fences/Markdown; never inline or wrapped.',
+      '- Attached voice note: `[[audio_as_voice]]`.',
+      '- Native reply starts with `[[reply_to_current]]`; explicit id only: `[[reply_to:<id>]]`.',
+      '- Directives stripped before render; channel config controls delivery.',
+      '## Control UI Embed',
+      '`[embed ...]` renders inline bubbles on Control UI/webchat only (use regular links elsewhere; quote attributes; hosted Canvas refs/URLs or YouTube URLs only—never local/file:// or arbitrary URLs).',
+      '- Attachments: `MEDIA:`; local HTML reports: `message(action=send, media=<path>)`.',
+      '- Hosted doc (stage in profile-scoped root, prefer `ref`): `[embed ref="cv_123" title="Status" height="320" /]` or `url="/__openclaw__/canvas/documents/cv_123/index.html"`.',
+      '- YouTube: `[embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Video" /]` (no widget needed).',
+      '## Messaging',
+      '- Current-session final text normally routes to source.',
+    ].join('\n');
+
+    const compact = applyRegisteredRules(native);
+
+    expect(compact.length).toBeLessThan(native.length);
+    expect(compact.match(/message\(action=send, media=<path>\)/g)).toHaveLength(1);
+    expect(compact).toContain(localHtml);
+    expect(compact).toContain('its own `MEDIA:<path-or-url>` line.');
+    expect(compact).toContain('Keep directives on plain lines outside Markdown.');
+    expect(compact).toContain('`[[audio_as_voice]]`');
+    expect(compact).toContain('`[[reply_to_current]]` or `[[reply_to:<id>]]`');
+    expect(compact).toContain('`[embed ref="cv_123" /]`');
+    expect(compact).toContain('https://www.youtube.com/watch?v=VIDEO_ID');
+    expect(compact).toContain('## Messaging\n- Current-session final text normally routes to source.');
   });
 
   it('attributes core capabilities to the product and only the runtime to OpenClaw', () => {

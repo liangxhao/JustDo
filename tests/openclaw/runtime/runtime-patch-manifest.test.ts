@@ -1213,6 +1213,12 @@ describe('OpenClaw runtime patch manifest', () => {
 
   test('binds speech protocol changes and removed consumer sources while excluding probes', () => {
     const { repoRoot } = createFixture();
+    const ttsRoot = path.join(repoRoot, 'plugins/extensions/tts-local-cli');
+    fs.mkdirSync(ttsRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(ttsRoot, 'package.json'),
+      JSON.stringify({ openclaw: { runtimeBundled: true } }),
+    );
     const speechSources = [
       'plugins/sdk/speech-protocols/index.ts',
       'plugins/extensions/stt-local-cli/online.ts',

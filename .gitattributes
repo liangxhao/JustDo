@@ -12,5 +12,16 @@ scripts/patches/** text eol=lf
 plugins/chrome-extensions/chrome-assistant/** text eol=lf
 plugins/chrome-extensions/chrome-assistant/**/*.png binary
 
+# Knowledge records checksums for the upstream source and published UI.
+plugins/extensions/knowledge/** text eol=lf
+plugins/extensions/knowledge/**/*.png binary
+plugins/extensions/knowledge/dist/control-ui/** -text
+
+# Memory Wiki records its upstream source and published companion checksums.
+plugins/extensions/memory-wiki/** text eol=lf
+plugins/extensions/memory-wiki/**/*.png binary
+plugins/extensions/memory-wiki/api.d.ts -text
+plugins/extensions/memory-wiki/src/query-reader.worker.js -text
+
 # Lit's generated template literals contain meaningful trailing whitespace.
 plugins/chrome-extensions/chrome-assistant/conversation-overlay/modules/sidepanel-rich-content.js whitespace=-blank-at-eol

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,7 +92,57 @@ test('replaces the entire native directory and compiles main, setup, policy, cat
   expect(fs.existsSync(path.join(target, 'index.js'))).toBe(true);
 });
 
-test('binds retained speech and MCP production sources to the runtime fingerprint', () => {
+test('builds native auxiliary entries and preserves lazy imports in split workers', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'native-worker-'));
+  onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'plugins/extensions/example');
+  const runtime = path.join(root, 'runtime');
+  const target = path.join(runtime, 'dist/extensions/example');
+  fs.mkdirSync(path.join(source, 'src'), { recursive: true });
+  fs.mkdirSync(runtime);
+  fs.writeFileSync(path.join(runtime, 'package.json'), JSON.stringify({ version: '2026.12.10' }));
+  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({
+    type: 'module',
+    version: '2026.12.10',
+    openclaw: {
+      runtimeBundled: true,
+      extensions: ['./index.ts'],
+      build: {
+        bundleFromSource: true,
+        splitRuntime: true,
+        workerEntries: ['./src/storage-worker.ts'],
+      },
+    },
+  }));
+  fs.writeFileSync(path.join(source, 'upstream-source.json'), JSON.stringify({ id: 'example', version: '2026.12.10' }));
+  fs.writeFileSync(path.join(source, 'openclaw.plugin.json'), JSON.stringify({ id: 'example' }));
+  fs.writeFileSync(path.join(source, 'index.ts'), 'export default {};');
+  for (const name of ['api', 'cli-metadata', 'doctor-contract-api']) {
+    fs.writeFileSync(path.join(source, `${name}.ts`), 'export const ready = true;');
+  }
+  fs.writeFileSync(path.join(source, 'src/worker-backend.ts'), `
+    export { ready } from 'openclaw/plugin-sdk/example-worker';
+  `);
+  fs.writeFileSync(path.join(source, 'src/storage-worker.ts'), `
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier !== 'openclaw/plugin-sdk/example-worker') return next(specifier, context);
+      return { url: 'data:text/javascript,export const ready = true;', shortCircuit: true };
+    } });
+    const { ready } = await import('./worker-backend.js');
+    if (!ready) throw Error('worker SDK did not load');
+  `);
+
+  expect(syncLocalExtensions(root, runtime, 'test').copied).toEqual(['example']);
+
+  for (const name of ['api', 'cli-metadata', 'doctor-contract-api']) {
+    expect(fs.existsSync(path.join(target, `${name}.js`))).toBe(true);
+    expect(fs.existsSync(path.join(target, `${name}.ts`))).toBe(false);
+  }
+  expect(() => execFileSync(process.execPath, [path.join(target, 'src/storage-worker.js')])).not.toThrow();
+});
+
+test('binds retained Knowledge, speech and MCP production sources to the runtime fingerprint', () => {
   const files = listBuildRecipeFiles(path.resolve('.')).map((file: string) =>
     path.relative('.', file).replaceAll('\\', '/'),
   );
@@ -108,6 +159,13 @@ test('binds retained speech and MCP production sources to the runtime fingerprin
   ])
     expect(files).toContain('plugins/extensions/openai/' + name);
   for (const source of [
+    'plugins/extensions/knowledge/src/memory-index-hook.ts',
+    'plugins/extensions/knowledge/package-lock.json',
+    'plugins/extensions/knowledge/fixtures/sample-vault/RESOLVER.md',
+    'plugins/extensions/memory-wiki/package-lock.json',
+    'plugins/extensions/memory-wiki/src/prompt-section.ts',
+    'plugins/extensions/memory-wiki/src/query-reader.worker.js',
+    'plugins/extensions/memory-wiki/skills/wiki-maintainer/SKILL.md',
     'plugins/sdk/speech-protocols/index.ts',
     'plugins/extensions/stt-local-cli/online.ts',
     'plugins/extensions/tts-local-cli/online.ts',
@@ -116,6 +174,9 @@ test('binds retained speech and MCP production sources to the runtime fingerprin
     'plugins/extensions/runtime-services/contracts/speech.ts',
   ])
     expect(files).toContain(source);
+  expect(files).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^plugins\/extensions\/knowledge\/dist\/control-ui\/[a-f0-9]{64}\/index\.js$/),
+  ]));
   expect(files.some((file: string) => file.endsWith('sync-native-extension-overlay.cjs'))).toBe(
     false,
   );

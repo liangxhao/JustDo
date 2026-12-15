@@ -8,10 +8,8 @@
     "browser",
     "cua-computer",
     "document-extract",
-    "knowledge",
     "llm-task",
     "memory-core",
-    "memory-wiki",
     "mxc",
     "oc-path",
     "policy",
@@ -29,8 +27,8 @@
     },
     {
       "category": "local-source-replacements",
-      "reason": "Upstream OpenAI and CLI speech directories are replaced completely by version-locked application sources. Local extension protection retains each replacement with its native plugin ID.",
-      "extensions": ["openai", "tts-local-cli"]
+      "reason": "These upstream directories are replaced completely by version-locked application sources. Local extension protection retains each replacement with its native plugin ID.",
+      "extensions": ["knowledge", "memory-wiki", "openai", "tts-local-cli"]
     },
     {
       "category": "unused-http-administration",

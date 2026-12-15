@@ -26,9 +26,16 @@ resources/package-manager-config/pip.ini
 
 package-lock.json
 !plugins/extensions/acpx/package-lock.json
+!plugins/extensions/knowledge/package-lock.json
+!plugins/extensions/memory-wiki/package-lock.json
 !plugins/extensions/openai/package-lock.json
 !plugins/extensions/stt-local-cli/package-lock.json
 !plugins/extensions/typesafe/package-lock.json
+
+# Version-locked upstream Knowledge Control UI assets.
+!plugins/extensions/knowledge/dist/
+plugins/extensions/knowledge/dist/*
+!plugins/extensions/knowledge/dist/control-ui/
 
 nul
 .work.env

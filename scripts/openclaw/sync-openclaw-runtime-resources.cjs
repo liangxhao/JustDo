@@ -419,14 +419,16 @@ function bundleProductExtension(sourceDir, targetDir, runtimeRoot) {
       : { outfile: path.join(targetDir, 'index.js') }),
   });
   if (pkg.openclaw?.build?.bundleFromSource === true) {
-    // Native discovery loads setup/policy/contract entries independently. Like
-    // catalogs/workers, they must resolve pure SDK sources before relocation.
+    // Native discovery loads metadata and API entries independently of the main bundle.
     const manifestPath = path.join(targetDir, 'openclaw.plugin.json');
     const manifest = readJsonFile(manifestPath) ?? {};
     const extraEntries = [manifest.capabilityCatalogEntry, ...(pkg.openclaw.build.workerEntries ?? [])];
+    const nativeEntries = [
+      'api', 'cli-metadata', 'setup-api', 'provider-policy-api', 'provider-contract-api', 'doctor-contract-api',
+    ];
     for (const directory of ['', 'dist']) {
       for (const extension of ['ts', 'mts', 'cts']) {
-        for (const module of ['setup-api', 'provider-policy-api', 'provider-contract-api']) {
+        for (const module of nativeEntries) {
           const entry = `./${directory ? directory + '/' : ''}${module}.${extension}`;
           if (fs.existsSync(path.resolve(sourceDir, entry))) extraEntries.push(entry);
         }
@@ -440,9 +442,24 @@ function bundleProductExtension(sourceDir, targetDir, runtimeRoot) {
         throw new Error('Invalid source-bundled extension entry');
       const extension = entry.endsWith('.cts') ? '.cjs' : entry.endsWith('.mts') ? '.mjs' : '.js';
       const output = entry.replace(/\.(?:ts|mts|cts)$/, extension);
-      require('esbuild').buildSync({ ...bundleOptions, format: extension === '.cjs' ? 'cjs' : 'esm', entryPoints: [source], outfile: path.resolve(targetDir, output) });
+      const outputFile = path.resolve(targetDir, output);
+      const isWorker = pkg.openclaw.build.workerEntries?.includes(entry);
+      const splitWorker = isWorker && pkg.openclaw.build.splitRuntime === true && extension !== '.cjs';
+      require('esbuild').buildSync({
+        ...bundleOptions,
+        format: extension === '.cjs' ? 'cjs' : 'esm',
+        entryPoints: [source],
+        ...(splitWorker ? {
+          // Keep lazy worker imports behind any SDK resolver installed by the entry.
+          splitting: true,
+          outdir: path.dirname(outputFile),
+          entryNames: path.basename(outputFile, extension),
+          chunkNames: 'runtime-[name]-[hash]',
+          outExtension: { '.js': extension },
+        } : { outfile: outputFile }),
+      });
       if (manifest.capabilityCatalogEntry === entry) manifest.capabilityCatalogEntry = output;
-      if (pkg.openclaw.build.workerEntries?.includes(entry))
+      if (isWorker)
         pkg.openclaw.build.workerEntries = pkg.openclaw.build.workerEntries.map(candidate => candidate === entry ? output : candidate);
       const stagedSource = path.resolve(targetDir, entry);
       if (fs.existsSync(stagedSource)) fs.unlinkSync(stagedSource);

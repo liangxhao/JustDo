@@ -130,7 +130,7 @@ test('pruning keeps every file in an authenticated upstream bundled tree and its
   }
 });
 
-test('prunes public-cloud plugins while retaining the intranet OpenAI adapter and local extensions', () => {
+test('prunes public-cloud plugins while retaining local source replacements and extensions', () => {
   const repoRoot = path.resolve(__dirname, '../../..');
   const targetVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
     .openclaw.version.replace(/^v/u, '');
@@ -138,6 +138,8 @@ test('prunes public-cloud plugins while retaining the intranet OpenAI adapter an
   const extensionsRoot = path.join(runtimeRoot, 'dist', 'extensions');
   const excluded = ['cloudflare', 'elevenlabs', 'kie', 'anthropic', 'github', 'x'];
   const retained = [
+    'knowledge',
+    'memory-wiki',
     'openai',
     'browser',
     'cua-computer',
@@ -153,7 +155,7 @@ test('prunes public-cloud plugins while retaining the intranet OpenAI adapter an
       fs.writeFileSync(path.join(extensionRoot, 'index.js'), 'export default {};');
     }
     const computerRoot = path.join(extensionsRoot, 'cua-computer');
-    for (const id of ['openai', 'tts-local-cli']) {
+    for (const id of ['knowledge', 'memory-wiki', 'openai', 'tts-local-cli']) {
       fs.writeFileSync(
         path.join(extensionsRoot, id, 'package.json'),
         JSON.stringify({ version: targetVersion, openclaw: { runtimeBundled: true } }),
