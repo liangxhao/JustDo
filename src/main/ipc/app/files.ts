@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { type BigIntStats, constants, linkSync, lstatSync, realpathSync, unlinkSync } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { type BrowserWindow, shell } from 'electron';
 
@@ -11,6 +12,7 @@ import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../../.
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../../../shared/preview/files.js';
 import { connectFilePreviewAssets, type PreviewFileLease, sameFileVersion } from './file-preview-assets.js';
 import { localImage, previewImageLimit, remotePreviewImage } from './file-preview-images.js';
+import { launchChrome } from '../../chrome/chrome-launch.js';
 import { showWindowsOpenWithDialog } from '../../core/filesystem/windows-open-with.js';
 import { writeDocument } from '../../storage/replace-file.js';
 import { connectFileTree } from './file-tree.js';
@@ -403,14 +405,14 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
   });
   listen(FileChannel.Open, async (input, selected) => {
     const { path, action } = (input ?? {}) as { path?: unknown; action?: unknown };
-    if (action !== 'default' && action !== 'reveal' && action !== 'choose') return false;
+    if (action !== 'default' && action !== 'reveal' && action !== 'choose' && action !== 'chrome') return false;
     const context = selection(selected);
     const parts = safeParts(path, action === 'reveal');
     if (!context || !parts) return false;
     try {
       const { file, info } = await checkedTarget(context.root, parts);
       await checkRoot(context.root);
-      if (!context.connected() || !same(info, await inspect(file))) return false;
+      if (!same(info, await inspect(file)) || !context.connected()) return false;
       if (action === 'reveal') {
         if (!parts.length) return (await shell.openPath(file)) === '';
         shell.showItemInFolder(file);
@@ -418,6 +420,7 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
       }
       if (!info.isFile()) return false;
       if (action === 'default') return (await shell.openPath(file)) === '';
+      if (action === 'chrome') return filePreviewKind(file) === 'html' && launchChrome(pathToFileURL(file).href);
       if (process.platform !== 'win32') return false;
       await showWindowsOpenWithDialog(file, win.getNativeWindowHandle());
       return true;

@@ -37,7 +37,7 @@ npm run verify:win
 - 安装根目录包含应用 EXE、Electron 运行时、Electron 许可证与 Chromium 许可清单。
 - `resources/node/` 包含独立的 node.exe 和许可证。打包后的 Main 固定用这里的 Node 启动 Host 和终端辅助进程 `resources/app/dist/terminal.cjs`。
 - `resources/python-win/` 包含 CPython、许可证、标准库、pip、requests、PyYAML、openpyxl、pypdf 和 Beautiful Soup。应用为执行工具与终端配置解释器路径，命令使用 `python` 或 `python3`。构建时为预装包生成可重定位的 Python 字节码。解释器、预装包和字节码一并纳入安装及卸载清单。
-- `resources/app/dist/` 包含 Main、preload、Host、浏览器资源和带校验索引与许可证的离线 Draw.io。测试入口和测试服务不进入安装清单。
+- `resources/app/dist/` 包含 Main、preload、Host、浏览器资源和带校验索引与许可证的离线 Draw.io。Chrome 扩展的 Manifest、后台脚本和弹窗位于 `resources/app/dist/chrome-extension/`，可从浏览器设置打开目录。测试入口和测试服务不进入安装清单。
 - `resources/app/node_modules/` 包含 Host 的外部模块和应用声明的 Harness 包，依据锁文件保留嵌套版本、对等依赖以及适用的原生依赖。前端模块由 Vite 构建。
 - `resources/app/node_modules/node-pty/` 包含运行所需的 JavaScript、工作线程、Windows x64 预编译模块与 ConPTY 组件。构建时从锁定的 npm 包提取，不需要重新编译 Electron 原生模块。终端界面和缩放插件已打进本地前端资源。
 - `resources/app/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/` 包含 DSH 官方电脑操控助手及配套 DLL。助手使用 Windows 的 .NET Framework 4.8，启用电脑操控时从安装目录启动。

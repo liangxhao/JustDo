@@ -23,8 +23,8 @@ function safeViewport() {
   return safe(document);
 }
 
-export async function screenshot(web: WebContents, current: () => boolean) {
-  const check = () => web.executeJavaScriptInIsolatedWorld(1003, [{ code: '(' + safeViewport.toString() + ')()' }], false);
+export async function screenshot(web: WebContents, current: () => boolean,
+  check = () => web.executeJavaScriptInIsolatedWorld(1003, [{ code: '(' + safeViewport.toString() + ')()' }], false)) {
   if (!await check() || !current()) return;
   let image = await web.capturePage();
   if (!current() || image.isEmpty() || !await check() || !current()) return;
@@ -35,35 +35,103 @@ export async function screenshot(web: WebContents, current: () => boolean) {
   if (jpeg.length && jpeg.length <= 1024 * 1024) return jpeg;
 }
 
-// Collect only enumerated methods and measurements. Page numbers are local to
-// this review, not hostnames, URLs or Chromium request identifiers.
-export function exchanges(current: () => WebContents | undefined, publish: () => void, next: () => number) {
-  const pending = new Map<number, { start: number; method: string; step?: number }>();
-  const rows: BrowserExchange[] = [];
-  const methods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']);
-  let site = 1;
-  function valid(details: Electron.OnBeforeRequestListenerDetails | Electron.OnCompletedListenerDetails |
-    Electron.OnErrorOccurredListenerDetails) {
-    const web = current();
-    if (!web || details.resourceType !== 'xhr' || web.id !== details.webContentsId || details.frame !== web.mainFrame) return false;
-    const url = URL.parse(details.url);
-    return !!url && !url.username && !url.password && url.origin === URL.parse(web.getURL())?.origin;
+type NetworkTerminal = Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails |
+  Electron.OnBeforeRedirectListenerDetails;
+
+type Failure = 'dns' | 'tls' | 'timeout' | 'blocked' | 'connection' | 'other';
+type Outcome = 'complete' | 'failed' | 'cancelled' | 'redirected';
+type Resource = 'api' | 'document';
+
+const methods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']);
+const pathCredentials = /(?:^|[-_.])(?:auth|authorization|login|log-in|sign-in|oauth2?|sso|token|secret|credentials?|password|passwd|sessions?|verification|otp|reset|payments?|cards?|invite|recovery|callback|pin)(?:$|[-_.])/i;
+const individualResource = /^(?:account|customer|user|member|profile|email)s?$/i;
+const routeSegment = /^[a-z][a-z._-]{0,31}$|^v\d{1,2}$/i;
+
+function networkAddress(url: URL) {
+  const path = [];
+  let redactNext = false;
+  for (const part of url.pathname.split('/').filter(Boolean).slice(0, 12)) {
+    try {
+      const value = decodeURIComponent(part);
+      if (pathCredentials.test(value)) { path.push('…'); break; }
+      path.push(!redactNext && routeSegment.test(value) ? value : '…');
+      redactNext = individualResource.test(value);
+    } catch { path.push('…'); break; }
   }
+  return url.origin + '/' + path.join('/');
+}
+
+function networkFailure(error: string): Failure {
+  if (/^net::ERR_(?:NAME_NOT_RESOLVED|DNS_[A-Z_]+)$/.test(error)) return 'dns';
+  if (/^net::ERR_(?:SSL|CERT)_[A-Z_]+$/.test(error)) return 'tls';
+  if (/^net::ERR_(?:CONNECTION_)?TIMED_OUT$/.test(error)) return 'timeout';
+  if (/^net::ERR_BLOCKED_BY_[A-Z_]+$/.test(error)) return 'blocked';
+  if (/^net::ERR_(?:CONNECTION_[A-Z_]+|INTERNET_DISCONNECTED)$/.test(error)) return 'connection';
+  return 'other';
+}
+
+// Observation never reads request/response headers or bodies. Link only the
+// exact current guest, document and request when its terminal event arrives.
+export function exchanges(current: () => WebContents | undefined, publish: () => void, next: () => number) {
+  const pending = new Map<number, {
+    start: number;
+    web: WebContents;
+    frame?: Electron.WebFrameMain;
+    resource: Resource;
+    method: string;
+    address: string;
+    crossOrigin: boolean;
+    crossedNavigation?: true;
+    step?: number;
+  }>();
+  const rows: BrowserExchange[] = [];
+  let site = 1;
   return {
     rows,
     begin(details: Electron.OnBeforeRequestListenerDetails, step?: number) {
       pending.delete(details.id);
-      if (rows.length + pending.size >= demoLimit.requests || !methods.has(details.method) || !valid(details)) return;
-      pending.set(details.id, { start: performance.now(), method: details.method, step });
+      if (rows.length + pending.size >= demoLimit.requests || !methods.has(details.method)) return;
+      const web = current();
+      if (!web || details.webContentsId !== web.id) return;
+      const document = details.resourceType === 'mainFrame';
+      if (document ? details.frame && details.frame !== web.mainFrame :
+        details.resourceType !== 'xhr' || details.frame !== web.mainFrame || details.method === 'OPTIONS') return;
+      const url = URL.parse(details.url);
+      const source = URL.parse(web.getURL());
+      if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password ||
+          (!document && source?.protocol !== 'http:' && source?.protocol !== 'https:')) return;
+      pending.set(details.id, {
+        web, frame: document ? undefined : web.mainFrame, resource: document ? 'document' : 'api',
+        start: performance.now(), method: details.method, address: networkAddress(url),
+        crossOrigin: !!source && source.origin !== 'null' && url.origin !== source.origin, step,
+      });
     },
-    finish(details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails) {
+    finish(details: NetworkTerminal) {
       const item = pending.get(details.id);
       pending.delete(details.id);
-      if (!item || !valid(details)) return;
+      const web = current();
+      if (!item || !web || item.web !== web || web.id !== details.webContentsId ||
+          (item.resource === 'api' ? details.resourceType !== 'xhr' || details.frame !== item.frame || web.mainFrame !== item.frame :
+            details.resourceType !== 'mainFrame' || !!details.frame && details.frame !== web.mainFrame)) return;
       const status = 'statusCode' in details && details.statusCode >= 100 && details.statusCode < 600 ? details.statusCode : 0;
-      rows.push({ id: next(), site, method: item.method, status, step: item.step,
-        milliseconds: Math.round(performance.now() - item.start) });
+      const error = 'error' in details && typeof details.error === 'string' && details.error !== 'net::OK' ? details.error : '';
+      const outcome: Outcome = 'redirectURL' in details ? 'redirected' : error === 'net::ERR_ABORTED' ? 'cancelled' :
+        error ? 'failed' : 'complete';
+      if (item.resource === 'document' && (item.method === 'GET' || item.method === 'HEAD') &&
+          status < 400 && outcome !== 'failed') return;
+      const row = { id: next(), site, method: item.method, status, step: item.step,
+        milliseconds: Math.round(performance.now() - item.start), resource: item.resource,
+        address: item.address, outcome, ...(item.crossOrigin && { crossOrigin: true as const }),
+        ...(outcome === 'failed' && { failure: networkFailure(error) }) };
+      rows.push(row);
       publish();
+    },
+    navigate(web: WebContents) {
+      site++;
+      for (const [id, item] of pending) {
+        if (item.web !== web || item.resource !== 'document' || item.crossedNavigation) pending.delete(id);
+        else item.crossedNavigation = true;
+      }
     },
     reset() { pending.clear(); site++; },
     clear() { pending.clear(); rows.length = 0; site = 1; },

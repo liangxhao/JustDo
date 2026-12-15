@@ -12,7 +12,7 @@ import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from '../plugins/drawio/drawio.js';
-import { verifyBrowser, verifyBrowserTools } from '../browser/browser.js';
+import { verifyBrowser, verifyBrowserFileTools, verifyBrowserTools } from '../browser/browser.js';
 import { verifyProxy } from '../runtime/proxy.js';
 import { verifyMcpOAuth } from '../plugins/management/mcp-oauth.js';
 import { showLauncher, verifyPanel } from '../workspace-window/panel.js';
@@ -138,12 +138,12 @@ async function provider(win: BrowserWindow) {
     emit({ role: 'assistant' });
     const tool = (name: string, args: unknown) => {
       // Workspace refusal tests deliberately attempt tools absent from the request.
-      if (name.startsWith('browser_') || name === 'cua') {
+      if (name === 'browser' || name === 'cua') {
         const schema = advertised.find(item => item.type === 'function' && item.function.name === name)?.function.parameters;
         assert.equal(schema?.type, 'object', 'Expected advertised tool schema for ' + name);
-        if (name === 'browser_navigate') {
-          assert.equal(schema.properties?.url?.type, 'string');
-          assert.ok(schema.required?.includes('url'));
+        if (name === 'browser') {
+          assert.equal(schema.properties?.action?.type, 'string');
+          assert.ok(schema.required?.includes('action'));
         }
       }
       emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
@@ -184,7 +184,7 @@ async function provider(win: BrowserWindow) {
     } else if (last.role === 'tool' && last.tool_call_id === firstNavigationCall) {
       firstNavigationCall = '';
       fileCall = 'call_' + id;
-      tool('browser_snapshot', {});
+      tool('browser', { action: 'snapshot' });
     } else if (last.role === 'user' && content.includes('精确替换文本')) {
       fileCall = 'call_' + id;
       tool('edit', editArgs);
@@ -636,13 +636,18 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#close-settings');
       await openBuiltinPlugins();
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
-      await check('registered plugins', `['drawio', 'ask-user-question', 'browser', 'local-skills'].every(id =>
-        q('[data-plugin-id=' + id + '][data-registered=true]')) && q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=true]')`);
+      await check('registered plugins', `['drawio', 'ask-user-question', 'browser-control', 'local-skills'].every(id =>
+        q('[data-plugin-id=' + id + '][data-registered=true]')) && q('[data-plugin-id=browser-control] [role=switch]:enabled[aria-checked=true]')`);
       await check('built-in plugin sources', `
         ['ask-user-question', 'task-checklist', 'local-skills', 'computer', 'workspace'].every(id =>
           q('[data-plugin-id=' + id + '][data-plugin-source=harness]')) &&
-        ['drawio', 'browser'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=desktop]'))`);
+        ['drawio', 'browser-control'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=desktop]'))`);
       await capture('desktop-plugins.png');
+      await click('#plugin-tab-skill');
+      await check('Browser Control provides a bundled discoverable skill',
+        "q('[data-plugin-id=bundled-skill-browser-automation][data-registered=true]')");
+      await click('#plugin-tab-plugin');
+      await click('.plugin-hub-group-header button[aria-expanded=false]');
       await check('Draw.io card has only its enable switch',
         "q('[data-plugin-id=drawio] .plugin-hub-card-actions').children.length === 1 && q('[data-plugin-id=drawio] [role=switch]')");
       await check('computer and workspace extension cards show only their status beside the title', `
@@ -656,7 +661,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         [...document.querySelectorAll('${detail} code')].map(el => el.textContent).join(' ') ===
           '@deepseek-ai/dsh-skill @deepseek-ai/dsh-skill-filesystem' && !q('${detail} footer')`);
       await click(detail + ' header button');
-      for (const id of ['drawio', 'workspace', 'browser', 'computer', 'ask-user-question', 'task-checklist']) {
+      await check('skill discovery details closes before opening another card', `!q('${detail}')`);
+      for (const id of ['drawio', 'workspace', 'browser-control', 'computer', 'ask-user-question', 'task-checklist']) {
         const card = `[data-plugin-id=${id}]`;
         const opener = card + ' .plugin-hub-card-opener';
         const hasFolder = ['drawio', 'ask-user-question', 'task-checklist'].includes(id);
@@ -697,8 +703,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await click(detail + ' header button');
         await check(id + ' plugin returns focus to its card', `!q('${detail}') && document.activeElement === q('${opener}')`);
       }
-      await click('[data-plugin-id=browser] [role=switch]');
-      await check('manual browser only', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser_snapshot')");
+      await click('[data-plugin-id=browser-control] [role=switch]');
+      await check('manual browser only', "q('[data-plugin-id=browser-control] [role=switch]:enabled[aria-checked=false]') && !(await window.harness.state()).registeredTools?.includes('browser')");
+      await click('#plugin-tab-skill');
+      await check('Browser Control skill is disabled with the tool', "!q('[data-plugin-id=bundled-skill-browser-automation]')");
       await click('#nav-home');
       const requestsBeforeDraft = model.requests;
       await run("input('#prompt', '询问报告类型')");
@@ -1310,9 +1318,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
       await verifyModels({ run, click, check, directory, restart, capture });
       await openBuiltinPlugins();
-      await check('browser preference persisted', "q('[data-plugin-id=browser] [role=switch]:enabled[aria-checked=false]')");
-      await click('[data-plugin-id=browser] [role=switch]');
-      await check('register browser plugin', "q('[data-plugin-id=browser][data-registered=true] [role=switch]:enabled[aria-checked=true]')");
+      await check('browser preference persisted', "q('[data-plugin-id=browser-control] [role=switch]:enabled[aria-checked=false]')");
+      await click('[data-plugin-id=browser-control] [role=switch]');
+      await check('register browser plugin', "q('[data-plugin-id=browser-control][data-registered=true] [role=switch]:enabled[aria-checked=true]')");
       await click('#nav-home');
       await check('ready for browser session', "q('#new-session:enabled')");
       await click('#new-session');
@@ -1378,6 +1386,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await check('leave computer session', "q('#prompt:enabled') && !root");
       }
       await verifyBrowserTools({ run, click, check, send, reply, capture });
+      await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply, restart });
       await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests,

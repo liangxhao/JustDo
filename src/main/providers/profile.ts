@@ -16,7 +16,7 @@ import { writeDocument } from '../storage/replace-file.js';
 import { changeAssistants, readAssistants } from '../agents/assistants.js';
 import type { Assistant } from '../../shared/agents/assistants.js';
 
-type ModelSettings = Pick<ModelInput, 'execution' | 'askEnabled' | 'drawEnabled' | 'browserEnabled' | 'todoEnabled'>;
+type ModelSettings = Pick<ModelInput, 'execution' | 'askEnabled' | 'drawEnabled' | 'todoEnabled'>;
 type StoredModel = LanguageModelEntry & ModelSettings & { assistantId?: string };
 type StoredProvider = Omit<LanguageProvider, 'hasKey' | 'models'> & {
   models: StoredModel[];
@@ -65,11 +65,11 @@ function openSecret(value?: string) {
   return value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : undefined;
 }
 
-function validateSettings({ execution, askEnabled, drawEnabled, browserEnabled, todoEnabled }: ModelSettings): ModelSettings {
-  if ([askEnabled, drawEnabled, browserEnabled, todoEnabled].some(value => value !== undefined && typeof value !== 'boolean'))
+function validateSettings({ execution, askEnabled, drawEnabled, todoEnabled }: ModelSettings): ModelSettings {
+  if ([askEnabled, drawEnabled, todoEnabled].some(value => value !== undefined && typeof value !== 'boolean'))
     throw new Error('Invalid tool settings');
   if (execution === undefined)
-    return { askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true, todoEnabled: todoEnabled === true };
+    return { askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, todoEnabled: todoEnabled === true };
   if (!execution || typeof execution !== 'object' || Array.isArray(execution)) throw new Error('Invalid execution settings');
   const { contextWindow, timeoutSeconds, instructions, workspaceAccess } = execution;
   if ((contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1024 || contextWindow > 10000000)) ||
@@ -78,7 +78,7 @@ function validateSettings({ execution, askEnabled, drawEnabled, browserEnabled, 
       (workspaceAccess !== undefined && !['read', 'edit', 'command'].includes(workspaceAccess)))
     throw new Error('Invalid execution settings');
   return { execution: { contextWindow, timeoutSeconds, instructions: instructions?.trim() || undefined, workspaceAccess },
-    askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, browserEnabled: browserEnabled === true, todoEnabled: todoEnabled === true };
+    askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, todoEnabled: todoEnabled === true };
 }
 
 function parseConnection(value: ModelInput & { headers?: Record<string, string> }): Connection {
@@ -230,6 +230,7 @@ export class ModelProfile {
   private activeId?: string;
   private value?: Connection;
   private folder?: string;
+  private browserEnabled = true;
   private readonly filename: string;
   readonly fromEnv: boolean;
 
@@ -238,10 +239,12 @@ export class ModelProfile {
     this.folder = defaultWorkspace;
     this.fromEnv = Object.keys(env).length > 0;
     if (this.fromEnv) {
+      this.browserEnabled = env.HARNESS_BROWSER === '1';
       this.value = parseConnection({ baseURL: env.HARNESS_BASE_URL ?? '', model: env.HARNESS_MODEL ?? '', apiKey: env.HARNESS_API_KEY });
     } else if (existsSync(this.filename)) {
       const saved = JSON.parse(readFileSync(this.filename, 'utf8'));
       this.assistants = readAssistants(saved.assistants);
+      this.browserEnabled = saved.browserEnabled !== false;
       if (saved.providers !== undefined) {
         this.providers = readProviders(saved.providers, this.assistants);
         this.activeId = saved.activeId;
@@ -278,7 +281,7 @@ export class ModelProfile {
       hasKey: !!this.value?.apiKey, fromEnv: this.fromEnv,
       askEnabled: this.value?.askEnabled !== false,
       drawEnabled: this.value?.drawEnabled !== false,
-      browserEnabled: !!this.value?.browserEnabled,
+      browserEnabled: this.browserEnabled,
       todoEnabled: !!this.value?.todoEnabled,
     };
   }
@@ -318,7 +321,7 @@ export class ModelProfile {
         const model = validateEntry(entry);
         const old = previous?.models.find(item => item.id === model.id);
         const assistantId = matched && old?.model === model.model ? old.assistantId : undefined;
-        const policy = validateSettings(old ?? { browserEnabled: true });
+        const policy = validateSettings(old ?? {});
         return { ...model, ...policy, todoEnabled: !!old?.todoEnabled, assistantId };
       });
       return { ...provider, encryptedKey, encryptedHeaders, headerNames, models };
@@ -331,6 +334,11 @@ export class ModelProfile {
     if (this.fromEnv) throw new Error('Model is configured by environment');
     if (!input || typeof input !== 'object') throw new Error('Invalid configuration');
     if ('type' in input && input.type === 'languageCatalog') return this.saveCatalog(input);
+    if ('type' in input && input.type === 'browserControl') {
+      if (typeof input.enabled !== 'boolean') throw new Error('Invalid Browser Control setting');
+      if (this.browserEnabled === input.enabled) return false;
+      return this.commit(this.providers, this.activeId, this.assistants, input.enabled);
+    }
     const current = findModel(this.providers, input.id);
     if (input.id !== undefined && !current) throw new Error('Unknown profile');
     if ('type' in input) {
@@ -376,7 +384,8 @@ export class ModelProfile {
     return this.commit(providers, id);
   }
 
-  private async commit(providers: StoredProvider[], activeId?: string, assistants = this.assistants) {
+  private async commit(providers: StoredProvider[], activeId?: string, assistants = this.assistants,
+    browserEnabled = this.browserEnabled) {
     const active = findModel(providers, activeId);
     if (activeId !== undefined && (!active?.provider.enabled || !active.model.enabled)) throw new Error('Inactive model');
     const previous = findModel(this.providers, this.activeId);
@@ -391,13 +400,15 @@ export class ModelProfile {
     const next = active && (routeChanged || policyChanged ? unlock(active.provider, active.model) : this.value);
     const partitionChanged = selectionChanged || this.value?.baseURL !== next?.baseURL || this.value?.model !== next?.model ||
       this.value?.apiKey !== next?.apiKey || JSON.stringify(this.value?.headers) !== JSON.stringify(next?.headers);
-    await writeDocument(this.filename, JSON.stringify({ providers, activeId, assistants }));
+    const browserChanged = this.browserEnabled !== browserEnabled;
+    await writeDocument(this.filename, JSON.stringify({ providers, activeId, assistants, browserEnabled }));
+    this.browserEnabled = browserEnabled;
     this.assistants = assistants;
     if (partitionChanged && this.folder !== undefined) this.folder = this.defaultWorkspace;
     this.activeId = activeId;
     this.providers = providers;
     this.value = next;
-    return partitionChanged || policyChanged || assistantChanged;
+    return partitionChanged || policyChanged || assistantChanged || browserChanged;
   }
 
   selectFolder(folder?: string) {
@@ -427,7 +438,7 @@ export class ModelProfile {
         HARNESS_ROLE: this.assistant?.instructions ?? '',
         HARNESS_WORKSPACE: this.folder ?? '',
         HARNESS_ASK: this.value.askEnabled === false ? '0' : '1',
-        HARNESS_BROWSER: this.value.browserEnabled ? '1' : '0',
+        HARNESS_BROWSER: this.browserEnabled ? '1' : '0',
         HARNESS_TODO: this.value.todoEnabled ? '1' : '0',
         HARNESS_DRAWIO: this.value.drawEnabled === false ? '0' : '1',
         // The adapter requires a nonempty bearer value even on unauthenticated loopback.

@@ -23,9 +23,13 @@ import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './storage/replace-file.js';
 import { sessionGroups } from './ipc/cowork/groups.js';
-import { BrowserLinkChannel } from '../shared/browser/browser-link.js';
+import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../shared/browser/browser-link.js';
 import { connectBrowser } from './browser/browser.js';
-import { openSystemBrowserLink } from './ipc/app/browser-link.js';
+import { connectChromeControl } from './browser/agent/chrome-control.js';
+import { createBrowserWorkspaceFiles } from './browser/agent/browser-workspace-files.js';
+import type { BrowserWorkspaceFor } from './browser/agent/browser-tools.js';
+import { chromeDevToolsPackageEntry } from './chrome/dailyChromeBrowser.js';
+import { openChromeBrowserLink, openSystemBrowserLink } from './ipc/app/browser-link.js';
 import { connectTerminal } from './ipc/app/terminal.js';
 import { pythonRuntime } from './core/runtime/python-runtime.js';
 import { connectFiles } from './ipc/app/files.js';
@@ -71,6 +75,7 @@ let terminal: ReturnType<typeof connectTerminal> | undefined;
 const side = new SideChat();
 let jobs: ReturnType<typeof deviceJobs>;
 let syncBrowser: (sessionId: string) => void;
+let disposeBrowserControl: (() => Promise<void>) | undefined;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
 let workspaceSession = '';
@@ -349,15 +354,56 @@ async function connectRenderer() {
   });
   listen(OutboundHeaderPolicyChannel, () => outboundHeaderPolicy.view());
   listen(Channel.ModelProbe, input => models.probe(input, serviceFetch));
+  const workspaceFor: BrowserWorkspaceFor = (job, current) => {
+    const workspace = models.workspace;
+    const identity = workspaceIdentity();
+    const child = host;
+    if (!workspace || !identity || workspaceSession !== job.sessionId || !child?.connected || !jobs.isCurrent(job))
+      throw Object.assign(new Error('Select a workspace in the current conversation before using browser file actions.'),
+        { code: 'BROWSER_FILE_UNAVAILABLE' });
+    return createBrowserWorkspaceFiles({
+      workspace,
+      current: () => !closing && !switching && host === child && identity === workspaceIdentity() &&
+        models.workspace === workspace && jobs.isCurrent(job) && current(),
+      canWrite: jobs.canWriteWorkspace(job) && models.info().execution?.workspaceAccess !== 'read',
+    });
+  };
   const browser = connectBrowser(win, listen, layout.browser, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
       const entries = current() && collect();
       return entries ? attachments.admit(key, entries) : undefined;
+    }, () => control.embeddedChanged(), {
+      started: details => control.backgroundNetwork.started(details),
+      finished: details => control.backgroundNetwork.finished(details),
+    }, workspaceFor, (sessionId, current) => {
+      const workspace = models.workspace;
+      const identity = workspaceIdentity();
+      const child = host;
+      if (!workspace || !identity || workspaceSession !== sessionId || !child?.connected) return;
+      const canWrite = () => models.info().execution?.workspaceAccess !== 'read';
+      return createBrowserWorkspaceFiles({
+        workspace, canWrite: canWrite(),
+        current: () => !closing && !switching && host === child && child.connected && identity === workspaceIdentity() &&
+          models.workspace === workspace && canWrite() && current(),
+      });
     });
-  syncBrowser = browser.sync;
+  const control = connectChromeControl({
+    win, listen, embedded: browser, browserDirectory: layout.browser, workspaceFor,
+    extensionDirectory: resolve(__dirname, 'chrome-extension'),
+    chromeDevToolsEntry: resolve(__dirname, '../node_modules', chromeDevToolsPackageEntry),
+    nodePath: hostNode, packaged: app.isPackaged,
+    registerNativeHost: !testing && !app.commandLine.hasSwitch('user-data-dir'),
+    enabled: () => models.info().browserEnabled,
+    maxTabs: () => preferences.browserTabLimit(),
+    language: () => preferences.language(),
+    withdraw: ticket => jobs.withdraw(ticket),
+  });
+  syncBrowser = id => { browser.sync(id); control.sync(id); };
+  disposeBrowserControl = control.dispose;
   listen(BrowserLinkChannel, openSystemBrowserLink);
-  jobs = deviceJobs(browser, drawingControl(win, listen, () => preferences.language()));
+  listen(ChromeBrowserLinkChannel, openChromeBrowserLink);
+  jobs = deviceJobs(control, drawingControl(win, listen, () => preferences.language()));
   const confirm = appPermission(win, listen);
   const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity);
   syncFilesPreview = files.syncPreviewSession;
@@ -455,11 +501,13 @@ async function connectRenderer() {
     attachments.discard(token);
   });
   listen(Channel.Preview, async payload => {
+    const child = host;
     const { sessionId, messageId, index } = (payload ?? {}) as Extract<Command, { type: 'preview' }>;
-    if (switching || !host?.connected || typeof sessionId !== 'string' || typeof messageId !== 'string' ||
+    if (switching || !child?.connected || typeof sessionId !== 'string' ||
+        (typeof messageId !== 'string' && (typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId < 0)) ||
         !Number.isSafeInteger(index) || index < 0) throw new Error('Invalid preview');
-    const result = await request(host, { type: 'preview', sessionId, messageId, index });
-    if (!result.preview) throw new Error('Preview unavailable');
+    const result = await request(child, { type: 'preview', sessionId, messageId, index });
+    if (!result.preview || child !== host || switching || workspaceSession !== sessionId) throw new Error('Preview unavailable');
     return result.preview;
   });
   listen(Channel.Send, async (value, sessionId) => {
@@ -476,6 +524,12 @@ async function connectRenderer() {
       throw error;
     }
     for (const token of tokens) attachments.discard(token);
+    return SendReceipt.Accepted;
+  });
+  listen(Channel.SendScheduled, async (text, sessionId) => {
+    if (switching || closing || !host?.connected || typeof text !== 'string' || !text.trim() ||
+        typeof sessionId !== 'string' || sessionId !== workspaceSession) throw new Error('Cannot send scheduled input');
+    await request(host, { type: 'send', text: text.trim(), sessionId, source: 'schedule' });
     return SendReceipt.Accepted;
   });
   listen(Channel.Steer, async (value, sessionId) => {
@@ -722,7 +776,7 @@ async function quit(code: number) {
   extensions?.cancelAuthorization();
   editor?.close();
   try {
-    await Promise.all([shutdown(), preferences?.close(), flushFileWrites()]);
+    await Promise.all([shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.()]);
   } finally {
     app.exit(code);
   }
@@ -766,6 +820,8 @@ async function start(test?: DesktopTest) {
     if (!test && process.env[key] !== undefined) config[key] = process.env[key];
     delete process.env[key];
   }
+  if (Object.keys(config).length && process.env.HARNESS_BROWSER !== undefined) config.HARNESS_BROWSER = process.env.HARNESS_BROWSER;
+  delete process.env.HARNESS_BROWSER;
   const evidence = resolve(__dirname, '../build/tests');
   if (test) mkdirSync(evidence, { recursive: true });
   layout = dataPaths(test ? mkdtempSync(resolve(evidence, '验收 profile-')) : appRoot);

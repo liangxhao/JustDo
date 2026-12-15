@@ -12,8 +12,9 @@ const env = { ...process.env, HARNESS_NODE: process.execPath };
 delete env.ELECTRON_RUN_AS_NODE;
 const live = process.argv.includes('--live-test');
 const testing = live || process.argv.includes('--verify');
-const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs',
-  'drawio/public.pack', 'drawio/integrity.json'];
+const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'browser-recording-guest.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs',
+    'drawio/public.pack', 'drawio/integrity.json', 'chrome-extension/manifest.json'];
+if (process.platform === 'win32') assets.push('chrome-native/BrowserControlHost.exe');
 const buildEnv = { ...env };
 for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL']) delete buildEnv[key];
 if (!assets.every(asset => existsSync(resolve('dist', asset)))) {
@@ -34,6 +35,8 @@ if (testing) {
 const entry = resolve(testing ? 'dist/verify.cjs' : 'dist/main.cjs');
 const flags = testing ? ['--lang=zh-CN', ...(live ? ['--live-test'] : [])] : [];
 const child = spawn(executable, [entry, ...flags], {
-  env: testing ? buildEnv : env, stdio: 'inherit', windowsHide: testing,
+  // Electron starts the test window hidden. The browser fixture must be able
+  // to show and focus it later to deliver native input to the guest view.
+  env: testing ? buildEnv : env, stdio: 'inherit',
 });
 child.on('exit', code => { process.exitCode = code ?? 1; });

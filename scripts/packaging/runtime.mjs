@@ -49,6 +49,8 @@ export async function hostPackages(app) {
   for (const name of Object.keys(metadata.dependencies)) {
     if (name.startsWith('@deepseek-ai/')) visit(name, '');
   }
+  // Main launches this locked executable via the bundled Node runtime.
+  visit('chrome-devtools-mcp', '');
   for (const [name, file] of [
     ['@deepseek-ai/dsh-sandbox-windows-acl', 'lib/runner.js'],
     ['@koromix/koffi-win32-x64', 'win32_x64/koffi.node'],

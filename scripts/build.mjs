@@ -1,11 +1,34 @@
+import { execFile } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { build as bundle } from 'esbuild';
 import { build } from 'vite';
+import { assembleChromeExtension } from '../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+
+async function buildChromeNativeHost() {
+  if (process.platform !== 'win32') return;
+  const directory = resolve('dist/chrome-native');
+  const compiler = resolve(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+  await mkdir(directory, { recursive: true });
+  await promisify(execFile)(compiler, [
+    '/nologo', '/optimize+', '/r:System.Web.Extensions.dll',
+    '/out:' + resolve(directory, 'BrowserControlHost.exe'),
+    resolve('plugins/chrome-extensions/browser-control/scripts/native-host.cs'),
+  ], { windowsHide: true });
+}
 
 await Promise.all([
+  assembleChromeExtension(),
+  buildChromeNativeHost(),
   bundle({
-    entryPoints: { main: 'src/main/main.ts', preload: 'src/main/preload/index.ts' },
+    entryPoints: {
+      main: 'src/main/main.ts',
+      preload: 'src/main/preload/index.ts',
+      'browser-recording-guest': 'src/main/preload/browser-recording-guest.ts',
+    },
     bundle: true, platform: 'node', external: ['electron'], outdir: 'dist', outExtension: { '.js': '.cjs' },
   }),
   bundle({

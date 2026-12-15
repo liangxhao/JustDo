@@ -18,7 +18,7 @@ const copy = {
     tabHints: { plugin: '组合能力', skill: '任务方法', mcp: '外部工具' },
     builtin: '系统内置', registered: '当前会话已注册', disabled: '已关闭',
     unavailable: '当前会话未注册',
-    browser: '浏览器操作', web: '在右侧可见网页上读取、导航、滚动、点击、填写、按键或选择下拉项。每次操作都需确认。',
+    browser: 'Browser Control', web: '助手经确认后可操作内置浏览器、已共享的 Chrome 标签页和本轮任务标签页。',
     drawing: '离线绘图扩展，支持编辑 .drawio 文件。助手可生成图表，并在获得确认后读取或修改当前画布。',
     computer: '电脑操控', control: '使用 DeepSeek Harness 官方组件查看和操作经授权的 Windows 应用。',
     workspace: '工作目录工具', fileTools: '使用 DeepSeek Harness 官方工具读取和搜索所选工作目录中的文件。写入、编辑和运行命令遵循会话权限模式。',
@@ -36,7 +36,7 @@ const copy = {
     tabHints: { plugin: 'Combined capabilities', skill: 'Task methods', mcp: 'External tools' },
     builtin: 'Built in', registered: 'Registered in this session', disabled: 'Off',
     unavailable: 'Unregistered in this session',
-    browser: 'Browser actions', web: 'Read, navigate, scroll, click, fill, press keys or select options on the visible page. Each action requires approval.',
+    browser: 'Browser Control', web: 'The assistant can use the built-in browser, a shared Chrome tab, or a task tab after approval.',
     drawing: 'An offline drawing extension for .drawio files. The assistant can create diagrams and, with approval, read or edit the open canvas.',
     computer: 'Computer control', control: 'View and interact with authorized Windows apps using the official DeepSeek Harness components.',
     workspace: 'Workspace tools', fileTools: 'Read and search files in the selected folder with official DeepSeek Harness tools. Writes, edits and commands follow the session permission mode.',
@@ -92,7 +92,7 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
       Icon: SparklesIcon, tone: 'amber', packages: ['@deepseek-ai/dsh-skill', '@deepseek-ai/dsh-skill-filesystem'],
     },
     {
-      id: 'browser', source: 'desktop', names: ['browser_snapshot', 'browser_navigate', 'browser_click', 'browser_fill', 'browser_scroll', 'browser_press', 'browser_select'],
+      id: 'browser-control', source: 'desktop', names: ['browser'],
       title: t.browser, description: t.web, Icon: GlobeAltIcon, tone: 'sky', toggle: 'browserEnabled',
     },
     {
@@ -166,19 +166,23 @@ export function Catalog({ model, state, waiting, showBuiltins, onReturn, onToggl
                   const status = applying ? t.applying : loaded ? t.registered : !toggle || configured ? t.unavailable : t.disabled;
                   return <PluginCard key={id} id={id} source={source} registered={loaded} title={title}
                     description={description} icon={<Icon aria-hidden="true" />} tone={tone} onOpen={() => setSelectedId(id)}
-                    actions={<PluginState label={title + ' · ' + status} checked={configured} disabled={runtimeLocked}
+                    actions={<PluginState label={title + ' · ' + status} checked={configured} disabled={toggle === 'browserEnabled' ? applying || active : runtimeLocked}
                       locked={!toggle || model.fromEnv} onToggle={toggle ? () => onToggle(toggle) : undefined} />} />;
                 })}
               </div>
           </PluginGroup>}
-          {category === 'skill' && visibleSkills.length > 0 &&
-            <PluginGroup title={t.discovered} count={visibleSkills.length} searching={!!query.trim()}>
+          {category === 'skill' && [true, false].map(bundled => {
+            const skills = visibleSkills.filter(skill => !!skill.bundled === bundled);
+            return skills.length > 0 && <PluginGroup key={String(bundled)} title={bundled ? t.builtin : t.discovered}
+              count={skills.length} searching={!!query.trim()}>
               <div className="plugin-hub-grid">
-                {visibleSkills.map(skill => <PluginCard key={skill.name} id={'local-skill-' + skill.name} source="local"
-                  title={skill.name} description={skill.description} icon={<SparklesIcon aria-hidden="true" />} tone="amber"
-                  registered={registered.has('load_skill')} onOpen={() => setSelectedId(skill.name)} />)}
+                {skills.map(skill => <PluginCard key={skill.name} id={(bundled ? 'bundled-skill-' : 'local-skill-') + skill.name}
+                  source={bundled ? 'desktop' : 'local'} title={skill.name} description={skill.description}
+                  icon={<SparklesIcon aria-hidden="true" />} tone="amber" registered={registered.has('load_skill')}
+                  onOpen={() => setSelectedId(skill.name)} />)}
               </div>
-            </PluginGroup>}
+            </PluginGroup>;
+          })}
           {category === 'plugin' && extra.length > 0 && <details className="plugin-hub-extra">
             <summary>{t.more}</summary>
             <ul className="plugin-hub-tool-list">{extra.map(name => <li key={name}><code>{name}</code></li>)}</ul>

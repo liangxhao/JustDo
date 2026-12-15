@@ -7,6 +7,8 @@ import { createUserMessage, type ContentBlock, HarnessError, type MessageId } fr
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 
+import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
+
 import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../shared/protocol.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
@@ -18,7 +20,7 @@ import { computerUseTool } from './execution/computer-use.js';
 import { configureProxy } from './providers/proxy.js';
 import { answerDevice, operate } from './execution/device.js';
 import { answerOAuth } from './plugins/mcp-access.js';
-import { admit, preview, userContent } from './session/attachments.js';
+import { admit, browserScreenshot, preview, previewImage, userContent } from './session/attachments.js';
 import { accountedGuidance } from './session/guidance.js';
 import { readSessionDiagnostics } from './session/session-diagnostics.js';
 import { removeSessionFiles } from './session/session-files.js';
@@ -179,10 +181,26 @@ const {
   ctx, agentOptions, contextModel, workspace, computerUseUnavailable, executeComputerUse,
   extensionErrors, apps, appServices, listDiscoveredSkills,
 } = await createRuntime(requestApproval,
-  requestWorkspaceApproval, (kind, input, signal) => {
-    if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
-    return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
-      requestApproval(path, content, signal, kind, undefined, id));
+  requestWorkspaceApproval, (kind, input, signal, browserCallId) => {
+    const call = interactiveCall.getStore();
+    const turn = call?.turn;
+    if (!call || !turn || turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
+        turn.runId !== state.runId || state.status !== Status.Running || signal.aborted)
+      throw new HarnessError('No active device request.', 'DEVICE_INVOCATION_UNAVAILABLE');
+    if (kind === 'browser') {
+      if (call.name !== browserToolName || call.callId !== browserCallId)
+        throw new HarnessError('No matching browser invocation.', 'BROWSER_INVOCATION_UNAVAILABLE');
+    }
+    return operate(kind, input, signal, {
+      sessionId: state.sessionId, runId: turn.runId, callId: call.callId,
+      ...(turn.source === 'schedule' && { source: 'schedule' as const }),
+    },
+      async (path, content, id) => {
+        let revoked = false;
+        const approved = await requestApproval(path, content, signal, kind, undefined, id, undefined, () => { revoked = true; });
+        if (revoked) throw new HarnessError('The browser target changed. The operation was not executed.', 'BROWSER_APPROVAL_REVOKED');
+        return approved;
+      });
   }).catch(() => process.exit(1));
 const workspaceMutationTools = workspace?.mutations ?? [];
 let projection: MessageProjection | undefined;
@@ -193,9 +211,10 @@ let pending: Promise<void> | undefined;
 let closing = false;
 let searchId = 0;
 let usageReading: AbortController | undefined;
+type SendSource = Extract<Command, { type: 'send' }>['source'];
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
-  permissionMode: PermissionMode;
+  permissionMode: PermissionMode; source: SendSource;
 } | undefined;
 
 const workspaceRestrictions = new WeakMap<Agent, () => void>();
@@ -432,7 +451,7 @@ ctx.on('tools/execute', (exec, next) => {
 
 // Parallel proposals are presented individually. A decision only settles the visible request.
 type Approval = NonNullable<SessionView['approval']>;
-const approvals = new Map<string, { request: Approval; finish(allow: boolean): void }>();
+const approvals = new Map<string, { request: Approval; finish(allow: boolean): void; revoke(): void }>();
 
 function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
   kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean): Promise<boolean> {
@@ -446,7 +465,7 @@ function requestWorkspaceApproval(path: string, content: string, signal: AbortSi
 
 function requestApproval(path: string, content: string, signal: AbortSignal,
   kind: Approval['kind'] = 'create', before?: string, id: string = randomUUID(),
-  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll'>): Promise<boolean> {
+  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll'>, onRevoke?: () => void): Promise<boolean> {
   const callId = interactiveCall.getStore()?.callId;
   const current = projection;
   if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
@@ -462,7 +481,7 @@ function requestApproval(path: string, content: string, signal: AbortSignal,
       });
       resolve(allow && projection === current && state.status === Status.Running && !signal.aborted);
     };
-    approvals.set(request.id, { request, finish });
+    approvals.set(request.id, { request, finish, revoke: () => { onRevoke?.(); finish(false); } });
     signal.addEventListener('abort', abort, { once: true });
     publish({ approval: state.approval ?? request, messages: current.waiting(callId, true) });
   });
@@ -529,7 +548,7 @@ function validAnswers(batch: QuestionBatch, answers: AnswerItem[]) {
   });
 }
 
-async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
+async function run({ agent }: AgentHandle, content: readonly ContentBlock[], source: SendSource) {
   const { session } = agent;
   const offset = session.seq;
   const message = createUserMessage({ content, source: { kind: 'user' } });
@@ -547,7 +566,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[]) {
   ];
   projection = new MessageProjection(session.id, agentOptions.provider,
     permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
-  const turn = { agent, runId, permissionMode, guidance: [] as MessageId[] };
+  const turn = { agent, runId, permissionMode, source, guidance: [] as MessageId[] };
   activeTurn = turn;
   agent.followup(message);
   publish({
@@ -627,6 +646,11 @@ function dispatch(command: HostCommand) {
   let accepted = true;
   switch (command.type) {
     case 'deviceAnswer': answerDevice(command); return;
+    case 'revokeDeviceApproval': {
+      const item = approvals.get(command.id);
+      if (item?.request.kind === 'browser' && state.sessionId === command.sessionId && state.runId === command.runId) item.revoke();
+      return;
+    }
     case 'probeMcp': {
       const service = appServices.get(command.appId);
       const current = () => !closing && command.sessionId === state.sessionId && state.status === Status.Ready;
@@ -706,6 +730,15 @@ function dispatch(command: HostCommand) {
       if (!handle || command.sessionId !== state.sessionId) return reply(false);
       const session = handle.agent.session;
       void session.readEvents().then(async events => {
+        if (typeof command.messageId === 'number') {
+          const result = events.find(row => row.type === 'tool/result' && row.seq === command.messageId);
+          if (result?.type !== 'tool/result' || command.index !== 0) return reply(false);
+          const call = events.find(row => row.type === 'tool/call' && result.sourceEventSeqs?.includes(row.seq));
+          const screenshot = browserScreenshot(result, call?.type === 'tool/call' ? call : undefined);
+          if (!screenshot) return reply(false);
+          const file = await previewImage(ctx.attachments, screenshot.block, screenshot.file);
+          return reply(handle?.agent.session === session, { preview: file });
+        }
         const event = events.find(row => row.type === 'user/message' && row.data.id === command.messageId);
         if (event?.type !== 'user/message') return reply(false);
         const file = await preview(ctx.attachments, event.data.content, command.index);
@@ -744,7 +777,7 @@ function dispatch(command: HostCommand) {
         publish({ status: Status.Starting });
         pending = admit(ctx.attachments, command.text, command.uploads).then(content => {
           if (closing) return reply(false);
-          const turn = run(active, content).catch(failed);
+          const turn = run(active, content, command.source).catch(failed);
           reply(!!state.runId);
           return turn;
         }, () => {
@@ -753,7 +786,7 @@ function dispatch(command: HostCommand) {
         });
         return;
       }
-      pending = run(active, [{ type: 'text', text: command.text }]).catch(failed);
+      pending = run(active, [{ type: 'text', text: command.text }], command.source).catch(failed);
       accepted = !!state.runId;
       break;
     }

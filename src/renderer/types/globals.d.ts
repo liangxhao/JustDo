@@ -24,6 +24,7 @@ interface Window {
     decideApp(id: string, allow: boolean): Promise<void>;
     browser: import('@shared/browser/browser.js').BrowserBridge;
     openSystemBrowserLink(url: string): Promise<boolean>;
+    openChromeBrowserLink(url: string): Promise<boolean>;
     files: import('@shared/preview/files.js').FilesBridge;
     terminal: import('@shared/app/terminal.js').TerminalBridge;
     side(id: string, action: 'open' | 'close' | 'send' | 'stop', value?: string): Promise<boolean>;
@@ -54,8 +55,9 @@ interface Window {
     attach(sessionId: string): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
     importAttachments(sessionId: string, files: import('@shared/protocol.js').AttachmentInput[]): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
     detach(token: string): Promise<void>;
-    preview(sessionId: string, messageId: string, index: number): Promise<import('@shared/protocol.js').Upload>;
+    preview(sessionId: string, messageId: string | number, index: number): Promise<import('@shared/protocol.js').Upload>;
     send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('@shared/protocol.js').SendReceipt>;
+    sendScheduled(text: string, sessionId: string): Promise<import('@shared/protocol.js').SendReceipt>;
     steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('@shared/protocol.js').SteerReceipt>;
     stop(runId: string): Promise<void>;
     newSession(sessionId: string): Promise<void>;

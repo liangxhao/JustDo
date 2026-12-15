@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { basename } from 'node:path';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { shell } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, shell } from 'electron';
 
 import { showLauncher } from '../workspace-window/panel.js';
 
@@ -194,7 +198,7 @@ Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>
   await click('#panel-close');
   await check('linked HTML tab closed', `!q('${htmlTab}')`);
 
-  async function chooseTarget(target: 'embedded' | 'system') {
+  async function chooseTarget(target: 'embedded' | 'system' | 'chrome') {
     await click('#nav-settings');
     await click('#settings-browser');
     for (const id of ['browserWebLinkTarget', 'browserHtmlLinkTarget']) {
@@ -211,6 +215,43 @@ Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>
     await check('return to message links', "!q('#model-settings[open]')");
   }
 
+  await chooseTarget('chrome');
+  assert.equal(await run("window.harness.openChromeBrowserLink('file:///C:/Windows/test.html')"), false);
+  assert.equal(await run("window.harness.openChromeBrowserLink('https://name:secret@example.invalid/hello')"), false);
+  assert.equal(await run("window.harness.files.open((await window.harness.modelInfo()).workspace, '../outside.html', 'chrome')"), false);
+  if (process.platform === 'win32') {
+    const scratch = mkdtempDisposableSync(resolve(app.getPath('userData'), 'chrome-link-'));
+    const chrome = resolve(scratch.path, 'Google', 'Chrome', 'Application', 'chrome.exe');
+    const originalSpawn = childProcess.spawn;
+    const programFiles = process.env.PROGRAMFILES;
+    const destinations: string[] = [];
+    try {
+      mkdirSync(dirname(chrome), { recursive: true });
+      writeFileSync(chrome, 'launch fixture');
+      process.env.PROGRAMFILES = scratch.path;
+      childProcess.spawn = ((file: string, args: string[], options: Parameters<typeof childProcess.spawn>[2]) => {
+        if (file !== chrome) return originalSpawn(file, args, options);
+        destinations.push(...args);
+        const child = Object.assign(new EventEmitter(), { unref() {} });
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      }) as typeof childProcess.spawn;
+      await click(link);
+      await click(html);
+      for (let attempt = 0; attempt < 80 && destinations.length < 2; attempt++) await delay(25);
+      assert.equal(destinations.length, 2);
+      assert.ok(destinations.includes(messageLink));
+      const localTarget = destinations.find(target => target.startsWith('file:'));
+      assert.ok(localTarget);
+      assert.equal(basename(fileURLToPath(localTarget)), '浏览.html');
+      assert.equal(messageLinkRequests(), 1, 'the Chrome destination must not make an embedded request');
+    } finally {
+      childProcess.spawn = originalSpawn;
+      if (programFiles === undefined) delete process.env.PROGRAMFILES;
+      else process.env.PROGRAMFILES = programFiles;
+      scratch.remove();
+    }
+  }
   await chooseTarget('system');
   const originalOpenExternal = shell.openExternal;
   const originalOpenPath = shell.openPath;

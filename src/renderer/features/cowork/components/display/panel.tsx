@@ -1,15 +1,18 @@
 import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
-  GlobeAltIcon, Square2StackIcon,
+  GlobeAltIcon, Square2StackIcon, VideoCameraIcon,
 } from '@heroicons/react/24/outline';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '@shared/protocol.js';
+import type { RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
 import { defaultShortcuts, keyBinding } from '@shared/app/shortcuts.js';
 import type { Diagram } from '../../../../../../plugins/extensions/drawio/contracts.js';
 import { usePreferences } from '@/services/rendererPreferences';
 import { AddressBar, BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from '@/features/browser/BrowserPanel';
+import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
+import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
 import { Files, Review, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
 import { i18nService } from '@/services/i18n';
 import { WorkspaceTabs, type WorkspaceTab } from '@/features/cowork/components/display/tabs/panel-tabs';
@@ -29,7 +32,7 @@ const labels = {
     loading: '正在加载应用…', failed: '部分应用连接失败', check: '检查插件设置',
     count: (n: number) => n + ' 个工具',
     launch: '打开应用界面', back: '返回工具列表',
-    home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端',
+    home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端', recording: '操作演示',
     files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。调用服务前仍需确认。', use: '请调用工具',
@@ -40,7 +43,7 @@ const labels = {
     loading: 'Loading apps…', failed: 'Some apps could not connect', check: 'Check plugin settings',
     count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
     launch: 'Open app view', back: 'Back to tools',
-    home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal',
+    home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal', recording: 'Browser demonstration',
     files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps',
     resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send. Calls require confirmation.', use: 'Use tool',
@@ -52,7 +55,7 @@ type ToolTab = keyof typeof tools;
 type AppTab = `app:${string}`;
 type Tab = ToolTab | AppTab;
 type HomeTab = `home:${number}`;
-type Page = Tab | HomeTab | 'browser' | 'file' | 'drawio';
+type Page = Tab | HomeTab | 'browser' | 'file' | 'drawio' | 'recording';
 type AppView = { tab: AppTab; tool: string; seq?: number };
 const firstHome: HomeTab = 'home:1';
 const isHome = (id: string): id is HomeTab => id.startsWith('home:');
@@ -71,6 +74,7 @@ interface Props {
   state: Snapshot;
   sessionId: string;
   model: ModelInfo;
+  browserControl: BrowserControl;
   locked: boolean;
   visible: boolean;
   hidden: boolean;
@@ -137,7 +141,7 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
 let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
-export function Panel({ state, sessionId, model, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
+export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
   drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, browserRequest, onBrowserOpened,
   onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
@@ -145,6 +149,17 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
   const browser = useBrowser();
   const revealedBrowserTab = useRef<string>(undefined);
   const [active, setActive] = useState<Page>(firstHome);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const recordingId = browser?.demonstration.id ?? 0;
+  const recording = browser?.demonstration.recording;
+  const reviewRecording = useCallback((action: RecordingReviewAction) =>
+    window.harness.browser.reviewRecording({ sessionId, recordingId }, action).catch(() => false), [sessionId, recordingId]);
+  const previewRecording = useCallback((step: number) =>
+    window.harness.browser.picture({ sessionId, recordingId }, step).catch(() => undefined), [sessionId, recordingId]);
+  const attachRecording = useCallback((steps: number[]) =>
+    window.harness.browser.pictures({ sessionId, recordingId }, steps).catch(() => undefined), [sessionId, recordingId]);
+  const exportRecording = useCallback((selection: RecordingReviewExport) =>
+    window.harness.browser.exportRecording({ sessionId, recordingId }, selection).catch(() => undefined), [sessionId, recordingId]);
   const [homes, setHomes] = useState<HomeTab[]>([firstHome]);
   const homeSequence = useRef(1);
   const [order, setOrder] = useState<string[]>([firstHome]);
@@ -375,6 +390,10 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
     id: 'drawio', title: 'Draw.io', tool: 'drawio', icon: <DrawioIcon />,
     select: () => setActive('drawio'), close: drawing.close,
   });
+  if (reviewOpen && (!recording || active === 'recording')) descriptors.push({
+    id: 'recording', tool: 'recording', title: t.recording, icon: <VideoCameraIcon />,
+    select: () => setActive('recording'), close: () => setReviewOpen(false),
+  });
   for (const site of browser?.tabs ?? []) {
     const title = site.title || new URL(site.url).host || t.browser;
     descriptors.push({
@@ -474,6 +493,9 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
       <div className="panel-pages">
         {!hidden && launcher && <div className="panel-launcher">
           <AddressBar key={page} onOpen={navigate} />
+          {visible && <BrowserControlFeedback control={browserControl} />}
+          {visible && browserControl.view?.effective === 'chrome' &&
+            <ChromeConnection key={browserControl.sessionId} control={browserControl} onSettings={() => onBrowserSettings('browser')} />}
           {browserFailed && <p className="web-warning" role="alert">{t.browserFailed}</p>}
           <div className="panel-launcher-content">
             <section aria-label={t.tools}><h2>{t.tools}</h2>
@@ -502,12 +524,22 @@ export function Panel({ state, sessionId, model, locked, visible, hidden, onReve
           </div>
         </div>}
         {!!browser?.tabs.length && <div className="panel-page" data-tool="browser" hidden={page !== 'browser'}>
-          <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'}
-            enabled={!!state.registeredTools?.includes('browser_snapshot')} sessionId={state.sessionId} onPlugins={onPlugins}
+          <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'} sessionId={state.sessionId} control={browserControl}
+            onRecordingReview={() => {
+              setReviewOpen(true);
+              setActive('recording');
+              requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-panel-tab=recording]')?.focus());
+            }}
             onSettings={onBrowserSettings} onDraft={(value, images) => {
               maximize(false);
               onDraft(value, images);
             }} />
+        </div>}
+        {reviewOpen && browser && <div className="panel-page" data-tool="recording" hidden={page !== 'recording' || recording}>
+          <BrowserRecordingReview key={recordingId} recording={browser.demonstration} act={reviewRecording}
+            exportRecording={model.workspace && model.execution?.workspaceAccess !== 'read' ? exportRecording : undefined}
+            preview={previewRecording} attach={attachRecording} onClose={() => { void closeTabs(['recording']); }}
+            onDraft={(value, images) => { maximize(false); onDraft(value, images); void reviewRecording('clear'); }} />
         </div>}
         {drawing && <div className="panel-page" data-tool="drawio" hidden={page !== 'drawio'}>
           {drawing.render(visible && !hidden && page === 'drawio', () => { void closeTabs(['drawio']); })}

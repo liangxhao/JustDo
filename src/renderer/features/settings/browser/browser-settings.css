@@ -23,15 +23,81 @@
 }
 .settings-body .browser-settings-feedback { padding: 8px 0; }
 .browser-settings-heading + .browser-settings-feedback { padding-inline: 16px; }
-.browser-settings-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 6px; }
+.browser-settings-heading-control ~ .browser-control-notice { margin: 0; padding: 6px 16px; }
+.browser-settings-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
 .browser-settings-actions button { white-space: nowrap; }
-.settings-body .browser-settings :is(.browser-settings-row button:not(.browser-settings-switch), .browser-proxy-actions button:not(.primary-action)) {
+.settings-body .browser-settings :is(.browser-settings-action, .browser-settings-row button:not(.browser-settings-switch), .browser-proxy-actions button:not(.primary-action)) {
   min-height: 32px; padding: 4px 12px; border-radius: 8px; font-size: 11px; font-weight: 600;
   color: var(--text-secondary); box-shadow: 0 1px 2px #0001;
 }
-.settings-body .browser-settings .browser-settings-row button:not(.browser-settings-switch):enabled:hover {
+.settings-body .browser-settings :is(.browser-settings-action, .browser-settings-row button:not(.browser-settings-switch)):enabled:hover {
   border-color: var(--primary); color: var(--primary); background: var(--primary-muted);
 }
+.browser-settings-action { display: inline-flex; align-items: center; gap: 6px; }
+.settings-body .browser-settings .browser-settings-action {
+  border-color: color-mix(in srgb, var(--border) 70%, transparent); transition: all 200ms;
+}
+.settings-body .browser-settings .browser-settings-action:enabled:hover {
+  transform: translateY(-1px); border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface)); box-shadow: 0 2px 6px #0002;
+}
+.settings-body .browser-settings .browser-settings-action:enabled:active { transform: none; }
+.settings-body .browser-settings .browser-settings-action:disabled { opacity: .4; cursor: not-allowed; }
+.browser-settings-action:focus-visible, .browser-chrome-install-summary:focus-visible, .browser-chrome-connection-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 25%, transparent); outline-offset: 2px;
+}
+.browser-settings-action svg { width: 14px; height: 14px; flex: none; }
+.browser-settings-action[aria-busy=true] svg { animation: browser-settings-refresh 1s linear infinite; }
+@keyframes browser-settings-refresh { to { transform: rotate(360deg); } }
+
+.browser-chrome-install-heading, .browser-chrome-install-title { flex-wrap: wrap; }
+.browser-chrome-install-title { display: flex; align-items: center; gap: 8px; }
+.browser-chrome-install-version {
+  padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+  color: var(--text-secondary); font-size: 11px; font-weight: 500;
+}
+.browser-chrome-install-body {
+  display: grid; gap: 6px; padding: 12px 16px; color: var(--text-secondary); font-size: 12px; line-height: 20px;
+}
+.settings-body .browser-chrome-install-body p { margin: 0; font: inherit; }
+.browser-chrome-install-body code { padding: 2px 6px; border-radius: 4px; background: var(--surface-raised); user-select: all; }
+.browser-chrome-install-summary {
+  display: flex; width: fit-content; align-items: center; gap: 6px; padding-block: 4px;
+  border-radius: 6px; list-style: none; cursor: pointer;
+}
+.browser-chrome-install-summary::-webkit-details-marker { display: none; }
+.browser-chrome-install-summary:hover { color: var(--primary); }
+.browser-chrome-install-summary svg, .browser-chrome-connection-toggle > svg {
+  flex: none; transform: rotate(-90deg); transition: transform 150ms;
+}
+.browser-chrome-install-summary svg { width: 14px; height: 14px; }
+details[open] > .browser-chrome-install-summary svg, .browser-chrome-connection-toggle[aria-expanded=true] > svg { transform: none; }
+.browser-chrome-install-steps { margin: 8px 0 0; padding-inline-start: 22px; list-style: decimal; }
+.browser-chrome-install-steps li + li { margin-top: 4px; }
+
+.browser-chrome-connection-group { min-width: 0; padding-inline: 16px; }
+.browser-chrome-connection-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 10px; }
+.settings-body .browser-settings .browser-chrome-connection-toggle {
+  display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0;
+  padding: 6px 0; border: 0; border-radius: 6px; background: transparent; color: var(--foreground);
+  font-size: 13px; font-weight: 600; text-align: start;
+}
+.settings-body .browser-settings .browser-chrome-connection-toggle:hover { color: var(--primary); }
+.browser-chrome-connection-row .browser-settings-actions { margin-inline-start: auto; }
+.browser-chrome-connection-toggle > svg { width: 16px; height: 16px; color: var(--text-secondary); }
+.browser-chrome-recommended {
+  border-radius: 6px; padding: 2px 6px; background: var(--primary-muted); color: var(--primary);
+  font-size: 11px; font-weight: 500;
+}
+.settings-body .browser-settings .browser-chrome-test-success { color: var(--primary); }
+span.browser-chrome-test-success { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+span.browser-chrome-test-success:empty { display: none; }
+.settings-body p.browser-chrome-test-error { display: flex; align-items: start; gap: 6px; margin: 0; padding-bottom: 12px; font-size: 12px; line-height: 20px; }
+:is(.browser-chrome-test-success, .browser-chrome-test-error) svg { width: 16px; height: 16px; flex: none; }
+.browser-chrome-test-error svg { margin-top: 2px; }
+.settings-body .browser-chrome-connection[data-presentation=settings] { padding: 0 0 12px 24px; border: 0; border-radius: 0; }
+.settings-body .browser-chrome-connection[data-presentation=settings] p { margin: 0; font-size: 12px; line-height: 20px; }
+
 .browser-settings-select { position: relative; display: block; width: fit-content; max-width: min(320px, 50%); flex: none; }
 .browser-settings-select > svg {
   position: absolute; top: 50%; right: 12px; width: 16px; height: 16px; transform: translateY(-50%); pointer-events: none;
@@ -66,3 +132,8 @@
   .browser-settings-actions { flex-shrink: 0; }
   .browser-custom-search .browser-settings-actions { max-width: 100%; }
 }
+
+.browser-chrome-connection-group + .browser-chrome-connection-group { border-top: 1px solid var(--border); }
+.browser-chrome-extra-settings { padding: 0 0 12px 24px; font-size: 12px; line-height: 20px; }
+.browser-chrome-extra-settings .browser-settings-row { padding-inline: 0; }
+.browser-chrome-cdp-details ol { margin: 4px 0 0; padding-inline-start: 20px; list-style: decimal; }

@@ -1,5 +1,8 @@
 import type { AttachmentStore, PromptContentPart } from '@deepseek-ai/dsh-attachment';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import type { ContentBlock, ImageBlock } from '@deepseek-ai/dsh-llm';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
+
+import { browserToolName } from '../../../plugins/extensions/browser-control/browserToolContract.js';
 
 import type { Attachment, Upload } from '../../shared/protocol.js';
 
@@ -44,9 +47,26 @@ export async function preview(store: AttachmentStore, content: readonly ContentB
   const block = content.slice(1).filter(describe)[index];
   const file = block && describe(block);
   if (file && block.type === 'image') {
-    const image = await store.readImage(block.attachment);
-    return { ...file, data: Buffer.from(image.data).toString('base64') };
+    return previewImage(store, block, file);
   }
   if (file && block.type === 'text') return { ...file, data: block.text.slice(textHeader.length + file.name.length + 1) };
   throw new Error('Missing attachment');
+}
+
+export async function previewImage(store: AttachmentStore, block: ImageBlock, file: Attachment): Promise<Upload> {
+  const image = await store.readImage(block.attachment);
+  return { ...file, data: Buffer.from(image.data).toString('base64') };
+}
+
+export function browserScreenshot(result: SessionEvent<'tool/result'>, call: SessionEvent<'tool/call'> | undefined) {
+  const message = result.data.message;
+  if (!call || call.data.name !== browserToolName || call.data.callId !== message.toolCallId || message.isError ||
+      !result.sourceEventSeqs?.includes(call.seq) || call.data.arguments.length > 4000) return;
+  try {
+    const input = JSON.parse(call.data.arguments) as { action?: unknown; deliver?: unknown } | null;
+    if (input?.action !== 'screenshot' || input.deliver !== true) return;
+  } catch { return; }
+  const block = message.content.find(block => block.type === 'image');
+  const file = block && describe(block);
+  if (block && file) return { block, file };
 }

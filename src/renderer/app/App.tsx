@@ -11,8 +11,10 @@ import type { Diagram } from '../../../plugins/extensions/drawio/contracts.js';
 import { DrawioCanvas } from '../../../plugins/extensions/drawio/app';
 import { DrawioIcon } from '../../../plugins/extensions/drawio/icon';
 import { browserLinkAddress } from '@shared/browser/browser-link.js';
+import { useBrowserControl } from '@/features/browser/BrowserControl';
 import { webAddress } from '@shared/browser/browser.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
+import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
   ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
   Status, SteerReceipt, type WorkspaceSelection,
@@ -112,6 +114,7 @@ export function Desktop() {
   const language = i18nService.getLanguage();
   const t = labels[language];
   const [state, update] = useState<Snapshot>();
+  const browserControl = useBrowserControl(state?.sessionId ?? '');
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | SettingsTarget>(false);
   const [page, setPage] = useState<DesktopPage>('chat');
@@ -269,7 +272,7 @@ export function Desktop() {
       if (id !== scheduleSessionId || !canRunSchedule || pending.current ||
           document.querySelector('dialog[open], #workspace-picker, #cancel-dictation:not([data-phase=error])')) return false;
       let accepted = false;
-      await perform(async () => { accepted = await api.send(text, id) === SendReceipt.Accepted; });
+      await perform(async () => { accepted = await api.sendScheduled(text, id) === SendReceipt.Accepted; });
       if (!accepted) throw new Error('Schedule submission unconfirmed');
       return true;
     },
@@ -525,8 +528,10 @@ export function Desktop() {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
         if (disablingDraw && !canLeaveDrawing()) return;
         void perform(async () => {
-          const { model: id, baseURL, drawEnabled, askEnabled, browserEnabled } = model;
-          const next = await api.configure({ id: model.activeId, model: id, baseURL, drawEnabled, askEnabled, browserEnabled, [key]: !model[key] });
+          const { model: id, baseURL, drawEnabled, askEnabled } = model;
+          const next = key === 'browserEnabled'
+            ? await api.configure({ type: 'browserControl', enabled: !model.browserEnabled })
+            : await api.configure({ id: model.activeId, model: id, baseURL, drawEnabled, askEnabled, [key]: !model[key] });
           if (disablingDraw) closeDrawing();
           setModel(next);
         });
@@ -581,14 +586,18 @@ export function Desktop() {
             const web = browserLinkAddress(action?.dataset.webUrl);
             if (web) {
               if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
-              else void api.openSystemBrowserLink(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+              else {
+                const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
+                void external(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+              }
               return;
             }
             const review = action?.dataset.reviewPath;
             const path = review ?? action?.dataset.filePath;
             if (!path || !model.workspace) return;
-            if (!review && /\.html?$/i.test(path) && browserHtmlLinkTarget === BrowserLinkTarget.System) {
-              void api.files.open(model.workspace, path, 'default').catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+            if (!review && browserHtmlLinkTarget !== BrowserLinkTarget.Embedded && filePreviewKind(path) === 'html') {
+              const destination = browserHtmlLinkTarget === BrowserLinkTarget.Chrome ? 'chrome' : 'default';
+              void api.files.open(model.workspace, path, destination).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
               return;
             }
             showWorkspace(true);
@@ -693,7 +702,7 @@ export function Desktop() {
         </div>
       </section>
       <Panel key={restarting ? browserOwner : sessionId} state={state} sessionId={restarting ? browserOwner : sessionId}
-        model={model} locked={locked}
+        model={model} browserControl={browserControl} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
@@ -736,7 +745,7 @@ export function Desktop() {
     </main>
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
-    {settings && <Settings initial={settings} model={model} state={state} plugins={plugins}
+    {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} browserControl={browserControl}
       onWorktree={async request => {
         if (pending.current || !canLeave()) return;
         const next = await api.worktrees.apply(request);
@@ -748,10 +757,6 @@ export function Desktop() {
       }}
       onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
       onOpenHistory={openEmbeddedPage}
-      onBrowserControl={async browserEnabled => {
-        const { activeId, model: id, baseURL, askEnabled, drawEnabled } = model;
-        setModel(await api.configure({ id: activeId, model: id, baseURL, askEnabled, drawEnabled, browserEnabled }));
-      }}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {
         const keepSession = 'type' in input && (

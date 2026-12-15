@@ -4,6 +4,7 @@ import { copyFile, link, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { shell, type DownloadItem, type Session, type WebContents } from 'electron';
 
+import { claimBrowserFileDownload } from '../agent/browser-file-operations.js';
 import { type BrowserDownload, webAddress } from '../../../shared/browser/browser.js';
 
 interface DownloadLocation {
@@ -53,6 +54,7 @@ export function browserDownloads(network: Session, admitted: (page: WebContents,
   type Entry = { view: BrowserDownload; item?: DownloadItem; path?: string };
   const items = new Map<string, Entry>();
   network.on('will-download', (event, item, page) => {
+    if (claimBrowserFileDownload(event, item, page)) return;
     const urls = item.getURLChain();
     if (!urls.length || urls.some(url => !webAddress(url)) || !admitted(page, urls[0]) ||
         [...items.values()].filter(row => row.view.pending).length >= 3) {

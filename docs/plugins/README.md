@@ -11,7 +11,7 @@
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
 | 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
 | 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill` 和 `@deepseek-ai/dsh-skill-filesystem` | 在主会话打开时发现本机和当前工作目录的技能，技能页显示这些技能，助手通过 `load_skill` 读取 |
-| [浏览器操作](extensions/embedded-browser/README.md) | [本地工具](../../plugins/extensions/embedded-browser/index.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
+| [Browser Control](extensions/browser-control/README.md) | [本地工具](../../plugins/extensions/browser-control/index.ts) | 默认启用，开关对所有模型生效。统一注册 `browser` 和浏览器自动化技能，支持内置、Chrome 扩展和远程调试。网页动作逐次审批 |
 | [电脑操控](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/index.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
 | [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循会话权限模式，默认逐次审批 |

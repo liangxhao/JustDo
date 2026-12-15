@@ -2,6 +2,8 @@ import type { SelectedAttachment } from '../protocol.js';
 import type { BrowserOptionsBridge } from './browser-options.js';
 import type { BrowserAnnotationBridge } from './browser-annotation.js';
 import type { BrowserImportBridge } from './browser-import.js';
+import type { BrowserRecordingTarget, RecordingActionType } from './browser-recording-guest.js';
+import type { RecordingInteraction } from './recording-details.js';
 
 export const BrowserChannel = {
   State: 'browser:state',
@@ -18,9 +20,44 @@ export const BrowserChannel = {
   DownloadClear: 'browser:download-clear',
   DownloadLocation: 'browser:download-location',
   Demonstration: 'browser:demonstration',
+  RecordingReview: 'browser:recording-review',
+  RecordingExport: 'browser:recording-export',
   Picture: 'browser:picture',
   Pictures: 'browser:pictures',
+  ControlState: 'browser-control:state',
+  ControlUpdate: 'browser-control:update',
+  ControlEmbedded: 'browser-control:embedded',
+  ControlAutomatic: 'browser-control:automatic',
+  ControlTestCdp: 'browser-control:test-cdp',
+  ControlPair: 'browser-control:pair',
+  ControlReveal: 'browser-control:reveal',
+  ControlDisconnect: 'browser-control:disconnect',
+  ControlFocus: 'browser-control:focus',
 } as const;
+
+export type BrowserTarget = 'embedded' | 'chrome';
+
+export interface BrowserControlView {
+  sessionId: string;
+  effective: BrowserTarget;
+  embeddedAllowed: boolean;
+  switching: boolean;
+  bundledExtensionVersion?: string;
+  automaticPairing?: { available: boolean; enabled: boolean };
+  chrome: { connected: boolean; screenshot?: boolean; page?: { url: string; title: string } };
+}
+
+export interface BrowserControlBridge {
+  state(sessionId: string): Promise<BrowserControlView>;
+  subscribe(listener: (state: BrowserControlView) => void): () => void;
+  setEmbeddedAllowed(allowed: boolean): Promise<BrowserControlView>;
+  setAutomaticPairing(approved: boolean): Promise<BrowserControlView>;
+  testCdp(): Promise<void>;
+  pairing(sessionId: string): Promise<{ endpoint: string; code: string; expiresAt: number }>;
+  revealExtension(): Promise<boolean>;
+  disconnect(sessionId: string): Promise<BrowserControlView>;
+  focusChrome(sessionId: string): Promise<boolean>;
+}
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string; lastVisitAt?: number };
@@ -54,11 +91,18 @@ export interface BrowserDownload {
 }
 export interface BrowserStep {
   id: number;
-  kind: 'page' | 'click' | 'scroll' | 'note' | 'picture';
+  kind: 'page' | 'note' | 'picture' | RecordingActionType;
   address: string;
   text: string;
+  target?: BrowserRecordingTarget;
+  value?: string;
+  interaction?: RecordingInteraction;
+  sensitive?: boolean;
+  captureFor?: number;
+  relatedStep?: number;
+  note?: string;
 }
-export const demoLimit = { steps: 100, requests: 80, pictures: 4 } as const;
+export const demoLimit = { steps: 200, requests: 2000, pictures: 12, pictureBytes: 10 * 1024 * 1024 } as const;
 export interface BrowserExchange {
   id: number;
   step?: number;
@@ -66,8 +110,14 @@ export interface BrowserExchange {
   status: number;
   milliseconds: number;
   site: number;
+  resource?: 'api' | 'document';
+  address?: string;
+  outcome?: 'complete' | 'failed' | 'cancelled' | 'redirected';
+  failure?: 'dns' | 'tls' | 'timeout' | 'blocked' | 'connection' | 'other';
+  crossOrigin?: true;
 }
 export interface BrowserRecording {
+  id: number;
   recording: boolean;
   paused?: boolean;
   pictures: boolean;
@@ -75,8 +125,16 @@ export interface BrowserRecording {
   steps: BrowserStep[];
   requests: BrowserExchange[];
 }
-export type DemonstrationAction = 'stop' | 'pause' | 'resume' | 'clear' | 'capture' |
-  { type: 'start'; pictures: boolean; network: boolean } | { type: 'remove'; id: number };
+export type DemonstrationAction = 'stop' | 'pause' | 'resume' | 'capture' |
+  { type: 'start'; pictures: boolean; network: boolean };
+export type RecordingReviewAction = 'clear' | { type: 'remove'; id: number };
+export type RecordingReviewSource = { sessionId: string; recordingId: number };
+export type RecordingReviewExport = {
+  title: string;
+  note?: string;
+  steps: { id: number; note?: string; value?: string }[];
+  requests: number[];
+};
 
 export interface BrowserState {
   tabs: { id: string; title: string; url: string; faviconUrl?: string }[];
@@ -96,6 +154,7 @@ export interface BrowserState {
 }
 
 export interface BrowserBridge {
+  control: BrowserControlBridge;
   options: BrowserOptionsBridge;
   annotation: BrowserAnnotationBridge;
   imports: BrowserImportBridge;
@@ -113,8 +172,10 @@ export interface BrowserBridge {
   clearDownloads(): Promise<void>;
   downloadLocation(action?: DownloadLocationAction): Promise<DownloadLocation>;
   demonstration(id: string, action: DemonstrationAction): Promise<boolean>;
-  picture(id: string, step: number): Promise<string | undefined>;
-  pictures(id: string, sessionId: string, steps: number[]): Promise<SelectedAttachment[] | undefined>;
+  reviewRecording(source: RecordingReviewSource, action: RecordingReviewAction): Promise<boolean>;
+  exportRecording(source: RecordingReviewSource, selection: RecordingReviewExport): Promise<string | undefined>;
+  picture(source: RecordingReviewSource, step: number): Promise<string | undefined>;
+  pictures(source: RecordingReviewSource, steps: number[]): Promise<SelectedAttachment[] | undefined>;
 }
 
 // Canonical HTTP(S) URLs only. Relative addresses and protocol conversion

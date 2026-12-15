@@ -4,11 +4,13 @@ import { resolve } from 'node:path';
 
 import { app, type BrowserWindow, session, WebContentsView } from 'electron';
 
-import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, webAddress } from '../../shared/browser/browser.js';
+import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, type RecordingReviewSource,
+  webAddress } from '../../shared/browser/browser.js';
 import { AnnotationChannel } from '../../shared/browser/browser-annotation.js';
 import type { ProxyConfig } from '../../shared/network/proxy.js';
 import type { SelectedAttachment } from '../../shared/protocol.js';
-import { browserTools } from './agent/browser-tools.js';
+import { browserDiagnostics } from './agent/browser-diagnostics.js';
+import { browserTools, type BrowserWorkspaceFor } from './agent/browser-tools.js';
 import { browserAnnotation } from './browser-annotation.js';
 import { connectBrowserOptions } from './browser-options.js';
 import { connectBrowserImport } from './data/browser-import.js';
@@ -16,6 +18,7 @@ import { browserPopup } from '../core/window/browser-popup.js';
 import { browserDownloads } from './downloads/browser-downloads.js';
 import { browserDownloadLocation } from './downloads/browser-download-location.js';
 import { browserDemonstration } from './recording/browser-demonstration.js';
+import { publishBrowserRecording } from './recording/browser-recording-artifact.js';
 import { loadBrowserFavicon, normalizeBrowserFavicon } from './history/browser-favicon.js';
 import { withJsonFile } from '../storage/replace-file.js';
 
@@ -111,6 +114,7 @@ function viewport(input: unknown): BrowserBounds | undefined {
 
 interface Tab {
   id: string;
+  owner: string;
   url: string;
   title: string;
   faviconUrl?: string;
@@ -121,10 +125,14 @@ interface Tab {
 
 type AdmitPictures = (session: string, collect: () => { name: string; bytes: ArrayBuffer }[] | undefined) =>
   Promise<SelectedAttachment[] | undefined>;
+type RecordingWorkspace = (sessionId: string, current: () => boolean) => Parameters<typeof publishBrowserRecording>[0] | undefined;
 
 export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirectory: string, testing: boolean,
   language: () => string, tabLimit: () => number,
-  admitPictures: AdmitPictures) {
+  admitPictures: AdmitPictures, onControlInvalidated: () => void, backgroundNetwork?: {
+    started(details: Electron.OnBeforeRequestListenerDetails): void;
+    finished(details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails): void;
+  }, workspaceFor?: BrowserWorkspaceFor, recordingWorkspace?: RecordingWorkspace) {
   const file = resolve(browserDirectory, 'browser-visits.json');
   const isolated = session.fromPartition(partition);
   isolated.setPermissionRequestHandler((_sender, _permission, respond) => respond(false));
@@ -154,49 +162,88 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   }
   function readyPage() {
     const page = visiblePage();
-    if (page && active && bounds && !active.error && !demonstration.isRecording() && !annotation.active() &&
+    if (page && active?.owner === sessionId && bounds && !active.error && !demonstration.isRecording() && !annotation.active() &&
         !page.isLoadingMainFrame() && page.getURL() === active.url) return page;
   }
   let sessionId = '';
+  let started = false;
+  const diagnostics = browserDiagnostics();
   const demonstration = browserDemonstration({
-    win, requests: isolated.webRequest, current: () => (testing || win.isFocused()) ? visiblePage() : undefined,
+    win, current: () => active?.owner === sessionId && (testing || win.isFocused()) ? visiblePage() : undefined,
     address: url => visit(url, '', false)?.url, publish, zh: () => language() === 'zh',
   });
   isolated.webRequest.onBeforeRequest((details, next) => {
     const frame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
-    if (!frame) demonstration.begin(details);
+    if (details.resourceType === 'xhr' || (details.resourceType === 'mainFrame' && webAddress(details.url))) demonstration.begin(details);
+    if (!frame) {
+      backgroundNetwork?.started(details);
+      const page = active?.view?.webContents;
+      if (page && active?.owner === sessionId && page.id === details.webContentsId) diagnostics.begin(page, details);
+    }
     next({ cancel: frame && !webAddress(details.url) });
   });
+  const finishRequest = (details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails) => {
+    demonstration.finish(details);
+    backgroundNetwork?.finished(details);
+    diagnostics.finish(details);
+  };
+  isolated.webRequest.onCompleted(finishRequest);
+  isolated.webRequest.onErrorOccurred(finishRequest);
+  isolated.webRequest.onBeforeRedirect(details => demonstration.finish(details));
   const tools = browserTools({
+    workspaceFor,
     onExecute: page => downloadIntents.delete(page),
     testing, get zh() { return language() === 'zh'; },
-    navigate: address => !!active && navigate(active, address),
+    async navigate(address) {
+      const tab = active;
+      if (!tab || !navigate(tab, address)) return;
+      const ready = (await waitForToolPage(tab)) === 'ready';
+      return { ...targetSummary(tab), ready };
+    },
+    canUseTabs: () => !!sessionId && windowVisible() && !demonstration.isRecording() && !annotation.active(),
+    currentTab: () => active?.owner === sessionId ? targetSummary(active) : undefined,
+    tabs: () => [...tabs.values()].filter(tab => tab.owner === sessionId).map(targetSummary),
+    async openTab(address) {
+      const tab = openApproved(address);
+      if (!tab) return;
+      const ready = (await waitForToolPage(tab)) === 'ready';
+      return { ...targetSummary(tab), ready };
+    },
+    focusTab: id => {
+      const tab = tabs.get(id);
+      if (tab?.owner !== sessionId) return false;
+      select(tab);
+      approvedTab = { sessionId, tabId: tab.id };
+      publish();
+      return true;
+    },
+    closeTab: id => {
+      const tab = tabs.get(id);
+      if (tab?.owner !== sessionId) return false;
+      closeTab(tab);
+      return true;
+    },
+    start: () => { started = true; },
+    stop: () => {
+      started = false;
+      if (active?.owner === sessionId) select(undefined);
+      for (const tab of tabs.values()) {
+        if (tab.owner !== sessionId) continue;
+        tabs.delete(tab.id);
+        release(tab);
+      }
+      capacity = false;
+      publish();
+    },
+    diagnostics: diagnostics.read,
     canOpenFirst: () => !!sessionId && tabs.size === 0 && windowVisible() && !demonstration.isRecording(),
     async openFirst(address) {
-      if (!open(address) || !active) throw new Error('Could not open the browser tab');
-      const tab = active;
-      const owner = sessionId;
-      approvedTab = { sessionId: owner, tabId: tab.id };
-      publish();
-      // The native load and Renderer viewport can become ready in either order.
-      const fallback = 'The first browser tab was opened. Ask the user to confirm the page is visible and loaded before requesting a snapshot.';
-      const deadline = performance.now() + 5000;
-      return new Promise<string>(resolve => {
-        let timer: NodeJS.Timeout | undefined;
-        function finish(result: string) {
-          clearTimeout(timer);
-          if (notifyFirstPage === check) notifyFirstPage = undefined;
-          resolve(result);
-        }
-        function check() {
-          if (active !== tab || sessionId !== owner || !windowVisible() || performance.now() >= deadline) finish(fallback);
-          else if (tab.error) finish('Opened the first browser tab, but the page failed to load.');
-          else if (readyPage()) finish('The first browser tab is ready. Request a separate snapshot to read it.');
-        }
-        notifyFirstPage = check;
-        check();
-        if (notifyFirstPage === check) timer = setTimeout(() => finish(fallback), 5000);
-      });
+      const tab = openApproved(address);
+      if (!tab) throw new Error('Could not open the browser tab');
+      const state = await waitForToolPage(tab);
+      if (state === 'failed') return 'Opened the first browser tab, but the page failed to load.';
+      if (state === 'ready') return 'The first browser tab is ready. Request a separate snapshot to read it.';
+      return 'The first browser tab was opened. Ask the user to confirm the page is visible and loaded before requesting a snapshot.';
     },
     address: value => visit(value, '', false)?.url,
     current: readyPage,
@@ -212,7 +259,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   }, publish, location, testing ? app.getPath('userData') : undefined);
   function optionTarget() {
     const web = active?.view?.webContents;
-    if (!active || !web || web.isDestroyed() || active.error || web.isLoadingMainFrame() ||
+    if (!active || active.owner !== sessionId || !web || web.isDestroyed() || active.error || web.isLoadingMainFrame() ||
         web.getURL() !== active.url || !windowVisible() || tools.automating()) return;
     return { id: active.id, web, document: sessionId + ':' + documentRevision, revision: documentRevision,
       visible: active.view?.getVisible() === true };
@@ -226,7 +273,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   listen(AnnotationChannel.Start, async (id, revision) => {
     if (revision !== documentRevision) return;
     const frame = await annotation.start(id);
-    if (frame) tools.invalidate();
+    if (frame) invalidateControl();
     return frame;
   });
   listen(AnnotationChannel.Inspect, annotation.inspect);
@@ -242,30 +289,48 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     clearHistory: () => removeVisits(undefined), clearDownloads: downloads.clear, clearPasswords: imports.clearPasswords,
     language, downloadPath: location.defaultPath,
   });
-  function changeDocument() {
+  function changeDocument(keepEmulation = false) {
     documentRevision++;
     options.invalidate();
     annotation.clear();
-    tools.invalidate();
+    invalidateControl(keepEmulation);
+  }
+
+  function invalidateControl(keepEmulation = false) {
+    tools.invalidate(keepEmulation);
+    onControlInvalidated();
   }
 
   listen(BrowserChannel.Download, (id, action) => downloads.act(id, action));
   listen(BrowserChannel.DownloadClear, downloads.clear);
   listen(BrowserChannel.DownloadLocation, location.change);
-  listen(BrowserChannel.Demonstration, (id, action) => {
-    if (!active || id !== active.id || tools.automating() || annotation.active()) return false;
+  listen(BrowserChannel.Demonstration, async (id, action) => {
+    if (!active || active.owner !== sessionId || id !== active.id || tools.automating() || annotation.active()) return false;
     if (action === 'capture') return demonstration.capture();
-    if (!demonstration.act(action)) return false;
-    if (demonstration.isRecording()) tools.invalidate();
+    if (!await demonstration.act(action)) return false;
+    if (demonstration.isRecording()) invalidateControl();
     return true;
   });
-  listen(BrowserChannel.Picture, (id, step) => active?.id === id && active ? demonstration.preview(step) : undefined);
-  listen(BrowserChannel.Pictures, async (id, input) => {
-    const source = input as { sessionId?: string; steps?: unknown };
-    if (!active || id !== active.id || !sessionId || source?.sessionId !== sessionId) return;
+  function currentReview(input: unknown): input is RecordingReviewSource {
+    const source = input as Partial<RecordingReviewSource> | null;
+    return !!sessionId && source?.sessionId === sessionId && demonstration.isReview(source.recordingId);
+  }
+  listen(BrowserChannel.RecordingReview, (source, action) => currentReview(source) && demonstration.review(action));
+  listen(BrowserChannel.RecordingExport, async (source, selection) => {
+    if (!currentReview(source)) return;
+    const revision = demonstration.reviewRevision();
+    const recording = demonstration.exportSelection(selection);
+    const workspace = recording && recordingWorkspace?.(source.sessionId, () =>
+      currentReview(source) && demonstration.reviewRevision() === revision);
+    if (!workspace || !recording) return;
+    try { return await publishBrowserRecording(workspace, recording); }
+    catch { return; }
+  });
+  listen(BrowserChannel.Picture, (source, step) => currentReview(source) ? demonstration.preview(step) : undefined);
+  listen(BrowserChannel.Pictures, async (source, steps) => {
+    if (!currentReview(source)) return;
     try {
-      return await admitPictures(sessionId, () => active?.id === id && sessionId === source.sessionId
-        ? demonstration.collect(source.steps) : undefined);
+      return await admitPictures(source.sessionId, () => currentReview(source) ? demonstration.collect(steps) : undefined);
     } catch { return; }
   });
 
@@ -357,7 +422,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       }
     }
     if (!visible && view.getVisible()) {
-      tools.invalidate();
+      invalidateControl();
       demonstration.invalidate();
       downloadIntents.delete(view.webContents);
       active?.popup?.close();
@@ -370,7 +435,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   }
   // Only the newly selected tab can receive its next viewport. Delayed layout
   // messages from another tab cannot expose a different WebContentsView.
-  function select(tab?: Tab) {
+  function select(tab?: Tab, kind: 'openTab' | 'switchTab' = 'switchTab') {
     capacity = false;
     if (tab === active) return;
     approvedTab = undefined;
@@ -378,6 +443,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     changeDocument();
     position();
     active = tab;
+    if (tab) demonstration.selectPage(kind);
   }
   function release(tab: Tab) {
     tab.popup?.close();
@@ -390,7 +456,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   }
   function dispose() {
     demonstration.clear();
-    tools.invalidate();
+    invalidateControl();
     select(undefined);
     for (const tab of tabs.values()) release(tab);
     tabs.clear();
@@ -399,6 +465,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   function createPage(tab: Tab) {
     const current = new WebContentsView({ webPreferences: {
       session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
+      preload: resolve(__dirname, 'browser-recording-guest.cjs'),
       webSecurity: true, allowRunningInsecureContent: false, navigateOnDragDrop: false,
       disableDialogs: true, autoplayPolicy: 'document-user-activation-required',
     } });
@@ -446,6 +513,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       if (input.type === 'keyDown' && !input.isAutoRepeat && (input.key === 'Enter' || input.key === ' ')) userInput();
     });
     demonstration.bind(page);
+    diagnostics.bind(page);
     page.setAudioMuted(true);
     function authenticate(contents: Electron.WebContents) {
       let answered: symbol | undefined;
@@ -488,9 +556,10 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     page.on('will-prevent-unload', event => event.preventDefault());
     page.on('did-start-navigation', event => {
       if (tab.view !== current || !event.isMainFrame) return;
+      diagnostics.reset(page);
       if (tab === active) {
-        changeDocument();
-        demonstration.invalidate();
+        changeDocument(true);
+        demonstration.invalidate(page);
       }
       const address = webAddress(event.url);
       if (!address) return;
@@ -535,6 +604,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       if (!tab.error && address) {
         applyNavigationAddress(tab, address);
         if (!iconCandidates) requestIcon([]);
+        demonstration.page(page);
       }
       publish();
     });
@@ -555,7 +625,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   function navigate(tab: Tab, value: unknown, fromAddressBar = false) {
     const address = webAddress(value);
     if (!address) return false;
-    if (tab === active) changeDocument();
+    if (tab === active) changeDocument(!!tab.view);
     const view = tab.view ?? createPage(tab);
     applyNavigationAddress(tab, address);
     tab.error = undefined;
@@ -573,12 +643,60 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       publish();
       return false;
     }
-    const tab: Tab = { id: randomUUID(), url, title: '' };
+    const tab: Tab = { id: randomUUID(), owner: sessionId, url, title: '' };
     tabs.set(tab.id, tab);
-    if (!background) select(tab);
+    if (!background) select(tab, 'openTab');
     navigate(tab, url, fromAddressBar);
     publish();
     return tab;
+  }
+
+  function targetSummary(tab: Tab) {
+    return { targetId: tab.id, url: tab.url, title: tab.title };
+  }
+
+  function openApproved(address: string) {
+    const tab = open(address);
+    if (!tab) return;
+    approvedTab = { sessionId, tabId: tab.id };
+    publish();
+    return tab;
+  }
+
+  function waitForToolPage(tab: Tab) {
+    const owner = sessionId;
+    // Native load completion and Renderer viewport updates can arrive in either order.
+    const deadline = performance.now() + 5000;
+    return new Promise<'ready' | 'failed' | 'unconfirmed'>(resolve => {
+      let timer: NodeJS.Timeout | undefined;
+      function finish(result: 'ready' | 'failed' | 'unconfirmed') {
+        clearTimeout(timer);
+        if (notifyFirstPage === check) notifyFirstPage = undefined;
+        resolve(result);
+      }
+      function check() {
+        if (active !== tab || sessionId !== owner || !windowVisible() || performance.now() >= deadline) finish('unconfirmed');
+        else if (tab.error) finish('failed');
+        else if (readyPage()) finish('ready');
+      }
+      notifyFirstPage = check;
+      check();
+      if (notifyFirstPage === check) timer = setTimeout(() => finish('unconfirmed'), 5000);
+    });
+  }
+
+  function closeTab(tab: Tab) {
+    if (tab === active) {
+      if (tab.view) demonstration.closePage(tab.view.webContents);
+      const order = [...tabs.values()];
+      const index = order.indexOf(tab);
+      select(order[index + 1] ?? order[index - 1]);
+    }
+    tabs.delete(tab.id);
+    release(tab);
+    capacity = false;
+    if (!tabs.size && demonstration.isRecording()) void demonstration.act('stop');
+    publish();
   }
 
   listen(BrowserChannel.State, snapshot);
@@ -607,14 +725,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       return;
     }
     if (action === 'close') {
-      const order = [...tabs.values()];
-      const index = order.indexOf(tab);
-      if (tab === active) select(order[index + 1] ?? order[index - 1]);
-      tabs.delete(tab.id);
-      release(tab);
-      capacity = false;
-      if (!tabs.size && demonstration.isRecording()) demonstration.act('stop');
-      publish();
+      closeTab(tab);
       return;
     }
     if (tab !== active) return;
@@ -664,11 +775,18 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     historyFaviconLifetime.abort();
     dispose();
   });
-  win.on('blur', demonstration.invalidate);
-  win.on('hide', demonstration.invalidate);
-  win.on('minimize', demonstration.invalidate);
+  const suspendRecording = () => demonstration.invalidate();
+  const continueRecording = () => {
+    const page = visiblePage();
+    if (page) demonstration.page(page);
+  };
+  win.on('blur', suspendRecording);
+  win.on('hide', suspendRecording);
+  win.on('minimize', suspendRecording);
+  win.on('focus', continueRecording);
+  win.on('restore', continueRecording);
   const onWindowHidden = () => {
-    tools.invalidate();
+    invalidateControl();
     notifyFirstPage?.();
   };
   win.on('hide', onWindowHidden);
@@ -680,10 +798,19 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   function sync(id: string) {
     if (sessionId === id) return;
     sessionId = id;
+    started = false;
     approvedTab = undefined;
     changeDocument();
     demonstration.clear();
     publish();
   }
-  return { prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel, sync };
+  return {
+    prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel, invalidate: tools.invalidate, finishRun: tools.finishRun, sync,
+    profile: () => isolated, proxyCredentials,
+    safeTarget: (value: unknown) => visit(value, '', false)?.url,
+    tabStatus() {
+      const tabCount = [...tabs.values()].filter(tab => tab.owner === sessionId).length;
+      return { tabCount, running: started || tabCount > 0 };
+    },
+  };
 }

@@ -1,22 +1,24 @@
 # Browser Control 插件与浏览器切换实施方案
 
+当前实现从插件页统一启停 Browser Control。内置浏览器与 Chrome 可在同一会话切换，Chrome 支持扩展自动或手动配对、多个共享标签和日常 Chrome 远程调试。已实现的动作见[Browser Control](../plugins/extensions/browser-control/README.md)。后台内置页和定时任务的独立标签已经接入逐项审批。内置浏览器的 PDF、工作区上传下载、对话框、模拟、坐标点击和拖拽已接入。命名浏览器资料与系统资料导入、无人值守预授权和 Chrome 侧栏对话仍在后续阶段。
+
 ## 交付决策
 
-Browser Control 作为 DeepDesk 的**系统内置 DSH 插件**，向模型注册一个 `browser` 工具，通过 Main 统一访问内置浏览器和 Chrome。右侧浏览器工具栏直接切换控制目标。内置网页仍在右侧，Chrome 网页在原 Chrome 窗口。切换保留当前 Harness 会话、草稿、文件及应用标签，也保留已经打开的内置网页。
+Browser Control 作为 DeepDesk 的**系统内置 DSH 插件**，向模型注册一个 `browser` 工具，通过 Main 统一访问内置浏览器和 Chrome。浏览器设置管理默认选路，对话中可以为当轮指定浏览器。内置网页仍在右侧，Chrome 网页在原 Chrome 窗口。切换保留当前 Harness 会话、草稿、文件及应用标签，也保留已经打开的内置网页。
 
 插件负责**助手的浏览器工具、工具技能和控制授权**。内置浏览器由桌面宿主拥有，地址栏、标签、搜索与历史、登录、下载、人工截图、录制、标注和审阅均是宿主功能。关闭 Browser Control 后，用户仍可手动浏览、录制、审阅和附入演示。录制结果随用户发送进入对话，沿用草稿和附件链路。插件通过 Main 协调同一网页的控制权，例如录制期间暂停助手的页面变更。助手主动调用工具截图时，由 Browser Control 处理相应授权。
 
-以 JustDo `dev` 的 `197c0a68fa665f9daa2c6a27ecf88fcb555e380d` 为产品功能基线。分阶段交付，从桌面对话切换做到浏览器 UI、工具、Chrome 扩展和后台任务的对应能力。验收只采用该版本已有的实现。dev 的前后台同一网页原地迁移属于候选设计。Chrome 侧栏对话和网站发起对话各有单独的交付阶段。Agent Team、Swarm Workflow 等自定义插件沿用此前的暂缓范围。
+以 JustDo `dev` 的 `3ce7e81a6` 为产品功能基线。分阶段交付，从桌面对话切换做到浏览器 UI、工具、Chrome 扩展和后台任务的对应能力。验收只采用该版本已有的实现。dev 的前后台同一网页原地迁移属于候选设计。Chrome 侧栏对话和网站发起对话各有单独的交付阶段。Agent Team、Swarm Workflow 等自定义插件沿用此前的暂缓范围。
 
 ### 可以搬用的代码
 
 | 从哪里取 | 怎么处理 | 落点 |
 | --- | --- | --- |
 | dev 的浏览器地址栏、标签菜单、容量对话框、设置、录制、标注、人工介入界面 | 优先搬组件结构、样式、键盘交互及测试，连接 DeepDesk 现有的状态、主题、i18n 和 preload。现有实现已经一致的入口直接沿用 | `src/renderer/` 的浏览器和工作区模块 |
-| dev 的工具动作、动作参数、浏览器技能和纯校验 | 保留 `browser` 动作语义和能力描述。技能改为 DSH 的 `SKILL.md`，按真实后端能力引导 | `plugins/extensions/embedded-browser/` |
+| dev 的工具动作、动作参数、浏览器技能和纯校验 | 保留 `browser` 动作语义和能力描述。技能改为 DSH 的 `SKILL.md`，按真实后端能力引导 | `plugins/extensions/browser-control/` |
 | dev 的 Chromium 页面控制、下载文件管理、favicon、录制产物和 Chrome 任务标签逻辑 | 复用独立算法和可移植测试。把依赖旧 guest、插件 SDK 或会话句柄的入口改接 DeepDesk 的 Main 资源与审批 | `src/main/browser/`、`src/main/chrome/` |
-| dev Chrome 扩展的 Options、标签共享、浏览器动作和侧栏页面组件 | 沿用自研界面、同类键盘操作和原有第三方声明。替换旧中继、构建基线和聊天连接，使用独立的 DeepDesk 扩展 ID 及接入协议 | `plugins/chrome-extensions/chrome-assistant/` |
-| dev `plugins/extensions/embedded-browser/index.ts` 的工具注册、运行准入与截图回传 | 以 DSH 原生工具注册、真实调用上下文和附件替换旧内核 SDK、会话绑定、事件和截图交付 | DSH 插件及 `src/host/` |
+| dev Chrome 扩展的 Options、标签共享、浏览器动作和侧栏页面组件 | 沿用自研界面、同类键盘操作和原有第三方声明。替换旧中继、构建基线和聊天连接，使用独立的 DeepDesk 扩展 ID 及接入协议 | `plugins/chrome-extensions/browser-control/` |
+| dev `plugins/extensions/browser-control/index.ts` 的工具注册、运行准入与截图回传 | 以 DSH 原生工具注册、真实调用上下文和附件替换旧内核 SDK、会话绑定、事件和截图交付 | DSH 插件及 `src/host/` |
 
 DSH 插件负责工具、技能、注册生命周期与工具结果呈现。Electron Main 持有真实页面、系统文件能力和用户授予的权限。Chrome 自身的扩展由 Chrome 加载，桌面程序识别随产品发布的扩展身份。DeepDesk 现有导入器可以加载运行在 Node Host 的 Cordis 插件，这次浏览器由**随应用打包的插件和受控宿主接口共同交付**。导入插件继续走现有 API。浏览器操作通过受控服务注入，插件源文件与应用 `src/` 保持独立。[当前插件加载约定](../plugins/README.md)
 
@@ -28,8 +30,7 @@ DSH 插件负责工具、技能、注册生命周期与工具结果呈现。Elec
 | --- | --- |
 | 插件 → 扩展 → Browser Control | 与 dev 一样默认开启。停用撤销当前助手浏览器权限，后续模型请求移除 `browser` 及其技能。手动浏览、录制、标注、审阅、Chrome 安装与连接测试、独立侧栏聊天仍可使用 |
 | 设置 → 浏览器 | 保留 dev 的「允许助手控制内置浏览器」。开启时，跟随设置的桌面对话默认走内置。关闭时默认走 Chrome，并拒绝助手控制内置页。手动内置浏览独立可用 |
-| 右侧浏览器 → 控制目标 | 显示「跟随设置」「内置浏览器」「Chrome」。选择作用于当前会话，Chrome 连接卡片显示当前授权页及「在 Chrome 中查看」。内置模式沿用录制、标注和更多选项。切换保留已录制内容、下载记录、文件和应用标签 |
-| 对话中明确指定目标 | 未绑定页面时，模型可通过参数提出此次选择。Main 使用用户已选目标和权限判断，目标改变会在首次操作审批中明示。用户已明确锁定另一目标时，界面请用户直接切换。已经发出的动作始终归原页面 |
+| 对话中明确指定目标 | 未绑定页面时，模型可通过参数提出此次选择。已绑定页面的操作继续走原连接。在同一会话中需要更换浏览器时，通过下一条消息明确指定 |
 | Chrome 侧栏 | 浏览器操作绑定侧栏所选的 Chrome 标签和当前文档。Chrome 标签跟随与固定会话的选择在扩展侧栏内完成 |
 | 网页及本地 HTML 链接 | 两个下拉项独立设置。选择 Chrome 使用已安装的 Google Chrome，保留系统默认浏览器或应用的独立入口。将网址交给另一浏览器只创建浏览页，页面访问仍走相应授权 |
 | 定时任务 | 延续 dev 的默认与显式选路。内置目标使用离屏任务页。Chrome 使用任务专属标签或经显式配置的受管连接。独立的临时侧聊维持当前功能范围 |
@@ -50,10 +51,10 @@ flowchart LR
 ```
 
 - **插件**挂载 DSH 工具和技能，接收真实 `ToolRunContext`，将调用项目化为窄的宿主请求。工具用按动作区分的参数，规范化深层 `act` 输入。模型可以提出目标、操作或不透明页面引用。连接端点、文件系统根、原生句柄和授权只能由宿主确定。
-- **Main 路由**归 `src/main/browser/`，由现有 `src/main/application.ts` 组装。它按会话保存目标选择和代次，按运行保存连接和页面绑定，管理审批和操作回执。内置页面继续由 `src/main/browser/browser.ts` 持有，Chrome 模块归 `src/main/chrome/`。扩展执行固定动作，网页内容作为不可信数据交付模型。
+- **Main 路由**归 `src/main/browser/`，由现有 `src/main/application.ts` 组装。它按浏览器设置和本轮请求选路，按运行保存连接和页面绑定，管理审批和操作回执。内置页面继续由 `src/main/browser/browser.ts` 持有，Chrome 模块归 `src/main/chrome/`。扩展执行固定动作，网页内容作为不可信数据交付模型。
 - **工具接口**在内置等效通过后将模型入口切为单个 `browser`。现有七项工具先作为内部适配，避免同时公布重复工具。保留操作能力、参数、错误和图片结果在新原生会话中的显示，历史消息由现有原生历史投影读取。
 - **后端边界**支持描述连接能力、绑定目标、只读准备、派发已确认原始动作、撤销和释放。状态查询只返回选路与可用能力，保持页面和连接按需建立。标签枚举只返回当前来源可用的页面。浏览器授权与工作目录权限独立。后台事件按实际连接与版本更新，无需常驻状态轮询。
-- **工具启停**在 Main 立即更新准入，同时更新 Host 后续模型步骤的工具注册。已起始的模型请求可能持有先前工具列表，Main 仍按当前状态拒绝新派发。以 G0 验證动态注册或按步骤过滤。工具栏切换保持同一 Host 和同一 native 会话，切换不会改模型或重启应用。
+- **工具启停**在 Main 立即更新准入，同时更新 Host 后续模型步骤的工具注册。已起始的模型请求可能持有先前工具列表，Main 仍按当前状态拒绝新派发。以 G0 验证动态注册或按步骤过滤。更改浏览器默认设置继续使用同一 Host、模型和原生会话。
 
 ### 动作、引用与批准
 
@@ -88,9 +89,9 @@ stateDiagram-v2
   Unknown --> [*]
 ```
 
-等待审批时切换，直接作废旧审批和引用。已派发时，工具栏显示「正在确认上一个操作」。匹配结果到达后再切换，超时显示「结果待核实」并隔离旧代次，旧操作只能人工核对。新目标从重新观察开始。断开后重连按新代次签发引用。浏览器结果与 DSH 整轮终态分别记录，停止响应和网页空闲只改变可继续操作的权限。
+等待审批时更改内置浏览器开关，直接作废旧审批和引用。已派发时，界面显示「正在确认上一个浏览器操作」。匹配结果到达后再切换，超时显示「结果待核实」并隔离旧代次，旧操作只能人工核对。新目标从重新观察开始。断开后重连按新代次签发引用。浏览器结果与 DSH 整轮终态分别记录，停止响应和网页空闲只改变可继续操作的权限。
 
-当前设备桥需要补足真实 `callId`、可信入口和结构化结果。结果至少区分 `unsupported`、`notDispatched`、`completed` 和 `unknownAfterDispatch`。截图通过 Main 的有界字节接入与 Host 附件服务传递。Main 只保存必要的动作状态和资源身份，原生会话继续由 Harness 保存。[桌面架构](../architecture/desktop.md)
+设备桥使用 Harness 原生 `callId` 关联请求、审批和结果。Main 逐次复核当前 Host、会话、运行和页面。操作派发后的未知结果由工具反馈，截图经 Main 和 Host 附件服务传递。下载与 PDF 在工作目录发布完成后才返回文件路径。[桌面架构](../architecture/desktop.md)
 
 ## 内置浏览器宿主
 
@@ -105,8 +106,8 @@ Main 通过分区和会话键持有标签页顺序、活动页、页面实例和
 ### 用户录制与标注
 
 - 元素注释、画笔、矩形留在 dev 的位置，复用现有截图及添加到草稿。锁定原页面与视口，切页、换文档或改变布局后撤回旧截图。确认添加与发送各自延续现有输入流程。
-- 录制由现有 `src/main/browser/recording/browser-demonstration.ts` 和浏览器界面发起，绑定来源会话、profile 和记录编号。同会话同 profile 的前台标签可以跟随，切换浏览器和隐藏时暂停。返回原页面后仅在原录制范围有效且用户未手动暂停时恢复。Main 按该录制范围采集。
-- 把 dev 审阅组件接入右侧标签，与当前草稿相连。截图、步骤与有界的网络证据进入来源工作区 `.agent-tasks/browser-recordings/<id>/`。审阅编辑发布新的不可变修订。消息保存当次修订引用和用户选择的图片。历史按原工作目录和修订打开。录制界面与文件遵循用户现有权限，机密字段排除或脱敏。无工作目录时可使用明确的步骤预览和纯文本草稿。
+- 录制使用从 dev 移植的隔离网页采集器，Main 按来源会话、可见网页、文档和录制代次验收观察。切换内置网页会跟随前台页面，隐藏或失焦时解除当前页面的采集。
+- 右侧审阅标签支持调整说明、编辑普通输入、移除证据和逐条选择请求。选择工作目录保存时，发布本次审阅的 `.agent-tasks/browser-recordings/rec-<id>.json`，在草稿中附相对路径。图片使用常规消息附件，网络文件包含清理后的元数据。无工作目录时可继续以文本和所选附件发送。[当前录制契约](../features/browser.md#录制和审阅)
 ### 控制权协调与人工接管
 
 Main 在用户录制或标注期间禁止助手变更同一页面。「停止并人工操作」撤销未派发操作，发出一次停止请求，并等待原始浏览器动作收尾。已派发但缺少结论时显示待核实，并保留原网页供用户检查。接管恢复用户输入，现有表单和网页位置仍在。用户通过正常对话发起下一轮，助手重新观察。工具超时、浏览器动作收尾和 DSH 终态各自核对。
@@ -125,7 +126,7 @@ Windows 安装包注册独立的每用户 Native Messaging Host、固定扩展�
 
 ### 日常 Chrome 与两种连接
 
-工具栏保持两个目标。Chrome 目标内部优先选择已连接的扩展。另在设置提供「Chrome 远程调试连接」测试行。采用随包锁定的 **Chrome DevTools MCP** 和 Chrome 支持的现有浏览器授权入口。Chrome 144 及以上的官方自动连接方式需要用户启用，并由 Chrome 确认连接。连接器受 Main 管理，只给当前授权任务新建和操作属于该轮的标签。已打开的个人标签继续走扩展共享路径。浏览器、profile 及连接器启动参数由应用配置决定。 [Chrome DevTools MCP 连接配置](https://developer.chrome.com/docs/devtools/agents/get-started/configuration)
+Chrome 目标内部优先选择已连接的扩展。设置中提供「Chrome 远程调试连接」测试行。采用随包锁定的 **Chrome DevTools MCP** 和 Chrome 支持的现有浏览器授权入口。Chrome 144 及以上的官方自动连接方式需要用户启用，并由 Chrome 确认连接。连接器受 Main 管理，只给当前授权任务新建和操作属于该轮的标签。已打开的个人标签继续走扩展共享路径。浏览器、profile 及连接器启动参数由应用配置决定。 [Chrome DevTools MCP 连接配置](https://developer.chrome.com/docs/devtools/agents/get-started/configuration)
 
 用户显式启用日常 Chrome 后，扩展确实不可用或明确回复首个新建任务页请求未派发时，可采用已授权的日常连接。绑定页面后，原连接负责该页效果及回执。用户也可只安装扩展。企业需要隔离运行时可另选受管 Chrome profile，并明确其登录及数据范围。应用只使用官方支持的连接方式，保持 Chrome 自身的授权。Chrome 对默认数据目录的命令行调试开关有专门限制。 [Chrome 远程调试调整](https://developer.chrome.com/blog/remote-debugging-port)
 
@@ -157,7 +158,7 @@ G1 通过即可交付桌面对话的浏览器切换。以 dev 浏览器功能完
 
 ## 对照入口
 
-- 内置与 Chrome 目标、工具清单、持久 profile、后台及文件，见 dev `docs/features/browser/browser-settings-design.md` 和 `plugins/extensions/embedded-browser/browserToolContract.ts`。
+- 内置与 Chrome 目标、工具清单、持久 profile、后台及文件，见 dev `docs/features/browser/browser-settings-design.md` 和 `plugins/extensions/browser-control/browserToolContract.ts`。
 - 录制产物、人工接管，见 dev `docs/features/browser/browser-operation-recording.md`、`browser-recording-workspace-files.md` 和 `browser-intervention.md`。
-- Chrome 配对、侧栏和网站入口，见 dev `src/main/chrome/` 和 `docs/plugins/chrome-extensions/chrome-assistant/`。
-- DeepDesk 已有的内置浏览、工具和插件管理，见[内置浏览器](../features/browser.md)、[浏览器操作插件](../plugins/extensions/embedded-browser/README.md)及[插件管理](../plugins/README.md)。
+- Chrome 配对、侧栏和网站入口，见 dev `src/main/chrome/` 和 `docs/plugins/chrome-extensions/browser-control/`。
+- DeepDesk 已有的内置浏览、工具和插件管理，见[内置浏览器](../features/browser.md)、[浏览器操作插件](../plugins/extensions/browser-control/README.md)及[插件管理](../plugins/README.md)。

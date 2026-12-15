@@ -178,8 +178,14 @@ async function verify() {
   const args = ['/S', '/EXTRACT', '/D=' + target];
   execFileSync(installer, args, options);
   assert.ok(!existsSync(join(app, 'dist/verify.cjs')));
+  const chromeDevTools = 'resources/app/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js';
   for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE', 'resources/python-win/LICENSE.txt',
-    'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE']) {
+    'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE',
+    'resources/app/dist/chrome-extension/manifest.json', 'resources/app/dist/chrome-extension/background.js',
+    'resources/app/dist/chrome-extension/popup.html', 'resources/app/dist/chrome-extension/popup.js',
+    'resources/app/dist/chrome-extension/options.html', 'resources/app/dist/chrome-extension/options.js',
+    'resources/app/dist/chrome-extension/icon.png',
+    'resources/app/dist/chrome-native/BrowserControlHost.exe', 'resources/app/dist/browser-recording-guest.cjs', chromeDevTools]) {
     assert.ok(existsSync(join(target, file)), 'Missing ' + file);
   }
   const cua = join(app, 'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64');
@@ -201,6 +207,10 @@ async function verify() {
   execFileSync(join(target, 'resources/node/node.exe'), ['--input-type=module', '-e', probe], {
     cwd: app, env, windowsHide: true, timeout: 30000,
   });
+  assert.match(execFileSync(join(target, 'resources/node/node.exe'), [join(target, chromeDevTools), '--help'], {
+    cwd: app, env: { ...env, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' },
+    windowsHide: true, timeout: 10000, encoding: 'utf8',
+  }), /--autoConnect/);
   console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider, MCP and ripgrep loaded');
   verifyPythonRuntime(join(target, 'resources/python-win'), env);
   console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');

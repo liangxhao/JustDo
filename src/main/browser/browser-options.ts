@@ -172,6 +172,17 @@ export function connectBrowserOptions({
         case BrowserOption.DevTools:
           web.openDevTools({ mode: 'detach', activate: true });
           return done;
+        case BrowserOption.MenuPreview: {
+          if (!target.visible) return failed;
+          let image = await web.capturePage();
+          if (!valid() || !current()?.visible || image.isEmpty()) return failed;
+          const { width, height } = image.getSize();
+          const scale = Math.min(1, 1920 / Math.max(width, height));
+          if (scale < 1) image = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) });
+          // This frame only backs the open menu. User screenshots follow the separate save path.
+          const bytes = image.toJPEG(90);
+          return bytes.length ? { ok: true, previewImage: 'data:image/jpeg;base64,' + bytes.toString('base64') } : failed;
+        }
         case BrowserOption.Screenshot: return await capture(web, valid);
         case BrowserOption.ClearData: return await clearData(request.categories);
         default: return failed;

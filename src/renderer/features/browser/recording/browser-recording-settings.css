@@ -1,0 +1,84 @@
+#browser-recording-settings {
+  width: min(452px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  color: var(--foreground);
+  background: var(--surface);
+  box-shadow: 0 16px 32px rgb(0 0 0 / 18%);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#browser-recording-settings::backdrop { background: rgb(0 0 0 / 35%); }
+#browser-recording-settings header { display: flex; align-items: center; gap: 9px; }
+#browser-recording-settings h2 { flex: 1; font-size: 16px; font-weight: 600; }
+#browser-recording-settings header svg { flex: none; width: 18px; height: 18px; }
+#browser-recording-settings-scope { margin: 10px 0 14px; color: var(--text-secondary); }
+#browser-recording-settings [role=alert] { margin-top: 10px; color: var(--destructive); }
+.browser-recording-settings-symbol { color: var(--primary); }
+.browser-recording-settings-close {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+.browser-recording-settings-close:not(:disabled):hover { background: var(--surface-raised); }
+
+#browser-recording-settings fieldset {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.browser-recording-setting {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+}
+.browser-recording-setting + .browser-recording-setting { border-top: 1px solid var(--border); }
+.browser-recording-setting svg { width: 16px; height: 16px; color: var(--text-secondary); }
+.browser-recording-setting small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 12px; }
+.browser-recording-setting input {
+  appearance: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+.browser-recording-setting input::before {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: 2px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.browser-recording-setting input:checked { border-color: transparent; background: var(--primary); }
+.browser-recording-setting input:checked::before {
+  inset-inline: auto 2px;
+  background: var(--primary-foreground);
+}
+.browser-recording-setting input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.browser-recording-setting input:disabled { cursor: default; opacity: .6; }
+
+#browser-recording-settings footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#browser-recording-settings footer button { min-height: 33px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 7px; }
+#browser-recording-settings footer button:not(:disabled):hover { background: var(--surface-raised); }
+#browser-recording-settings button:disabled { opacity: .6; }
+#browser-recording-settings #browser-start-demonstration {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+#browser-recording-settings #browser-start-demonstration:not(:disabled):hover { background: var(--primary-hover); }

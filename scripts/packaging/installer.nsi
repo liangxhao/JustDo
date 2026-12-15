@@ -149,6 +149,9 @@ Section "Uninstall"
       Delete "${SHORTCUT}"
       RMDir "$SMPROGRAMS\${PRODUCT}"
       DeleteRegKey HKCU "${UNINSTALL}"
+      SetRegView 32
+      DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.browser_control.harness"
+      SetRegView 64
     ${EndIf}
   ${EndIf}
   Delete "$INSTDIR\Uninstall.exe"

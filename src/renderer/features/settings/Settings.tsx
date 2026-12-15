@@ -14,6 +14,7 @@ import { OutboundHeaderSettings } from '@/features/settings/preferences/outbound
 import { ShortcutSettings, IntegrationSettings } from '@/features/settings/integrations/tool-settings';
 import { BrowserSettings } from '@/features/settings/browser/BrowserSettingsTab';
 import { BrowserDownloadsPage, BrowserHistoryPage } from '@/features/settings/browser/browser-records';
+import type { BrowserControl } from '@/features/browser/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
 import { StorageSettings, HelpSettings } from '@/features/settings/storage/application-settings';
 import { UsageSettings } from '@/features/settings/usage/usage-settings';
@@ -40,7 +41,7 @@ const pages = [
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 Git branch checkout folder storage'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
-  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 history recent pin tab limit proxy network search engine provider downloads'],
+  ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 Chrome 扩展 配对 目标 history recent pin tab limit proxy network search engine provider downloads extension pairing target'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 趋势 缓存 工具 活跃 token usage statistics cache trend tools'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 磁盘 占用 会话 导出 data storage disk sessions export'],
@@ -70,11 +71,11 @@ const copy = {
     modelCategories: 'Model categories', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
-export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree, onBrowserControl, onOpenHistory }: {
+export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree, browserControl, onOpenHistory }: {
   onWorktree(request: import('@shared/cowork/worktrees.js').WorktreeAction): Promise<void>;
   initial: SettingsTarget; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
   onSave(change: ModelChange): Promise<void>; onClose(): void; onPlugins(): void;
-  onBrowserControl(enabled: boolean): Promise<void>; onOpenHistory(url: string): void;
+  browserControl: BrowserControl; onOpenHistory(url: string): void;
 }) {
   const lang = i18nService.getLanguage();
   const t = copy[lang];
@@ -260,13 +261,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <div className="browser-settings" hidden={!browserMain}>
-            {browserMain && <BrowserSettings enabled={model.browserEnabled}
-              disabled={busy || saving || unsaved || !model.model || !!model.fromEnv}
-              onControl={async enabled => {
-                lock(true);
-                try { await onBrowserControl(enabled); }
-                finally { lock(false); }
-              }} onManage={setBrowserView} />}
+            {browserMain && <BrowserSettings control={browserControl} disabled={saving || unsaved} onManage={setBrowserView} />}
             <ProxySettings active={browserMain} scope="browser" edit={editBrowserProxy}
               busy={busy || saving || editingHeaders} lock={lock} />
           </div>

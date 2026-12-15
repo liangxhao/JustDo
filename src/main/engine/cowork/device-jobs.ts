@@ -1,13 +1,14 @@
 import type { ChildProcess } from 'node:child_process';
 import type { DeviceAnswer, DeviceJob, SessionView } from '../../../shared/protocol.js';
-import { Status } from '../../../shared/protocol.js';
-import type { connectBrowser } from '../../browser/browser.js';
+import { PermissionMode, Status } from '../../../shared/protocol.js';
+import type { browserRouter } from '../../browser/agent/browser-router.js';
 import type { drawingControl } from '../../plugins/app/drawioControl.js';
 
-export function deviceJobs(browser: ReturnType<typeof connectBrowser>, drawing: ReturnType<typeof drawingControl>) {
+export function deviceJobs(browser: Pick<ReturnType<typeof browserRouter>, 'prepare' | 'execute' | 'cancel' | 'finishRun'>,
+  drawing: ReturnType<typeof drawingControl>) {
   let current: SessionView | undefined;
   let owner: ChildProcess | undefined;
-  const approvals = new Map<string, { kind: DeviceJob['kind']; allowed: boolean; path: string; content: string }>();
+  const approvals = new Map<string, { kind: DeviceJob['kind']; callId: string; allowed: boolean; path: string; content: string }>();
 
   function cancel(id: string, kind = approvals.get(id)?.kind) {
     if (kind === 'drawio') drawing.cancel(id);
@@ -20,9 +21,18 @@ export function deviceJobs(browser: ReturnType<typeof connectBrowser>, drawing: 
         state?.status !== Status.Running) {
       drawing.reset();
       for (const id of approvals.keys()) cancel(id);
+      if (current?.runId) browser.finishRun(current.runId);
     }
     current = state;
     owner = child;
+  }
+
+  function withdraw(id: string) {
+    if (approvals.get(id)?.kind !== 'browser') return;
+    approvals.delete(id);
+    if (owner?.connected && current?.runId) owner.send({
+      type: 'revokeDeviceApproval', id, sessionId: current.sessionId, runId: current.runId,
+    }, () => {});
   }
 
   function decide(runId: string, id: string, allow: boolean) {
@@ -32,31 +42,57 @@ export function deviceJobs(browser: ReturnType<typeof connectBrowser>, drawing: 
     else cancel(id);
   }
 
+  function isCurrent(job: DeviceJob) {
+    return !!owner?.connected && current?.status === Status.Running && current.runId === job.runId &&
+      current.sessionId === job.sessionId && typeof job.callId === 'string' && !!job.callId;
+  }
+
+  function canWriteWorkspace(job: DeviceJob) {
+    return isCurrent(job) && (current?.permissionMode === PermissionMode.Workspace || current?.permissionMode === PermissionMode.Full);
+  }
+
   async function handle(child: ChildProcess, job: DeviceJob) {
-    const valid = () => owner === child && child.connected && current?.status === Status.Running &&
-      current.runId === job.runId && current.sessionId === job.sessionId;
+    const valid = () => owner === child && isCurrent(job);
     const reply: DeviceAnswer = { type: 'deviceAnswer', id: job.deviceJob };
+    let sentToBrowser = false;
     if (valid()) {
       try {
         if (job.step === 'prepare') {
-          const proposal = job.kind === 'drawio' ? await drawing.prepare(job.input, job) :
-            await browser.prepare(job.input);
-          if (!valid()) return cancel(proposal.id, job.kind);
-          approvals.set(proposal.id, { ...proposal, kind: job.kind, allowed: false });
-          reply.proposal = proposal;
-        } else if (job.step === 'cancel') return cancel(job.ticket);
-        else if (job.step === 'execute' && approvals.get(job.ticket)?.kind === job.kind && approvals.get(job.ticket)?.allowed) {
-          approvals.delete(job.ticket);
-          reply.result = job.kind === 'drawio' ? await drawing.execute(job.ticket) :
-            { text: await browser.execute(job.ticket) };
-          if (!valid()) delete reply.result;
+          const prepared = job.kind === 'drawio' ? await drawing.prepare(job.input, job) :
+            await browser.prepare(job.input, job);
+          if ('text' in prepared) {
+            if (valid()) reply.result = prepared;
+          } else {
+            if (!valid()) return cancel(prepared.id, job.kind);
+            approvals.set(prepared.id, { ...prepared, kind: job.kind, callId: job.callId, allowed: false });
+            reply.proposal = prepared;
+          }
+        } else {
+          const grant = approvals.get(job.ticket);
+          if (grant?.kind === job.kind && grant.callId === job.callId) {
+            if (job.step === 'cancel') return cancel(job.ticket);
+            if (job.step === 'execute' && grant.allowed) {
+              approvals.delete(job.ticket);
+              sentToBrowser = job.kind === 'browser';
+              reply.result = job.kind === 'drawio' ? await drawing.execute(job.ticket) : await browser.execute(job.ticket);
+              if (!valid()) delete reply.result;
+            }
+          }
         }
-      } catch { /* Navigation, invalid targets and expired grants all fail closed. */ }
+      } catch (error) {
+        if (job.kind === 'browser' && error instanceof Error && 'code' in error && typeof error.code === 'string' &&
+            /^(BROWSER_[A-Z_]+|TOOL_OUTCOME_UNKNOWN)$/.test(error.code)) {
+          reply.error = { code: error.code, message: error.message };
+        }
+      }
+    }
+    if (job.kind === 'browser' && job.step === 'execute' && !sentToBrowser) {
+      reply.error = { code: 'BROWSER_NOT_DISPATCHED', message: 'This browser approval expired before dispatch.' };
     }
     if (child.connected) child.send(reply, () => {});
   }
   function stop(runId: string) {
     if (current?.runId === runId) sync();
   }
-  return { sync, decide, handle, stop };
+  return { sync, decide, handle, stop, withdraw, isCurrent, canWriteWorkspace };
 }

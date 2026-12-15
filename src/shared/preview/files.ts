@@ -25,7 +25,7 @@ export type FilePreview = { version: string } & (
   | { type: 'binary' | 'large' | 'invalid-text' });
 
 export interface FilePreviewBounds { x: number; y: number; width: number; height: number }
-export type FileOpenAction = 'default' | 'reveal' | 'choose';
+export type FileOpenAction = 'default' | 'reveal' | 'choose' | 'chrome';
 
 export type FileEdit = { path: string; version: string } & (
   | { type: 'save'; text: string }

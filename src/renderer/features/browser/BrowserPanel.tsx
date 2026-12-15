@@ -9,9 +9,11 @@ import {
 } from '@shared/browser/browser.js';
 import { i18nService } from '@/services/i18n';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
-import { Capture, Demonstration, demonstrationCopy, type DemoDraft } from '@/features/browser/recording/browser-demonstration';
+import { Capture, demonstrationCopy, type DemoDraft } from '@/features/browser/recording/browser-demonstration';
+import { BrowserRecordingSettings } from '@/features/browser/recording/BrowserRecordingSettings';
 import { useBrowserAnnotation } from '@/features/browser/annotation/browser-annotation';
 import { type BrowserSettingsTarget, useBrowserMenu } from './BrowserOverflowMenu';
+import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from './BrowserControl';
 import { covered, watchNativeViewport } from '@/shared/dom/native-viewport';
 import { RecentFileCards } from '@/features/cowork/components/preview/recent-files';
 import './browser.css';
@@ -116,22 +118,23 @@ function Location({ onOpen, url }: OpenSite & { url?: string }) {
     }
   }
 
+  const field = <form className="web-address" onSubmit={event => { event.preventDefault(); if (!saving) submit(); }}>
+    {url === undefined ? <MagnifyingGlassIcon /> : <GlobeAltIcon />}
+    <input id={id + '-url'} type="text" inputMode={searchEnabled ? 'search' : 'url'} spellCheck={false} autoComplete="off"
+      value={value} aria-label={placeholder} placeholder={placeholder} aria-invalid={error === 'address'} readOnly={saving}
+      onFocus={event => event.target.select()} onChange={event => {
+        edit(event.target.value);
+        setQuery(undefined);
+        setError(undefined);
+      }} />
+    <button id={id + '-go'} disabled={saving || !value.trim()} aria-label={t.go} title={t.go}><ArrowRightIcon /></button>
+  </form>;
   return <div className="web-location"
     onBlur={event => {
       if (url && !savingSearch.current && !event.currentTarget.contains(event.relatedTarget)) reset();
     }}
     onKeyDown={event => { if (event.key === 'Escape' && !saving) reset(); }}>
-    <form className="web-address" onSubmit={event => { event.preventDefault(); if (!saving) submit(); }}>
-      {url === undefined ? <MagnifyingGlassIcon /> : <GlobeAltIcon />}
-      <input id={id + '-url'} type="text" inputMode={searchEnabled ? 'search' : 'url'} spellCheck={false} autoComplete="off"
-        value={value} aria-label={placeholder} placeholder={placeholder} aria-invalid={error === 'address'} readOnly={saving}
-        onFocus={event => event.target.select()} onChange={event => {
-          edit(event.target.value);
-          setQuery(undefined);
-          setError(undefined);
-        }} />
-      <button id={id + '-go'} disabled={saving || !value.trim()} aria-label={t.go} title={t.go}><ArrowRightIcon /></button>
-    </form>
+    {field}
     {query && <div id={id + '-search-choices'} className="web-search-choices" role="group" aria-label={t.chooseSearch}>
       <span role="status">{t.chooseSearch}</span>
       {browserSearchPresets.map(preset => <button type="button" key={preset.id} data-search-provider={preset.id} disabled={saving}
@@ -196,13 +199,14 @@ export function RecentSites({ onOpen, recent, visible, files }: OpenSite & {
 
 // WebContentsView is composited above the renderer, including native HTML dialogs.
 // Keep the page alive while a tab or dialog temporarily covers its viewport.
-function useViewport(active: boolean, id?: string) {
+function useViewport(active: boolean, id: string | undefined, onRevealed: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const api = window.harness.browser;
     if (!active || !id) return;
     const box = ref.current!;
     let previous: string | undefined;
+    let disposed = false;
     const sync = () => {
       const rect = box.getBoundingClientRect();
       const visible = !covered(rect) && box.checkVisibility();
@@ -211,25 +215,29 @@ function useViewport(active: boolean, id?: string) {
       const key = JSON.stringify(bounds);
       if (key === previous) return;
       previous = key;
-      void api.layout(id, bounds);
+      void api.layout(id, bounds).then(() => {
+        if (bounds && !disposed && key === previous) onRevealed();
+      }).catch(() => {});
     };
     const unwatch = watchNativeViewport(box, sync);
     return () => {
+      disposed = true;
       unwatch();
       void api.layout(id, null);
     };
-  }, [active, id]);
+  }, [active, id, onRevealed]);
   return ref;
 }
 
-export function BrowserPanel({ state, active, enabled, onPlugins, onSettings, onDraft, sessionId }: {
-  state?: BrowserState; active: boolean; enabled: boolean; onPlugins(): void; onSettings(section: BrowserSettingsTarget): void;
-  onDraft: DemoDraft; sessionId: string;
+export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingReview, sessionId, control }: {
+  state?: BrowserState; active: boolean; onSettings(section: BrowserSettingsTarget): void;
+  onDraft: DemoDraft; onRecordingReview(): void; sessionId: string; control: BrowserControl;
 }) {
   const t = labels[i18nService.getLanguage()];
   const api = window.harness.browser;
   const id = state?.activeId;
-  const [demoOpen, showDemo] = useState(false);
+  const [settingsOpen, showRecordingSettings] = useState(false);
+  useLayoutEffect(() => { showRecordingSettings(false); }, [id, active]);
   const [recordFailed, reportRecording] = useState(false);
   const demonstration = state?.demonstration;
   const recorded = !!(demonstration?.steps.length || demonstration?.requests.length);
@@ -239,11 +247,11 @@ export function BrowserPanel({ state, active, enabled, onPlugins, onSettings, on
   const ready = !!id && active && !!state?.url && !state.loading && !state.error;
   const annotation = useBrowserAnnotation({
     id, sessionId, url: state?.url, revision: state?.documentRevision,
-    available: ready && !!sessionId && !demonstration?.recording && !demoOpen, bridge: api.annotation, onDraft,
+    available: ready && !!sessionId && !demonstration?.recording && !settingsOpen, bridge: api.annotation, onDraft,
   });
-  const menu = useBrowserMenu({ state, active, blocked: annotation.active, pluginEnabled: enabled,
-    onPlugins, onSettings, onRecording: () => showDemo(true) });
-  const viewport = useViewport(active && !demoOpen && !annotation.active && !annotation.menuOpen && !menu.menuOpen, id);
+  const menu = useBrowserMenu({ state, active, blocked: annotation.active, onSettings, onRecording: () => showRecordingSettings(true) });
+  const viewport = useViewport(active && !settingsOpen && !annotation.active && !annotation.menuOpen && !menu.obscuresPage,
+    id, menu.clearPreview);
   const reload = state?.loading ? t.stop : t.reload;
   return <div className="web-panel">
     <div className="web-toolbar">
@@ -263,9 +271,9 @@ export function BrowserPanel({ state, active, enabled, onPlugins, onSettings, on
             {demonstration.paused ? <PlayIcon /> : <PauseIcon />}
           </button>
           <button id="browser-demo-button" type="button" title={t.stopReview} aria-label={t.stopReview}
-            onClick={() => void demo('stop').then(ok => { reportRecording(!ok); if (ok) showDemo(true); })}><StopIcon /></button>
+            onClick={() => void demo('stop').then(ok => { reportRecording(!ok); if (ok) onRecordingReview(); })}><StopIcon /></button>
         </> : recorded ? <button id="browser-demo-button" className="browser-record-review" type="button"
-          aria-label={t.review} disabled={!ready || annotation.active} onClick={() => showDemo(true)}>{t.review}</button> :
+          aria-label={t.review} onClick={onRecordingReview}>{t.review}</button> :
           <button id="browser-demo-button" type="button" title={t.record} aria-label={t.record}
             disabled={!ready || annotation.active} onClick={() => void demo({ type: 'start', pictures: false, network: false })
               .then(ok => reportRecording(!ok))}><VideoCameraIcon /></button>}
@@ -273,15 +281,23 @@ export function BrowserPanel({ state, active, enabled, onPlugins, onSettings, on
       {annotation.toolbar}
       {menu.toolbar}
     </div>
+    {active && <BrowserControlFeedback control={control} />}
+    {active && control.view?.effective === 'chrome' &&
+      <ChromeConnection key={control.sessionId} control={control} onSettings={() => onSettings('browser')} />}
     {recordFailed && <p className="browser-option-feedback" role="alert">{recordingCopy.failed}</p>}
     {menu.content}
-    {demonstration?.recording && (demonstration.pictures || demonstration.network) && active && !demoOpen &&
+    {demonstration?.recording && (demonstration.pictures || demonstration.network) && active && !settingsOpen &&
       <Capture key={'capture:' + id} data={demonstration} act={demo} />}
-    <div id="browser-viewport" ref={viewport} aria-busy={!!state?.loading}>
+    <div id="browser-viewport" ref={viewport} aria-busy={!!state?.loading} data-options-docked={menu.docked || undefined}>
+      {menu.image && <img className="browser-menu-frame" src={menu.image} alt="" aria-hidden="true" draggable={false} />}
       {state?.error && <p role="alert">{t[state.error]}</p>}
       {annotation.overlay}
     </div>
-    {demoOpen && active && id && demonstration && <Demonstration key={'review:' + id} id={id} sessionId={sessionId}
-      data={demonstration} act={demo} onDraft={onDraft} close={() => showDemo(false)} />}
+    {settingsOpen && active && id && <BrowserRecordingSettings append={recorded}
+      onStart={async options => {
+        const started = await demo({ type: 'start', ...options });
+        if (started) reportRecording(false);
+        return started;
+      }} onClose={() => showRecordingSettings(false)} />}
   </div>;
 }

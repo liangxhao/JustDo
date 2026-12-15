@@ -4,7 +4,7 @@ import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../sha
 import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
 import { ProxyChannel } from '../../shared/network/proxy.js';
-import { BrowserLinkChannel } from '../../shared/browser/browser-link.js';
+import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../../shared/browser/browser-link.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
 import { browser } from './browser.js';
 import { watch, commit } from './drawio.js';
@@ -25,6 +25,7 @@ const api: Window['harness'] = {
   },
   browser, files, terminal,
   openSystemBrowserLink: url => ipcRenderer.invoke(BrowserLinkChannel, url),
+  openChromeBrowserLink: url => ipcRenderer.invoke(ChromeBrowserLinkChannel, url),
   mcpUi,
   application,
   worktrees,
@@ -93,6 +94,7 @@ const api: Window['harness'] = {
   importAttachments: (sessionId, files) => ipcRenderer.invoke(Channel.ImportAttachments, sessionId, files),
   detach: token => ipcRenderer.invoke(Channel.Detach, token),
   preview: (sessionId, messageId, index) => ipcRenderer.invoke(Channel.Preview, { sessionId, messageId, index }),
+  sendScheduled: (text, sessionId) => ipcRenderer.invoke(Channel.SendScheduled, text, sessionId),
   send: async (text, sessionId, tokens = [], afterRunId) => {
     const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);
     if (receipt === SendReceipt.Accepted || receipt === SendReceipt.InvalidAttachments) return receipt;

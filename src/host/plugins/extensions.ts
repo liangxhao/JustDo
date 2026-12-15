@@ -203,10 +203,14 @@ async function connect(ctx: Context, entry: Installed, approve: Approve, timeout
 
 export async function registerExtensions(ctx: Context, entries: Installed[], approve: Approve,
   credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = [],
-  timeout = runtimeSettingsDefaults.mcpToolTimeoutSeconds * 1000, localSkills?: LocalSkills) {
+  timeout = runtimeSettingsDefaults.mcpToolTimeoutSeconds * 1000, localSkills?: LocalSkills,
+  bundled: ReadonlyArray<{ name: string; description: string; content: string }> = []) {
   const errors: string[] = [];
-  const skills = entries.filter(row => row.kind === 'skill');
-  const imported = new Map(skills.map(skill => [skill.name, skill]));
+  const bundledByName = new Map(bundled.map(skill => [skill.name, skill]));
+  const bundledSummary = bundled.map(({ name, description }): DiscoveredSkill => ({ name, description, bundled: true }));
+  const imported = new Map(entries.filter(row => row.kind === 'skill' && !bundledByName.has(row.name))
+    .map(skill => [skill.name, skill]));
+  const skills = [...bundledSummary, ...imported.values()];
   let skillDescription: string | undefined;
   let unregisterSkillTool: (() => void) | undefined;
 
@@ -224,6 +228,11 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
         file: { type: 'string', description: 'Optional exact relative path from the skill bundle.' } },
       output,
       async execute({ name, file }, { signal }) {
+        const bundledSkill = bundledByName.get(name);
+        if (bundledSkill) {
+          if (file !== undefined && file !== 'SKILL.md') throw new Error('Unknown skill file');
+          return bundledSkill.content;
+        }
         const skill = imported.get(name);
         if (!skill) {
           const source = await localSkills?.load(name, file, signal);
@@ -243,17 +252,17 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
 
   await setSkillTool(skills);
   async function listDiscoveredSkills() {
-    if (!localSkills) return [];
+    if (!localSkills) return bundledSummary;
     let found: DiscoveredSkill[];
     try {
       await localSkills.refresh();
-      found = (await localSkills.list()).filter(skill => !imported.has(skill.name));
+      found = (await localSkills.list()).filter(skill => !imported.has(skill.name) && !bundledByName.has(skill.name));
     } catch (error) {
       await setSkillTool(skills);
       throw error;
     }
     await setSkillTool([...skills, ...found]);
-    return found;
+    return [...bundledSummary, ...found];
   }
 
   const roots: string[] = [];
@@ -303,6 +312,6 @@ export async function registerExtensions(ctx: Context, entries: Installed[], app
     }
   }));
   const appServices = new Map(apps.flatMap(service => service ? [[service.app.id, service] as const] : []));
-  return { extensionErrors: errors, appServices, listDiscoveredSkills: localSkills && listDiscoveredSkills,
+  return { extensionErrors: errors, appServices, listDiscoveredSkills: (localSkills || bundledSummary.length) ? listDiscoveredSkills : undefined,
     apps: apps.flatMap(service => service && (service.app.tools.length || service.app.fileTools?.length) ? [service.app] : []) };
 }

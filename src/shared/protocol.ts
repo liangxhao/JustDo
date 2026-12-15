@@ -74,11 +74,11 @@ export interface ModelInput {
   apiKey?: string;
   askEnabled?: boolean;
   drawEnabled?: boolean;
-  browserEnabled?: boolean;
   todoEnabled?: boolean;
 }
 
 export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string }
+  | { type: 'browserControl'; enabled: boolean }
   | import('./agents/assistants.js').AssistantChange | import('./providers/language-models.js').LanguageCatalogChange;
 
 export const MAX_ATTACHMENTS = 4;
@@ -102,6 +102,7 @@ export interface ContextUsage {
 export interface DiscoveredSkill {
   name: string;
   description: string;
+  bundled?: true;
 }
 
 export interface SessionView {
@@ -144,6 +145,7 @@ export interface SessionView {
     diagramXml?: string;
     toolPreview?: ToolPreview;
     mcpView?: { key: string; seq: number };
+    browserScreenshot?: { file: Attachment; seq: number };
   }>;
   outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
   settledRunId?: string;
@@ -240,13 +242,27 @@ export type ExtensionChange =
   | { type: 'reconnect'; id: string }
   | { type: 'toggle' | 'remove'; id: string };
 
-export type DeviceJob = { deviceJob: string; kind: 'browser' | 'drawio'; runId: string; sessionId: string } &
+export type DeviceJob = {
+  deviceJob: string;
+  kind: 'browser' | 'drawio';
+  runId: string;
+  sessionId: string;
+  callId: string;
+  source?: 'schedule';
+} &
   ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
-export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: string };
+export interface BrowserToolResult {
+  text: string;
+  image?: { mimeType: 'image/png' | 'image/jpeg'; data: string };
+}
+
+export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: BrowserToolResult;
+  error?: { code: string; message: string };
   proposal?: { id: string; path: string; content: string } };
 
 export type Command =
   | DeviceAnswer
+  | { type: 'revokeDeviceApproval'; id: string; sessionId: string; runId: string }
   | { type: 'probeMcp'; appId: string; sessionId: string }
   | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
@@ -256,9 +272,9 @@ export type Command =
   | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
   | { type: 'read' }
-  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string; source?: 'schedule' }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
-  | { type: 'preview'; sessionId: string; messageId: string; index: number }
+  | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
@@ -324,6 +340,7 @@ export const Channel = {
   Read: 'harness:read',
   Update: 'harness:update',
   Send: 'harness:send',
+  SendScheduled: 'harness:send-scheduled',
   Steer: 'harness:steer',
   Stop: 'harness:stop',
   New: 'harness:new',

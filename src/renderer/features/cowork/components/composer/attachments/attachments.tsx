@@ -55,7 +55,7 @@ type Source = {
 } | {
   files: Attachment[];
   sessionId: string;
-  messageId: string;
+  messageId: string | number;
 };
 
 export function AttachmentList(props: Source) {

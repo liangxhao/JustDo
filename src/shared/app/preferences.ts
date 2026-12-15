@@ -4,7 +4,7 @@ import type { Shortcuts } from './shortcuts.js';
 
 export type Language = 'zh' | 'en';
 
-export const BrowserLinkTarget = { Embedded: 'embedded', System: 'system' } as const;
+export const BrowserLinkTarget = { Embedded: 'embedded', System: 'system', Chrome: 'chrome' } as const;
 export type BrowserLinkTarget = typeof BrowserLinkTarget[keyof typeof BrowserLinkTarget];
 
 export interface Appearance {

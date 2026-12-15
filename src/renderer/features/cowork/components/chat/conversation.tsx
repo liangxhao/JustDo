@@ -111,6 +111,9 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
           <div className="chat-avatar"><SparklesIcon width={16} /></div>
           <div className="chat-content">
             <Timeline rows={rows} active={active} turnId={turn.id} start={start} />
+            {rows.map(row => row.browserScreenshot && <div key={row.id} data-browser-screenshot>
+              <AttachmentList sessionId={sessionId} messageId={row.browserScreenshot.seq} files={[row.browserScreenshot.file]} />
+            </div>)}
             {apps?.length ? rows.map(row => {
               const view = row.mcpView;
               if (!view) return null;

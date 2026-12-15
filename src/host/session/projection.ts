@@ -5,7 +5,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { Phase, type SessionView } from '../../shared/protocol.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from '../providers/model.js';
-import { userContent } from './attachments.js';
+import { browserScreenshot, userContent } from './attachments.js';
 import { viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
 
@@ -327,6 +327,7 @@ export class MessageProjection {
       if (!call && error?.code !== 'TOOL_NOT_STARTED') return false;
       const text = message.content.map(block => block.type === 'text' ? block.text : '').join('');
       const view = call && !message.isError ? viewKey(event.data.meta) : undefined;
+      const screenshot = browserScreenshot(event, call);
       const phase = resultPhase(event.data);
       this.rows[index] = {
         mcpView: view ? { key: view, seq: event.seq } : undefined,
@@ -334,6 +335,7 @@ export class MessageProjection {
         toolPreview: phase === Phase.Completed ? completedPreview(this.rows[index].toolPreview, event.data.meta) : undefined,
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
         diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
+        ...(screenshot && { browserScreenshot: { file: screenshot.file, seq: event.seq } }),
       };
       this.tools.delete(identity);
     } else return false;

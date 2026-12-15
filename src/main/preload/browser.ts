@@ -1,11 +1,26 @@
 import { ipcRenderer } from 'electron';
 
-import { type BrowserBridge, BrowserChannel, type BrowserState } from '../../shared/browser/browser.js';
+import { type BrowserBridge, BrowserChannel, type BrowserControlView, type BrowserState } from '../../shared/browser/browser.js';
 import { AnnotationChannel } from '../../shared/browser/browser-annotation.js';
 import { BrowserImportChannel } from '../../shared/browser/browser-import.js';
 import { BrowserOptionChannel, type BrowserFindResult } from '../../shared/browser/browser-options.js';
 
 export const browser: BrowserBridge = {
+  control: {
+    state: sessionId => ipcRenderer.invoke(BrowserChannel.ControlState, sessionId),
+    subscribe(listener) {
+      const update = (_event: Electron.IpcRendererEvent, state: BrowserControlView) => listener(state);
+      ipcRenderer.on(BrowserChannel.ControlUpdate, update);
+      return () => { ipcRenderer.removeListener(BrowserChannel.ControlUpdate, update); };
+    },
+    setEmbeddedAllowed: allowed => ipcRenderer.invoke(BrowserChannel.ControlEmbedded, allowed),
+    setAutomaticPairing: approved => ipcRenderer.invoke(BrowserChannel.ControlAutomatic, approved),
+    testCdp: () => ipcRenderer.invoke(BrowserChannel.ControlTestCdp),
+    pairing: sessionId => ipcRenderer.invoke(BrowserChannel.ControlPair, sessionId),
+    revealExtension: () => ipcRenderer.invoke(BrowserChannel.ControlReveal),
+    disconnect: sessionId => ipcRenderer.invoke(BrowserChannel.ControlDisconnect, sessionId),
+    focusChrome: sessionId => ipcRenderer.invoke(BrowserChannel.ControlFocus, sessionId),
+  },
   options: {
     command: input => ipcRenderer.invoke(BrowserOptionChannel.Command, input),
     onFindResult(listener) {
@@ -37,8 +52,10 @@ export const browser: BrowserBridge = {
   clearDownloads: () => ipcRenderer.invoke(BrowserChannel.DownloadClear),
   downloadLocation: action => ipcRenderer.invoke(BrowserChannel.DownloadLocation, action),
   demonstration: (id, action) => ipcRenderer.invoke(BrowserChannel.Demonstration, id, action),
-  picture: (id, step) => ipcRenderer.invoke(BrowserChannel.Picture, id, step),
-  pictures: (id, sessionId, steps) => ipcRenderer.invoke(BrowserChannel.Pictures, id, { sessionId, steps }),
+  reviewRecording: (source, action) => ipcRenderer.invoke(BrowserChannel.RecordingReview, source, action),
+  exportRecording: (source, selection) => ipcRenderer.invoke(BrowserChannel.RecordingExport, source, selection),
+  picture: (source, step) => ipcRenderer.invoke(BrowserChannel.Picture, source, step),
+  pictures: (source, steps) => ipcRenderer.invoke(BrowserChannel.Pictures, source, steps),
   subscribe(listener) {
     const update = (_event: Electron.IpcRendererEvent, state: BrowserState) => listener(state);
     ipcRenderer.on(BrowserChannel.Update, update);

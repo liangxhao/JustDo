@@ -16,7 +16,7 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/runtime/workspace-tools.mjs tests/browser/device-jobs.mjs tests/plugins/host/extensions.mjs tests/workspace-window/file-replacement.mjs tests/plugins/management/oauth.mjs tests/runtime/proxy.mjs tests/runtime/proxy-network.mjs tests/runtime/outbound-headers.mjs tests/workspace-window/file-tree.mjs tests/runtime/speech-catalog.mjs",
+    "test:workspace": "node --test tests/runtime/workspace-tools.mjs tests/browser/device-jobs.mjs tests/browser/browser-workspace-files.mjs tests/browser/browser-recording-guest.mjs tests/browser/browser-recording-lifecycle.mjs tests/browser/browser-recording-artifact.mjs tests/browser/browser-recording-network-probe.mjs tests/browser/chrome-connector.mjs tests/browser/chrome-native.mjs tests/plugins/host/extensions.mjs tests/workspace-window/file-replacement.mjs tests/plugins/management/oauth.mjs tests/runtime/proxy.mjs tests/runtime/proxy-network.mjs tests/runtime/outbound-headers.mjs tests/workspace-window/file-tree.mjs tests/runtime/speech-catalog.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "setup:python": "node scripts/runtime/python.mjs",
     "start": "node scripts/start.mjs",
@@ -73,6 +73,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
+    "chrome-devtools-mcp": "1.12.0",
     "diff": "8.0.4",
     "dompurify": "3.4.15",
     "highlight.js": "11.11.1",
@@ -85,7 +86,8 @@
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "saxes": "6.0.0",
-    "undici": "7.30.5"
+    "undici": "7.30.5",
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -93,6 +95,7 @@
     "@types/node": "24.19.5",
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
+    "@types/ws": "8.18.1",
     "@typescript-eslint/eslint-plugin": "8.70.1",
     "@typescript-eslint/parser": "8.70.1",
     "electron": "42.7.0",
