@@ -290,7 +290,7 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_history": {
       "profiles": [
@@ -304,7 +304,7 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_memory_import_progress": {
       "profiles": [
@@ -323,13 +323,13 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_ontology": {
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_plan_conversations": {
       "profiles": [
@@ -355,7 +355,7 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_records": {
       "profiles": [
@@ -371,7 +371,7 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always",
+      "loading": "deferred",
       "sideEffecting": true
     },
     "knowledge_resume": {
@@ -388,13 +388,13 @@
       "profiles": [
         "coding"
       ],
-      "loading": "always"
+      "loading": "deferred"
     },
     "knowledge_status": {
       "profiles": [
         "coding"
       ],
-      "loading": "always",
+      "loading": "deferred",
       "policyOperations": [
         "diagnostics"
       ]

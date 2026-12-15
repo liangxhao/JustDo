@@ -91,44 +91,6 @@ function buildDigestPromptSection(
   return truncateUtf16Safe(lines.join("\n"), DIGEST_MAX_PROMPT_CHARS).split("\n");
 }
 
-function buildWikiToolGuidance(availableTools: Set<string>): string[] {
-  const hasWikiSearch = availableTools.has("wiki_search");
-  const hasWikiGet = availableTools.has("wiki_get");
-  const guidance = [
-    availableTools.has("memory_search")
-      ? "Prefer `memory_search` with `corpus=all` for one recall pass across durable memory and the compiled wiki when both are relevant."
-      : "",
-    availableTools.has("memory_get")
-      ? "For a known path, get an excerpt with `memory_get` and `corpus=wiki` or `corpus=all`."
-      : "",
-    hasWikiSearch && hasWikiGet
-      ? "For wiki-specific ranking or provenance, use `wiki_search` then `wiki_get` for the exact page or imported memory file."
-      : hasWikiSearch
-        ? "Use `wiki_search` before answering from stored knowledge when you want wiki-specific ranking or provenance details."
-        : hasWikiGet
-          ? "Use `wiki_get` to inspect specific wiki pages or imported memory files by path/id."
-          : "",
-    availableTools.has("wiki_apply")
-      ? "Use `wiki_apply` for narrow synthesis filing and metadata repair instead of rewriting managed markdown blocks by hand."
-      : "",
-    availableTools.has("wiki_lint")
-      ? "After meaningful wiki updates, run `wiki_lint` before trusting the vault."
-      : "",
-  ].filter(Boolean);
-  return guidance.length > 0
-    ? [
-        "## Compiled Wiki",
-        "Consult the wiki for durable project notes, syntheses, entities, or source-backed facts.",
-        ...guidance,
-        "",
-      ]
-    : [];
-}
-
-export function createWikiPromptSectionBuilder(): MemoryPromptSectionBuilder {
-  return ({ availableTools }) => buildWikiToolGuidance(availableTools);
-}
-
 export function createWikiPromptSectionPreparer(params: {
   config: ResolvedMemoryWikiConfig;
   resolveConfig: MemoryWikiConfigResolver;

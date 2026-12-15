@@ -810,9 +810,9 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 内置规则压缩原生的执行、续办、运行上下文、工具调用和消息交付说明，合并 WebChat 中重复的附件提示。
 保留审批用法、交付指令、托管和外链边界。技能目录和工具 schema 由各自的原生能力与配置生成。
 
-随应用打包的 Knowledge 在插件内提供精简的工具、来源和写入提示，默认关闭每轮常驻的 `Knowledge Index`，
+随应用打包的 Knowledge 在系统提示中提供简短的读写提示，详细流程按需读取技能。常驻 `Knowledge Index` 默认关闭，
 记忆可通过工具按需读取。见 [Knowledge 记忆读取](../plugins/extensions/knowledge/memory.md)。
-本地 Memory Wiki 在插件内生成精简的查询说明，`Compiled Wiki Snapshot` 由原生配置控制，默认关闭。
+本地 Memory Wiki 的工具和技能提供查询说明。`Compiled Wiki Snapshot` 由原生配置控制，默认关闭。
 见 [Memory Wiki 提示词](../plugins/extensions/memory-wiki/prompt.md)。
 
 `Control UI Embed` 的现行单行说明允许查看器已准入的 HTTP(S) 网页，继续禁止本地文件和任意回环地址。

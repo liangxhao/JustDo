@@ -27,10 +27,7 @@ import {
   ensureMemoryWikiVaultGeneration,
   loadMemoryWikiValidatedVaultIdentity,
 } from "./src/log.js";
-import {
-  createWikiPromptSectionBuilder,
-  createWikiPromptSectionPreparer,
-} from "./src/prompt-section.js";
+import { createWikiPromptSectionPreparer } from "./src/prompt-section.js";
 import { closeMemoryWikiQueryReader } from "./src/query-reader.js";
 import {
   configureMemoryWikiSourceSyncStateStore,
@@ -186,7 +183,6 @@ export default definePluginEntry({
       },
     });
 
-    api.registerMemoryPromptSupplement(createWikiPromptSectionBuilder());
     api.registerMemoryPromptPreparation(createWikiPromptSectionPreparer({ config, resolveConfig }));
     api.registerMemoryCorpusSupplement(createWikiCorpusSupplement({ resolveConfig, getAppConfig }));
     registerMemoryWikiGatewayMethods({
