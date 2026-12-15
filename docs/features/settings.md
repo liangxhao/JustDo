@@ -14,7 +14,7 @@
 | 执行 | 运行设置 | 流式空闲超时、单次请求输出上限、并行工具数和 MCP 工具调用超时 |
 | 执行 | 沙箱与隔离 | [任务执行方式](#沙箱与隔离)，核验 Windows 写入隔离并切换本机或沙盒执行 |
 | 执行 | [工作树](worktrees.md) | 指定存放位置，创建和切换同仓库的检出 |
-| 执行 | [电脑操控](../plugins/extensions/computer/integration.md) | 开关 Windows 窗口操作、录屏提示效果，自动保存。每次操作单独确认 |
+| 执行 | [电脑操控](../plugins/extensions/computer/integration.md) | 开关官方 Windows 电脑操控，自动保存。每次工具调用单独确认 |
 | 执行 | [浏览器](browser.md) | 设置助手网页控制、消息链接打开位置、浏览器代理、搜索、标签上限与下载方式，管理浏览历史及本次启动的下载 |
 | 连接 | [工具集成](tool-settings.md) | 管理本地插件、技能及 MCP 连接 |
 | 应用 | [用量统计、会话存储、帮助与关于](application-settings.md) | 分区用量趋势、磁盘占用、导出、版本和本地帮助 |

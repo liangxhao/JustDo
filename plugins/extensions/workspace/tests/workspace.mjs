@@ -27,7 +27,7 @@ after(async () => {
 mkdirSync(root);
 const bundle = join(scratch.path, 'workspace.mjs');
 await build({
-  entryPoints: [resolve(import.meta.dirname, '../tool.ts')], outfile: bundle,
+  entryPoints: [resolve(import.meta.dirname, '../index.ts')], outfile: bundle,
   platform: 'node', bundle: true, packages: 'external', format: 'esm',
 });
 const { workspacePlugin } = await import(pathToFileURL(bundle).href);

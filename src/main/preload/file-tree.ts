@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { TreeChannel, type FileTreeBridge, type TreeRequest } from '../../file-tree.js';
+import { TreeChannel, type FileTreeBridge, type TreeRequest } from '../../shared/preview/file-tree.js';
 
 const call = (workspace: string, request: TreeRequest) => ipcRenderer.invoke(TreeChannel, request, workspace);
 

@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { FileChannel, type FilesBridge } from '../../files.js';
+import { FileChannel, type FilesBridge } from '../../shared/preview/files.js';
 
 import { fileTree } from './file-tree.js';
 

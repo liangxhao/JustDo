@@ -1,0 +1,63 @@
+type Snapshot = import('@shared/protocol.js').SessionView & { productName: string };
+
+interface Window {
+  harness: {
+    windowControls?: {
+      state(): Promise<import('@shared/protocol.js').MainWindowState>;
+      act(action: import('@shared/protocol.js').WindowAction): Promise<void>;
+      watch(listener: (state: import('@shared/protocol.js').MainWindowState) => void): () => void;
+    };
+    speech: import('@shared/speech/speech.js').SpeechBridge;
+    mcpUi: import('@shared/plugins/mcp-ui.js').McpUiBridge;
+    application: import('@shared/app/application-settings.js').ApplicationBridge;
+    worktrees: import('@shared/cowork/worktrees.js').WorktreeBridge;
+    computer(change?: { enabled: boolean }): Promise<{ enabled: boolean }>;
+    commandSandbox(request?: import('@shared/security/command-sandbox.js').CommandMode | 'refresh'): Promise<import('@shared/security/command-sandbox.js').CommandSandboxSettings>;
+    runtimeSettings(input?: import('@shared/agents/runtime-settings.js').RuntimeSettings): Promise<import('@shared/agents/runtime-settings.js').RuntimeSettings>;
+    preferences(patch?: Partial<import('@shared/app/preferences.js').Preferences>): Promise<import('@shared/app/preferences.js').PreferenceState>;
+    proxy(scope?: import('@shared/network/proxy.js').ProxyScope, config?: import('@shared/network/proxy.js').ProxyConfig): Promise<import('@shared/network/proxy.js').ProxySettings>;
+    outboundHeaders(update?: import('@shared/network/outbound-headers.js').OutboundHeaderUpdate): Promise<import('@shared/network/outbound-headers.js').OutboundHeaderSettings>;
+    outboundHeaderPolicy(): Promise<import('@shared/network/outbound-headers.js').OutboundHeaderPolicyView>;
+    autoLaunch(enabled: boolean): Promise<import('@shared/app/preferences.js').PreferenceState>;
+    modelProbe(input: import('@shared/providers/model-probe.js').ProbeInput): Promise<import('@shared/providers/model-probe.js').ProbeResult>;
+    watchPermission(listener: (action: import('@shared/protocol.js').AppPermission | null) => void): () => void;
+    decideApp(id: string, allow: boolean): Promise<void>;
+    browser: import('@shared/browser/browser.js').BrowserBridge;
+    openSystemBrowserLink(url: string): Promise<boolean>;
+    files: import('@shared/preview/files.js').FilesBridge;
+    terminal: import('@shared/app/terminal.js').TerminalBridge;
+    side(id: string, action: 'open' | 'close' | 'send' | 'stop', value?: string): Promise<boolean>;
+    watchSide(listener: (id: string, state: Snapshot) => void): () => void;
+    groups(sessionId: string, groups?: import('@shared/protocol.js').ChatGroup[]): Promise<import('@shared/protocol.js').ChatGroup[]>;
+    extensions(): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
+    openExtensionFolder(id: string): Promise<boolean>;
+    probeMcp(id: string): Promise<import('@shared/protocol.js').McpProbe>;
+    install(change: import('@shared/protocol.js').ExtensionChange): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
+    manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').MessageHistoryAction): Promise<string>;
+    manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').SessionAction): Promise<void>;
+    search(sessionId: string, query: string): Promise<import('@shared/protocol.js').SessionMatch[]>;
+    sessionDiagnostics(sessionId: string, targetId: string): Promise<import('@shared/protocol.js').SessionDiagnostics>;
+    copySessionId(sessionId: string, targetId: string): Promise<void>;
+    copySessionDiagnostics(sessionId: string, targetId: string): Promise<void>;
+    exportSessionDiagnostics(sessionId: string, targetId: string): Promise<boolean>;
+    exportSession(sessionId: string, targetId: string, format?: import('@shared/cowork/session-export.js').SessionExportFormat): Promise<boolean>;
+    modelInfo(): Promise<import('@shared/protocol.js').ModelInfo>;
+    workspace(selection: import('@shared/protocol.js').WorkspaceSelection): Promise<import('@shared/protocol.js').ModelInfo>;
+    permissionMode(sessionId: string, mode: import('@shared/protocol.js').PermissionMode): Promise<void>;
+    approve(runId: string, id: string, allow: boolean): Promise<void>;
+    configure(input: import('@shared/protocol.js').ModelChange): Promise<import('@shared/protocol.js').ModelInfo>;
+    select(sessionId: string, targetId: string): Promise<void>;
+    answer(runId: string, questionId: string, answers: import('@shared/protocol.js').AnswerItem[] | null): Promise<void>;
+    drawio: import('../../../plugins/extensions/drawio/contracts.js').DrawioBridge;
+    state(): Promise<Snapshot>;
+    subscribe(listener: (snapshot: Snapshot) => void): () => void;
+    attach(sessionId: string): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
+    importAttachments(sessionId: string, files: import('@shared/protocol.js').AttachmentInput[]): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
+    detach(token: string): Promise<void>;
+    preview(sessionId: string, messageId: string, index: number): Promise<import('@shared/protocol.js').Upload>;
+    send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('@shared/protocol.js').SendReceipt>;
+    steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('@shared/protocol.js').SteerReceipt>;
+    stop(runId: string): Promise<void>;
+    newSession(sessionId: string): Promise<void>;
+  };
+}

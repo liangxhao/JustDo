@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { type ApplicationBridge, ApplicationChannel } from '../../application-settings.js';
+import { type ApplicationBridge, ApplicationChannel } from '../../shared/app/application-settings.js';
 
 export const application: ApplicationBridge = {
   info: () => ipcRenderer.invoke(ApplicationChannel.Info),

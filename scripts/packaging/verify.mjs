@@ -182,19 +182,23 @@ async function verify() {
     'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE']) {
     assert.ok(existsSync(join(target, file)), 'Missing ' + file);
   }
+  const cua = join(app, 'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64');
+  const helper = JSON.parse(readFileSync(join(cua, 'cua-helper.json'), 'utf8'));
+  for (const file of Object.keys(helper.files)) assert.ok(existsSync(join(cua, file)), 'Missing Windows CUA helper file ' + file);
   assert.ok(readFileSync(join(app, 'dist/main.cjs'), 'utf8').includes('user-data-dir'),
     'This package does not support an isolated profile');
   const probe = [
     "import sharp from 'sharp';",
     "import '@modelcontextprotocol/sdk/client/index.js';",
     "import '@deepseek-ai/dsh-attachment-local';",
+    "import '@deepseek-ai/dsh-cua-windows';",
     "const icon = await sharp('resources/icons/logo.png').resize(16).png().toBuffer();",
     "if (!icon.length) throw new Error('Missing native image support');",
   ].join('\n');
   execFileSync(join(target, 'resources/node/node.exe'), ['--input-type=module', '-e', probe], {
     cwd: app, env, windowsHide: true, timeout: 30000,
   });
-  console.info('[PackagingVerify] Bundled Node, native image codec and MCP loaded');
+  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider and MCP loaded');
   verifyPythonRuntime(join(target, 'resources/python-win'), env);
   console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');
   execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {

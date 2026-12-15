@@ -1,0 +1,351 @@
+export const Status = {
+  Starting: 'starting', Ready: 'ready', Running: 'running', Stopping: 'stopping', Unknown: 'unknown', Error: 'error',
+} as const;
+
+export type RunStatus = typeof Status[keyof typeof Status];
+
+export const PermissionMode = {
+  ReadOnly: 'read-only', Workspace: 'workspace-write', Full: 'danger-full-access',
+} as const;
+
+export type PermissionMode = typeof PermissionMode[keyof typeof PermissionMode];
+
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return value === PermissionMode.ReadOnly || value === PermissionMode.Workspace || value === PermissionMode.Full;
+}
+
+// A timeline item can finish while the enclosing turn is still running.
+export const Phase = {
+  Preparing: 'preparing', Running: 'running', Waiting: 'waiting', Completed: 'completed',
+  Failed: 'failed', Cancelled: 'cancelled', Interrupted: 'interrupted', Unknown: 'unknown',
+} as const;
+export type MessagePhase = typeof Phase[keyof typeof Phase];
+
+export type ToolPreview =
+  | { kind: 'edit'; path: string; before: string; after: string }
+  | { kind: 'write'; path: string; content: string }
+  | { kind: 'command'; path: string; command: string };
+
+export interface QuestionBatch {
+  id: string;
+  questions: Array<{
+    id: string;
+    question: string;
+    header?: string;
+    options?: Array<{ label: string; description?: string }>;
+    multiSelect?: boolean;
+  }>;
+}
+
+export interface AnswerItem {
+  id: string;
+  selected: string[];
+  skipped?: boolean;
+  custom?: string;
+}
+
+export interface ModelInfo {
+  execution?: import('./providers/model-probe.js').ExecutionOptions;
+  baseURL: string;
+  model: string;
+  hasKey: boolean;
+  askEnabled: boolean;
+  drawEnabled: boolean;
+  browserEnabled: boolean;
+  todoEnabled: boolean;
+  assistants: import('./agents/assistants.js').Assistant[];
+  assistantId?: string;
+  workspace?: string;
+  defaultWorkspace?: string;
+  recentWorkspaces?: string[];
+  fromEnv: boolean;
+  activeId?: string;
+  providers: import('./providers/language-models.js').LanguageProvider[];
+}
+
+export type WorkspaceSelection = boolean | 'default' | { recent: string };
+
+export interface ModelInput {
+  execution?: import('./providers/model-probe.js').ExecutionOptions;
+  id?: string;
+  baseURL: string;
+  model: string;
+  apiKey?: string;
+  askEnabled?: boolean;
+  drawEnabled?: boolean;
+  browserEnabled?: boolean;
+  todoEnabled?: boolean;
+}
+
+export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string }
+  | import('./agents/assistants.js').AssistantChange | import('./providers/language-models.js').LanguageCatalogChange;
+
+export const MAX_ATTACHMENTS = 4;
+export const ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024;
+export const ATTACHMENT_TEXT_BYTES = 64 * 1024;
+export interface AttachmentInput { name: string; bytes: ArrayBuffer }
+export const SendReceipt = { Accepted: 'accepted', InvalidAttachments: 'invalid-attachments' } as const;
+export type SendReceipt = typeof SendReceipt[keyof typeof SendReceipt];
+export const SteerReceipt = { ...SendReceipt, Unavailable: 'unavailable' } as const;
+export type SteerReceipt = typeof SteerReceipt[keyof typeof SteerReceipt];
+export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' };
+export type Upload = Attachment & { data: string };
+export type SelectedAttachment = Upload & { token: string };
+
+export interface ContextUsage {
+  contextWindow?: number;
+  usedTokens?: number;
+  estimatedWindow?: true;
+}
+
+export interface DiscoveredSkill {
+  name: string;
+  description: string;
+}
+
+export interface SessionView {
+  usage?: import('./app/application-settings.js').ReportedUsage;
+  contextUsage?: ContextUsage;
+  apps?: PanelApp[];
+  sessionId: string;
+  status: RunStatus;
+  permissionMode?: PermissionMode;
+  registeredTools?: string[];
+  discoveredSkills?: DiscoveredSkill[];
+  draftSessionIds?: string[];
+  runId?: string;
+  steerAvailable?: boolean;
+  sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean }>;
+  question?: QuestionBatch;
+  approval?: {
+    id: string; path: string; content: string; kind: 'create' | 'edit' | 'command' | 'mcp' | 'computer' | DeviceJob['kind'];
+    before?: string; scope?: 'application'; contentZh?: string;
+  };
+  extensionErrors?: string[];
+  computerUseUnavailable?: true;
+  failure?: 'connection' | 'auth' | 'model' | 'limit' | 'unknown';
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'thinking' | 'tool';
+    text: string;
+    model?: string;
+    canFork?: true;
+    canEdit?: true;
+    attachments?: Attachment[];
+    steering?: true;
+    timestamp?: number;
+    phase?: MessagePhase;
+    argumentChars?: number;
+    toolName?: string;
+    callId?: string;
+    args?: string;
+    isError?: boolean;
+    diagramXml?: string;
+    toolPreview?: ToolPreview;
+    mcpView?: { key: string; seq: number };
+  }>;
+  outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
+  settledRunId?: string;
+}
+
+export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'edit'; messageId: string };
+export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
+  { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;
+export type SessionMatch = { id: string; snippet: string; messageId?: string };
+
+export const SessionInspection = {
+  Read: 'read', CopyId: 'copy-id', CopySummary: 'copy-summary', ExportLog: 'export-log',
+} as const;
+
+export const SessionRuntimeEvent = {
+  TurnStart: 'turn/start', TurnEnd: 'turn/end', StepStart: 'step/start', StepEnd: 'step/end',
+  ToolCall: 'tool/call', ToolResult: 'tool/result',
+} as const;
+
+type TurnResult = 'completed' | 'aborted' | 'blocked' | 'error' | 'max-tokens' | 'interrupted' | 'forked';
+type FailureKind = NonNullable<SessionView['failure']>;
+
+type RuntimeEvent = { time: number; turn: number } & (
+  | { type: typeof SessionRuntimeEvent.TurnStart }
+  | { type: typeof SessionRuntimeEvent.TurnEnd; result: TurnResult; failure?: FailureKind }
+  | { type: typeof SessionRuntimeEvent.StepStart | typeof SessionRuntimeEvent.StepEnd; step: number }
+  | { type: typeof SessionRuntimeEvent.ToolCall; step: number; call: number; tool?: string }
+  | { type: typeof SessionRuntimeEvent.ToolResult; step: number; call?: number;
+      outcome: typeof Phase.Completed | typeof Phase.Failed | typeof Phase.Cancelled | typeof Phase.Interrupted | typeof Phase.Unknown }
+);
+
+export interface SessionDiagnostics {
+  status?: RunStatus;
+  permissionMode: PermissionMode;
+  awaiting?: 'answer' | 'approval';
+  createdAt: number;
+  lastActiveAt: number;
+  cwd?: string;
+  inputs: number;
+  replies: number;
+  toolCalls: number;
+  toolFailures: number;
+  models: string[];
+  usage: import('./app/application-settings.js').ReportedUsage;
+  lastTurn?: { number: number; time: number; elapsedMs: number; result: TurnResult; failure?: FailureKind };
+  log?: { events: RuntimeEvent[]; omitted: number };
+}
+
+export interface AppPermission { id: string; server: string; name: string; content: string }
+
+export interface PanelApp {
+  id: string;
+  name: string;
+  icons?: import('./plugins/mcp-app-icons.js').McpAppIcon[];
+  tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
+  fileTools?: { name: string; label: string; extensions: string[] }[];
+}
+
+export type McpProbe = { status: 'ok' | 'unavailable'; tools: string[] };
+
+export interface McpOAuthConfig {
+  issuer: string;
+  clientId: string;
+  scopes?: string;
+  port?: number;
+}
+
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  kind: 'plugin' | 'skill' | 'mcp';
+  enabled: boolean;
+  description: string;
+  directory?: boolean;
+  canOpenFolder?: boolean;
+  stdio?: { command: string; args: string[]; cwd?: string };
+  auth?: string;
+  oauth?: McpOAuthConfig;
+  authorized?: boolean;
+  revocable?: boolean;
+}
+
+export const BundledExtensionFolder = {
+  AskUserQuestion: 'ask-user-question',
+  TaskChecklist: 'task-checklist',
+  Drawio: 'drawio',
+} as const;
+
+export type ExtensionChange =
+  | { type: 'import'; kind: 'plugin' | 'skill'; id?: string; directory?: boolean }
+  | { type: 'connect'; name: string; url: string; id?: string; stdio?: ExtensionInfo['stdio']; auth?: string; secret?: string; oauth?: McpOAuthConfig }
+  | { type: 'cancelAuthorization' }
+  | { type: 'revoke'; id: string }
+  | { type: 'reconnect'; id: string }
+  | { type: 'toggle' | 'remove'; id: string };
+
+export type DeviceJob = { deviceJob: string; kind: 'browser' | 'drawio'; runId: string; sessionId: string } &
+  ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
+export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: { text: string };
+  proposal?: { id: string; path: string; content: string } };
+
+export type Command =
+  | DeviceAnswer
+  | { type: 'probeMcp'; appId: string; sessionId: string }
+  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string }
+  | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
+  | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
+  | { type: 'search'; sessionId: string; query: string }
+  | { type: 'usage'; sessionId: string; days: import('./app/application-settings.js').UsageDays }
+  | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
+  | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
+  | { type: 'read' }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
+  | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
+  | { type: 'preview'; sessionId: string; messageId: string; index: number }
+  | { type: 'stop'; runId: string }
+  | { type: 'approve'; runId: string; id: string; allow: boolean }
+  | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
+  | { type: 'select'; sessionId: string; targetId: string }
+  | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] | null }
+  | { type: 'new'; sessionId: string }
+  | { type: 'close' };
+
+export interface Reply {
+  attachmentRejected?: true;
+  steerUnavailable?: true;
+  appResult?: unknown;
+  mcpProbe?: McpProbe;
+  preview?: Upload;
+  matches?: SessionMatch[];
+  diagnostics?: SessionDiagnostics;
+  usageSummary?: import('./app/application-settings.js').UsageSummary;
+  document?: import('./cowork/session-export.js').SessionExportDocument;
+  requestId: number;
+  accepted: boolean;
+  state: SessionView;
+}
+
+export interface ChatGroup {
+  id: string;
+  name: string;
+  color: string;
+  members: string[];
+}
+
+export const WindowAction = {
+  Minimize: 'minimize',
+  ToggleMaximize: 'toggle-maximize',
+  Close: 'close',
+  Menu: 'menu',
+} as const;
+export type WindowAction = typeof WindowAction[keyof typeof WindowAction];
+
+export interface MainWindowState {
+  maximized: boolean;
+  fullscreen: boolean;
+  focused: boolean;
+}
+
+export const Channel = {
+  WindowState: 'window:state',
+  WindowUpdate: 'window:update',
+  WindowAction: 'window:action',
+  SpeechCatalog: 'speech:catalog',
+  Microphone: 'speech:microphone',
+  Transcribe: 'speech:transcribe',
+  Synthesize: 'speech:synthesize',
+  SpeechStop: 'speech:stop',
+  Computer: 'computer:settings',
+  Preferences: 'preferences:update',
+  AutoLaunch: 'preferences:auto-launch',
+  ModelProbe: 'model:probe',
+  AppPermission: 'app-ui:permission',
+  AppDecision: 'app-ui:decision',
+  Side: 'chat:side',
+  SideUpdate: 'chat:side-update',
+  Groups: 'harness:groups',
+  Read: 'harness:read',
+  Update: 'harness:update',
+  Send: 'harness:send',
+  Steer: 'harness:steer',
+  Stop: 'harness:stop',
+  New: 'harness:new',
+  Select: 'harness:select',
+  Manage: 'harness:manage',
+  Search: 'harness:search',
+  Diagnostics: 'harness:session-diagnostics',
+  Export: 'harness:export',
+  Extensions: 'harness:extensions',
+  OpenExtensionFolder: 'extensions:open-folder',
+  Install: 'harness:install',
+  ProbeMcp: 'mcp:probe',
+  Answer: 'harness:answer',
+  ModelInfo: 'harness:model-info',
+  Attach: 'harness:attach',
+  ImportAttachments: 'harness:import-attachments',
+  Detach: 'harness:detach',
+  Preview: 'harness:preview',
+  Configure: 'harness:configure',
+  Workspace: 'harness:workspace',
+  PermissionMode: 'harness:permission-mode',
+  Approve: 'harness:approve',
+  DrawURL: 'diagram:url',
+  DrawOpen: 'diagram:open',
+  DrawSave: 'diagram:save',
+} as const;

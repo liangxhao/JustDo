@@ -1,0 +1,419 @@
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+import {
+  type LanguageModelEntry, type LanguageProvider, type LanguageProviderDraft,
+  MAX_LANGUAGE_MODELS, MAX_LANGUAGE_PROVIDERS,
+} from '@shared/providers/language-models.js';
+import type { ProbeResult } from '@shared/providers/model-probe.js';
+import type { ModelChange, ModelInfo } from '@shared/protocol.js';
+import { i18nService } from '@/services/i18n';
+import { LanguageModelView, type LanguageModelViewProps } from './language-model-view';
+import {
+  DeleteLanguageProviderDialog, ModelConnectionDialog, ModelEditorDialog, ProviderHeadersDialog, type ModelConnectionRow,
+} from './language-model-dialogs';
+import {
+  MAX_LANGUAGE_MODEL_TRANSFER_BYTES, importLanguageModelTransfer, serializeLanguageModelTransfer,
+} from '@shared/providers/language-model-transfer.js';
+
+const labels = {
+  zh: {
+    description: '管理供应商、API 连接与不同任务使用的模型。',
+    ok: '已收到模型流式回复', found: '已识别模型', invalid: '请检查地址、密钥和模型 ID。',
+    network: '连接失败或超时，请检查服务地址和网络。', auth: '鉴权失败，请检查密钥。',
+    unsupported: '服务未返回兼容的结果。请核对接口和模型 ID。', limit: '服务请求受限，请稍后再试。',
+    cancel: '取消', save: '保存', saving: '正在保存…',
+    failed: '无法保存，请检查地址、模型 ID 和密钥。', busy: '回复结束后才能更改连接。',
+    duplicate: '该提供商已包含这个模型 ID。', required: '请输入模型 ID。',
+    importInvalid: '无法导入语言模型配置，请检查文件格式和大小。',
+    imported: '已导入模型配置，保存后生效。', exportInvalid: '请先填写提供商名称和有效的 API 地址。',
+    unavailable: '无法读取当前模型配置的密钥。请重新输入密钥，或选择其他模型。',
+    providerLimit: '模型提供商数量已达上限。', modelLimit: '该提供商的模型数量已达上限。',
+  },
+  en: {
+    description: 'Manage providers, API connections and models for different tasks.',
+    ok: 'Received a streamed model response', found: 'Models detected', invalid: 'Check the URL, key and model ID.',
+    network: 'Connection failed or timed out. Check the endpoint and network.', auth: 'Authentication failed. Check the key.',
+    unsupported: 'Incompatible result. Check the endpoint and model ID.', limit: 'Request limited. Try later.',
+    cancel: 'Cancel', save: 'Save', saving: 'Saving…',
+    failed: 'Cannot save. Check the URL, model ID and credentials.', busy: 'Wait for the current reply before changing the connection.',
+    duplicate: 'This provider already has that model ID.', required: 'Enter the model ID.',
+    importInvalid: 'Cannot import the language model configuration. Check the file format and size.',
+    imported: 'Model configuration imported. Save to apply it.', exportInvalid: 'Enter the provider name and a valid API URL first.',
+    unavailable: 'The saved key for the current model is unavailable. Enter it again or choose another model.',
+    providerLimit: 'The provider limit has been reached.', modelLimit: 'This provider has reached the model limit.',
+  },
+};
+
+type ProviderDraft = LanguageProvider & Pick<LanguageProviderDraft, 'apiKey' | 'headers'> & { savedURL?: string };
+type Overlay = { kind: 'headers' | 'results' } | { kind: 'editor'; model?: LanguageModelEntry } | { kind: 'delete'; id: string };
+
+function newProvider(providers: ProviderDraft[]): ProviderDraft {
+  let index = 1;
+  while (providers.some(item => item.name === 'custom-' + index)) index++;
+  return { id: crypto.randomUUID(), name: 'custom-' + index, baseURL: '', enabled: true, hasKey: false, models: [], headerNames: [] };
+}
+
+function providerDrafts(model: ModelInfo): ProviderDraft[] {
+  return model.providers.length
+    ? model.providers.map(item => ({ ...item, savedURL: item.baseURL }))
+    : model.fromEnv ? [] : [newProvider([])];
+}
+
+function canonicalURL(raw: string) {
+  const url = URL.parse(raw.trim());
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return '';
+  return url.href.replace(/\/+$/, '');
+}
+
+function hasConfiguration(provider: ProviderDraft) {
+  return !!(provider.savedURL || provider.baseURL.trim() || provider.models.length || provider.apiKey || provider.headers);
+}
+
+function loopback(canonical: string) {
+  return canonical && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(canonical).hostname);
+}
+
+function storedCredentials(provider: ProviderDraft) {
+  return !!provider.savedURL && provider.savedURL === canonicalURL(provider.baseURL);
+}
+
+function canProbe(provider: ProviderDraft, url = canonicalURL(provider.baseURL)) {
+  return !!url && (loopback(url) ||
+    !!(provider.apiKey === undefined ? storedCredentials(provider) && provider.hasKey : provider.apiKey.trim()));
+}
+
+function connectable(provider: ProviderDraft) {
+  return provider.enabled && canProbe(provider);
+}
+
+function showProvider(provider: ProviderDraft): LanguageProvider {
+  const stored = storedCredentials(provider);
+  const names = new Set(stored ? provider.headerNames : []);
+  for (const [name, value] of Object.entries(provider.headers ?? {})) {
+    if (value === null) names.delete(name);
+    else names.add(name);
+  }
+  return {
+    id: provider.id, name: provider.name, enabled: provider.enabled, baseURL: provider.baseURL, models: provider.models,
+    hasKey: stored && provider.hasKey && provider.apiKey !== '', headerNames: [...names],
+  };
+}
+
+function firstEnabled(providers: ProviderDraft[]) {
+  for (const provider of providers) {
+    if (!connectable(provider)) continue;
+    const model = provider.models.find(item => item.enabled);
+    if (model) return model.id;
+  }
+}
+
+export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer, tabs }: {
+  active: boolean; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
+  busy: boolean; dirty: boolean; edit(value: boolean): void;
+  onCancel(): void; footer: HTMLElement | null; tabs: ReactNode;
+}) {
+  const language = i18nService.getLanguage();
+  const t = labels[language];
+  const testRun = useRef<AbortController>();
+  const [providers, setProviders] = useState(() => providerDrafts(model));
+  const [providerId, setProviderId] = useState<string | undefined>(() => providers.find(item => item.models.some(row => row.id === model.activeId))?.id
+    ?? providers[0]?.id);
+  const [preferredId, setPreferredId] = useState(model.activeId);
+  const [saving, setSaving] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [keyVisible, setKeyVisible] = useState(false);
+  const [notice, setNotice] = useState<LanguageModelViewProps['result']>();
+  const [overlay, setOverlay] = useState<Overlay>();
+  const [editorError, setEditorError] = useState<string>();
+  const [results, setResults] = useState<Record<string, ModelConnectionRow>>({});
+  const [testedId, setTestedId] = useState<string>();
+  useEffect(() => () => testRun.current?.abort(), []);
+
+  const provider = providers.find(item => item.id === providerId);
+  const providerURL = provider ? canonicalURL(provider.baseURL) : '';
+  const credentialsReady = !!provider && canProbe(provider, providerURL);
+  const preferred = providers.find(item => connectable(item) && item.models.some(row => row.id === preferredId && row.enabled));
+  const activeId = preferred ? preferredId : firstEnabled(providers);
+  const activeProvider = providers.find(item => item.models.some(row => row.id === activeId));
+  const locked = busy || model.fromEnv || saving || detecting || testing || transferBusy;
+
+  const canRepair = preferredId === model.activeId && !!model.activeId && !model.model;
+  const resultRows = provider?.models.flatMap(item => {
+    const row = results[item.id];
+    return row ? [{ ...row, id: item.id }] : [];
+  }) ?? [];
+
+  function selectProvider(id: string) {
+    setProviderId(id);
+    setKeyVisible(false);
+    setNotice(undefined);
+  }
+
+  function updateProvider(id: string, update: (row: ProviderDraft) => ProviderDraft) {
+    setProviders(rows => rows.map(row => row.id === id ? update(row) : row));
+    edit(true);
+    setNotice(undefined);
+  }
+
+  function updateModels(update: (rows: LanguageModelEntry[]) => LanguageModelEntry[]) {
+    if (provider) updateProvider(provider.id, row => ({ ...row, models: update(row.models) }));
+  }
+
+  async function apply(event: FormEvent) {
+    event.preventDefault();
+    if (locked) return;
+    const configured = providers.filter(hasConfiguration);
+    const invalidProvider = configured.find(row => !row.name.trim() || !canonicalURL(row.baseURL));
+    if (invalidProvider) {
+      selectProvider(invalidProvider.id);
+      setNotice({ kind: 'error', message: t.exportInvalid });
+      requestAnimationFrame(() => document.getElementById('model-url')?.focus());
+      return;
+    }
+    if (!dirty) {
+      onCancel();
+      return;
+    }
+    setSaving(true);
+    onSaving(true);
+    setNotice(undefined);
+    try {
+      await onSave({
+        type: 'languageCatalog', activeId,
+        providers: configured.map(row => ({
+          id: row.id, name: row.name.trim(), baseURL: canonicalURL(row.baseURL), enabled: row.enabled,
+          apiKey: row.apiKey?.trim(), headers: row.headers, models: row.models,
+        })),
+      });
+    } catch {
+      setNotice({ kind: 'error', message: t.failed });
+    } finally {
+      setSaving(false);
+      onSaving(false);
+    }
+  }
+
+  async function probe(action: 'list' | 'test', row: ProviderDraft, modelId: string): Promise<ProbeResult> {
+    try {
+      return await window.harness.modelProbe({
+        action, providerId: row.savedURL ? row.id : undefined, baseURL: canonicalURL(row.baseURL), model: modelId,
+        apiKey: row.apiKey?.trim(), headers: row.headers,
+      });
+    } catch {
+      return { error: 'network' };
+    }
+  }
+
+  async function detect() {
+    if (!provider || locked) return;
+    setDetecting(true);
+    setNotice(undefined);
+    try {
+      const response = await probe('list', provider, '');
+      if ('error' in response) {
+        setNotice({ kind: 'error', message: t[response.error] });
+        return;
+      }
+      const ids = new Set(provider.models.map(row => row.model));
+      const additions = response.models.filter(id => !ids.has(id));
+      const discovered = additions.slice(0, MAX_LANGUAGE_MODELS - ids.size).map(model => ({
+        id: crypto.randomUUID(), model, name: model, enabled: true,
+      }));
+      if (discovered.length) {
+        updateModels(rows => [...rows, ...discovered]);
+      }
+      setNotice(discovered.length < additions.length
+        ? { kind: 'info', message: t.modelLimit }
+        : { kind: 'success', message: t.found + ' · ' + response.models.length });
+    } finally {
+      setDetecting(false);
+    }
+  }
+
+  async function test(id?: string) {
+    if (!provider || locked) return;
+    const entries = provider.models.filter(row => id ? row.id === id : row.enabled);
+    if (!entries.length) return;
+    const controller = new AbortController();
+    testRun.current = controller;
+    setTestedId(id);
+    setTesting(true);
+    setNotice(undefined);
+    setResults(Object.fromEntries(entries.map(row => [row.id, { model: row.model, name: row.name, status: 'pending' }])));
+    setOverlay({ kind: 'results' });
+    try {
+      // Groups of three keep a provider's rate limit from being consumed by the whole list at once.
+      for (let index = 0; index < entries.length && !controller.signal.aborted; index += 3) {
+        const batch = entries.slice(index, index + 3);
+        setResults(previous => ({ ...previous, ...Object.fromEntries(batch.map(row => [row.id, { ...previous[row.id], status: 'testing' }])) }));
+        await Promise.all(batch.map(async row => {
+          const response = await probe('test', provider, row.model);
+          if (controller.signal.aborted) return;
+          setResults(previous => ({
+            ...previous, [row.id]: { model: row.model, name: row.name,
+              status: 'error' in response ? 'error' : 'success', detail: 'error' in response ? t[response.error] : t.ok },
+          }));
+        }));
+      }
+    } finally {
+      if (testRun.current === controller) setTesting(false);
+    }
+  }
+
+  async function importModels(file: File) {
+    if (locked) return;
+    setTransferBusy(true);
+    setNotice(undefined);
+    try {
+      const existing = providers.filter(hasConfiguration);
+      if (file.size > MAX_LANGUAGE_MODEL_TRANSFER_BYTES) throw new Error('Model catalog too large');
+      const imported = importLanguageModelTransfer(await file.text(), existing).map(row => ({ ...row, hasKey: false, headerNames: [] }));
+      if (!imported.length) throw new Error('Empty model catalog');
+      setProviders([...existing, ...imported]);
+      setProviderId(imported[0].id);
+      setKeyVisible(false);
+      edit(true);
+      setNotice({ kind: 'info', message: t.imported });
+    } catch {
+      setNotice({ kind: 'error', message: t.importInvalid });
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
+  function exportModels() {
+    try {
+      const configured = providers.filter(row => !!row.baseURL.trim());
+      if (!configured.length) throw new Error('Empty model catalog');
+      const output = serializeLanguageModelTransfer(configured);
+      const url = URL.createObjectURL(new Blob([output], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.download = 'language-models.json';
+      link.href = url;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setNotice({ kind: 'error', message: t.exportInvalid });
+    }
+  }
+
+  return <>
+    <form id="model-profile-form" className="language-model-form"
+      hidden={!active} noValidate onSubmit={event => void apply(event)}>
+      {active && <>
+        <p className="language-model-description">{t.description}</p>
+        <LanguageModelView language={language} tabs={tabs} providers={providers}
+          selectedProvider={provider && showProvider(provider)}
+          draft={{ name: provider?.name ?? '', baseURL: provider?.baseURL ?? '', apiKey: provider?.apiKey ?? '' }}
+          activeModel={activeProvider && activeId ? { providerId: activeProvider.id, modelId: activeId } : undefined}
+          environment={model.fromEnv ? { model: model.model, baseURL: model.baseURL } : undefined}
+          result={notice ?? (canRepair ? { kind: 'error', message: t.unavailable } : undefined)}
+          rowStatuses={Object.fromEntries(resultRows.flatMap(row => row.status === 'success' || row.status === 'error' ? [[row.id, row.status]] : []))}
+          locked={locked} detecting={detecting} testing={testing} transferBusy={transferBusy} keyVisible={keyVisible}
+          canDetect={credentialsReady}
+          keyRequired={providerURL ? !loopback(providerURL) : undefined}
+          canTest={credentialsReady && !!provider?.models.some(row => row.enabled)}
+          onSelectProvider={selectProvider}
+          onDraftChange={(field, value) => {
+            if (!provider) return;
+            if (field === 'baseURL' || field === 'apiKey') setResults({});
+            updateProvider(provider.id, row => ({
+              ...row, [field]: field === 'apiKey' && !value && row.apiKey !== '' ? undefined : value,
+              ...(field === 'baseURL' && canonicalURL(value) !== canonicalURL(row.baseURL)
+                ? { apiKey: undefined, headers: undefined } : {}),
+            }));
+          }}
+          onToggleProvider={(id, enabled) => updateProvider(id, row => ({ ...row, enabled }))}
+          onAddProvider={() => {
+            if (providers.length >= MAX_LANGUAGE_PROVIDERS) {
+              setNotice({ kind: 'error', message: t.providerLimit });
+              return;
+            }
+            const next = newProvider(providers);
+            setProviders(rows => [...rows, next]);
+            selectProvider(next.id);
+            edit(true);
+          }}
+          onDeleteProvider={id => setOverlay({ kind: 'delete', id })}
+          onImport={file => void importModels(file)} onExport={exportModels}
+          onHeaders={() => setOverlay({ kind: 'headers' })}
+          onRevealKey={() => setKeyVisible(value => !value)}
+          onClearKey={provider && (() => {
+            updateProvider(provider.id, row => ({ ...row, apiKey: '' }));
+            setResults({});
+          })}
+          onDetect={() => void detect()}
+          onAddModel={() => {
+            if (provider && provider.models.length >= MAX_LANGUAGE_MODELS) {
+              setNotice({ kind: 'error', message: t.modelLimit });
+              return;
+            }
+            setEditorError(undefined);
+            setOverlay({ kind: 'editor' });
+          }}
+          onEditModel={row => { setEditorError(undefined); setOverlay({ kind: 'editor', model: row }); }}
+          onDeleteModel={id => updateModels(rows => rows.filter(row => row.id !== id))}
+          onToggleModel={(id, enabled) => updateModels(rows => rows.map(row => row.id === id ? { ...row, enabled } : row))}
+          onBulkModels={enabled => updateModels(rows => rows.map(row => ({ ...row, enabled })))}
+          onTest={id => void test(id)}
+          onSelectModel={id => {
+            if (!provider) return;
+            if (!connectable(provider)) {
+              setNotice({ kind: 'error', message: canonicalURL(provider.baseURL) ? t.auth : t.invalid });
+              return;
+            }
+            setPreferredId(id);
+            edit(true);
+          }} />
+      </>}
+      {active && busy && <p role="status">{t.busy}</p>}
+    </form>
+    {active && footer && createPortal(<footer className="language-model-footer">
+      <button type="button" id="cancel-model-settings" disabled={saving} onClick={onCancel}>{t.cancel}</button>
+      {!model.fromEnv && <button id="save-model" type="submit" form="model-profile-form" aria-busy={saving} disabled={locked}>
+        {saving ? t.saving : t.save}
+      </button>}
+    </footer>, footer)}
+    {active && overlay?.kind === 'editor' && provider &&
+      <ModelEditorDialog language={language} model={overlay.model} error={editorError} onClose={() => setOverlay(undefined)}
+        onSave={value => {
+          const id = overlay.model?.id;
+          const model = value.model.trim();
+          if (!model) { setEditorError(t.required); return; }
+          if (provider.models.some(row => row.id !== id && row.model === model)) { setEditorError(t.duplicate); return; }
+          const entry = { model, name: value.name.trim() || model };
+          if (id) updateModels(rows => rows.map(row => row.id === id ? { ...row, ...entry } : row));
+          else {
+            const added = { ...entry, id: crypto.randomUUID(), enabled: true };
+            updateModels(rows => [...rows, added]);
+          }
+          setOverlay(undefined);
+        }} />}
+    {active && overlay?.kind === 'headers' && provider &&
+      <ProviderHeadersDialog language={language} providerName={provider.name}
+        headerNames={storedCredentials(provider) ? provider.headerNames : []} pending={provider.headers}
+        onClose={() => setOverlay(undefined)} onSave={headers => {
+          updateProvider(provider.id, row => ({ ...row, headers }));
+          setResults({});
+          setOverlay(undefined);
+        }} />}
+    {active && overlay?.kind === 'results' && provider &&
+      <ModelConnectionDialog language={language} rows={resultRows} providerName={provider.name} baseURL={provider.baseURL}
+        onClose={() => {
+          testRun.current?.abort();
+          setOverlay(undefined);
+        }} onRetest={() => void test(testedId)} />}
+    {active && overlay?.kind === 'delete' &&
+      <DeleteLanguageProviderDialog language={language} onClose={() => setOverlay(undefined)} onConfirm={() => {
+        const remaining = providers.filter(row => row.id !== overlay.id);
+        setProviders(remaining);
+        if (providerId === overlay.id && remaining.length) selectProvider(remaining[0].id);
+        else if (providerId === overlay.id) setProviderId(undefined);
+        edit(true);
+        setOverlay(undefined);
+      }} />}
+  </>;
+}

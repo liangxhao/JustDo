@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron';
 
-import { CanvasChannel, type CanvasRequest, type DrawioBridge } from '../../drawio/contracts.js';
+import type { CanvasRequest, DrawioBridge } from '../../../plugins/extensions/drawio/contracts.js';
+import { CanvasChannel } from '../../shared/plugins/app/drawio-channels.js';
 
 let active: Parameters<DrawioBridge['watch']>[0] | undefined;
 

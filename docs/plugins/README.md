@@ -2,16 +2,19 @@
 
 本仓库维护的扩展按插件名称归档，见[扩展插件索引](extensions/README.md)。
 
+扩展目录拥有工具、界面、格式契约和资源。Electron 或 DSH Host 通过扩展的入口传入审批、文件访问或画布桥接。浏览器录制、网页标签和下载由桌面浏览器提供，浏览器扩展负责 Agent 调用。Draw.io 画布及图标由扩展提供，桌面宿主负责打开与保存对话框。[源码目录](../architecture/desktop.md#源码目录)
+
 ## 系统内置
 
 | 插件页 | 来源与 Host 注册 | 行为 |
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
 | 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
-| [浏览器操作](extensions/embedded-browser/README.md) | [本地工具](../../plugins/extensions/embedded-browser/tool.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
-| [电脑操控](extensions/computer/integration.md) | [本地工具](../../plugins/extensions/computer/tool.ts) | Windows 主会话可选。设置中单独授权，逐次批准窗口截图和键鼠操作 |
-| [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/tool.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
-| [工作目录](extensions/workspace/README.md) | [本地工具](../../plugins/extensions/workspace/tool.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
+| 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill` 和 `@deepseek-ai/dsh-skill-filesystem` | 在主会话打开时发现本机和当前工作目录的技能，技能页显示这些技能，助手通过 `load_skill` 读取 |
+| [浏览器操作](extensions/embedded-browser/README.md) | [本地工具](../../plugins/extensions/embedded-browser/index.ts) | 新建模型时默认勾选。读取、导航、滚动、点击、填写、按键和下拉选择均逐次审批 |
+| [电脑操控](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
+| [Draw.io](extensions/drawio/offline-editor.md) | [本地工具](../../plugins/extensions/drawio/index.ts) | `create_diagram` 生成可打开的图表。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
+| [工作目录](extensions/workspace/README.md) | [本地工具](../../plugins/extensions/workspace/index.ts) | 选择目录后可列目录、读取和搜索。写入与命令遵循当前会话权限模式，默认逐次审批 |
 
 `@deepseek-ai/dsh-tools` 提供工具服务，`@deepseek-ai/dsh-tool-registry-native` 负责原生工具注册。模型服务需支持流式工具调用。发送答案时校验当前执行、问题批次、选项和单选或多选约束。插件页收到问答时提供返回对话入口。每道题可以回答或显式跳过，未处理的题目会阻止提交。主动跳过按 Harness 空选项约定返回。停止执行会取消待回答的问题。
 
@@ -30,6 +33,8 @@
 侧栏「插件」按扩展、技能和 MCP 分类，统一搜索名称、说明和工具。展开「系统内置」可管理内置能力。点击扩展或技能卡片查看名称和说明，已安装项目可在详情中移除。目录扩展可用左下角的文件夹图标打开本机安装目录。Draw.io、交互问答和任务清单的文件夹图标打开随应用提供的资源或工具包。Draw.io 编辑器从右侧工作区的「应用」打开。
 
 「用户安装」右侧可「导入扩展」「导入技能」或为 MCP 添加「自定义」连接。这些入口也可从[工具集成设置](../features/tool-settings.md#工具集成)进入。更改会重新加载 Host。工具名称以重新连接后的会话为准。停用或移除后，该扩展的工具从后续请求中退出，已产生的会话记录保留。扩展配置由 Main 保存到应用数据目录的 `plugins/extensions.json`，所有模型配置共用。
+
+打开或新建主会话时，官方技能发现组件读取用户目录的 `~/.agents/skills`，以及所选工作目录下的 `.dsh/skills` 和 `.agents/skills`。支持包含 `SKILL.md` 的技能目录和顶层 Markdown 文件。扫描逐个跳过超过 128 KiB 或指向扫描范围外的技能文件。技能页的「本机发现」与模型使用同一份目录，只列出允许模型调用的技能。手动导入的同名技能优先生效。本机发现的技能由原目录管理，打开另一条主会话时会重新扫描。
 
 空闲时可测试单个 MCP 服务，也可用「全部测试」依次检查已启用且已连接的服务。测试复用当前连接与凭据，只请求工具元数据。弹窗显示每项结果和完成进度。已掉线的连接可以重新连接。「导入 / 导出」支持 HTTP 端点的 JSON。导出包含名称和地址，导入逐项核对并补填凭据后保存。
 
@@ -50,7 +55,7 @@
 
 插件根目录可用 `outbound-header-policy.json` 声明目标地址和请求头。修改已安装目录中的声明后，在插件页停用再启用插件即可加载新策略。全局注入开启时应用这些规则，开发者模式可以查看生效情况。见[扩展声明](../features/outbound-headers.md#扩展声明)。
 
-使用「导入技能 → 选择文件夹」选择根目录含 `SKILL.md` 的文件夹。技能最多 128 个 UTF-8 文本文件，每个文件最大 128 KiB，合计最大 2 MiB。支持 Markdown、纯文本、JSON、CSV、YAML 及常用脚本源码，完整后缀见[目录读取规则](../../src/extensions/bundle.ts)。例如 `load_skill({"name":"invoice","file":"examples/sample.csv"})` 只读取已导入的该项内容。脚本仅作为文本，工具不会自动执行。导入前请检查有无敏感资料，读取的内容可能进入模型上下文。
+使用「导入技能 → 选择文件夹」选择根目录含 `SKILL.md` 的文件夹。技能最多 128 个 UTF-8 文本文件，每个文件最大 128 KiB，合计最大 2 MiB。支持 Markdown、纯文本、JSON、CSV、YAML 及常用脚本源码，完整后缀见[目录读取规则](../../src/node/plugins/bundle.ts)。例如 `load_skill({"name":"invoice","file":"examples/sample.csv"})` 只读取已导入的该项内容。脚本仅作为文本，工具不会自动执行。导入前请检查有无敏感资料，读取的内容可能进入模型上下文。
 
 两种目录都限制为 16 层、1,024 个目录项，拒绝软链接和待读取的硬链接。跳过 `.git`、`.bin`、`.npmrc`、`.env` 和 `.env.*`。源目录后续修改不会自动覆盖已安装内容。
 
@@ -66,7 +71,7 @@ stdio 可使用已安装程序的绝对路径（Windows 下为 `.exe`）。填 `
 
 安装列表可以按名称、描述或地址搜索，也可以按类型筛选。MCP 服务可通过「编辑连接」修改名称和地址，保存后沿用原有身份和启停状态。服务名称影响工具前缀。加载失败时可点「重新连接」重新加载服务。重新连接不会重放工具调用。请在修改服务前确认目标地址可信。
 
-`node --test tests/extensions.mjs` 用独立目录、真实 Harness 注册表和本机服务验证目录快照、关联资料、越界读取、stdio 进程、按次审批及 HTTP 凭据作用域。桌面验收还覆盖安装入口、扩展启停及策略刷新、凭据不回显，以及从消息打开应用。
+`node --test tests/plugins/host/extensions.mjs` 用独立目录、真实 Harness 注册表和本机服务验证目录快照、关联资料、越界读取、stdio 进程、按次审批及 HTTP 凭据作用域。桌面验收还覆盖安装入口、扩展启停及策略刷新、凭据不回显，以及从消息打开应用。
 
 ### OAuth 浏览器授权
 
@@ -79,7 +84,7 @@ stdio 可使用已安装程序的绝对路径（Windows 下为 `.exe`）。填 `
 
 Main 在本机系统安全存储保护下管理令牌。刷新令牌可用时，应用在访问令牌临近到期后的首次请求或服务拒绝旧版本时续期。并发请求共享刷新结果。服务轮换刷新令牌时更新密文，响应省略刷新令牌时沿用原值。若收到 401，仅握手、工具清单和读取资源可在刷新后自动重试一次。已审批的工具调用不会自动重放，请先核实执行结果再决定是否重新发起。无法续期时请编辑连接并重新授权。
 
-`node --test tests/oauth.mjs` 只连接本机回环服务，覆盖资源和服务器校验、回调、取消、令牌轮换、并发请求、禁止重放工具以及撤销。桌面验收通过插件界面连接本机授权服务，用模拟浏览器回调验证工具注册、实际调用、重启和撤销，不触发真实登录。
+`node --test tests/plugins/management/oauth.mjs` 只连接本机回环服务，覆盖资源和服务器校验、回调、取消、令牌轮换、并发请求、禁止重放工具以及撤销。桌面验收通过插件界面连接本机授权服务，用模拟浏览器回调验证工具注册、实际调用、重启和撤销，不触发真实登录。
 
 ## 在项目中安装 Harness 插件
 
@@ -87,8 +92,8 @@ Main 在本机系统安全存储保护下管理令牌。刷新令牌可用时，
 
 1. 核对目标包的 Harness 和 Cordis 对等依赖、所需服务、文件与网络权限。执行 `npm install --save-exact <包名>@<版本>`，保存根目录的 package.json 和 package-lock.json。仅在开发环境准备依赖。
 2. 在 [runtime.ts](../../src/host/runtime.ts) 中按包的实际导出方式导入，在依赖的服务注册后执行 `await ctx.plugin(plugin, options)`。必要时把配置通过 Main 的配置和 Host 启动边界传入。可选能力关闭时同步移除注册与相关系统提示。
-3. 本地工具按 [Draw.io 示例](../../plugins/extensions/drawio/tool.ts) 的方式声明 `inject` 和 `apply`，用 `ctx.tools.register(defineTool(...))` 注册。响应取消信号。插件内部保持独立，避免直接访问桌面组件。
-4. 普通工具沿用统一的 Tool 展示。需要专用交互时，明确从事件中提取可公开的数据，在 `src/protocol.ts` 和 Renderer 增加对应契约与中英文界面。需要插件卡片时更新 [catalog.tsx](../../src/renderer/catalog.tsx)。系统服务无需添加卡片。
+3. 本地工具按 [Draw.io 示例](../../plugins/extensions/drawio/index.ts) 的方式声明 `inject` 和 `apply`，用 `ctx.tools.register(defineTool(...))` 注册。响应取消信号。插件内部保持独立，避免直接访问桌面组件。
+4. 普通工具沿用统一的 Tool 展示。需要专用交互时，明确从事件中提取可公开的数据，在 `src/shared/protocol.ts` 和 Renderer 增加对应契约与中英文界面。需要插件卡片时更新 [PluginsView.tsx](../../src/renderer/features/plugins/PluginsView.tsx)。系统服务无需添加卡片。
 5. 执行 `npm run lint` 和 `npm test`，验证启用、禁用、停止、恢复和默认对话。新增工具需检查模型能看到正确的工具集合，界面不会泄露私有参数。
 
 [Draw.io 编辑器与文件处理](extensions/drawio/offline-editor.md)

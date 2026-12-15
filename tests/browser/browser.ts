@@ -1,0 +1,1055 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { app, BaseWindow, BrowserWindow, dialog, session, shell, WebContentsView } from 'electron';
+
+import type { BrowserState } from '../../src/shared/browser/browser.js';
+import type { ProxyConfig } from '../../src/shared/network/proxy.js';
+import { dragPanel, showLauncher } from '../workspace-window/panel.js';
+import { verifyBrowserAnnotation } from './browser-annotation.js';
+import { verifyBrowserImport } from './browser-import.js';
+
+interface Harness {
+  run<T = void>(code: string): Promise<T>;
+  click(selector: string): Promise<void>;
+  check(step: string, expression: string, timeout?: number): Promise<void>;
+  capture(name: string): Promise<void>;
+}
+
+async function waitFor(label: string, ready: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error('Timeout during ' + label);
+    await delay(40);
+  }
+}
+
+async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow, origin: string) {
+  const provider = createServer((req, res) => {
+    if (req.url !== '/callback') return res.end('<title>Awaiting login</title>');
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<script>document.cookie = "verifiedPopup=done; Path=/; SameSite=Lax";' +
+      'window.opener.postMessage({shared:document.cookie.includes("verifyPage=ready"), node:typeof require,' +
+      'bridge:typeof window.harness}, ' + JSON.stringify(origin) + ');window.close();</script>');
+  }).listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const base = 'http://127.0.0.1:' + address.port;
+  const baseline = BaseWindow.getAllWindows().length;
+  const open = (path: string) => 'window.open(' + JSON.stringify(base + path) + ', "_blank", "popup,width=450,height=500")';
+  // The desktop fixture stays hidden and does not take the user's focus.
+  const hostFocus = owner.isFocused;
+  const pageFocus = page.isFocused;
+  let focused = false;
+  owner.isFocused = () => focused;
+  page.isFocused = () => focused;
+  async function input() {
+    const event = once(page, 'before-mouse-event');
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 12, y: 12 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 12, y: 12 });
+    assert.equal((await event)[1].type, 'mouseDown');
+  }
+  try {
+    await input();
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    focused = true;
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    await input();
+    const reply = await page.executeJavaScript(`
+      new Promise((accept, reject) => {
+        document.cookie = 'verifyPage=ready; SameSite=Lax; Path=/';
+        const child = ${open('/callback')};
+        if (!child) return reject(new Error('Expected native login popup'));
+        setTimeout(() => reject(new Error('Login callback timed out')), 3000);
+        window.addEventListener('message', event => {
+          if (event.origin === '${base}' && event.source === child) accept(event.data);
+        }, { once: true });
+      })
+    `, true);
+    assert.deepEqual(reply, { shared: true, node: 'undefined', bridge: 'undefined' });
+    await waitFor('provider closes login popup', () => BaseWindow.getAllWindows().length === baseline);
+    assert.equal(await page.executeJavaScript("document.cookie.includes('verifiedPopup=done')"), true);
+    assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
+    await input();
+    assert.equal(await page.executeJavaScript(open('/pending') + ' !== null', true), true);
+    await waitFor('login popup opens', () => BaseWindow.getAllWindows().length === baseline + 1);
+  } finally {
+    owner.isFocused = hostFocus;
+    page.isFocused = pageFocus;
+    provider.close();
+    provider.closeAllConnections();
+  }
+  return () => waitFor('tab change closes login popup', () => BaseWindow.getAllWindows().length === baseline);
+}
+
+export async function verifyBrowser({ run, click, check, capture }: Harness) {
+  const dataRoot = await run<string>('window.harness.application.info().then(info => info.directory)');
+  const browserDirectory = resolve(dataRoot, 'browser');
+  let visits = 0;
+  const searches: (string | null)[] = [];
+  let downloadRequests = 0;
+  const target = 'http://portal.invalid/proxy';
+  const password = randomUUID();
+  const basic = 'Basic ' + Buffer.from('browser:' + password).toString('base64');
+  let challenges = 0;
+  let siteChallenges = 0;
+  let leaked = false;
+  let proxied = 0;
+  let legacyIconAvailable = false;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const favicon = 'data:image/png;base64,' + png;
+  const server = createServer((req, res) => {
+    if (req.url?.startsWith('/search?')) searches.push(new URL(req.url, 'http://127.0.0.1').searchParams.get('q'));
+    if (req.url === '/fixture-download') {
+      downloadRequests++;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="fixture.txt"' });
+      res.end('browser download fixture');
+      return;
+    }
+    if (req.url === '/2') visits++;
+    if (req.url === '/favicon-redirect') {
+      res.writeHead(302, { location: '/site-icon.png' }).end();
+      return;
+    }
+    if (req.url === '/site-icon.png' || (req.url === '/favicon.ico' && legacyIconAvailable)) {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(Buffer.from(png, 'base64'));
+      return;
+    }
+    if (req.url === '/site-login') {
+      siteChallenges++;
+      leaked ||= !!(req.headers.authorization || req.headers['proxy-authorization']);
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="site"' }).end();
+      return;
+    }
+    if (req.url === target) {
+      if (req.headers['proxy-authorization'] !== basic) {
+        challenges++;
+        res.writeHead(407, { 'proxy-authenticate': 'Basic realm="browser"' }).end();
+        return;
+      }
+      proxied++;
+    }
+    if (req.url === target + '/reset') leaked ||= !!req.headers['proxy-authorization'];
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#3879cd"/></svg>';
+    const icon = req.url === '/1' ? '<link rel="icon" href="/favicon-redirect">' :
+      req.url === '/inline-icon' ? '<link rel="icon" href="data:image/svg+xml,' + encodeURIComponent(svg) + '">' : '';
+    res.end('<!doctype html><title>项目资料 ' + req.url + '</title>' + icon + '<a id="next" href="/2" target="_blank">下一页</a>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const endpoint = server.address();
+    assert.ok(endpoint && typeof endpoint === 'object');
+    const base = 'http://127.0.0.1:' + endpoint.port + '/';
+    const first = '[data-recent-url="' + base + '1"]';
+    const state = () => run<BrowserState>('window.harness.browser.state()');
+    const loaded = (id: number) => check('browser page ' + id,
+      "q('#browser-url')?.value === '" + base + id + "' && (await window.harness.browser.state()).title === '项目资料 /" + id +
+      "' && !(await window.harness.browser.state()).loading");
+    const windows = BrowserWindow.getAllWindows();
+    const network = session.fromPartition('embedded-browser');
+    assert.equal(network.isPersistent(), false);
+    const chooseMode = (mode: string) => run("(() => { const select=q('#browser-proxy-mode'); select.value='" + mode +
+      "'; select.dispatchEvent(new Event('change',{bubbles:true})); })()");
+    const openProxy = async () => {
+      await click('#nav-settings');
+      await check('browser proxy settings', "q('#settings-browser')");
+      await click('#settings-browser');
+      await check('browser proxy loaded', "q('#browser-proxy-mode:enabled')");
+    };
+    const saveProxy = async () => {
+      await click('#browser-proxy-save');
+      await check('saved browser proxy', "q('#browser-proxy-saved') && q('#close-settings:enabled')");
+    };
+    const application = await run<ProxyConfig>('(await window.harness.proxy()).application');
+    await openProxy();
+    await chooseMode('manual');
+    await run("input('#browser-proxy-url','http://name@localhost:8080')");
+    await click('#browser-proxy-save');
+    await check('reject embedded proxy user', "q('#browser-proxy-invalid')");
+    await run("input('#browser-proxy-url','" + base.slice(0, -1) + "')");
+    await run("input('#browser-proxy-username','browser')");
+    await run("input('#browser-proxy-password','" + password + "')");
+    await run("input('#browser-proxy-bypass','skip.invalid, *.lan.invalid')");
+    await saveProxy();
+    const stored = await run<ProxyConfig>('(await window.harness.proxy()).browser');
+    assert.ok(stored.hasPassword && !('password' in stored));
+    assert.ok(!readFileSync(resolve(dataRoot, 'settings', 'proxy.json'), 'utf8').includes(password));
+    assert.ok(await run("q('#browser-proxy-password').value === ''"));
+    await capture('desktop-browser-proxy.png');
+    await click('#close-settings');
+    assert.equal(await network.resolveProxy(target), 'PROXY 127.0.0.1:' + endpoint.port);
+    assert.equal(await network.resolveProxy(base), 'DIRECT');
+    assert.equal(await network.resolveProxy('http://internal-host/'), 'DIRECT');
+    assert.equal(await network.resolveProxy('http://skip.invalid/'), 'DIRECT');
+    assert.equal(await network.resolveProxy('https://host.lan.invalid/'), 'DIRECT');
+    // The same host and port acting as a website must not receive proxy credentials.
+    await run("input('#launch-url','" + base + "site-login')");
+    await click('#launch-go');
+    await waitFor('site challenges the browser', () => siteChallenges > 0);
+    await check('site authentication declined', "q('#panel-close') && !(await window.harness.browser.state()).loading");
+    assert.equal(siteChallenges, 1);
+    assert.ok(!leaked);
+    await click('#panel-close');
+    await check('closing the only browser tab hides the workspace', "!q('[data-testid=right-workspace]')");
+    await showLauncher({ run, click, check });
+    await run("input('#launch-url','" + target + "')");
+    await click('#launch-go');
+    await check('web page through local proxy', "(await window.harness.browser.state()).title === '项目资料 " + target + "'");
+    assert.equal(challenges, 1);
+    assert.equal(proxied, 1);
+    await openProxy();
+    assert.equal(await run("q('#browser-proxy-mode').value"), 'manual');
+    await run("input('#browser-proxy-username','')");
+    await saveProxy();
+    await click('#close-settings');
+    await run("input('#browser-url','" + target + "/reset')");
+    await click('#browser-go');
+    await check('cleared browser credentials', "(await window.harness.browser.state()).title === '项目资料 " + target + "/reset'");
+    assert.ok(!leaked);
+    await openProxy();
+    await chooseMode('direct');
+    await saveProxy();
+    assert.equal(await network.resolveProxy(target), 'DIRECT');
+    assert.equal((await state()).url, target + '/reset');
+    await chooseMode('system');
+    await saveProxy();
+    assert.deepEqual(await run('(await window.harness.proxy()).application'), application);
+    await click('#close-settings');
+    await click('#panel-close');
+    await check('the proxy tab has closed and the workspace is collapsed', "!q('[data-testid=right-workspace]')");
+    await showLauncher({ run, click, check });
+    await run("input('#launch-url','" + base + "1')");
+    await check('valid launcher address', "q('#launch-go:enabled')");
+    await click('#launch-go');
+    await loaded(1);
+    const openOptions = async () => {
+      await click('#browser-more');
+      await check('browser options open', "q('#browser-options-menu')?.checkVisibility()");
+    };
+    const closeOptions = () => run("q('#browser-options-menu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    await check('browser toolbar restores the three groups in order', `
+      q('#browser-demo-button[aria-label=录制操作]') && q('#browser-annotation-switch[aria-label=切换标注方式]') &&
+      q('#browser-more[aria-label=更多浏览器选项]') &&
+      q('.web-toolbar .web-location').nextElementSibling === q('.browser-record-tools') &&
+      q('.browser-record-tools').nextElementSibling === q('.browser-annotation-tools') &&
+      q('.browser-annotation-tools').nextElementSibling === q('#browser-more')
+    `);
+    await openOptions();
+    await check('browser plugin entry remains available', "q('#browser-options-menu #browser-tools[data-enabled=true]')");
+    assert.deepEqual(await run(`[...q('#browser-options-menu').querySelectorAll('[role=menuitem]')].slice(0,9).map(item=>item.id)`), [
+      'browser-option-find', 'browser-option-print', 'browser-option-devtools', 'browser-option-screenshot',
+      'browser-import-data', 'browser-download-button', 'browser-option-history', 'browser-option-clear', 'browser-option-settings',
+    ]);
+    await closeOptions();
+    const view = windows.flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
+      child instanceof WebContentsView && child.webContents.getURL() === base + '1');
+    assert.ok(view);
+    const page = view.webContents;
+    const firstId = (await state()).activeId;
+    assert.ok(firstId);
+    const firstTab = '[data-browser-tab="' + firstId + '"] [data-panel-tab]';
+    await check('the web tab displays the site image', `q('${firstTab} .site-favicon')?.naturalWidth === 1 &&
+      q('${firstTab} .site-favicon').src === ${JSON.stringify(favicon)}`);
+    const changeLimit = async (limit: number) => {
+      await click('#nav-settings');
+      await check('browser settings navigation', "q('#settings-browser')");
+      await click('#settings-browser');
+      await run("(() => {q('#browser-tab-limit').focus(); input('#browser-tab-limit', '" + limit + "'); q('#browser-tab-limit').blur();})()");
+      await check('saved browser tab limit', "q('#browser-tab-limit:enabled')?.value === '" + limit +
+        "' && (await window.harness.preferences()).browserTabLimit === " + limit);
+      await click('#close-settings');
+    };
+    await waitFor('browser has a viewport', () => view.getVisible() && view.getBounds().width > 0 && view.getBounds().height > 0);
+    await run(`(() => {
+      const tab = q(${JSON.stringify(firstTab)});
+      const bounds = tab.getBoundingClientRect();
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
+        clientX: bounds.left + 8, clientY: bounds.bottom - 4, button: 2 }));
+    })()`);
+    await check('browser tab menu opens', "q('.panel-tab-context [data-tab-action=close]')?.checkVisibility()");
+    await waitFor('native page does not overlay its tab menu', () => !view.getVisible());
+    await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    await check('escape closes the browser tab menu', "!q('.panel-tab-context')");
+    await waitFor('same native page restored after dismissing tab menu', () => view.getVisible() && view.webContents === page);
+    assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
+    const owner = windows.find(item => item.contentView.children.includes(view));
+    assert.ok(owner);
+    const originalBounds = view.getBounds();
+    await dragPanel(owner, { run, check }, 56, () => waitFor('browser stays visible at the reduced width during drag', () =>
+      view.getVisible() && view.getBounds().width === originalBounds.width - 56 && page.getURL() === base + '1'));
+    await dragPanel(owner, { run, check }, -56, () => waitFor('browser stays visible while expanding the viewport', () =>
+      view.getVisible() && view.getBounds().width === originalBounds.width && page.getURL() === base + '1'));
+    const downloadDirectory = mkdtempSync(resolve(app.getPath('userData'), '下载 位置-'));
+    await openProxy();
+    await check('browser settings restores the card order and default download prompt', `
+      q('#choose-download-location:enabled') && !q('#reset-download-location') &&
+      q('#browser-ask-download[aria-checked=true]') &&
+      [...document.querySelectorAll('.browser-settings > .browser-settings-card')].map(card => card.id).join(',') ===
+        'browser-assistant-control,browser-link-settings,browser-embedded-settings,browser-proxy'
+    `);
+    const otherTools = (await run<import('../../src/shared/protocol.js').ModelInfo>('window.harness.modelInfo()'));
+    for (const enabled of [false, true]) {
+      await check('browser control setting available', "q('#browser-control-toggle:enabled')");
+      await click('#browser-control-toggle');
+      await check('settings switch changes browser tool registration',
+        `q('#browser-control-toggle[aria-checked=${enabled}]:enabled') &&
+        !!(await window.harness.state()).registeredTools?.includes('browser_navigate') === ${enabled}`);
+      const current = await run<import('../../src/shared/protocol.js').ModelInfo>('window.harness.modelInfo()');
+      assert.equal(current.askEnabled, otherTools.askEnabled);
+      assert.equal(current.drawEnabled, otherTools.drawEnabled);
+    }
+    await click('#browser-ask-download');
+    await check('download prompt setting saved off', `q('#browser-ask-download[aria-checked=false]') &&
+      !(await window.harness.browser.downloadLocation()).askEveryTime`);
+    const downloadLocation = resolve(browserDirectory, 'browser-download-location.json');
+    assert.equal(JSON.parse(readFileSync(downloadLocation, 'utf8')).askEveryTime, false);
+    await click('#browser-ask-download');
+    await check('download prompt setting saved on', `q('#browser-ask-download[aria-checked=true]') &&
+      (await window.harness.browser.downloadLocation()).askEveryTime`);
+    const openDialog = dialog.showOpenDialog;
+    let cancelFolder = true;
+    let pickerCalled = false;
+    dialog.showOpenDialog = async (target, options?: Electron.OpenDialogOptions) => {
+      assert.equal(target, owner);
+      assert.ok(options?.properties?.includes('openDirectory'));
+      pickerCalled = true;
+      return { canceled: cancelFolder, filePaths: cancelFolder ? [] : [downloadDirectory] };
+    };
+    try {
+      await click('#choose-download-location');
+      await waitFor('download directory picker opened', () => pickerCalled);
+      await check('cancel download location change',
+        "q('#choose-download-location:enabled') && !q('#reset-download-location')");
+      cancelFolder = false;
+      await click('#choose-download-location');
+      await check('selected download directory saved',
+        "q('#reset-download-location:enabled') && q('#browser-download-location').textContent === " + JSON.stringify(downloadDirectory));
+    } finally {
+      dialog.showOpenDialog = openDialog;
+    }
+    await click('#close-settings');
+    await waitFor('browser restored after folder selection', () => view.getVisible());
+    const download = "(() => {const a=document.createElement('a');a.href='/fixture-download';a.download='fixture.txt';a.click();})()";
+    await page.executeJavaScript(download, true);
+    await waitFor('page requested a download without a trusted gesture', () => downloadRequests === 1);
+    await check('unrequested download was not accepted', "!(await window.harness.browser.state()).downloads.length");
+    const gesture = once(page, 'before-mouse-event');
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 2, y: 2 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 2, y: 2 });
+    await gesture;
+    // Observe the real Electron download item after Main sets the save dialog's default.
+    const saveOptions = new Promise<Electron.SaveDialogOptions>(accept => {
+      network.once('will-download', (_event, item) => accept(item.getSaveDialogOptions()));
+    });
+    await page.executeJavaScript(download, true);
+    await check('file downloaded to isolated profile', "(await window.harness.browser.state()).downloads.some(item => item.filename === 'fixture.txt' && item.status === 'completed' && item.received === 24)");
+    assert.equal((await saveOptions).defaultPath, resolve(downloadDirectory, 'fixture.txt'));
+    await openOptions();
+    await click('#browser-download-button');
+    await check('downloads opens the dedicated browser settings page', "q('#model-settings[open] #browser-downloads-page') && !q('#browser-embedded-settings') && document.activeElement === q('#download-search')");
+    await waitFor('download settings hide the webpage', () => !view.getVisible());
+    rmdirSync(downloadDirectory);
+    await click('#browser-record-back');
+    await check('unavailable download folder can be reset', "q('#browser-download-location-unavailable') && q('#reset-download-location:enabled')");
+    await click('#reset-download-location');
+    await check('system download folder restored',
+      "q('#choose-download-location:enabled') && !q('#reset-download-location') && !q('#browser-download-location-unavailable')");
+    await click('#manage-browser-downloads');
+    const savedDownload = '#browser-download-settings-list [data-download-status=completed]';
+    await check('settings show the same completed file',
+      "q('" + savedDownload + "')?.checkVisibility() && q('" + savedDownload + " strong')?.textContent === 'fixture.txt'");
+    const showItemInFolder = shell.showItemInFolder;
+    let revealed = '';
+    shell.showItemInFolder = path => { revealed = path; };
+    try {
+      await click(savedDownload + ' [data-record-action=reveal]');
+      await waitFor('settings reveal the completed file', () => !!revealed);
+      assert.match(revealed, /-fixture\.txt$/);
+      assert.equal(readFileSync(revealed).length, 24);
+      await click(savedDownload + ' [data-record-action=delete]');
+      await check('deleting a download record removes it from the list', "!q('" + savedDownload + "') && !(await window.harness.browser.state()).downloads.length");
+      assert.equal(readFileSync(revealed).length, 24);
+    } finally {
+      shell.showItemInFolder = showItemInFolder;
+    }
+    await click('#close-settings');
+    await waitFor('webpage restored after closing download settings', () => view.getVisible());
+    await click('#browser-demo-button');
+    await check('direct recording starts with the three groups visible',
+      "q('#browser-record-pause[aria-pressed=false]') && q('#browser-annotation-button:disabled') && q('#browser-more')");
+    await click('#browser-record-pause');
+    await check('recording can pause', "q('#browser-record-pause[aria-pressed=true]')");
+    await click('#browser-record-pause');
+    await check('recording can resume', "q('#browser-record-pause[aria-pressed=false]')");
+    await waitFor('recording leaves the webpage visible', () => view.getVisible());
+    await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
+    assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
+    await page.executeJavaScript("const sample=document.createElement('button');sample.textContent='演示按钮';sample.style='position:fixed;top:0;left:0;width:140px;height:40px';document.body.append(sample);void 0");
+    owner.focus();
+    page.focus();
+    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 12, y: 12 });
+    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 12, y: 12 });
+    await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
+    await click('#browser-demo-button');
+    await check('recorded actions displayed', "q('#browser-demonstration[open] li:last-child')?.textContent.includes('演示按钮')");
+    await click('#browser-demonstration footer button:last-child');
+    await check('recorded steps added to the draft', "q('#prompt').value.includes('演示按钮')");
+    await run("input('#prompt','')");
+    await waitFor('webpage restored after recording', () => view.getVisible());
+    await page.executeJavaScript('sample.remove()');
+    const popupClosed = await verifyLoginPopup(page, owner, new URL(base).origin);
+    for (const address of ['file:///local', 'javascript:void(0)', 'https://user:pass@localhost/']) {
+      assert.equal(await run('window.harness.browser.navigate(' + JSON.stringify(address) + ', "' + firstId + '")'), false);
+    }
+    assert.equal(page.getURL(), base + '1');
+    await page.executeJavaScript("document.body.dataset.marker='original';document.querySelector('#next').click()", true);
+    await popupClosed();
+    await loaded(2);
+    const popup = windows.flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
+      child instanceof WebContentsView && child.webContents.getURL() === base + '2');
+    assert.ok(popup);
+    const popupPage = popup.webContents;
+    await waitFor('popup in separate tab', () => popup.getVisible() && !view.getVisible() && page.isAudioMuted());
+    assert.equal(page.getURL(), base + '1');
+    assert.equal(BrowserWindow.getAllWindows().length, windows.length);
+    assert.equal(await run("window.harness.browser.navigate('" + base + "3', '" + firstId + "')"), false);
+    await page.executeJavaScript("document.querySelector('#next').click()", true);
+    assert.equal((await state()).tabs.length, 2);
+    await capture('desktop-browser-tabs.png');
+    // Hidden WebContentsViews have no surface to capture. Keep the window
+    // transparent through teardown so later MCP views remain composited.
+    popupPage.setBackgroundThrottling(false);
+    owner.setOpacity(0);
+    owner.setIgnoreMouseEvents(true);
+    owner.setSkipTaskbar(true);
+    owner.showInactive();
+    try {
+      await verifyEvidence({ run, click, check, capture }, popupPage, page, popup);
+    } finally {
+      popupPage.setBackgroundThrottling(true);
+    }
+    await changeLimit(1);
+    assert.equal((await state()).tabs.length, 2);
+    await click(firstTab);
+    await loaded(1);
+    await waitFor('original page retained', () => view.getVisible() && !popup.getVisible() && popupPage.isAudioMuted());
+    assert.equal(await page.executeJavaScript('document.body.dataset.marker'), 'original');
+    await verifyBrowserAnnotation({ run, click, check }, owner, view);
+    await verifyBrowserImport({ run }, owner, view, 'window.harness.browser.imports', browserDirectory);
+    await verifyBrowserOptions({ run, click, check }, view, openOptions, closeOptions);
+    await page.executeJavaScript("document.querySelector('#next').click()", true);
+    await check('no popup over capacity', "q('#browser-capacity')?.checkVisibility() && document.querySelectorAll('[data-browser-tab]').length === 2");
+    await click('[data-browser-tab][data-selected=false] button:last-child');
+    await waitFor('background page closed', () => popupPage.isDestroyed() && view.getVisible());
+    await click('#panel-home');
+    await check('no extra blank or browser tab over capacity', "q('#browser-capacity')?.checkVisibility() && !q('#launch-url') && " +
+      "q('[data-browser-tab][data-selected=true]') && (await window.harness.browser.state()).tabs.length === 1");
+    await changeLimit(20);
+    await click(firstTab);
+    await waitFor('return to original tab', () => view.getVisible());
+    await run("input('#browser-url','" + base + "2')");
+    await click('#browser-go');
+    await loaded(2);
+    await click('#browser-back');
+    await loaded(1);
+    await click('#browser-forward');
+    await loaded(2);
+    const before = visits;
+    const beforeReload = await state();
+    await click('#browser-reload');
+    await waitFor('browser refresh', () => visits > before);
+    await loaded(2);
+    assert.equal(await run(`window.harness.browser.options.command(${JSON.stringify({ tabId: firstId,
+      url: beforeReload.url, revision: beforeReload.documentRevision, type: 'zoom', factor: 1.4 })}).then(result => result.ok)`), false);
+    await check('committed browser history follows navigation order', `
+      JSON.stringify((await window.harness.browser.state()).recent.filter(item =>
+        item.url.startsWith(${JSON.stringify(base)}) && item.url !== ${JSON.stringify(base + 'site-login')}).map(item => item.url)) ===
+        ${JSON.stringify(JSON.stringify([base + '2', base + '1']))}`);
+    await click('#nav-settings');
+    await check('browser settings overlay', "q('#model-settings[open]')");
+    await waitFor('hide browser behind settings', () => !view.getVisible());
+    await click('#close-settings');
+    await waitFor('restore browser after settings', () => view.getVisible());
+    await click('#nav-home');
+    await click('#panel-expand');
+    await check('browser fills collapsed shell', "!q('#session-list') && q('.panel[data-full=true]')");
+    await waitFor('the same browser page is visible in the collapsed shell', () => view.getVisible() && !page.isAudioMuted());
+    await click('#panel-expand');
+    await click('#nav-home');
+    await check('restore chat sidebar', "q('#session-list') && q('.panel[data-full=false]')");
+    await click('#panel-home');
+    await click('#tool-chat');
+    await check('temporary chat before browser toggle', "q('#side-prompt:enabled')");
+    await click('#panel-home');
+    await click('#tool-terminal');
+    await check('terminal tab before reconfiguration', "q('[data-panel-tab=terminal]')");
+    await click('[data-panel-tab=browser]');
+    await waitFor('return to original page', () => view.getVisible());
+    const conversation = await run<string>('(await window.harness.state()).sessionId');
+    await run("input('#prompt','保留未发送的内容')");
+    await page.executeJavaScript("document.body.dataset.marker = 'keep-page'");
+    for (const [plugin, enabled] of [
+      ['ask-user-question', false], ['ask-user-question', true], ['browser', false], ['browser', true],
+    ] as const) {
+      await openOptions();
+      await click('#browser-tools');
+      const toggle = '[data-plugin-id=' + plugin + '] [role=switch]';
+      await check('browser settings accessible', "q('" + toggle + ":enabled')?.checkVisibility()");
+      await click(toggle);
+      await check('plugin registration changed: ' + plugin, "q('" + toggle + ":enabled')?.getAttribute('aria-checked') === '" + enabled + "'" +
+        " && q('[data-plugin-id=" + plugin + "]')?.dataset.registered === '" + enabled + "'");
+      await click('#nav-home');
+      await check('host tools removed and draft retained',
+        "!q('[data-panel-tab=chat], [data-panel-tab=terminal]') && q('#prompt:enabled')?.value === '保留未发送的内容'");
+      assert.equal(await run('(await window.harness.state()).sessionId'), conversation);
+      await waitFor('same browser page after plugin change', () => !page.isDestroyed() &&
+        view.getVisible() && page.getURL() === base + '2');
+      assert.equal(await page.executeJavaScript('document.body.dataset.marker'), 'keep-page');
+      await openOptions();
+      await check('plugin state in browser menu', "q('#browser-tools')?.dataset.enabled === '" + (plugin !== 'browser' || enabled) + "'");
+      await closeOptions();
+    }
+    await run("input('#prompt','')");
+    await click('#nav-settings');
+    await check('open model settings', "q('#settings-model')");
+    await click('#settings-model');
+    await click('#save-model');
+    await check('model settings retain the browser plugin selection',
+      "!q('#model-settings') && q('#prompt:enabled')");
+    await openOptions();
+    await check('browser menu keeps the enabled state', "q('#browser-tools[data-enabled=true]')");
+    await closeOptions();
+    await waitFor('page survives same connection', () => !page.isDestroyed() && view.getVisible());
+    await click('[data-testid=toggle-workspace]');
+    await waitFor('hide collapsed browser', () => !view.getVisible() && page.isAudioMuted());
+    await click('[data-testid=toggle-workspace]');
+    await waitFor('restore existing browser tab', () => view.getVisible() && page.getURL() === base + '2');
+    await click('#panel-home');
+    await check('recent site', "q('" + first + " .recent-pin')");
+    await check('recent visit reuses its site image', `q('${first} .site-favicon')?.naturalWidth === 1 &&
+      q('${first} .site-favicon').src === ${JSON.stringify(favicon)}`);
+    await waitFor('background browser muted', () => !view.getVisible() && page.isAudioMuted());
+    await run("q('" + first + " .recent-open').dispatchEvent(new MouseEvent('contextmenu'," +
+      "{bubbles:true,cancelable:true,clientX:300,clientY:300,button:2}))");
+    const pinItem = first + ' .recent-menu:popover-open button:nth-child(2)';
+    await check('recent sites context menu', "q('" + pinItem + "')?.checkVisibility()");
+    await click(pinItem);
+    await check('pinned site', "q('" + first + ' .recent-pin[aria-pressed="true"]' + "')");
+    await click(first + ' .recent-open');
+    await loaded(1);
+    assert.equal(page.getURL(), base + '2');
+    assert.equal((await state()).tabs.length, 2);
+    await click('#panel-close');
+    await loaded(2);
+    await waitFor('closing current returns to existing page', () => view.getVisible());
+    for (const query of ['?X-Amz-Signature=example', '?s%69g=example', '#/login?X-Goog-Signature=example']) {
+      const signed = base + 'login' + query;
+      await run('window.harness.browser.navigate(' + JSON.stringify(signed) + ', "' + firstId + '")');
+      await check('signed URL opens', "(await window.harness.browser.state()).url === '" + signed +
+        "' && (await window.harness.browser.state()).title.startsWith('项目资料 /login') && !(await window.harness.browser.state()).loading");
+      assert.equal((await state()).recent.some(item => item.url === signed), false);
+    }
+    for (let id = 3; id <= 10; id++) {
+      await run("input('#browser-url','" + base + id + "')");
+      await click('#browser-go');
+      await loaded(id);
+    }
+    await click('#panel-home');
+    await check('recent limit after final navigation commits', "document.querySelectorAll('[data-recent-url]').length === 8 && " +
+      "q('[data-recent-url=\"" + base + "10\"]')");
+    const recent = (await state()).recent;
+    assert.deepEqual(recent.map(item => item.url), [1, 10, 9, 8, 7, 6, 5, 4].map(id => base + id));
+    const persisted = () => JSON.parse(readFileSync(resolve(browserDirectory, 'browser-visits.json'), 'utf8'));
+    const savedVisits = await run<BrowserState['recent']>('window.harness.browser.listHistory()');
+    assert.deepEqual(persisted(), savedVisits);
+    assert.ok(savedVisits.length > recent.length);
+    assert.ok(savedVisits.some(item => item.url === base + '3' && item.lastVisitAt));
+    await capture('desktop-browser-recent.png');
+    await click(first + ' .recent-delete');
+    await check('delete recent site and refill the launcher', "!q('" + first + "') && q('[data-recent-url=\"" + base + "3\"]')");
+    assert.deepEqual((await state()).recent.map(item => item.url), [10, 9, 8, 7, 6, 5, 4, 3].map(id => base + id));
+    assert.equal(persisted().some((item: BrowserState['recent'][number]) => item.url === base + '1'), false);
+    await click('[data-panel-tab=browser]');
+    await waitFor('restore background browser', () => view.getVisible());
+    await click('#panel-close');
+    await waitFor('destroy closed browser', () => page.isDestroyed());
+    const launcherReady = "!q('[data-panel-tab=browser]') && (!q('[data-testid=right-workspace]') || q('#launch-url')?.checkVisibility())";
+    await check('close the last browser before visiting icon fixtures', launcherReady);
+    await showLauncher({ run, click, check });
+    const oldVisit = base + 'older-visit';
+    const inlineVisit = base + 'inline-icon';
+    await run(`input('#launch-url', ${JSON.stringify(oldVisit)})`);
+    await click('#launch-go');
+    await check('record a visit without a site image', `(await window.harness.browser.state()).recent.some(item =>
+      item.url === ${JSON.stringify(oldVisit)} && !item.faviconUrl)`);
+    legacyIconAvailable = true;
+    await click('#panel-close');
+    await check('close the visit used for icon backfill', launcherReady);
+    await showLauncher({ run, click, check });
+    await check('launcher fills a missing image for an existing visit',
+      `q('[data-recent-url="${oldVisit}"] .site-favicon')?.naturalWidth === 1`);
+    assert.equal(persisted().find((item: BrowserState['recent'][number]) => item.url === oldVisit)?.faviconUrl, favicon);
+    await run(`input('#launch-url', ${JSON.stringify(inlineVisit)})`);
+    await click('#launch-go');
+    await check('tab accepts a percent-encoded SVG website icon',
+      "q('[data-panel-tab=browser] .site-favicon')?.naturalWidth === 24 && " +
+      "q('[data-panel-tab=browser] .site-favicon').src.startsWith('data:image/svg+xml;base64,')");
+    for (const fixture of [oldVisit, inlineVisit]) await run(`window.harness.browser.history(${JSON.stringify(fixture)}, 'delete')`);
+    legacyIconAvailable = false;
+    await click('#panel-close');
+    await check('close the inline icon fixture', launcherReady);
+    await showLauncher({ run, click, check });
+    const chooseSearch = (provider: string) => run("(() => { const select = q('#browser-search-engine'); select.value = " +
+      JSON.stringify(provider) + "; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
+    const presetRequests: URL[] = [];
+    // Exercise the actual embedded navigation and result loading without going online.
+    network.protocol.handle('https', request => {
+      const url = new URL(request.url);
+      if (url.pathname === '/favicon.ico')
+        return new Response(new Uint8Array(Buffer.from(png, 'base64')), { headers: { 'content-type': 'image/png' } });
+      if (url.pathname === '/s' || url.pathname === '/search') presetRequests.push(url);
+      return new Response('<title>搜索结果</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    });
+    try {
+      assert.equal(await run('(await window.harness.preferences()).browserSearchTemplate'), null);
+      await run("input('#launch-url','浏览器 查找')");
+      await click('#launch-go');
+      await check('first keyword offers search engines', "q('#launch-search-choices [data-search-provider=baidu]:enabled') && " +
+        "q('#launch-search-choices [data-search-provider=google]:enabled') && !q('#launch-url[aria-invalid=true]')");
+      assert.equal(presetRequests.length, 0);
+      assert.deepEqual(searches, []);
+      await capture('desktop-browser-search-engines.png');
+      await click('#launch-search-choices [data-search-provider=baidu]');
+      await check('Baidu results opened in the embedded browser', "q('#browser-url')?.value.startsWith('https://www.baidu.com/s?') && " +
+        "(await window.harness.browser.state()).title === '搜索结果'");
+      assert.equal(presetRequests.length, 1);
+      assert.equal(presetRequests[0].origin, 'https://www.baidu.com');
+      await check('Baidu fixture icon is stored locally', "(await window.harness.browser.state()).recent.some(item => item.url.startsWith('https://www.baidu.com/s?') && item.faviconUrl)");
+      assert.equal(presetRequests[0].searchParams.get('wd'), '浏览器 查找');
+      const presetTab = (await state()).activeId;
+
+      await openProxy();
+      await check('first search saved its provider', "q('#browser-search-engine')?.value === 'baidu' && !q('#browser-search-save')");
+      await chooseSearch('google');
+      await check('settings switched to Google', "q('#browser-search-engine:enabled')?.value === 'google' && " +
+        "(await window.harness.preferences()).browserSearchTemplate === 'https://www.google.com/search?q={query}'");
+      await click('#close-settings');
+      await run("input('#browser-url','26')");
+      await click('#browser-go');
+      await check('Google search in existing tab', "q('#browser-url')?.value === 'https://www.google.com/search?q=26' && " +
+        "(await window.harness.browser.state()).title === '搜索结果'");
+      assert.equal(presetRequests.length, 2);
+      assert.equal(presetRequests[1].href, 'https://www.google.com/search?q=26');
+      assert.equal((await state()).activeId, presetTab);
+      await check('Google fixture icon is stored locally', "(await window.harness.browser.state()).recent.some(item => item.url === 'https://www.google.com/search?q=26' && item.faviconUrl)");
+      await click('#panel-close');
+      await check('preset search tab closed', "!q('[data-panel-tab=browser]')");
+      await showLauncher({ run, click, check });
+    } finally {
+      network.protocol.unhandle('https');
+    }
+
+    await openProxy();
+    await chooseSearch('custom');
+    await run(`input('#browser-search-template', ${JSON.stringify(base + '{query}')})`);
+    await click('#browser-search-save');
+    await check('reject search template without a query parameter', "q('#browser-search-template[aria-invalid=true]')");
+    const template = base + 'search?source=fixture&q={query}';
+    await run(`input('#browser-search-template', ${JSON.stringify(template)})`);
+    await click('#browser-search-save');
+    await check('saved browser search provider', "q('#browser-search-save:disabled') && " +
+      `(await window.harness.preferences()).browserSearchTemplate === ${JSON.stringify(template)}`);
+    await click('#close-settings');
+    await run("input('#launch-url','http://fixture@127.0.0.1/')");
+    await check('credential URL typed in the launcher', "q('#launch-go:enabled')");
+    await click('#launch-go');
+    await check('credential URL is not treated as a search', "q('#launch-url[aria-invalid=true]')");
+    const term = '北 京 &符号+#';
+    await run(`input('#launch-url', ${JSON.stringify(term)})`);
+    await check('search query typed in the launcher', "q('#launch-go:enabled')");
+    await click('#launch-go');
+    await check('launcher search renders through embedded browser', "q('#browser-url')?.value.startsWith('" + base +
+      "search?') && !(await window.harness.browser.state()).loading");
+    const searchTab = (await state()).activeId;
+    await run("input('#browser-url','138')");
+    await check('number typed in the existing tab', "q('#browser-url').value === '138'");
+    await click('#browser-go');
+    await check('existing tab searches a bare number', "q('#browser-url')?.value.endsWith('q=138') && " +
+      "!(await window.harness.browser.state()).loading");
+    assert.equal((await state()).activeId, searchTab);
+    assert.deepEqual(searches, [term, '138']);
+    await run(`input('#browser-url', ${JSON.stringify(base + '2')})`);
+    await click('#browser-go');
+    await loaded(2);
+    assert.deepEqual(searches, [term, '138']);
+    await openProxy();
+    assert.equal(await run("q('#browser-search-template').value"), template);
+    await chooseSearch('off');
+    await check('disable configured search provider', "q('#browser-search-engine:enabled')?.value === 'off' && " +
+      "(await window.harness.preferences()).browserSearchTemplate === ''");
+    await click('#close-settings');
+    await click('#panel-close');
+    await check('close the search tab', "!q('[data-panel-tab=browser]')");
+    await showLauncher({ run, click, check });
+    await run("input('#launch-url','暂停 搜索')");
+    await click('#launch-go');
+    await check('disabled search keeps only address navigation', "q('#launch-url[aria-invalid=true]') && !q('#launch-search-choices')");
+    assert.deepEqual(searches, [term, '138']);
+
+    await openProxy();
+    await click('#manage-browser-history');
+    await check('history management works without an open web tab',
+      "q('#browser-history-page') && document.activeElement === q('#history-search') && q('#browser-history-clear:enabled')");
+    await run("input('#history-search','项目资料 /10')");
+    const historyRow = `[data-history-url="${base}10"]`;
+    await check('history search only shows matching visits', `q('${historyRow}') && document.querySelectorAll('[data-history-url]').length === 1`);
+    await click(historyRow + ' input[type=checkbox]');
+    await click('#browser-history-delete-selected');
+    await check('delete selected browsing record', `!q('${historyRow}') && !(await window.harness.browser.listHistory()).some(item => item.url === '${base}10')`);
+    await run("input('#history-search','项目资料 /8')");
+    const openHistoryRow = `[data-history-url="${base}8"] .browser-record-site`;
+    await check('filtered history offers a page to reopen', `q('${openHistoryRow}:enabled')`);
+    await click(openHistoryRow);
+    await loaded(8);
+    await check('history page opens in the sidebar after settings closes', "!q('#model-settings')");
+    await click('#panel-close');
+    await check('close page reopened from history', "!q('[data-panel-tab=browser]')");
+    await showLauncher({ run, click, check });
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+interface ToolHarness extends Harness {
+  send(text: string): Promise<void>;
+  reply(turn: number): Promise<string>;
+}
+
+export async function verifyBrowserTools({ run, click, check, send, reply, capture }: ToolHarness) {
+  const requestedPaths = new Set<string>();
+  const server = createServer(async (req, res) => {
+    if (req.url) requestedPaths.add(req.url);
+    if (req.url === '/first') await delay(1000);
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<!doctype html><title>工具验收</title><p>核对库存</p><p hidden>hidden-marker</p>' +
+      '<label for="q">检索词</label><input id="q" value="unshared-marker">' +
+      '<button id="apply">执行查询</button><output id="result"></output>' +
+      '<p><input type="password" placeholder="restricted-marker" value="private-marker"></p>' +
+      '<label for="group">分组</label><select id="group"><option>全部</option>' +
+      '<option value="opaque-marker">办公</option><option disabled>disabled-marker</option>' +
+      '<option hidden>hidden-marker</option><option>同名</option><option>同名</option></select>' +
+      '<div style="position:absolute;right:0;transform:translateX(70%);white-space:nowrap">visible start offscreen-marker</div>' +
+      '<div style="height:150vh"></div><p>下方区域</p>' +
+      '<script>document.getElementById("q").onkeydown=e=>document.body.dataset.key=e.key;' +
+      'document.getElementById("group").onchange=e=>document.body.dataset.choice=e.target.selectedOptions[0].label;' +
+      'document.getElementById("apply").onclick=()=>document.getElementById("result").textContent=' +
+      'document.getElementById("q").value</script>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const endpoint = server.address();
+    assert.ok(endpoint && typeof endpoint === 'object');
+    const site = 'http://127.0.0.1:' + endpoint.port;
+    let turn = 0;
+    const pageReady = (path: string) => check('browser at ' + path,
+      "(await window.harness.browser.state()).url === '" + site + path +
+      "' && (await window.harness.browser.state()).title === '工具验收' && !(await window.harness.browser.state()).loading");
+    async function propose(name: string, args: object, expected = '', thenSnapshot = false) {
+      await send('browser-test ' + JSON.stringify({ name, args, thenSnapshot }));
+      await check('approval for ' + name, "q('#allow-once:enabled') && q('#approval-path').textContent.startsWith('" +
+        site + "/') && q('#approval-content').textContent.includes(" + JSON.stringify(expected) + ')');
+    }
+    async function finish(allow: boolean, success = allow) {
+      await click(allow ? '#allow-once' : '#deny-once');
+      await reply(++turn);
+      const result = (await run<Snapshot>('window.harness.state()')).messages.at(-2);
+      assert.ok(result?.role === 'tool');
+      assert.equal(!!result.isError, !success, 'Unexpected browser result at turn ' + turn);
+      return result.text;
+    }
+
+    const sidebar = "q('[data-testid=toggle-workspace][aria-expanded=true]')";
+    const emptyBrowser = '(await window.harness.browser.state()).tabs.length === 0';
+    if (await run<boolean>('!!' + sidebar)) await click('#panel-hide');
+    await check('browser is closed before first use', '!' + sidebar + ' && ' + emptyBrowser);
+    await propose('browser_navigate', { url: site + '/denied-first' }, '/denied-first');
+    await check('pending first navigation has no open tab', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/denied-first'), false);
+    await finish(false);
+    await check('denial leaves browser closed', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/denied-first'), false);
+
+    await propose('browser_navigate', { url: site + '/superseded-first' }, '/superseded-first');
+    await click('[data-testid=toggle-workspace]');
+    await check('manual launcher remains available during approval', "q('#launch-url')?.checkVisibility()");
+    await run(`input('#launch-url', ${JSON.stringify(site + '/manual')})`);
+    await click('#launch-go');
+    await pageReady('/manual');
+    await check('manual browser tab is selected', "q('#panel-close')?.checkVisibility()");
+    await click('#panel-close');
+    await check('manual tab closed before resolving stale approval', emptyBrowser);
+    await finish(true, false);
+    await check('stale approval cannot revive a first navigation', emptyBrowser);
+    assert.equal(requestedPaths.has('/superseded-first'), false);
+
+    if (await run<boolean>('!!' + sidebar)) await click('#panel-hide');
+    await propose('browser_navigate', { url: site + '/first' }, '/first', true);
+    await check('first allowed navigation still waits for user consent', '!' + sidebar + ' && ' + emptyBrowser);
+    assert.equal(requestedPaths.has('/first'), false);
+    const navigation = await run<Snapshot>('window.harness.state()');
+    assert.ok(navigation.runId && navigation.approval);
+    await click('#allow-once');
+    await check('model requests a separate snapshot approval in the same turn', `await (async () => {
+      const next = await window.harness.state();
+      return next.runId === ${JSON.stringify(navigation.runId)} && next.approval?.kind === 'browser' &&
+        next.approval.id !== ${JSON.stringify(navigation.approval.id)} && next.approval.path === ${JSON.stringify(site + '/first')} &&
+        q('#approval-content')?.textContent.includes('可见文字') && q('#allow-once:enabled');
+    })()`);
+    const pending = (await run<Snapshot>('window.harness.state()')).messages;
+    const opened = pending.findLast(row => row.role === 'tool' && row.toolName === 'browser_navigate');
+    assert.ok(opened && !opened.isError);
+    assert.match(opened.text, /first browser tab is ready/);
+    assert.doesNotMatch(opened.text, /核对库存|执行查询/);
+    assert.equal(requestedPaths.has('/first'), true);
+    await check('approved first navigation reveals the browser', sidebar + " && q('#browser-more')?.checkVisibility()");
+    const view = BrowserWindow.getAllWindows().flatMap(win => win.contentView.children).find((child): child is WebContentsView =>
+      child instanceof WebContentsView && child.webContents.getURL() === site + '/first');
+    assert.ok(view);
+    await waitFor('native browser view revealed after first navigation', () => view.getVisible());
+    const page = view.webContents;
+    const value = () => page.executeJavaScript("document.querySelector('#q').value");
+    const snapshot = await finish(true);
+    assert.ok(snapshot.includes('核对库存'));
+    assert.doesNotMatch(snapshot, /(?:hidden|private|restricted|unshared|disabled|opaque|offscreen)-marker|下方区域/);
+    const controls: { ref: string; kind: string; label: string; options?: string[] }[] = JSON.parse(snapshot).controls;
+    const field = controls.find(item => item.kind === 'field' && item.label === '检索词');
+    const button = controls.find(item => item.kind === 'button' && item.label === '执行查询');
+    const group = controls.find(item => item.kind === 'select' && item.label === '分组');
+    assert.ok(field && button && group && controls.length === 3);
+    assert.deepEqual(group.options, ['全部', '办公']);
+    await propose('browser_fill', { ref: field.ref, text: '未批准' }, '未批准');
+    await finish(false);
+    assert.equal(await value(), 'unshared-marker');
+    const text = '资料 "A" <b>核对</b>';
+    await propose('browser_fill', { ref: field.ref, text }, '核对');
+    assert.equal(await value(), 'unshared-marker');
+    await capture('desktop-browser-approval.png');
+    await finish(true);
+    assert.equal(await value(), text);
+    await propose('browser_press', { ref: field.ref, key: 'Enter' }, 'Enter');
+    assert.equal(await page.executeJavaScript('document.body.dataset.key'), undefined);
+    await finish(true);
+    assert.equal(await page.executeJavaScript('document.body.dataset.key'), 'Enter');
+    await propose('browser_select', { ref: group.ref, option: '办公' }, '办公');
+    assert.equal(await page.executeJavaScript('document.body.dataset.choice'), undefined);
+    await finish(true);
+    assert.equal(await page.executeJavaScript('document.body.dataset.choice'), '办公');
+    await propose('browser_select', { ref: group.ref, option: '全部' }, '全部');
+    await page.executeJavaScript('document.querySelector("#group").options[0].value = "different"');
+    await finish(true, false);
+    assert.equal(await page.executeJavaScript('document.body.dataset.choice'), '办公');
+    await propose('browser_click', { ref: button.ref }, '执行查询');
+    await finish(true);
+    assert.equal(await page.executeJavaScript("document.querySelector('#result').textContent"), text);
+    await propose('browser_click', { ref: button.ref }, '执行查询');
+    await page.executeJavaScript('(() => { const original = document.querySelector("#apply");' +
+      'const replacement = original.cloneNode(true); replacement.onclick = () => document.body.dataset.replaced = "yes";' +
+      'original.replaceWith(replacement); })()');
+    await finish(true, false);
+    assert.equal(await page.executeJavaScript('document.body.dataset.replaced'), undefined);
+    await propose('browser_fill', { ref: field.ref, text: '过期请求' }, '过期请求');
+    await page.loadURL(site + '/changed');
+    await pageReady('/changed');
+    await finish(true, false);
+    assert.equal(await value(), 'unshared-marker');
+    await propose('browser_navigate', { url: site + '/approved' }, '/approved');
+    assert.equal(page.getURL(), site + '/changed');
+    await finish(true);
+    await pageReady('/approved');
+    await propose('browser_scroll', { direction: 'down' });
+    assert.equal(await page.executeJavaScript('scrollY'), 0);
+    await finish(true);
+    assert.ok(await page.executeJavaScript('scrollY > 0'));
+    await propose('browser_scroll', { direction: 'up' });
+    await finish(true);
+    assert.equal(await page.executeJavaScript('scrollY'), 0);
+    // Re-selecting even the same document after a tab switch must not revive its grant.
+    await click('#panel-home');
+    await run("input('#launch-url','" + site + "/approved')");
+    await click('#launch-go');
+    await check('second browser tab', "document.querySelectorAll('[data-browser-tab]').length === 2");
+    await waitFor('second page active', () => !view.getVisible());
+    await click('[data-panel-tab=browser]');
+    await waitFor('first approved page restored', () => view.getVisible());
+    await propose('browser_navigate', { url: site + '/wrong' }, '/wrong');
+    await click('[data-browser-tab][data-selected=false] [data-panel-tab]');
+    await waitFor('switch away during approval', () => !view.getVisible());
+    await click('[data-panel-tab=browser]');
+    await waitFor('switch back during approval', () => view.getVisible());
+    await finish(true, false);
+    assert.equal(page.getURL(), site + '/approved');
+    await click('[data-browser-tab][data-selected=false] button:last-child');
+    await click('#panel-home');
+    await waitFor('hidden browser before model request', () => !view.getVisible());
+    await send('browser-test ' + JSON.stringify({ name: 'browser_snapshot', args: {} }));
+    await reply(++turn);
+    assert.equal((await run<Snapshot>('window.harness.state()')).messages.at(-2)?.isError, true);
+    await click('[data-panel-tab=browser]');
+    await check('tool browser visible', "q('#panel-close') && q('#new-session:enabled')");
+    const previous = await run<string>('(await window.harness.state()).sessionId');
+    await click('#new-session');
+    await check('different conversation clears the old tabs', "q('#launch-url') && !q('[data-browser-tab]') && " +
+      "(await window.harness.state()).sessionId !== " + JSON.stringify(previous));
+    await run("input('#launch-url','" + site + "/fresh')");
+    await click('#launch-go');
+    await check('new page opened independently', "q('#prompt:enabled') && q('#browser-url')?.value === '" + site + "/fresh' && " +
+      "(await window.harness.browser.state()).tabs.length === 1");
+    await waitFor('previous conversation page destroyed', () => page.isDestroyed());
+    await click('#panel-close');
+    await check('new browser closed', "!(await window.harness.browser.state()).tabs.length && !q('[data-testid=right-workspace]')");
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+async function verifyBrowserOptions({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>,
+  view: WebContentsView, openOptions: () => Promise<void>, closeOptions: () => Promise<void>) {
+  const page = view.webContents;
+  await page.executeJavaScript(`(() => {
+    const text = document.createElement('div');
+    text.id = 'browser-find-fixture';
+    text.textContent = 'toolbar-search-match toolbar-search-match';
+    document.body.prepend(text);
+  })()`);
+  await openOptions();
+  await waitFor('overflow menu does not get covered by the native view', () => !view.getVisible());
+  await click('#browser-option-find');
+  await check('page find input focuses', "document.activeElement === q('#browser-find-text')");
+  await run("input('#browser-find-text','toolbar-search-match')");
+  await check('native find has matching text', "q('#browser-find-matches')?.textContent === '1/2'");
+  await click('#browser-find-bar [aria-label=下一个匹配项]');
+  await check('native find moves to the next occurrence', "q('#browser-find-matches')?.textContent === '2/2'");
+  await click('#browser-find-bar [aria-label=关闭查找]');
+  await check('matching UI closes without changing tabs', "!q('#browser-find-bar')");
+  await page.executeJavaScript("document.querySelector('#browser-find-fixture').remove()");
+
+  await openOptions();
+  await click('#browser-zoom-in');
+  await check('browser zoom badge updates', "q('#browser-zoom-value')?.textContent === '110%'");
+  assert.ok(Math.abs(page.getZoomFactor() - 1.1) < 0.001);
+  await click('#browser-zoom-value');
+  await check('browser zoom restored', "q('#browser-zoom-value')?.textContent === '100%'");
+  await closeOptions();
+  await waitFor('native page restored after closing options', () => view.getVisible());
+
+  const pageURL = page.getURL();
+  const cookie = 'toolbar-clear-fixture';
+  await page.session.cookies.set({ url: pageURL, name: cookie, value: 'fixture' });
+  await openOptions();
+  await click('#browser-option-clear');
+  await check('clear data awaits a selected category', "q('#browser-clear-dialog[open] #browser-clear-submit:disabled')");
+  await click('#browser-clear-dialog input[name=site-data]');
+  await click('#browser-clear-submit');
+  await check('selected category cleared', "!q('#browser-clear-dialog') && q('.browser-option-feedback')?.textContent.includes('已清除')");
+  assert.equal((await page.session.cookies.get({ url: pageURL, name: cookie })).length, 0);
+  await waitFor('page restored after clearing data', () => view.getVisible());
+
+  const path = resolve(app.getPath('userData'), 'browser-menu.png');
+  const pick = dialog.showSaveDialog;
+  dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+  const throttled = page.getBackgroundThrottling();
+  page.setBackgroundThrottling(false);
+  try {
+    await openOptions();
+    await click('#browser-option-screenshot');
+    await check('native page screenshot saved', "q('.browser-option-feedback')?.textContent.includes('网页截图已保存')");
+    assert.equal(readFileSync(path).subarray(1, 4).toString(), 'PNG');
+  } finally {
+    page.setBackgroundThrottling(throttled);
+    dialog.showSaveDialog = pick;
+  }
+
+  await openOptions();
+  await click('#browser-option-history');
+  await check('history opens browser settings on its search field',
+    "q('#model-settings[open] #history-search') && document.activeElement === q('#history-search')");
+  await click('#close-settings');
+  await waitFor('browser returns after history settings', () => view.getVisible());
+}
+
+async function verifyEvidence({ run, click, check, capture }: Harness, page: Electron.WebContents,
+  background: Electron.WebContents, view: WebContentsView) {
+  const state = () => run<BrowserState['demonstration']>('(await window.harness.browser.state()).demonstration');
+  const sensitive = 'local-only-' + randomUUID();
+  const request = (web: Electron.WebContents, method: string) => web.executeJavaScript(
+    "fetch('/" + sensitive + "?code=" + sensitive + "', {method:'" + method + "', headers:{'X-Private':'" + sensitive +
+    "'},body:'" + sensitive + "'}).then(response=>response.status)");
+  await click('#browser-more');
+  await check('recording preferences in browser options', "q('#browser-option-recording:enabled')");
+  await click('#browser-option-recording');
+  await check('recording off by default', "q('#browser-allow-pictures:not(:checked)') && q('#browser-allow-network:not(:checked)')");
+  await click('#browser-clear-demo');
+  await check('previous demo cleared', "!q('#browser-demonstration li')");
+  await click('#browser-allow-pictures');
+  await click('#browser-allow-network');
+  await click('#browser-start-demonstration');
+  await waitFor('visible demonstration page', () => view.getVisible());
+  await check('capture control after opt-in', "q('#browser-capture:enabled')");
+  assert.equal(await request(background, 'PUT'), 200);
+  assert.equal(await request(page, 'POST'), 200);
+  await check('foreground request captured', "(await window.harness.browser.state()).demonstration.requests.some(row => row.method === 'POST')");
+  const { requests } = await state();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].status, 200);
+  assert.ok(!JSON.stringify(requests).includes(sensitive));
+  await page.executeJavaScript("const password=document.createElement('input');password.type='password';document.body.append(password);void 0");
+  await click('#browser-capture');
+  await check('sensitive view refused', "q('#browser-recording [role=alert]')");
+  assert.equal((await state()).steps.filter(row => row.kind === 'picture').length, 0);
+  await page.executeJavaScript('password.remove()');
+  await delay(250); // Allow the resized viewport to submit its first frame.
+  for (let count = 1; count <= 4; count++) {
+    await click('#browser-capture');
+    await check('current viewport image ' + count,
+      "(await window.harness.browser.state()).demonstration.steps.filter(row=>row.kind==='picture').length===" + count);
+  }
+  await check('screenshot limit', "q('#browser-capture:disabled')");
+  await click('#browser-demo-button');
+  await check('review image and sanitized request', "q('[data-request]') && q('[data-step=picture] img')?.naturalWidth > 0 && q('#browser-include-pictures:enabled')");
+  await request(page, 'PUT');
+  assert.equal((await state()).requests.length, 1);
+  assert.equal(await run("q('#browser-include-pictures').checked || q('#browser-include-requests').checked"), false);
+  const rows = (await state()).steps.filter(step => step.kind === 'picture');
+  for (const { id } of rows.slice(0, 3)) {
+    await click('[data-remove-evidence="' + id + '"]');
+    await check('remove screenshot', "!q('[data-remove-evidence=\"" + id + "\"]')");
+  }
+  await check('retained image ready', "q('#browser-include-pictures:enabled')");
+  await click('#browser-include-pictures');
+  await click('#browser-include-requests');
+  await capture('desktop-browser-review.png');
+  await click('#browser-add-demo');
+  await check('attach only reviewed image and request', "q('#prompt')?.value.includes('POST') && q('[data-attachments=draft] img')?.naturalWidth > 0");
+  assert.equal(await run("document.querySelectorAll('[data-attachments=draft] img').length"), 1);
+  assert.ok(!await run<boolean>("q('#prompt').value.includes('" + sensitive + "')"));
+  await click('[data-attachments=draft] [data-remove]');
+  await run("input('#prompt','')");
+  await click('#browser-demo-button');
+  await check('review after adding draft', "q('[data-request] [data-remove-evidence]')");
+  await click('[data-request] [data-remove-evidence]');
+  await check('remove request', "!q('[data-request]')");
+  await click('#browser-clear-demo');
+  await check('clear demo', "!q('#browser-demonstration li')");
+  await click('#browser-demonstration header button');
+  await waitFor('return to browser after review', () => view.getVisible());
+}

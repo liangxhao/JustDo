@@ -40,6 +40,7 @@ npm run verify:win
 - `resources/app/dist/` 包含 Main、preload、Host、浏览器资源和带校验索引与许可证的离线 Draw.io。测试入口和测试服务不进入安装清单。
 - `resources/app/node_modules/` 包含 Host 的外部模块和应用声明的 Harness 包，依据锁文件保留嵌套版本、对等依赖以及适用的原生依赖。前端模块由 Vite 构建。
 - `resources/app/node_modules/node-pty/` 包含运行所需的 JavaScript、工作线程、Windows x64 预编译模块与 ConPTY 组件。构建时从锁定的 npm 包提取，不需要重新编译 Electron 原生模块。终端界面和缩放插件已打进本地前端资源。
+- `resources/app/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/` 包含 DSH 官方电脑操控助手及配套 DLL。助手使用 Windows 的 .NET Framework 4.8，启用电脑操控时从安装目录启动。
 - `resources/app/LICENSE` 和 `resources/app/THIRD-PARTY-NOTICES.txt` 包含应用许可、第三方包元数据及可从这些包取得的许可和声明文本。
 
 ## 验证边界
@@ -47,5 +48,7 @@ npm run verify:win
 `verify:win` 校验摘要后，以静默提取方式在仓库外的独立临时目录运行同一安装程序。该模式跳过快捷方式和注册表写入。验证目录包含中文与空格。安装版进程的 PATH 只保留 Windows 系统目录，用户数据通过 `--user-data-dir` 指向 `build/tests/` 下的独立目录。
 
 验证调用包内 Python 检查预装模块、pip 依赖完整性和 `python3` 命令，使用包内 Node 加载 MCP 与附件模块并实际转换一张图片，启动[本地终端](features/terminal.md)辅助进程，核对伪终端行列数和中文输出。随后以空白配置启动安装版窗口，通过临时回环调试端口操作首次设置界面，保存测试模型，发送一条消息并打开离线 Draw.io。完整退出后重启同一安装版，核对已保存的模型、会话 ID、消息内容和插件管理入口，并确认没有重新发起模型请求。最后检查非空目录拒绝安装，运行卸载程序并确认清单外的测试文件得到保留。调试端口和测试模型仅用于该次验证，普通启动不启用。
+
+安装验证会加载官方电脑操控组件，并检查 Windows 助手清单中的文件。对话中的授权与停止流程随桌面回归测试执行。
 
 此验证不改动用户的安装登记和快捷方式，未验证企业终端策略、系统级断网或证书信任。桌面功能的完整回归使用 `npm test`。

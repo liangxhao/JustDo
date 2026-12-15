@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { Channel, type MainWindowState } from '../../protocol.js';
+import { Channel, type MainWindowState } from '../../shared/protocol.js';
 
 export const windowControls: Window['harness']['windowControls'] = process.platform === 'win32' ? {
   state: () => ipcRenderer.invoke(Channel.WindowState),

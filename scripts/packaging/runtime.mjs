@@ -52,10 +52,11 @@ export async function hostPackages(app) {
   for (const [name, file] of [
     ['@deepseek-ai/dsh-sandbox-windows-acl', 'lib/runner.js'],
     ['@koromix/koffi-win32-x64', 'win32_x64/koffi.node'],
+    ['@deepseek-ai/dsh-cua-windows', 'native/bin/win-x64/dsh-cua-windows.exe'],
   ]) {
     const suffix = 'node_modules/' + name;
     if (![...selected].some(key => (key === suffix || key.endsWith('/' + suffix)) && existsSync(resolve(root, key, file)))) {
-      throw new Error('Missing Windows command sandbox file: ' + name + '/' + file);
+      throw new Error('Missing Windows runtime file: ' + name + '/' + file);
     }
   }
   console.info('[Packaging] Host packages: ' + selected.size);

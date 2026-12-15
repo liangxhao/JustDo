@@ -1,11 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../protocol.js';
-import { CommandSandboxChannel } from '../../command-sandbox.js';
-import { RuntimeSettingsChannel } from '../../runtime-settings.js';
-import { ProxyChannel } from '../../proxy.js';
-import { BrowserLinkChannel } from '../../browser-link.js';
-import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../outbound-headers.js';
+import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../shared/protocol.js';
+import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
+import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
+import { ProxyChannel } from '../../shared/network/proxy.js';
+import { BrowserLinkChannel } from '../../shared/browser/browser-link.js';
+import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
 import { browser } from './browser.js';
 import { watch, commit } from './drawio.js';
 import { files } from './files.js';
@@ -29,7 +29,7 @@ const api: Window['harness'] = {
   application,
   worktrees,
   windowControls,
-  computer: enabled => ipcRenderer.invoke(Channel.Computer, enabled),
+  computer: change => ipcRenderer.invoke(Channel.Computer, change),
   commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   runtimeSettings: input => ipcRenderer.invoke(RuntimeSettingsChannel, input),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
@@ -39,7 +39,7 @@ const api: Window['harness'] = {
   autoLaunch: enabled => ipcRenderer.invoke(Channel.AutoLaunch, enabled),
   modelProbe: input => ipcRenderer.invoke(Channel.ModelProbe, input),
   watchPermission(listener) {
-    const receive = (_event: Electron.IpcRendererEvent, action: import('../../protocol.js').AppPermission | null) => listener(action);
+    const receive = (_event: Electron.IpcRendererEvent, action: import('../../shared/protocol.js').AppPermission | null) => listener(action);
     ipcRenderer.on(Channel.AppPermission, receive);
     return () => ipcRenderer.removeListener(Channel.AppPermission, receive);
   },

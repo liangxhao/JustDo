@@ -28,8 +28,8 @@ Main 校验两个范围，串行原子更新数据目录中的 `settings/proxy.j
 
 ## 验证
 
-- `node --test tests/proxy.mjs` 检查 Windows 系统证书合并、地址净化、解析期间取消、路由、绕过、认证隔离、重定向和代理收取 POST 后断线时不重放。
-- `node --test tests/proxy-network.mjs` 使用临时 Electron 数据目录和内存分区运行 Chromium PAC，验证 Main 与独立 Host 的路径路由。另用 OpenSSL 临时签发私有 CA 和服务证书，以本机 HTTP 与 HTTPS 代理验证 CONNECT 隧道、代理与服务凭据隔离、未信任证书及主机名错误。测试只在当前 Node 测试进程短暂加入私有根证书，不修改系统代理或证书库。
-- Chromium 用例需要已安装的 Electron。在 Linux 容器中请用非 root 账号和显示服务（如 `xvfb-run -a node --test tests/proxy-network.mjs`）。证书用例依赖支持 `-addext` 的 OpenSSL 命令行。缺少相关工具或 Linux 显示环境时，对应用例会报告跳过。
-- `npm test` 中的 `tests/proxy.ts` 通过真实设置页接入本机测试代理，检查凭据不回显、密码沿用与变更限制、模型探测、Host 流式回复、切回直连及会话恢复。`tests/browser.ts` 验证浏览器分区。
+- `node --test tests/runtime/proxy.mjs` 检查 Windows 系统证书合并、地址净化、解析期间取消、路由、绕过、认证隔离、重定向和代理收取 POST 后断线时不重放。
+- `node --test tests/runtime/proxy-network.mjs` 使用临时 Electron 数据目录和内存分区运行 Chromium PAC，验证 Main 与独立 Host 的路径路由。另用 OpenSSL 临时签发私有 CA 和服务证书，以本机 HTTP 与 HTTPS 代理验证 CONNECT 隧道、代理与服务凭据隔离、未信任证书及主机名错误。测试只在当前 Node 测试进程短暂加入私有根证书，不修改系统代理或证书库。
+- Chromium 用例需要已安装的 Electron。在 Linux 容器中请用非 root 账号和显示服务（如 `xvfb-run -a node --test tests/runtime/proxy-network.mjs`）。证书用例依赖支持 `-addext` 的 OpenSSL 命令行。缺少相关工具或 Linux 显示环境时，对应用例会报告跳过。
+- `npm test` 中的 `tests/runtime/proxy.ts` 通过真实设置页接入本机测试代理，检查凭据不回显、密码沿用与变更限制、模型探测、Host 流式回复、切回直连及会话恢复。`tests/browser/browser.ts` 验证浏览器分区。
 - 受控测试不连接实际企业代理，不验证企业证书链、系统 PAC 部署或生产凭据。

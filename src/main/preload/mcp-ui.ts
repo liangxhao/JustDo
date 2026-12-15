@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { type McpUiBridge, McpUiChannel } from '../../mcp-ui.js';
+import { type McpUiBridge, McpUiChannel } from '../../shared/plugins/mcp-ui.js';
 
 export const mcpUi: McpUiBridge = {
   open: (id, target) => ipcRenderer.invoke(McpUiChannel.Open, id, target),

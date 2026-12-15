@@ -3,32 +3,33 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
-import { createUserMessage, type ContentBlock, type MessageId } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, type ContentBlock, HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 
-import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../protocol.js';
-import { modelFailure } from './model.js';
-import { replaceFileSync } from '../storage/replacement.js';
-import { MessageProjection, project } from './projection.js';
-import { readUsage, reportedContextUsage, reportedUsage } from './usage.js';
-import { isUsageDays } from '../application-settings.js';
+import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, Status } from '../shared/protocol.js';
+import { modelFailure } from './providers/model.js';
+import { replaceFileSync } from '../node/storage/replacement.js';
+import { MessageProjection, project } from './session/projection.js';
+import { readUsage, reportedContextUsage, reportedUsage } from './session/usage.js';
+import { isUsageDays } from '../shared/app/application-settings.js';
 import { createRuntime } from './runtime.js';
-import { configureProxy } from './proxy.js';
-import { answerDevice, operate } from './device.js';
-import { answerOAuth } from './mcp-access.js';
-import { admit, preview, userContent } from './attachments.js';
-import { accountedGuidance } from './guidance.js';
-import { readSessionDiagnostics } from './session-diagnostics.js';
-import { removeSessionFiles } from './session-files.js';
-import { forkData, searchSessions, storedMessages } from './session-history.js';
-import { exportConversation } from './session-export.js';
+import { computerUseTool } from './execution/computer-use.js';
+import { configureProxy } from './providers/proxy.js';
+import { answerDevice, operate } from './execution/device.js';
+import { answerOAuth } from './plugins/mcp-access.js';
+import { admit, preview, userContent } from './session/attachments.js';
+import { accountedGuidance } from './session/guidance.js';
+import { readSessionDiagnostics } from './session/session-diagnostics.js';
+import { removeSessionFiles } from './session/session-files.js';
+import { forkData, searchSessions, storedMessages } from './session/session-history.js';
+import { exportConversation } from './session/session-export.js';
 
 // Proxy IPC must listen during startup, which also drains Node's queued Host
 // commands. Deliver those commands exactly once after opening the session.
 type HostCommand = Command & { requestId?: number };
 let startupCommands: HostCommand[] | undefined = [];
-process.on('message', (command: HostCommand | import('../network/proxy.js').ProxyRoute | import('../extensions/oauth.js').OAuthReply) => {
+process.on('message', (command: HostCommand | import('../node/network/proxy.js').ProxyRoute | import('../shared/plugins/oauth.js').OAuthReply) => {
   if ('proxyRoute' in command) return;
   if ('mcpTokenReply' in command) return answerOAuth(command);
   if (startupCommands) startupCommands.push(command);
@@ -174,7 +175,10 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
   }
 }
 
-const { ctx, agentOptions, contextModel, workspaceMutationTools, extensionErrors, apps, appServices } = await createRuntime(requestApproval,
+const {
+  ctx, agentOptions, contextModel, workspaceMutationTools, computerUseUnavailable, executeComputerUse,
+  extensionErrors, apps, appServices, listDiscoveredSkills,
+} = await createRuntime(requestApproval,
   requestWorkspaceApproval, (kind, input, signal) => {
     if (!state.runId || state.status !== Status.Running || !interactiveCall.getStore()) throw new Error('No active device request');
     return operate(kind, input, signal, state.sessionId, state.runId, (path, content, id) =>
@@ -183,7 +187,7 @@ const { ctx, agentOptions, contextModel, workspaceMutationTools, extensionErrors
 let projection: MessageProjection | undefined;
 let streamUpdate: ReturnType<typeof setTimeout> | undefined;
 let handle: AgentHandle | undefined;
-let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps };
+let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps, computerUseUnavailable };
 let pending: Promise<void> | undefined;
 let closing = false;
 let searchId = 0;
@@ -307,10 +311,14 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string): Pr
   const messages = project(id, events, workspaceMutationTools);
   const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
   const permissionMode = permissionModeOf(entry);
+  const discoveredSkills = await listDiscoveredSkills?.().catch(() => {
+    console.warn('[Skills] Could not refresh the local skill catalog');
+    return undefined;
+  });
   const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
   const sessions = persist({ id, title, pinned: entry?.pinned, permissionMode, hasMessages: hasNativeMessages(events),
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
-  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools,
+  return { sessionId: id, permissionMode, status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
     usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
@@ -404,13 +412,24 @@ ctx.on('session/event', (session, event) => {
 
 // The blocking user-questions request has no call ID of its own. Scope the
 // exact invocation instead of guessing from the latest pending tool row.
-const interactiveCall = new AsyncLocalStorage<{ callId: string; turn: typeof activeTurn }>();
-ctx.on('tools/execute', (exec, next) =>
-  exec.agent === handle?.agent
-    ? interactiveCall.run({ callId: exec.callId, turn: activeTurn }, next) : next(), { global: true });
+const interactiveCall = new AsyncLocalStorage<{ callId: string; name: string; turn: typeof activeTurn }>();
+ctx.on('tools/execute', (exec, next) => {
+  const turn = activeTurn;
+  const call = { callId: exec.callId, name: exec.name, turn };
+  if (exec.name !== computerUseTool) {
+    return exec.agent === handle?.agent ? interactiveCall.run(call, next) : next();
+  }
+  if (!executeComputerUse || !turn || turn.agent !== exec.agent || turn.agent !== handle?.agent ||
+      turn.agent.session.id !== state.sessionId || turn.runId !== state.runId || state.status !== Status.Running) {
+    throw new HarnessError('Computer use requires an active desktop conversation.', 'COMPUTER_APPROVAL_UNAVAILABLE');
+  }
+  return interactiveCall.run(call, () => executeComputerUse(turn.agent, exec, next,
+    (path, content, signal) => requestApproval(path, content, signal, 'computer')));
+}, { global: true });
 
 // Parallel proposals are presented individually. A decision only settles the visible request.
-const approvals = new Map<string, { request: NonNullable<SessionView['approval']>; finish(allow: boolean): void }>();
+type Approval = NonNullable<SessionView['approval']>;
+const approvals = new Map<string, { request: Approval; finish(allow: boolean): void }>();
 
 function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
   kind: 'create' | 'edit' | 'command' = 'create', before?: string): Promise<boolean> {
@@ -423,12 +442,13 @@ function requestWorkspaceApproval(path: string, content: string, signal: AbortSi
 }
 
 function requestApproval(path: string, content: string, signal: AbortSignal,
-  kind: NonNullable<SessionView['approval']>['kind'] = 'create', before?: string, id: string = randomUUID()): Promise<boolean> {
+  kind: Approval['kind'] = 'create', before?: string, id: string = randomUUID(),
+  display?: Pick<Approval, 'scope' | 'contentZh'>): Promise<boolean> {
   const callId = interactiveCall.getStore()?.callId;
   const current = projection;
   if (!callId || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
-    const request = { id, path, content, kind, before };
+    const request = { id, path, content, kind, before, ...display };
     const abort = () => finish(false);
     const finish = (allow: boolean) => {
       signal.removeEventListener('abort', abort);
@@ -451,10 +471,22 @@ function cancelApprovals() {
 
 let respond: ((answers?: AnswerItem[]) => void) | undefined;
 ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
-  const callId = interactiveCall.getStore()?.callId;
+  const call = interactiveCall.getStore();
+  const callId = call?.callId;
   const current = projection;
-  if (!callId || !current || !agent || agent !== handle?.agent || state.status !== Status.Running || respond || !signal ||
-      questions.some(question => question.intent) || new Set(questions.map(q => q.id)).size !== questions.length) {
+  if (!callId || !current || !agent || agent !== handle?.agent || state.status !== Status.Running || !signal) {
+    return next();
+  }
+  const [question] = questions;
+  const intent = question?.intent;
+  if (call.name === computerUseTool && questions.length === 1 && question.id === 'cua-app-access' &&
+      intent?.kind === 'approval' && intent.subject?.name) {
+    const { subject, display } = intent;
+    return requestApproval(subject.name, display?.detail?.en ?? question.detail ?? question.question,
+      signal, 'computer', undefined, undefined, { scope: 'application', contentZh: display?.detail?.zh })
+      .then(allow => ({ answers: [{ id: question.id, selected: [allow ? intent.approve : intent.reject] }] }));
+  }
+  if (respond || questions.some(question => question.intent) || new Set(questions.map(q => q.id)).size !== questions.length) {
     return next();
   }
   signal.throwIfAborted();

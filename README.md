@@ -66,11 +66,12 @@ Windows 安装版内置 Python。源码版需要使用内置 Python 时，按[�
 | `npm run build` | 构建桌面应用、执行主机和离线编辑器 |
 | `npm run setup:python` | 从本地缓存准备并校验 Windows x64 Python 运行时 |
 | `npm test` | 重新构建，在隔离目录中运行 Electron 和本机测试模型服务，验证完整对话与绘图流程 |
-| `npm run test:workspace` | 检查应用代理和 HTTPS、MCP OAuth、插件目录、电脑操控审批、工作目录权限及写入安全 |
+| `npm run test:workspace` | 检查应用代理和 HTTPS、MCP OAuth、插件目录、浏览器工具票据、工作目录权限及写入安全 |
 | `npm run test:live` | 用设置中保存的本机回环模型验证两轮对话与上下文恢复，使用独立测试会话 |
 
 验收截图、测试会话与导出文件保存在 `build/tests/`，不要提交这些文件。代理用例使用独立 Chromium 分区及本机测试服务。没有 Electron 或 OpenSSL 时，对应用例会注明跳过原因。Windows 开发机可使用 `npm run package:win` 构建安装包，并通过 `npm run verify:win` 验收。详见[安装程序说明](docs/windows-installer.md)。
 
+- [测试目录与运行入口](tests/README.md)
 - [功能入口、服务依赖和验收范围](docs/features/capabilities.md)
 - [架构、会话数据和运行状态](docs/architecture/desktop.md)
 - [管理多个模型、发送图片和文本附件](docs/features/models-and-attachments.md)

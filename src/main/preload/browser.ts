@@ -1,9 +1,9 @@
 import { ipcRenderer } from 'electron';
 
-import { type BrowserBridge, BrowserChannel, type BrowserState } from '../../browser.js';
-import { AnnotationChannel } from '../../browser-annotation.js';
-import { BrowserImportChannel } from '../../browser-import.js';
-import { BrowserOptionChannel, type BrowserFindResult } from '../../browser-options.js';
+import { type BrowserBridge, BrowserChannel, type BrowserState } from '../../shared/browser/browser.js';
+import { AnnotationChannel } from '../../shared/browser/browser-annotation.js';
+import { BrowserImportChannel } from '../../shared/browser/browser-import.js';
+import { BrowserOptionChannel, type BrowserFindResult } from '../../shared/browser/browser-options.js';
 
 export const browser: BrowserBridge = {
   options: {

@@ -1,3 +1,3 @@
-import { runDesktop } from './desktop.js';
+import { runDesktop } from './application.js';
 
 runDesktop();

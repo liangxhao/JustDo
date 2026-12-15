@@ -1,0 +1,21 @@
+# 测试目录
+
+仓库级验收按所验证的功能归档。插件自身的测试和样例跟随插件，保存在 `plugins/<类别>/<插件>/tests/`。
+
+| 目录 | 覆盖范围 |
+| --- | --- |
+| `browser/` | 内置浏览器、元素标注、浏览器数据导入、浏览器工具票据 |
+| `mcp-apps/` | MCP 应用视图、消息和文件打开 |
+| `plugins/drawio/` | Draw.io 离线编辑与工具审批 |
+| `plugins/host/` | 扩展加载、技能发现和 MCP 连接的宿主边界 |
+| `plugins/management/` | MCP OAuth 授权、令牌和插件页操作 |
+| `renderer/` | 对话、会话管理及常用设置 |
+| `runtime/` | 网络代理、请求头、执行权限、沙盒和语音 |
+| `tooling/` | Electron 验收入口和共享的桌面验收流程 |
+| `workspace-window/` | 右侧工作区、文件树、文件预览、终端和 Git 工作树 |
+
+- `npm test` 构建应用并运行 Electron 验收。入口为 `tooling/run.ts`，模型和网络用例使用本机测试服务。
+- `npm run test:workspace` 在 Node 下运行 `package.json` 列出的用例。Chromium 代理用例需要 Electron，HTTPS 用例需要 OpenSSL。
+- `npm run test:live` 通过同一个 Electron 入口使用应用设置中已保存的本机回环模型，检查两轮真实对话与上下文恢复。
+
+截图、测试会话与导出文件写入 `build/tests/`。

@@ -27,7 +27,7 @@ if (!assets.every(asset => existsSync(resolve('dist', asset)))) {
 if (testing) {
   const { build } = await import('esbuild');
   await build({
-    entryPoints: ['tests/run.ts'], platform: 'node', bundle: true, external: ['electron'],
+    entryPoints: ['tests/tooling/run.ts'], platform: 'node', bundle: true, external: ['electron'],
     outfile: 'dist/verify.cjs',
   });
 }

@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 
-import { type TerminalBridge, TerminalChannel } from '../../terminal.js';
+import { type TerminalBridge, TerminalChannel } from '../../shared/app/terminal.js';
 
 export const terminal: TerminalBridge = {
   start: sessionId => ipcRenderer.invoke(TerminalChannel.Start, sessionId),
