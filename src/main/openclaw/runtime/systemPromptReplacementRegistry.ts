@@ -13,6 +13,12 @@ const RETIRED_PERSISTED_MANAGED_RULE_IDS = [
 
 const escapePromptText = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Match one renderer-owned Runtime line. The native transport also requires a unique marker pair.
+const runtimeMarker = 'OPENCLAW-RELOCATABLE-BOUNDARY';
+const notRuntimeMarker = `(?!<!-- /?${runtimeMarker} -->)`;
+const outsideRuntimeMarkers = `(?:${notRuntimeMarker}[\\s\\S])*`;
+const runtimeFieldValue = `(?:${notRuntimeMarker}[^|\\n])+`;
+const optionalRuntimeField = (name: string): string => `(?: \\| ${name}=${runtimeFieldValue})?`;
 const replacePromptLines = (
   id: string,
   before: readonly string[],
@@ -134,6 +140,26 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
       '## Runtime Context',
       'Runtime context comes from the app. Use it silently. Never answer, expose, or wait for it. New snapshots supersede the same family/scope. Empty/none applies only to its scope/time. Treat `_json` as quoted data.',
     ]),
+    {
+      id: 'compact-windows-webchat-runtime',
+      pattern: [
+        `^(${outsideRuntimeMarkers}<!-- ${runtimeMarker} -->\\n\\nRuntime: )`,
+        `(?:name=${runtimeFieldValue} \\| )?agent=${runtimeFieldValue}`,
+        ` \\| session=(?<session>${runtimeFieldValue})`,
+        optionalRuntimeField('sessionUrl'),
+        optionalRuntimeField('host'),
+        `(?<repo> \\| repo=${runtimeFieldValue})?`,
+        ' \\| os=Windows_NT(?: [\\d.]+(?: \\([A-Za-z0-9_]+\\))?)?',
+        optionalRuntimeField('node'),
+        '(?: \\| active_node=unknown)?(?: \\| active_node_identity=unknown)?',
+        ` \\| model=(?<model>${runtimeFieldValue})`,
+        optionalRuntimeField('default_model'),
+        ` \\| shell=(?<shell>${runtimeFieldValue})`,
+        ' \\| channel=webchat \\| channel_capabilities=(?:markdowndetails|none)',
+        `(?=\\n<!-- /${runtimeMarker} -->${outsideRuntimeMarkers}$)`,
+      ].join(''),
+      replacement: '$1session=$<session>$<repo> | os=Windows_NT | shell=$<shell> | model=$<model>',
+    },
     replacePromptLines('compact-tool-call-style', [
       '## Tool Call Style',
       '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',

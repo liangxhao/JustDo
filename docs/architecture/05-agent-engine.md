@@ -810,6 +810,11 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 内置规则压缩原生的执行、续办、运行上下文、工具调用和消息交付说明，合并 WebChat 中重复的附件提示。
 保留审批用法、交付指令、托管和外链边界。技能目录和工具 schema 由各自的原生能力与配置生成。
 
+原生 Runtime 行位于可搬移标记中。Windows 本机的标准 WebChat 会话保留 `session`、可用时的
+`repo`、`os`、`shell` 和当前 `model`。其中 `os` 写为 `Windows_NT`，具体版本和架构可按需查询。
+有明确活动设备、使用其他渠道与能力或模板无法确认时，采用原生 Runtime 行。Chat Completions
+兼容传输可在组装请求时把该行附在首条用户消息之后。
+
 随应用打包的 Knowledge 在系统提示中提供简短的读写提示，详细流程按需读取技能。常驻 `Knowledge Index` 默认关闭，
 记忆可通过工具按需读取。见 [Knowledge 记忆读取](../plugins/extensions/knowledge/memory.md)。
 本地 Memory Wiki 的工具和技能提供查询说明。`Compiled Wiki Snapshot` 由原生配置控制，默认关闭。
@@ -827,6 +832,9 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 WebChat 私聊说明由原生执行器放在当轮上下文，退出最终 system prompt 的品牌替换范围。
 启动合并持久化规则时会丢弃这三个已发布的受管 ID，自定义规则保留原有顺序和 100 条上限。
 002 的安装点在每次嵌入式尝试的初始提示组装。
+
+Runtime Services 通过原生 `before_model_request` 钩子精简模型实际收到的
+[WebChat 私聊上下文](../plugins/extensions/runtime-services/services.md#模型请求上下文)。
 
 ## 12. 记忆浏览与索引诊断
 

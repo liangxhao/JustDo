@@ -159,7 +159,10 @@ function registerPlugin() {
   retireRegistrations.push(retire);
   runtimeServicesPlugin.register({
     id: runtimeServicesPlugin.id,
-    config: { memory: { search: { enabled: false } } },
+    config: {
+      memory: { search: { enabled: false } },
+      plugins: { entries: { [runtimeServicesPlugin.id]: { hooks: { allowModelRequest: true } } } },
+    },
     on: (name: string, hook: Hook) => hooks.set(name, hook),
     agent: { events: { emitAgentEvent } },
     session: { state: { registerSessionExtension: vi.fn() } },
@@ -231,12 +234,14 @@ describe('runtime services startup and progress', () => {
     );
     expect(manifest.activation.onStartup).toBe(true);
     const {
+      hooks,
       registerGatewayMethod,
       registerTool,
       registerTrustedToolPolicy,
       registerService,
       registerRuntimeLifecycle,
     } = registerPlugin();
+    expect(hooks.get('before_model_request')).toBeTypeOf('function');
     expect(registerGatewayMethod).toHaveBeenCalledWith(SESSION_POLICY_OWNER_METHOD, expect.any(Function), {
       scope: 'operator.admin', profileAccess: 'independent',
     });

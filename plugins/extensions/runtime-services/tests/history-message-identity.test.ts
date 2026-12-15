@@ -40,6 +40,8 @@ function fixture() {
     (input: { params: unknown; respond: ReturnType<typeof vi.fn> }) => Promise<void>
   >();
   plugin.register({
+    id: plugin.id,
+    config: {},
     registerProvider: vi.fn(),
     registerEmbeddingProvider: vi.fn(),
     registerAgentToolResultMiddleware: middleware,

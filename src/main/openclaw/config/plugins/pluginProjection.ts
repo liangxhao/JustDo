@@ -213,12 +213,14 @@ export const mergeOpenClawPluginConfig = (
         isRecord(value)
       ) {
         const previous = isRecord(sourcePlugins.entries) ? sourcePlugins.entries[pluginId] : null;
+        const previousHooks = isRecord(previous) && isRecord(previous.hooks) ? previous.hooks : {};
         value = {
           ...(isRecord(previous) ? previous : {}),
           ...value,
           hooks: {
-            ...(isRecord(previous) && isRecord(previous.hooks) ? previous.hooks : {}),
+            ...previousHooks,
             ...(isRecord(value.hooks) ? value.hooks : {}),
+            ...(previousHooks.allowModelRequest === false ? { allowModelRequest: false } : {}),
             allowConversationAccess: true,
           },
         };

@@ -114,6 +114,48 @@ describe('registered system prompt replacements', () => {
     expect(applyRegisteredRules(prompt)).toBe(prompt);
   });
 
+  const windowsRuntime = 'Runtime: agent=main | session=agent:main:chat:sample | host=DESKTOP | repo=C:\\project | os=Windows_NT 10.0.26300 (x64) | node=v24.22.1 | active_node=unknown | active_node_identity=unknown | model=provider/model | default_model=provider/default | shell=pwsh | channel=webchat | channel_capabilities=markdowndetails';
+  const openRuntime = '<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->';
+  const closeRuntime = '<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->';
+
+  it('keeps the requested Windows WebChat runtime fields inside the native relocation boundary', () => {
+    const prompt = ['## Runtime', openRuntime, '', windowsRuntime, closeRuntime, windowsRuntime].join('\n');
+
+    expect(applyRegisteredRules(prompt)).toBe([
+      '## Runtime',
+      openRuntime,
+      '',
+      'Runtime: session=agent:main:chat:sample | repo=C:\\project | os=Windows_NT | shell=pwsh | model=provider/model',
+      closeRuntime,
+      windowsRuntime,
+    ].join('\n'));
+  });
+
+  it('compacts a Windows WebChat session without a Git repository', () => {
+    const runtime = 'Runtime: agent=main | session=agent:main:chat:sample | os=Windows_NT | model=provider/model | shell=pwsh | channel=webchat | channel_capabilities=none';
+    expect(applyRegisteredRules([openRuntime, '', runtime, closeRuntime].join('\n'))).toBe([
+      openRuntime,
+      '',
+      'Runtime: session=agent:main:chat:sample | os=Windows_NT | shell=pwsh | model=provider/model',
+      closeRuntime,
+    ].join('\n'));
+  });
+
+  it('keeps other channels, non-Windows runtimes, known active nodes and ambiguous marker pairs', () => {
+    const runtimeSection = (runtime: string) => [openRuntime, '', runtime, closeRuntime].join('\n');
+    for (const prompt of [
+      runtimeSection(windowsRuntime.replace('channel=webchat', 'channel=discord')),
+      runtimeSection(windowsRuntime.replace('os=Windows_NT 10.0.26300 (x64)', 'os=Linux (x64)')),
+      runtimeSection(windowsRuntime.replace('active_node=unknown', 'active_node=paired-device')),
+      runtimeSection(windowsRuntime.replace('active_node_identity=unknown', 'active_node_identity=owner')),
+      runtimeSection(windowsRuntime.replace('channel_capabilities=markdowndetails', 'channel_capabilities=inlinebuttons,markdowndetails')),
+      runtimeSection(windowsRuntime.replace('model=provider/model', `model=provider/model${openRuntime}`)),
+      [runtimeSection(windowsRuntime), runtimeSection(windowsRuntime)].join('\n'),
+    ]) {
+      expect(applyRegisteredRules(prompt)).toBe(prompt);
+    }
+  });
+
   it('changes only the native embed URL restriction without adding tool instructions', () => {
     const nativeGuidance = '`[embed ...]` renders inline bubbles on Control UI/webchat only (use regular links elsewhere; quote attributes; hosted Canvas refs/URLs or YouTube URLs only—never local/file:// or arbitrary URLs).';
     const prompt = [

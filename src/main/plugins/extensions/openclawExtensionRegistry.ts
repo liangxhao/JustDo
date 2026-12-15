@@ -29,7 +29,7 @@ export const bundledOpenClawExtensions: readonly OpenClawExtensionDescriptor[] =
   },
   {
     id: OpenClawExtensionId.RUNTIME_SERVICES,
-    buildEntry: () => ({ enabled: true, hooks: { allowConversationAccess: true } }),
+    buildEntry: () => ({ enabled: true, hooks: { allowConversationAccess: true, allowModelRequest: true } }),
   },
   {
     id: OpenClawExtensionId.WINDOWS_NATIVE_SANDBOX,

@@ -31,6 +31,7 @@ import { registerMcpAppHistory } from './mcp-app-history';
 import { captureBuiltinModelRequestAuth, replaceBuiltinAuthHeaders } from './model-auth';
 import { registerModelCallObservations } from './model-call-observations';
 import { registerModelTransport } from './model-transport/register';
+import { registerModelRequestContextPolicy } from './model-transport/request-context-policy';
 import { registerReplayAdmissionObservations } from './replay-admission-observations';
 import { registerScheduledTaskHistory } from './scheduled-task-history';
 import { registerOwnerProvider } from './sdk/owner-provider';
@@ -266,6 +267,7 @@ const plugin = {
   },
   register(api: OpenClawPluginApi) {
     registerModelTransport(api);
+    registerModelRequestContextPolicy(api);
     registerModelCallObservations(api);
     registerReplayAdmissionObservations(api);
     registerCommandResultPolicy(api);

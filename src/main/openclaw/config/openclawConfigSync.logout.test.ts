@@ -2809,17 +2809,19 @@ describe('OpenClaw auth logout config sync', () => {
     expect(JSON.stringify(config.plugins.entries['ask-user-question'])).not.toContain('secret');
   });
 
-  test('publishes independent retry limits and preserves other Runtime Services settings', () => {
+  test('publishes retry limits and preserves Runtime Services settings and hook denial', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-retry-projection-'));
     temporaryDirectories.push(directory);
     const configPath = path.join(directory, 'openclaw.json');
     expect(writeMinimalConfig(configPath, 'startup').ok).toBe(true);
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     const runtimeServices = existing.plugins.entries['runtime-services'];
+    expect(runtimeServices.hooks).toMatchObject({ allowConversationAccess: true, allowModelRequest: true });
     expect(runtimeServices.config.modelRequestMaxRetries).toBe(20);
     expect(runtimeServices.config.toolCallRecoveryMaxRetries).toBe(5);
     const replySpeech = { baseUrl: 'http://127.0.0.1:8800/v1', model: 'test-voice', speakerVoice: 'fixture' };
     runtimeServices.config.replySpeech = replySpeech;
+    runtimeServices.hooks.allowModelRequest = false;
     fs.writeFileSync(configPath, JSON.stringify(existing));
 
     const settings = createDefaultAgentRuntimeSettings();

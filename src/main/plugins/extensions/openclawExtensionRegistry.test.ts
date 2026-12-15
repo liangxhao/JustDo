@@ -19,7 +19,7 @@ describe('openclawExtensionRegistry', () => {
       },
       [OpenClawExtensionId.RUNTIME_SERVICES]: {
         enabled: true,
-        hooks: { allowConversationAccess: true },
+        hooks: { allowConversationAccess: true, allowModelRequest: true },
       },
       [OpenClawExtensionId.ACPX]: {
         enabled: true,
