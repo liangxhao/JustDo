@@ -93,6 +93,7 @@ const EXPECTED_PATCH_FILES = [
   '053-model-transport-bridge.cjs',
   '054-browser-web-fetch-route.cjs',
   '055-personal-skill-discovery.cjs',
+  '056-mcp-list-extension-servers.cjs',
 ] as const;
 
 const UPSTREAM_CONTRACTS = [

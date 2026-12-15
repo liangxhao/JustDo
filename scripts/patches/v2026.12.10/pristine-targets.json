@@ -344,6 +344,14 @@
       "targets": [
         "dist/workspace-skill-sources-DAMH3gaY.mjs"
       ]
+    },
+    {
+      "file": "056-mcp-list-extension-servers.cjs",
+      "pristineRejected": true,
+      "sourceVerified": true,
+      "targets": [
+        "dist/mcp-cli-DzqbQq4a.mjs"
+      ]
     }
   ],
   "targets": [
@@ -554,6 +562,10 @@
     {
       "file": "dist/mcp-app-extensions--0Bswt9C.mjs",
       "sha256": "b53e17d8a7d4ce325200a40d729ab6f85784053e4c2ddea438e2eff29a60d193"
+    },
+    {
+      "file": "dist/mcp-cli-DzqbQq4a.mjs",
+      "sha256": "ace5bd5fde06e4f29b96b6c8c242e0c6f1b215be225b79f0cf626c8c98c18e1d"
     },
     {
       "file": "dist/memory-prompt-prepare-jgg3WmcP.mjs",

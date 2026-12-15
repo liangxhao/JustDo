@@ -6,7 +6,7 @@
 
 ## 保留的能力
 
-本版由原生 Windows 插件恢复接管 024，现有 33 项补丁覆盖 91 个原包及依赖文件。
+本版由原生 Windows 插件恢复接管 024，现有 34 项补丁覆盖 92 个原包及依赖文件。
 
 每项复查原生入口、现有产品调用及应用侧替代方案。「行为」是产品或部署差异，「接点」是需要原生所有者提供的接口，「缺陷」是目标仍有的具体错误。实测证据见下文及升级验证记录。
 
@@ -45,6 +45,7 @@
 | [053](053-model-transport-bridge.cjs) | 接点。取得编码前运行事实和受控传输响应。 | `before_model_request` 可修改 provider payload，缺少产品使用的精确执行用途、来源归属及响应检查。运行内缓存复用摘要沿用普通流，只有原生摘要调用点知道实际用途。原生提供对应事实后，可先迁出元数据部分。 |
 | [054](054-browser-web-fetch-route.cjs) | 接点。让 `web_fetch` 每跳使用当前浏览器代理路由。 | 原生插件 fetch 仅为受条件限制的回退，不能接管受限域名的重定向。产品桥复用原生 URI、DNS pin、取消及授权。 |
 | [055](055-personal-skill-discovery.cjs) | 接点。随受管 Gateway 与 CLI 启用用户级 `~/.agents/skills`。 | 原生个人层受默认状态目录限制。`skills.load.extraDirs` 和扩展声明使用额外来源层，扩展的 `agentSkillsDir` 使用工坊层，均无法提供个人层的来源身份与同名优先级。 |
+| [056](056-mcp-list-extension-servers.cjs) | 缺陷。`openclaw mcp list` 和 `show` 查询扩展声明的 MCP。 | 锁定源包的 `list` 和 `show` 只读取显式配置。两条命令共用原生发现和工作区选择，保留显式覆盖及 JSON 结构。 |
 
 ## 已退役的能力
 
@@ -82,6 +83,21 @@ Windows x64、开发 Node 24.22.1 上用[SQLite 对照探针](../../test/opencla
 上游在直接压缩成功路径移除了 server endpoint 和视图结果分支，返回客户端提交的摘要与首个保留条目。022 只在该路径标记预期有摘要，并由队列透传。恢复压缩保留前置内存检查点及其异常处理。其他引擎仍需各自的提交证据。
 
 ### 其他具体故障证据
+
+**056 · 扩展 MCP 清单。** 同一份 Windows 测试配置中，原命令 `mcp list --json`
+只有直接配置的对照服务，`plugins inspect --all --json` 能读到仅由扩展声明的服务，
+会话工具运行时也能调用扩展服务。锁定原包的 `dist/mcp-cli-DzqbQq4a.mjs` 将
+`list` 和 `show` 都接到 `mcp.servers`。先前只有 `list` 的补丁让扩展服务出现在清单中，
+具名 `show` 仍报未知服务。公开插件 CLI 注册在内置 `mcp` 命令之后，Main、
+插件中心和会话工具也无法改变此原生命令的读取结果。把扩展声明复制到
+`mcp.servers` 会将扩展所有权改成显式配置，改变启停和覆盖语义。经独立交叉评审，
+`list` 和 `show` 共用原生 `resolvePluginControlPlaneWorkspace` 和
+`loadEnabledBundleMcpConfig`，沿用原生 JSON 脱敏、输出形状和未知名称错误。同名显式配置优先，
+显式停用仍显示，扩展只参与当前作用域内的有效声明发现。具名 `show` 可直接读取同名显式配置。
+两条命令只读取配置和扩展清单。`status` 等其他命令继续查询原生显式配置路径。
+随包 CLI 和 bundle 的覆盖见 `tests/openclaw/runtime/mcp-cli-list.native-smoke.mjs`。
+当上游 `mcp list` 与 `mcp show [name]` 同时发现扩展服务、保留显式禁用和覆盖，并通过此测试时，
+删除本补丁。[上游问题 #165951](https://github.com/openclaw/openclaw/issues/165951)
 
 - 055 锁定原包的 `resolveWorkspaceSkillSourcePlan` 仅在 `isDefaultStateDir()` 成立时加入个人层。保留
   独立状态目录时，即便 `~/.agents/skills` 中有有效技能，原生也不会选择它。显式配置 `extraDirs`
