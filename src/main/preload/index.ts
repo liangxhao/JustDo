@@ -62,6 +62,7 @@ const api: Window['harness'] = {
   extensions: () => ipcRenderer.invoke(Channel.Extensions),
   openExtensionFolder: id => ipcRenderer.invoke(Channel.OpenExtensionFolder, id),
   probeMcp: id => ipcRenderer.invoke(Channel.ProbeMcp, id),
+  readMcpProbeResource: (id, uri, grant) => ipcRenderer.invoke(Channel.ReadMcpProbeResource, { id, uri, grant }),
   install: change => ipcRenderer.invoke(Channel.Install, change),
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),

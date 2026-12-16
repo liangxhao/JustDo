@@ -245,7 +245,53 @@ export interface PanelApp {
   fileTools?: { name: string; label: string; extensions: string[]; icons?: PanelApp['icons'] }[];
 }
 
-export type McpProbe = { status: 'ok' | 'unavailable'; tools: string[] };
+export interface McpProbeTool {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+}
+
+export interface McpProbePrompt {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: { name: string; description?: string; required?: boolean }[];
+}
+
+export interface McpProbeResource {
+  name: string;
+  uri: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  size?: number;
+  readGrant?: string;
+}
+
+export const maxMcpProbeResourceUriLength = 2048;
+export const mcpProbeResourceGrantLength = 64;
+
+export type McpProbeResourceResult =
+  | { status: 'ok'; contents: ({ uri: string; mimeType?: string } & ({ text: string } | { blob: string }))[] }
+  | { status: 'unavailable' | 'too-large' };
+
+export type McpProbeSection = 'tools' | 'prompts' | 'resources';
+
+export type McpProbe = {
+  status: 'ok' | 'unavailable';
+  tools: McpProbeTool[];
+  latencyMs?: number;
+  serverName?: string;
+  serverVersion?: string;
+  instructions?: string;
+  failure?: 'connect' | 'list' | 'cleanup';
+  prompts?: McpProbePrompt[];
+  resources?: McpProbeResource[];
+  partial?: McpProbeSection[];
+  listFailures?: Exclude<McpProbeSection, 'tools'>[];
+};
 
 export interface McpOAuthConfig {
   issuer: string;
@@ -315,6 +361,7 @@ export type Command =
   | { type: 'presetCommand'; sessionId: string; line: string }
   | { type: 'configurationBarrier'; locked: boolean }
   | { type: 'probeMcp'; appId: string; sessionId: string }
+  | { type: 'readMcpProbeResource'; appId: string; sessionId: string; uri: string; grant: string }
   | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; resultId?: string; fileExtension?: string }
   | { type: 'appCall'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string;
     lease: string; name: string; args: Record<string, unknown> }
@@ -347,6 +394,7 @@ export interface Reply {
   steerUnavailable?: true;
   appResult?: unknown;
   mcpProbe?: McpProbe;
+  mcpProbeResource?: McpProbeResourceResult;
   preview?: Upload;
   matches?: SessionMatch[];
   diagnostics?: SessionDiagnostics;
@@ -413,6 +461,7 @@ export const Channel = {
   OpenExtensionFolder: 'extensions:open-folder',
   Install: 'harness:install',
   ProbeMcp: 'mcp:probe',
+  ReadMcpProbeResource: 'mcp:probe-resource',
   Answer: 'harness:answer',
   ModelInfo: 'harness:model-info',
   Attach: 'harness:attach',

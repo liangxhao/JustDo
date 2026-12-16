@@ -1,0 +1,226 @@
+.mcp-probe-detail { width: min(calc(100% - 32px), 896px); max-height: 84vh; }
+.mcp-bulk-probe { width: min(calc(100% - 32px), 672px); max-height: 76vh; }
+:is(.mcp-probe-detail, .mcp-bulk-probe) > header {
+  align-items: center;
+  padding: 16px 20px;
+  border-block-end: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) .plugin-hub-detail-body {
+  gap: 12px;
+  padding: 16px 20px;
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) .plugin-hub-detail-heading { flex: 1; min-width: 0; }
+:is(.mcp-probe-detail, .mcp-bulk-probe) .plugin-hub-detail-heading h2 { min-height: 0; }
+:is(.mcp-probe-detail, .mcp-bulk-probe) .plugin-hub-detail-heading p {
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mcp-probe-detail .plugin-hub-detail-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.mcp-probe-detail .plugin-hub-detail-heading h2 { flex: 0 1 auto; font-size: 18px; }
+.mcp-probe-detail > header .plugin-hub-action {
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.mcp-probe-detail .plugin-hub-detail-body { gap: 16px; padding: 20px; }
+.mcp-probe-heading-status { flex: none; }
+.mcp-probe-pending { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+.mcp-probe-pending svg { width: 16px; height: 16px; color: var(--primary); animation: plugin-hub-spin .9s linear infinite; }
+
+.mcp-probe-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 162px), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.mcp-probe-metric, .mcp-probe-endpoint, .mcp-probe-error, .mcp-probe-instructions, .mcp-probe-catalog {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.mcp-probe-metric, .mcp-probe-endpoint > div { display: flex; align-items: center; gap: 8px; }
+.mcp-probe-metric { justify-content: space-between; }
+.mcp-probe-metric dd, .mcp-probe-endpoint dd { min-width: 0; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.mcp-probe-metric dt, .mcp-probe-endpoint dt {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.mcp-probe-endpoint { margin: 0; }
+.mcp-probe-endpoint > div { align-items: baseline; }
+.mcp-probe-endpoint code { font-size: 12px; }
+.mcp-probe-detail h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.mcp-probe-error {
+  border-color: color-mix(in srgb, var(--destructive) 35%, var(--border));
+  background: color-mix(in srgb, var(--destructive) 8%, var(--surface));
+  color: var(--destructive);
+}
+.mcp-probe-error p, .mcp-probe-catalog p { margin: 5px 0 0; font-size: 12px; }
+.mcp-probe-instructions p {
+  max-height: 180px;
+  overflow: auto;
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.mcp-probe-catalog-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.mcp-probe-catalog-heading span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.mcp-probe-catalog { padding: 12px; }
+.mcp-probe-catalog p { color: var(--text-secondary); }
+.mcp-probe-catalog .mcp-probe-catalog-failure { color: var(--destructive); }
+.mcp-probe-catalog ul { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.mcp-probe-tools ul { gap: 12px; }
+.mcp-probe-entry {
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mcp-probe-entry summary, .mcp-probe-resource-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+}
+.mcp-probe-entry summary {
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+.mcp-probe-entry summary::-webkit-details-marker { display: none; }
+.mcp-probe-entry summary:hover { background: var(--surface); }
+.mcp-probe-entry summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.mcp-probe-entry-toggle, .mcp-probe-resource-toggle {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.mcp-probe-resource-toggle {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.mcp-probe-resource-toggle:enabled:hover { background: var(--surface); }
+.mcp-probe-resource-toggle:disabled { cursor: wait; opacity: .6; }
+.mcp-probe-entry-text { flex: 1; min-width: 0; }
+.mcp-probe-entry-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; }
+.mcp-probe-entry-name, .mcp-probe-entry-id { color: var(--text-secondary); font-size: 11px; }
+.mcp-probe-entry-id, .mcp-probe-entry-description {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+.mcp-probe-mime-type {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+.mcp-probe-entry-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 8px;
+  padding: 12px;
+  border-block-start: 1px solid var(--border);
+}
+.mcp-probe-resource-detail { grid-template-columns: minmax(0, 1fr); }
+.mcp-probe-metadata {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.mcp-probe-metadata h4 { margin: 0; font-size: 11px; font-weight: 600; }
+.mcp-probe-metadata pre {
+  max-height: 208px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 7px;
+  border-radius: 5px;
+  background: var(--background);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.mcp-probe-resource-detail [data-probe-metadata=resource] pre { max-height: 176px; }
+.mcp-probe-resource-detail [data-probe-metadata=resource-content] pre { max-height: 288px; }
+
+.mcp-probe-counts { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-bulk-probe .mcp-bulk-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.mcp-bulk-probe .mcp-bulk-results li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.mcp-probe-row-content { min-width: 0; }
+.mcp-probe-row-heading, .mcp-probe-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.mcp-probe-row-heading strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.mcp-probe-row-content p { margin: 3px 0 0; color: var(--text-secondary); font-size: 11px; }
+.mcp-bulk-probe .mcp-probe-row-detail { padding: 3px 8px; min-height: 24px; font-size: 11px; }
+
+:is(.mcp-probe-detail, .mcp-bulk-probe) :is(.mcp-test-status, .mcp-probe-total, .mcp-transport-badge) {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.25;
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) .mcp-transport-badge[data-transport] { border-radius: 5px; }
+:is(.mcp-probe-detail, .mcp-bulk-probe) .mcp-transport-badge[data-transport=stdio] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) .mcp-transport-badge[data-transport=http] {
+  color: #7c3aed;
+  background: rgb(139 92 246 / 10%);
+}
+.dark :is(.mcp-probe-detail, .mcp-bulk-probe) .mcp-transport-badge[data-transport=http] {
+  color: #c4b5fd;
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) .mcp-test-status[data-result=pending] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) :is(.mcp-test-status[data-result=ok], .mcp-probe-total[data-summary=ok]) {
+  color: #047857;
+  background: rgb(16 185 129 / 10%);
+}
+.dark :is(.mcp-probe-detail, .mcp-bulk-probe) :is(.mcp-test-status[data-result=ok], .mcp-probe-total[data-summary=ok]) {
+  color: #34d399;
+}
+:is(.mcp-probe-detail, .mcp-bulk-probe) :is(.mcp-test-status[data-result=unavailable], .mcp-probe-total[data-summary=unavailable]) {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}

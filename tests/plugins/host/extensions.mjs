@@ -42,7 +42,7 @@ const hook = registerHooks({
     return id === url ? { source: output.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { registerExtensions, withMcpProbeFetch, readBundle, installBundle, connection, credential, scope, readView, appResultIdentity,
+const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView, appResultIdentity,
   installBrowser, installLocalSkills, mountCreatorInspection,
   connectDrawioServer, drawioCreateParameters, drawioAppId, drawioAppServer, drawioAppResource,
   drawioCreateTool, drawioManualTool, drawioFileTool, drawioUpdateTool, drawioUpdateViewKey, drawioCanvas,
@@ -66,6 +66,7 @@ async function fixture(t) {
   return { ctx, path: scratch.path };
 }
 const signal = new globalThis.AbortController().signal;
+const probeSessionId = 'session-probe';
 
 test('official local skills refresh on selection and preserve imported skill ownership', async t => {
   const { ctx, path } = await fixture(t);
@@ -245,9 +246,23 @@ test('built-in Draw.io publishes exact native results and reopens them on a new 
   await first.ctx.plugin({ inject: ['tools'], apply: drawioCanvas }, {
     invoke: async action => ({ text: action.action === 'replace' ? 'Canvas updated' : 'Current canvas', diagram: receipt }),
   });
-  const { apps, appServices, extensionErrors } = await start(first.ctx);
+  const { apps, appServices, extensionErrors, probeMcp, readMcpProbeResource } = await start(first.ctx);
   assert.deepEqual(extensionErrors, []);
+  const result = await probeMcp(drawioAppId, probeSessionId, signal);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.serverVersion, '1.0.0');
+  assert.ok(Number.isFinite(result.latencyMs) && result.latencyMs >= 0);
+  assert.deepEqual(result.tools.map(tool => tool.name).sort(), ['open_editor', 'open_file', drawioCreateTool].sort());
+  const create = result.tools.find(tool => tool.name === drawioCreateTool);
+  assert.deepEqual(create.inputSchema.required, ['xml']);
+  assert.equal(create.inputSchema.properties.xml.type, 'string');
+  assert.deepEqual(result.resources.map(resource => resource.uri), [drawioAppResource]);
+  assert.deepEqual(result.prompts, []);
+  assert.equal(result.listFailures, undefined);
   assert.equal(reads, 0);
+  assert.deepEqual(await readMcpProbeResource(drawioAppId, probeSessionId, drawioAppResource, result.resources[0].readGrant, signal),
+    { status: 'ok', contents: [{ uri: drawioAppResource, mimeType: 'text/html;profile=mcp-app', text: html }] });
+  assert.equal(reads, 1);
   const [app] = apps;
   assert.equal(app.id, drawioAppId);
   assert.deepEqual(app.tools.map(tool => tool.name), [drawioCreateTool, drawioUpdateTool]);
@@ -423,7 +438,7 @@ const stdio = respond.toString() + `
   import { createInterface } from 'node:readline';
   for await (const line of createInterface({input: process.stdin})) {
     const request = JSON.parse(line);
-    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_EXTENSIONS &&
+    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_PLUGIN_PROFILE &&
       !process.env.HARNESS_PRIVATE_FIXTURE;
     if (request.id != null) {
       const reply = respond(request, authorized);
@@ -452,7 +467,15 @@ test('stdio tools execute directly and are removed when the server exits', { tim
   const result = await registerExtensions(ctx, [entry],
     { one: { scope: scope(entry), value: JSON.stringify({ SAMPLE_TOKEN: 'fixture' }) } });
   assert.deepEqual(result.extensionErrors, []);
-  assert.deepEqual(await result.probeMcp('one', signal), ['status']);
+  const probe = await result.probeMcp('one', probeSessionId, signal);
+  assert.equal(probe.status, 'ok');
+  assert.equal(probe.serverVersion, '1');
+  assert.ok(Number.isFinite(probe.latencyMs) && probe.latencyMs >= 0);
+  assert.deepEqual(probe.tools.map(tool => tool.name), ['status']);
+  assert.deepEqual(probe.tools[0].inputSchema, { type: 'object' });
+  assert.deepEqual(probe.prompts, []);
+  assert.deepEqual(probe.resources, []);
+  assert.equal(probe.listFailures, undefined);
   const disconnected = new Promise(resolve => t.after(result.onMcpDisconnect(resolve)));
   const call = (args = {}) => ctx.tools.get('mcp_offline_status').execute({ arguments: args }, { signal });
   assert.deepEqual(JSON.parse(await call()), [{ type: 'text', text: 'authenticated' }]);
@@ -515,14 +538,20 @@ for line in sys.stdin:
 
 test('HTTP MCP rule headers reach tools and resources on the configured endpoint only', async t => {
   const { ctx } = await fixture(t);
-  const applicationFetch = globalThis.fetch;
-  globalThis.fetch = withMcpProbeFetch(applicationFetch);
-  t.after(() => { globalThis.fetch = applicationFetch; });
   const seen = [];
   const token = randomUUID();
   const ui = 'ui://fixture/status';
   const html = '<p>Fixture view</p>';
   let mime = 'text/html';
+  let rejectList = false;
+  let rejectPrompts = false;
+  let rejectReads = false;
+  let reportBody = 'Report body';
+  let repeatPromptCursor = false;
+  const inputSchema = { type: 'object', properties: { report: { type: 'string' } }, required: ['report'] };
+  const outputSchema = { type: 'object', properties: { available: { type: 'boolean' } }, required: ['available'] };
+  const report = { uri: 'data://fixture/report', name: 'Report', description: 'Current report', mimeType: 'text/plain', size: 11 };
+  const attachment = { uri: 'data://fixture/report/attachment', mimeType: 'application/octet-stream', blob: 'AAEC' };
   const server = createServer(async (req, res) => {
     const observed = { path: req.url, method: req.method, routing: req.headers['x-route'],
       auth: req.url === '/good' ? req.headers['x-mcp-key'] === token : req.headers.authorization === 'Bearer ' + token };
@@ -533,23 +562,38 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     observed.method = body.method;
+    if (body.method === 'resources/read') observed.uri = body.params.uri;
     if (body.id == null) return res.writeHead(202).end();
     const reply = respond(body, observed.auth);
     if (req.url === '/good') {
-      if (body.method === 'initialize') reply.result.capabilities.resources = {};
+      if (body.method === 'initialize') Object.assign(reply.result.capabilities, { resources: {}, prompts: {} });
+      if ((body.method === 'tools/list' && rejectList) || (body.method === 'prompts/list' && rejectPrompts) ||
+          (body.method === 'resources/read' && rejectReads)) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32603, message: 'private server detail' } }));
+      }
       if (body.method === 'tools/list') {
-        reply.result.tools[0]._meta = { ui: { resourceUri: ui } };
+        Object.assign(reply.result.tools[0], { title: 'Report status', description: 'Check the current report',
+          inputSchema, outputSchema, _meta: { ui: { resourceUri: ui } } });
         reply.result.tools.push(
           { name: 'app_only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
           { name: 'model_only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['model'] } } },
         );
       }
-      if (body.method === 'resources/list') reply.result = {
-        resources: [{ uri: 'data://fixture/report', name: 'Report', mimeType: 'text/plain' }],
-      };
+      if (body.method === 'resources/list') reply.result = { resources: [report] };
+      if (body.method === 'prompts/list') {
+        if (body.params?.cursor === 'next') {
+          reply.result = repeatPromptCursor ? { prompts: [{ name: 'summary' }], nextCursor: 'next' }
+            : { prompts: [{ name: 'detail' }] };
+          return res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify(reply) + '\n\n');
+        }
+        reply.result = { prompts: [{ name: 'summary', title: 'Summarize report', description: 'Summarize the status',
+          arguments: [{ name: 'report', description: 'Report name', required: true }] }], nextCursor: 'next' };
+      }
+      if (body.method === 'tools/call' && body.params.name === 'status') reply.result.structuredContent = { available: true };
       if (body.method === 'resources/read') {
         reply.result = { contents: body.params.uri === ui ? [{ uri: ui, mimeType: mime, text: html }]
-          : [{ uri: 'data://fixture/report', mimeType: 'text/plain', text: 'Report body' }] };
+          : [{ uri: report.uri, mimeType: report.mimeType, text: reportBody, _meta: { private: true } }, attachment] };
       }
     }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
@@ -561,7 +605,9 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   const good = entry('good', '/good', 'X-MCP-Key'), bad = entry('redirect'), adjacent = entry('adjacent', '/good/adjacent');
   const saved = credential({ secret: token }, good, undefined, text => JSON.parse(text));
   assert.throws(() => credential({}, { ...good, source: bad.source }, { ...good, encrypted: 'existing' }, () => ''));
-  const { extensionErrors, appServices, probeMcp } = await registerExtensions(ctx, [good, bad, adjacent, entry('changed')], {
+  const { extensionErrors, appServices, probeMcp, readMcpProbeResource } = await registerExtensions(ctx, [
+    good, bad, adjacent, entry('changed'),
+  ], {
     good: saved, redirect: { scope: scope(bad), value: token }, adjacent: { scope: scope(adjacent), value: token }, changed: saved,
   }, [
     { target: good.source, headers: [{ name: 'x-route', value: 'managed' }, { name: 'x-mcp-key', value: 'fallback' }] },
@@ -569,12 +615,81 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   ]);
   assert.deepEqual(extensionErrors.sort(), ['changed', 'redirect']);
   const beforeProbe = seen.length;
-  assert.deepEqual(await probeMcp('good', signal), ['status', 'app_only', 'model_only']);
-  await assert.rejects(probeMcp('redirect', signal), /probe failed/);
+  const { latencyMs, ...probe } = await probeMcp('good', probeSessionId, signal);
+  assert.equal(probe.status, 'ok');
+  assert.equal(probe.serverVersion, '1');
+  assert.deepEqual(probe.tools.map(tool => tool.name), ['status', 'app_only', 'model_only']);
+  assert.deepEqual(probe.tools[0], {
+    name: 'status', title: 'Report status', description: 'Check the current report', inputSchema, outputSchema,
+  });
+  assert.deepEqual(probe.prompts.map(prompt => prompt.name), ['summary', 'detail']);
+  assert.deepEqual(probe.prompts[0].arguments, [{ name: 'report', description: 'Report name', required: true }]);
+  assert.deepEqual(probe.resources.map(resource => resource.uri), [report.uri]);
+  assert.equal(probe.resources[0].description, report.description);
+  assert.equal(probe.resources[0].size, report.size);
+  assert.ok(Number.isFinite(latencyMs) && latencyMs >= 0);
   const probeRequests = seen.slice(beforeProbe);
-  assert.ok(probeRequests.some(req => req.path === '/good' && req.method === 'initialize'));
-  assert.ok(probeRequests.some(req => req.path === '/good' && req.method === 'tools/list'));
-  assert.ok(probeRequests.every(req => req.routing === 'managed' && req.auth && req.method !== 'tools/call'));
+  assert.equal(probeRequests.filter(req => req.method === 'initialize').length, 1);
+  assert.equal(probeRequests.filter(req => req.method === 'prompts/list').length, 2);
+  for (const method of ['tools/list', 'resources/list']) assert.ok(probeRequests.some(req => req.method === method));
+  assert.ok(probeRequests.every(req => req.path === '/good' && req.routing === 'managed' && req.auth &&
+    !['tools/call', 'prompts/get', 'resources/read'].includes(req.method)));
+
+  const readGrant = probe.resources[0].readGrant;
+  assert.match(readGrant, /^[0-9a-f]{64}$/);
+  const beforeRead = seen.length;
+  for (const [id, session, uri, grant] of [
+    ['adjacent', probeSessionId, report.uri, readGrant],
+    ['good', 'different-session', report.uri, readGrant],
+    ['good', probeSessionId, attachment.uri, readGrant],
+    ['good', probeSessionId, report.uri, 'incorrect'],
+    ['good', probeSessionId, report.uri, '0'.repeat(64)],
+  ]) {
+    assert.deepEqual(await readMcpProbeResource(id, session, uri, grant, signal), { status: 'unavailable' });
+  }
+  const readReport = (live = signal) => readMcpProbeResource('good', probeSessionId, report.uri, readGrant, live);
+  assert.deepEqual(await readReport(globalThis.AbortSignal.abort()), { status: 'unavailable' });
+  assert.equal(seen.length, beforeRead);
+  assert.deepEqual(await readReport(), {
+    status: 'ok', contents: [{ uri: report.uri, mimeType: report.mimeType, text: 'Report body' }, attachment],
+  });
+  const readRequests = seen.slice(beforeRead);
+  assert.deepEqual(readRequests.filter(req => req.method === 'resources/read').map(req => req.uri), [report.uri]);
+  assert.ok(readRequests.some(req => req.method === 'initialize'));
+  assert.ok(readRequests.every(req => req.path === '/good' && req.routing === 'managed' && req.auth &&
+    !['tools/list', 'tools/call', 'prompts/list', 'prompts/get', 'resources/list'].includes(req.method)));
+  rejectReads = true;
+  assert.deepEqual(await readReport(), { status: 'unavailable' });
+  rejectReads = false;
+  reportBody = 'x'.repeat(2 * 1024 * 1024);
+  assert.deepEqual(await readReport(), { status: 'too-large' });
+  reportBody = 'Report body';
+
+  repeatPromptCursor = true;
+  const beforePartial = seen.length;
+  const partial = await probeMcp('good', probeSessionId, signal);
+  repeatPromptCursor = false;
+  assert.equal(partial.status, 'ok');
+  assert.deepEqual(partial.prompts.map(prompt => prompt.name), ['summary']);
+  assert.deepEqual(partial.partial, ['prompts']);
+  assert.equal(seen.slice(beforePartial).filter(req => req.method === 'prompts/list').length, 2);
+  rejectPrompts = true;
+  const optional = await probeMcp('good', probeSessionId, signal);
+  rejectPrompts = false;
+  assert.equal(optional.status, 'ok');
+  assert.deepEqual(optional.tools[0].outputSchema, outputSchema);
+  assert.deepEqual(optional.resources.map(resource => resource.uri), [report.uri]);
+  assert.deepEqual(optional.prompts, []);
+  assert.deepEqual(optional.listFailures, ['prompts']);
+  assert.ok(!JSON.stringify(optional).includes('private server detail'));
+  const { latencyMs: redirectMs, ...redirect } = await probeMcp('redirect', probeSessionId, signal);
+  assert.deepEqual(redirect, { status: 'unavailable', tools: [], failure: 'connect' });
+  assert.ok(Number.isFinite(redirectMs) && redirectMs >= 0);
+  rejectList = true;
+  const { latencyMs: listMs, ...list } = await probeMcp('good', probeSessionId, signal);
+  rejectList = false;
+  assert.deepEqual(list, { status: 'unavailable', tools: [], failure: 'list' });
+  assert.ok(Number.isFinite(listMs) && listMs >= 0);
   const app = appServices.get('good');
   const launch = { owner: 'active', tool: 'mcp_good_status' };
   await assert.rejects(app.load(launch), /Invalid resource/);
@@ -588,14 +703,14 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   await assert.rejects(app.call({ ...launch, seq: 12 }, doc.lease, 'status', {}), /unavailable/);
   await assert.rejects(app.call(launch, doc.lease, 'model_only', {}), /unavailable/);
   assert.ok(!seen.some(req => req.method === 'tools/call'));
-  assert.deepEqual((await app.call(launch, doc.lease, 'status', {})).content, [{ type: 'text', text: 'authenticated' }]);
+  assert.deepEqual((await app.call(launch, doc.lease, 'status', { report: 'sample' })).content, [{ type: 'text', text: 'authenticated' }]);
   const resource = { method: 'resources/read', uri: 'data://fixture/report' };
   await assert.rejects(app.resource(launch, doc.lease, resource), /unavailable/);
   const publication = await app.resource(launch, doc.lease, { method: 'resources/list' });
   const [{ grant }] = publication.grants;
   await assert.rejects(app.resource(launch, doc.lease, { ...resource, uri: 'data://fixture/other' }, grant), /unavailable/);
   assert.deepEqual((await app.resource(launch, doc.lease, resource, grant)).result.contents,
-    [{ uri: 'data://fixture/report', mimeType: 'text/plain', text: 'Report body' }]);
+    [{ uri: report.uri, mimeType: report.mimeType, text: 'Report body', _meta: { private: true } }]);
 
   const matched = seen.filter(req => req.path === '/good');
   for (const method of ['initialize', 'tools/list', 'resources/read', 'tools/call']) {

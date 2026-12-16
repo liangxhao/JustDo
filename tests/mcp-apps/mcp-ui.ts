@@ -277,8 +277,8 @@ export async function verifyMcpMessage({ run, click, check }: Pick<Harness, 'run
       return value?.height === 44 && value.left > 0 && value.right > 0;
     })()`) === true);
   const nativeAction = async (action: 'expand' | 'pin' | 'close') => {
-    await waitFor('trusted header control ' + action, async () => await page.executeJavaScript(
-      `!!document.querySelector('#header:not([hidden]) button[data-action=${action}]')`));
+    await waitFor('trusted header control ' + action, async () => view?.getVisible() === true && await page.executeJavaScript(
+      `document.querySelector('#header:not([hidden]) button[data-action=${action}]')?.checkVisibility() === true`));
     const point = await page.executeJavaScript(`(() => {
       const r = document.querySelector('#header button[data-action=${action}]').getBoundingClientRect();
       return {x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)};
@@ -303,7 +303,8 @@ export async function verifyMcpMessage({ run, click, check }: Pick<Harness, 'run
   await check('expanded title bar has only the return button',
     "q('.mcp-ui-expanded-heading').querySelectorAll('button').length === 1 && q('.mcp-ui-expanded-heading [data-mcp-restore]')");
   await click('[data-mcp-restore]');
-  await check('message app returns from expansion', "q('[data-message-app] .mcp-ui-viewport')?.checkVisibility()");
+  await check('message app returns from expansion', "q('[data-message-app] .mcp-ui-viewport[data-status=ready]')?.checkVisibility()");
+  await run("void q('[data-message-app]').scrollIntoView({block:'center'})");
   await nativeAction('pin');
   await check('message app is pinned in the sidebar',
     "q('[data-panel-tab=message-app]') && q('[data-tool=message-app] .mcp-ui-viewport[data-status=ready]')?.checkVisibility()");
@@ -330,9 +331,16 @@ export async function verifyMcpMessage({ run, click, check }: Pick<Harness, 'run
 
 export async function createMcpFixture(token = '') {
   let calls = 0;
+  let reads = 0;
+  let promptGets = 0;
   let timedCalls = 0;
   let rejectBatchProbe = false;
+  let rejectGuide = false;
+  let guideWait: Promise<void> | undefined;
+  const guidanceUri = 'resource://local/report-guide';
   const assets: string[] = [];
+  let nestedField: Record<string, unknown> = { type: 'string' };
+  for (let level = 0; level < 13; level++) nestedField = { type: 'array', items: nestedField };
   const icon = 'data:image/svg+xml;base64,' + Buffer.from(
     '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="7" fill="#258970"/></svg>'
   ).toString('base64');
@@ -365,13 +373,33 @@ export async function createMcpFixture(token = '') {
       timedCalls++;
       return;
     }
+    if (body.method === 'resources/read') reads++;
+    if (body.method === 'resources/read' && body.params?.uri === guidanceUri) {
+      await guideWait;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0', id: body.id,
+        ...(rejectGuide ? { error: { code: -32603, message: 'internal report service details' } } : {
+          result: { contents: [
+            { uri: guidanceUri, mimeType: 'text/markdown', text: '# Report\n<b id="mcp-probe-literal">Report Guide</b>' },
+            { uri: guidanceUri + '/fields', mimeType: 'application/json; charset=utf-8', text: '{"required":["date"]}' },
+            { uri: guidanceUri + '/invalid', mimeType: 'application/json', text: '{incorrect json' },
+            { uri: guidanceUri + '/file', mimeType: 'application/octet-stream', blob: 'AQI=' },
+          ] },
+        }),
+      }));
+      return;
+    }
     const result = body.method === 'initialize' ? {
-      protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: 'local', version: '1', icons: [{ src: icon }] },
+      protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, prompts: {}, resources: {} },
+      serverInfo: { name: 'reports-service', version: '1', icons: [{ src: icon }] },
+      instructions: 'Use the report guide.',
     } : body.method === 'tools/list' ? {
       tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } },
         _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
-        { name: 'form', inputSchema: { type: 'object' }, _meta: {
+        { name: 'form', description: '打开报告表单',
+          inputSchema: { type: 'object', properties: { layout: { type: 'string' }, nestedField } },
+          outputSchema: { type: 'object', properties: { reply: { type: 'string' } } }, _meta: {
           ui: { resourceUri: 'ui://local/form.html' },
           'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.csv'] }] },
         } },
@@ -379,13 +407,21 @@ export async function createMcpFixture(token = '') {
           ui: { resourceUri: 'ui://local/file.html', visibility: ['app'] },
           'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.xlsx', '.csv'] }] },
         } }],
+    } : body.method === 'prompts/list' ? {
+      prompts: [{ name: 'report-brief', title: '报告摘要', description: '准备摘要模板',
+        arguments: [{ name: 'date', description: '报告日期', required: true }] }],
+    } : body.method === 'resources/list' ? {
+      resources: [{ name: 'report-guide', title: '报告指南', description: '编辑报告时参考',
+        uri: guidanceUri, mimeType: 'text/markdown', size: 64 }],
     } : body.method === 'resources/read' && body.params?.uri === 'ui://local/file.html' ? {
       contents: [{ uri: 'ui://local/file.html', mimeType: 'text/html;profile=mcp-app', text: fileAppHtml }],
     } : body.method === 'resources/read' ? {
       contents: [{ uri: 'ui://local/form.html', mimeType: 'text/html;profile=mcp-app', text: mcpHtml,
         _meta: { ui: { csp: { resourceDomains: assets.length ? [] : ['http://' + req.headers.host, 'http://127.0.0.1:1'] } } } }],
-    } : { content: [{ type: 'text', text: 'echo-' + body.params?.arguments?.word }] };
+    } : { content: [{ type: 'text', text: 'echo-' + body.params?.arguments?.word }],
+      ...(body.params?.name === 'form' ? { structuredContent: { reply: 'echo-' + body.params?.arguments?.word } } : {}) };
     if (body.method === 'tools/call') calls++;
+    if (body.method === 'prompts/get') promptGets++;
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
   });
@@ -410,8 +446,16 @@ export async function createMcpFixture(token = '') {
     assets,
     icon,
     get calls() { return calls; },
+    get reads() { return reads; },
+    get promptGets() { return promptGets; },
     get timedCalls() { return timedCalls; },
     resetCalls() { calls = 0; },
+    pauseGuide() {
+      let resume!: () => void;
+      guideWait = new Promise<void>(resolve => { resume = resolve; });
+      return () => { guideWait = undefined; resume(); };
+    },
+    rejectGuide(value: boolean) { rejectGuide = value; },
     rejectBatchProbe(value: boolean) { rejectBatchProbe = value; },
     async close() {
       await new Promise<void>(done => {
@@ -437,10 +481,113 @@ export async function verifyMcpApps(controls: DesktopControls) {
   const { assets, url: endpoint } = fixture;
 
   try {
-    await showLauncher({ run, click, check });
     const installed = await run<Array<{ id: string; name: string }>>(`window.harness.install({type:'connect', name:'local', url:${JSON.stringify(endpoint)}})`);
     const service = installed.find(entry => entry.name === 'local');
     assert.ok(service);
+    await click('#nav-plugins');
+    await click('#plugin-tab-mcp');
+    const cardTest = `[data-extension-id="${service.id}"] .probe-mcp`;
+    await check('the imported app can be tested and uses the common card', `
+      q(${JSON.stringify(cardTest + ':enabled')}) &&
+      !q(${JSON.stringify(cardTest)})?.closest('.plugin-hub-card')?.querySelector('[role=note]')
+    `, 60_000);
+    await click(cardTest);
+    await check('the imported MCP card displays the actual server version and tools', `
+      q('${cardTest}[data-probe=ok]') && q('.mcp-probe-detail[open] h2')?.textContent.includes('local') &&
+      q('.mcp-probe-detail [data-probe-field=version]')?.textContent.includes('1') &&
+      q('.mcp-probe-detail [data-probe-field=server] dd')?.textContent === 'reports-service' &&
+      q('.mcp-probe-detail .mcp-probe-instructions p')?.textContent === 'Use the report guide.' &&
+      q('.mcp-probe-detail .mcp-probe-tools li')?.textContent.includes('echo')
+    `);
+    await check('Chinese MCP results use the JustDo catalog headings and controls', `
+      [...document.querySelectorAll('.mcp-probe-detail .mcp-probe-catalog-heading h3')]
+        .map(heading => heading.textContent.trim()).join('|') === 'Tools|Prompts|Resources' &&
+      q('.mcp-probe-detail header > button')?.textContent.trim() === '关闭' &&
+      q('.mcp-probe-detail [data-probe-field=latency] dt')?.textContent === '延迟' &&
+      q('.mcp-probe-detail [data-probe-field=latency] dd')?.textContent.endsWith('ms') &&
+      q('.mcp-probe-detail [data-probe-entry=prompt] .mcp-probe-entry-toggle')?.textContent === '+' &&
+      q('.mcp-probe-detail [data-probe-entry=resource] .mcp-probe-resource-toggle')?.textContent === 'Show'
+    `);
+    await run(`void [...document.querySelectorAll('.mcp-probe-detail [data-probe-entry=tool] summary')]
+      .find(row => row.textContent.includes('form')).click()`);
+    await click('.mcp-probe-detail [data-probe-entry=prompt] summary');
+    await check('MCP result expands actual tool schemas and prompt arguments', `
+      q('.mcp-probe-detail [data-probe-metadata=input-schema]')?.textContent.includes('"layout"') &&
+      q('.mcp-probe-detail [data-probe-metadata=input-schema] pre')?.textContent.split(String.fromCharCode(10)).length === 1 &&
+      q('.mcp-probe-detail [data-probe-metadata=output-schema]')?.textContent.includes('"reply"') &&
+      q('.mcp-probe-detail [data-probe-metadata=arguments]')?.textContent.includes('报告日期') &&
+      q('.mcp-probe-detail [data-probe-metadata=input-schema] h4')?.textContent === '入参结构' &&
+      q('.mcp-probe-detail [data-probe-metadata=output-schema] h4')?.textContent === '返回结构' &&
+      q('.mcp-probe-detail [data-probe-entry=prompt] .mcp-probe-entry-toggle')?.textContent === '-'
+    `);
+    assert.deepEqual([fixture.calls, fixture.promptGets, fixture.reads], [0, 0, 0]);
+    const showResource = '.mcp-probe-detail [data-probe-entry=resource] .mcp-probe-resource-toggle';
+    const resourceMetadata = '.mcp-probe-detail [data-probe-metadata=resource]';
+    const resourceContent = '.mcp-probe-detail [data-probe-metadata=resource-content]';
+    const resumeGuide = fixture.pauseGuide();
+    try {
+      await click(showResource);
+      await check('Show opens resource metadata and displays a loading state', `
+        q('${showResource}:disabled')?.textContent === 'Reading...' &&
+        q('${resourceMetadata} h4')?.textContent === 'Metadata' &&
+        q('${resourceMetadata} pre')?.textContent.includes('resource://local/report-guide') &&
+        q('${resourceMetadata} pre')?.textContent.includes('text/markdown') &&
+        !q('${resourceMetadata} pre')?.textContent.includes('readGrant') &&
+        q('${resourceContent} h4')?.textContent === 'Content'
+      `);
+    } finally {
+      resumeGuide();
+    }
+    await check('resource contents are available as escaped text', `
+      q('${showResource}')?.textContent === 'Hide' && q('${resourceContent} pre') &&
+      !q('#mcp-probe-literal')
+    `);
+    assert.deepEqual(JSON.parse(await run<string>(`q('${resourceContent} pre').textContent`)), [
+      '# Report\n<b id="mcp-probe-literal">Report Guide</b>',
+      { required: ['date'] }, '{incorrect json', { mimeType: 'application/octet-stream', blob: 'AQI=' },
+    ]);
+    assert.deepEqual([fixture.calls, fixture.promptGets, fixture.reads], [0, 0, 1]);
+    await run(`void q('${resourceContent}').scrollIntoView({ block: 'end' })`);
+    await controls.capture('desktop-mcp-probe-resource.png');
+    await click(showResource);
+    await check('Hide collapses resource metadata and content', `q('${showResource}')?.textContent === 'Show' &&
+      !q('${resourceMetadata}') && !q('${resourceContent}')`);
+    fixture.rejectGuide(true);
+    await click(showResource);
+    await check('a second Show reads again and keeps metadata when the read fails', `
+      q('${showResource}')?.textContent === 'Hide' && q('${resourceMetadata} pre') &&
+      q('${resourceContent} [role=alert]')?.textContent &&
+      !q('${resourceContent}')?.textContent.includes('internal report service details') && !q('${resourceContent} pre')
+    `);
+    fixture.rejectGuide(false);
+    assert.equal(fixture.reads, 2);
+    await click('.mcp-probe-detail header > button');
+    await click('#test-all-mcp');
+    await check('all tests include the imported server and the built-in', `
+      q('.mcp-bulk-probe[open] [role=status]')?.textContent.trim() === '已测试 2/2 个 MCP' &&
+      document.querySelectorAll('.mcp-bulk-probe li [data-result=ok]').length === 2
+    `);
+    await click(`.mcp-bulk-probe li[data-probe-id="${service.id}"] .mcp-probe-row-detail`);
+    await check('batch results open a single result over the batch', `
+      q('.mcp-bulk-probe[open]') && q('.mcp-probe-detail[open] h2')?.textContent.includes('local')
+    `);
+    await click('.mcp-probe-detail header > button');
+    await check('closing a result returns to the completed batch', "q('.mcp-bulk-probe[open]') && !q('.mcp-probe-detail')");
+    await click('.mcp-bulk-probe header > button');
+    await click(`[data-extension-id="${service.id}"] .edit-mcp`);
+    await run("input('#mcp-name', 'unsaved-local')");
+    await run("q('#test-mcp').focus()");
+    await click('#test-mcp');
+    await check('testing the editor probes the saved connection', `
+      q('.mcp-connection-dialog[open]') && q('.mcp-probe-detail[open] h2')?.textContent.includes('local') &&
+      !q('.mcp-probe-detail h2')?.textContent.includes('unsaved-local') && q('.mcp-probe-detail .mcp-probe-tools li')
+    `);
+    await run("q('.mcp-probe-detail').dispatchEvent(new Event('cancel', {cancelable:true}))");
+    await check('closing the test result leaves the unsaved connection form intact',
+      "q('.mcp-connection-dialog[open] #mcp-name').value === 'unsaved-local' && !q('.mcp-probe-detail') && document.activeElement === q('#test-mcp')");
+    await click('#cancel-mcp-form');
+    await click('#nav-home');
+    await showLauncher({ run, click, check });
     await check('MCP entry and tools', "q('[data-panel-app=local]') && (await window.harness.state()).registeredTools?.includes('mcp_local_echo')");
     await click('[data-panel-app=local]');
     await verifyMcpUi({ ...controls, assets }, {

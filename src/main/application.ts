@@ -13,7 +13,8 @@ import { loadCommandSandbox } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
-import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection,
+import { type AnswerItem, Channel, type Command, isPermissionMode,
+  maxMcpProbeResourceUriLength, type McpProbe, mcpProbeResourceGrantLength, type McpProbeResourceResult, type ModelChange, type Reply, SendReceipt, SessionInspection,
   type SessionView, Status, SteerReceipt, type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/theme/presets/appearance-themes.js';
@@ -208,12 +209,13 @@ function requestReply(child: ChildProcess, command: Command, signal?: AbortSigna
 }
 
 async function request(child: ChildProcess, command: Command, signal?: AbortSignal): Promise<Snapshot & Pick<Reply,
-  'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
+  'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
   const reply = await requestReply(child, command, signal);
   if (!('state' in reply)) throw new Error('The Host reply did not contain a session state');
   return {
     ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
-    appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
+    appResult: reply.appResult, mcpProbe: reply.mcpProbe, mcpProbeResource: reply.mcpProbeResource,
+    diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
     schedule: reply.schedule, jobOutput: reply.jobOutput, commandFeedback: reply.commandFeedback,
   };
 }
@@ -923,21 +925,28 @@ async function connectRenderer() {
   listen(Channel.ModelInfo, modelInfo);
   listen(Channel.Extensions, () => extensions.list());
   listen(Channel.OpenExtensionFolder, id => extensions.openFolder(id));
-  listen(Channel.ProbeMcp, async (id): Promise<import('../shared/protocol.js').McpProbe> => {
+  async function inspectMcp(id: unknown, resource?: { uri: string; grant: string }) {
     const child = host;
-    const unavailable: import('../shared/protocol.js').McpProbe = { status: 'unavailable', tools: [] };
-    if (typeof id !== 'string' || !child?.connected || closing || switching ||
-        !extensions.list().some(entry => entry.id === id && entry.enabled && entry.kind === 'mcp')) {
-      return unavailable;
-    }
+    if (typeof id !== 'string' || !id || id.length > 512 || !child?.connected) return;
+    const current = () => !closing && !switching && host === child;
+    if (!current()) return;
     try {
       const active = await request(child, { type: 'read' });
-      if (active.status === Status.Ready && !closing && !switching && host === child) {
-        const result = await request(child, { type: 'probeMcp', appId: id, sessionId: active.sessionId });
-        if (!closing && !switching && host === child && result.mcpProbe) return result.mcpProbe;
-      }
-    } catch { /* The client may have disconnected or been replaced while testing. */ }
-    return unavailable;
+      if (active.status !== Status.Ready || !current()) return;
+      const subject = { appId: id, sessionId: active.sessionId };
+      const result = await request(child, resource
+        ? { type: 'readMcpProbeResource', ...subject, ...resource }
+        : { type: 'probeMcp', ...subject });
+      if (current()) return result;
+    } catch { /* The Host may have disconnected or been replaced. */ }
+  }
+  listen(Channel.ProbeMcp, async (id): Promise<McpProbe> =>
+    (await inspectMcp(id))?.mcpProbe ?? { status: 'unavailable', tools: [] });
+  listen(Channel.ReadMcpProbeResource, async (input): Promise<McpProbeResourceResult> => {
+    const { id, uri, grant } = (input ?? {}) as { id?: unknown; uri?: unknown; grant?: unknown };
+    if (typeof uri !== 'string' || !uri || uri.length > maxMcpProbeResourceUriLength ||
+        typeof grant !== 'string' || grant.length !== mcpProbeResourceGrantLength) return { status: 'unavailable' };
+    return (await inspectMcp(id, { uri, grant }))?.mcpProbeResource ?? { status: 'unavailable' };
   });
   let cancelEpoch = 0;
   listen(Channel.Install, async change => {

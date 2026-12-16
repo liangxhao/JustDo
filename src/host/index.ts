@@ -253,7 +253,7 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
 reportStartup({ startupPhase: HostStartupPhase.Runtime });
 const {
   ctx, agentOptions, contextModel, workspace, desktop, presets, agentTerminals, computerUseUnavailable, executeComputerUse,
-  extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect, probeMcp,
+  extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect, probeMcp, readMcpProbeResource,
 } = await createRuntime(requestWorkspaceApproval, (kind, input, signal, browserCallId) => {
     const call = interactiveCall.getStore();
     const turn = call?.turn;
@@ -1135,7 +1135,7 @@ for (const command of commands) dispatch(command);
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -1147,16 +1147,20 @@ function dispatch(command: HostCommand) {
       if (item?.request.kind === 'browser' && state.sessionId === command.sessionId && state.runId === command.runId) item.revoke();
       return;
     }
-    case 'probeMcp': {
+    case 'probeMcp':
+    case 'readMcpProbeResource': {
+      const reading = command.type === 'readMcpProbeResource';
       const current = () => !closing && command.sessionId === state.sessionId && state.status === Status.Ready;
-      if (!current() || mcpProbes.has(command.appId)) return reply(false);
+      const key = JSON.stringify(reading ? [command.appId, command.uri] : [command.appId]);
+      if (!current() || mcpProbes.has(key)) return reply(false);
       const controller = new AbortController();
-      const pending = probeMcp(command.appId, controller.signal).then(tools => {
-        reply(current(), { mcpProbe: { status: 'ok', tools } });
-      }, () => {
-        reply(current(), { mcpProbe: { status: 'unavailable', tools: [] } });
-      }).finally(() => mcpProbes.delete(command.appId));
-      mcpProbes.set(command.appId, { controller, pending });
+      const operation = reading
+        ? readMcpProbeResource(command.appId, command.sessionId, command.uri, command.grant, controller.signal)
+          .then(mcpProbeResource => ({ mcpProbeResource }))
+        : probeMcp(command.appId, command.sessionId, controller.signal).then(mcpProbe => ({ mcpProbe }));
+      const pending = operation.then(result => current() ? reply(true, result) : reply(false), () => reply(false))
+        .finally(() => mcpProbes.delete(key));
+      mcpProbes.set(key, { controller, pending });
       return;
     }
     case 'appView':

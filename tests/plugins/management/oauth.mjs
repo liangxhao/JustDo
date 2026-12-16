@@ -180,13 +180,16 @@ test('MCP challenge discovery, no action replay on 401, renewal on the next call
   assert.equal(state.calls, 1);
   assert.equal((await invoke('tools/call')).status, 200);
   assert.equal(state.issued, 2);
-  state.current = 'outdated';
-  assert.equal((await invoke('tools/list')).status, 200);
-  assert.equal(state.issued, 3);
-  assert.equal(state.calls, 4);
+  for (const method of ['tools/list', 'prompts/list', 'resources/list']) {
+    state.current = 'outdated';
+    const { issued, calls } = state;
+    assert.equal((await invoke(method)).status, 200);
+    assert.equal(state.issued, issued + 1);
+    assert.equal(state.calls, calls + 2);
+  }
   await delay(1000);
   assert.equal((await invoke('tools/call')).status, 200);
-  assert.equal(state.issued, 4);
+  assert.equal(state.issued, 6);
 });
 
 test('OAuth rejects resource, issuer, cross-origin metadata and weak PKCE before opening a browser', async t => {

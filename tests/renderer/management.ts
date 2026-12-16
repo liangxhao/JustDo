@@ -519,9 +519,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('[data-extension=plugin] [role=switch]');
     await registered('local_sample');
     await click('#plugin-tab-mcp');
-    await check('MCP actions are ordered in the user group with testing disabled when empty', `
+    await check('MCP actions are ordered in the user group and built-ins can be tested', `
       [...document.querySelectorAll('.plugin-hub-group-header .extension-buttons button')].map(button => button.textContent.trim())
-        .join('|') === '+ 自定义|导入 / 导出|全部测试' && q('#test-all-mcp:disabled') && !q('#import-plugin')`);
+        .join('|') === '+ 自定义|导入 / 导出|全部测试' && q('#test-all-mcp:enabled') && !q('#import-plugin')`);
     await click('#transfer-mcp');
     await check('transfer opens in import mode with a single close button', `
       q('.mcp-transfer[open] h2')?.textContent === 'MCP 导入 / 导出' &&
@@ -550,7 +550,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('MCP probe is available', "q('.probe-mcp:enabled')");
     const beforeProbe = await state();
     await click('.probe-mcp');
-    await check('MCP tool list connection test', "q('.probe-mcp[data-probe=ok]')");
+    await check('MCP tool list connection test', "q('.probe-mcp[data-probe=ok]') && q('.mcp-probe-detail[open] .mcp-probe-tools li')");
+    await click('.mcp-probe-detail header > button');
     const afterProbe = await state();
     assert.equal(fixture.calls, 0);
     assert.equal(afterProbe.sessionId, beforeProbe.sessionId);
@@ -566,12 +567,19 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     fixture.rejectBatchProbe(true);
     await check('all connected MCP services can be tested together', "q('#test-all-mcp:enabled')");
     await click('#test-all-mcp');
-    await check('bulk test reports both MCP results without running tools', `
-      q('.mcp-bulk-probe[open] [role=status]')?.textContent.trim() === '已测试 2/2 个 MCP' &&
-      q('.mcp-bulk-probe .mcp-test-status[data-result=ok]')?.closest('li').querySelector('strong')?.textContent === 'local' &&
-      q('.mcp-bulk-probe .mcp-test-status[data-result=unavailable]')?.closest('li').querySelector('strong')?.textContent === 'second'`);
+    await check('bulk test reports user and built-in MCP results without running tools', `
+      q('.mcp-bulk-probe[open] [role=status]')?.textContent.trim() === '已测试 3/3 个 MCP' &&
+      [...document.querySelectorAll('.mcp-bulk-probe li .mcp-test-status[data-result=ok]')]
+        .map(status => status.closest('li')?.querySelector('strong')?.textContent).sort().join('|') === 'Draw.io|local' &&
+      q('.mcp-bulk-probe li .mcp-test-status[data-result=unavailable]')?.closest('li').querySelector('strong')?.textContent === 'second'`);
     assert.equal(fixture.calls, 0);
     assert.equal((await state()).sessionId, beforeProbe.sessionId);
+    await click(`.mcp-bulk-probe li[data-probe-id="${secondService.id}"] .mcp-probe-row-detail`);
+    await check('failed batch row opens its own connection result', `
+      q('.mcp-probe-detail[open] h2')?.textContent.includes('second') &&
+      q('.mcp-probe-detail [data-result=unavailable]') && q('.mcp-bulk-probe[open]')
+    `);
+    await click('.mcp-probe-detail header > button');
     await capture('desktop-mcp-test-all.png');
     await click('.mcp-bulk-probe header button');
     await check('batch results also appear on the MCP cards', `
@@ -583,7 +591,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await registered('mcp_second_echo', false);
     await click('[data-extension=mcp] [role=switch]');
     await registered('mcp_local_echo', false);
-    await check('disabled services are excluded from bulk tests', "q('#test-all-mcp:disabled')");
+    await check('built-in MCP keeps bulk testing available when the user service is disabled', `
+      q('#test-all-mcp:enabled') && q('[data-extension=mcp] .probe-mcp:disabled')`);
     await click('.edit-mcp');
     await check('MCP editor', "q('#mcp-name')?.value === 'local' && q('#mcp-url').value.endsWith('/mcp')");
     await check('disabled MCP has no active connection to probe', "q('#test-mcp:disabled')");

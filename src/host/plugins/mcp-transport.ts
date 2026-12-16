@@ -1,4 +1,6 @@
 import { dirname } from 'node:path';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { connection, environment, scope } from '../../node/plugins/mcp.js';
 import type { Installed } from '../../node/plugins/store.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
@@ -6,7 +8,7 @@ import { oauthFetch } from './mcp-access.js';
 
 export type Credentials = Record<string, { scope: string; value: string }>;
 
-export function prepareMcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
+function prepareMcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
   rules: readonly OutboundHeaderRule[]) {
   const { source, stdio, auth } = connection({ type: 'connect', name: entry.name, url: entry.source,
     stdio: entry.stdio, auth: entry.auth, oauth: entry.oauth });
@@ -49,4 +51,30 @@ export function prepareMcpTransport(entry: Installed, credentials: Credentials, 
     return fetch(input, { ...init, headers, redirect: 'error', signal: live });
   };
   return { kind: 'http' as const, url: source, fetch: fetchEndpoint };
+}
+
+export function mcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
+  rules: readonly OutboundHeaderRule[], responseBudget?: number) {
+  const prepared = prepareMcpTransport(entry, credentials, signal, rules);
+  return prepared.kind === 'stdio' ? new StdioClientTransport({
+    ...prepared.options, stderr: 'ignore', maxBufferSize: 4 * 1024 * 1024,
+  }) : new StreamableHTTPClientTransport(new URL(prepared.url), {
+    fetch: responseBudget === undefined ? prepared.fetch : limitResponses(prepared.fetch, responseBudget),
+  });
+}
+
+function limitResponses(fetchEndpoint: typeof fetch, budget: number): typeof fetch {
+  let remaining = budget;
+  return async (input, init) => {
+    const response = await fetchEndpoint(input, init);
+    if (!response.body) return response;
+    const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, output) {
+        remaining -= chunk.byteLength;
+        if (remaining < 0) throw new Error('MCP probe response limit');
+        output.enqueue(chunk);
+      },
+    }));
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
 }

@@ -2,10 +2,11 @@ import {
   AcademicCapIcon, ArrowPathIcon, ArrowsRightLeftIcon, ArrowUpTrayIcon, ClockIcon, DocumentIcon,
   ExclamationCircleIcon, FolderIcon, LinkIcon, PuzzlePieceIcon, TrashIcon,
 } from '@heroicons/react/24/outline';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Status, type ExtensionChange, type ExtensionInfo, type McpProbe } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
 import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
+import { McpBulkProbeDialog, McpProbeDialog, type McpProbeTarget } from '@/features/plugins/mcp/mcp-probe-dialogs';
 import { TransferDialog, type McpEndpoint } from '@/features/plugins/mcp/mcp-transfer';
 import { PluginDetail, PluginGroup, PluginState } from '@/features/plugins/shared/plugin-hub';
 import { AppIcon } from '@/shared/components/app-icon';
@@ -39,9 +40,8 @@ const copy = {
     empty: { all: '尚无安装项目。', plugin: '尚未导入扩展', skill: '尚未导入技能', mcp: '尚未安装任何 MCP 服务' },
     turnOff: '停用', details: '查看详情', version: '版本', components: '组合包组件', included: '随组合包加载',
     tools: '可用工具', test: '测试 MCP 服务', testSaved: '测试已保存的配置', testShort: '测试', testing: '测试中',
-    testPass: '可用', testFailed: '不可用', testAll: '全部测试', bulkTitle: '全部测试 MCP', queued: '等待中',
-    testProgress: (done: number, total: number) => `已测试 ${done}/${total} 个 MCP`,
-    supportsApps: '支持 MCP Apps',
+    testPass: '可用', testFailed: '不可用', testAll: '全部测试',
+    probeDisabled: '服务已停用', testTools: (count: number) => count + ' 个工具',
     transfer: '导入 / 导出',
     confirm: '确认从本机移除此扩展？', failed: '操作失败，请检查文件、服务地址或是否已安装同名项目。',
     unavailable: '加载失败，请检查扩展或服务连接。', enabled: '已加载', disabled: '已停用', waiting: '等待连接',
@@ -74,9 +74,9 @@ const copy = {
     empty: { all: 'Nothing installed yet.', plugin: 'No extensions imported', skill: 'No imported skills', mcp: 'No MCP servers installed' },
     turnOff: 'Disable', details: 'View details', version: 'Version', components: 'Bundle components', included: 'Enabled in bundle',
     tools: 'Available tools', test: 'Test MCP server', testSaved: 'Test saved configuration', testShort: 'Test', testing: 'Testing',
-    testPass: 'Available', testFailed: 'Unavailable', testAll: 'Test All', bulkTitle: 'Test All MCP Servers', queued: 'Waiting',
-    testProgress: (done: number, total: number) => `Tested ${done}/${total} MCP servers`,
-    supportsApps: 'Supports MCP Apps', transfer: 'Import / Export',
+    testPass: 'Available', testFailed: 'Unavailable', testAll: 'Test All',
+    probeDisabled: 'Server is disabled', testTools: (count: number) => count + ' tools',
+    transfer: 'Import / Export',
     confirm: 'Remove this extension from this device?', failed: 'Check the file, server URL or duplicate name.',
     unavailable: 'Load failed. Check this extension or server.', enabled: 'Loaded', disabled: 'Disabled', waiting: 'Waiting for connection',
     hint: 'Start with a letter. Letters, numbers, hyphens and underscores are allowed. Keep credentials out of URLs.',
@@ -148,8 +148,10 @@ function ConnectionForm({ editing, draft, disabled, submit, onAuthChange }: {
 
 type Kind = ExtensionInfo['kind'];
 type ImportKind = Exclude<Kind, 'mcp'>;
+export type BuiltinMcpProbeTarget = Pick<ExtensionInfo, 'id' | 'name' | 'enabled'>;
+type ProbeTarget = ExtensionInfo | BuiltinMcpProbeTarget;
 type Overlay = { kind: 'connection'; id?: string; draft?: McpEndpoint } | { kind: 'details'; id: string } | { kind: 'transfer' }
-  | { kind: 'import'; source: ImportKind } | { kind: 'bulk'; servers: ExtensionInfo[] };
+  | { kind: 'import'; source: ImportKind } | { kind: 'bulk'; servers: ProbeTarget[] };
 
 const artwork = {
   plugin: { Icon: PuzzlePieceIcon, tone: 'violet' },
@@ -158,8 +160,10 @@ const artwork = {
 } as const;
 const nameOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-export function ExtensionManager({ state, locked, category, searchQuery, hasBuiltinMatches }: {
+export function ExtensionManager({ state, locked, category, searchQuery, hasBuiltinMatches,
+  builtinMcp = [], renderBuiltinMcp }: {
   state: Snapshot; locked: boolean; category?: Kind; searchQuery?: string; hasBuiltinMatches?: boolean;
+  builtinMcp?: BuiltinMcpProbeTarget[]; renderBuiltinMcp?: (probeButton: (id: string) => ReactNode) => ReactNode;
 }) {
   const t = copy[i18nService.getLanguage()];
   const [items, setItems] = useState<ExtensionInfo[]>([]);
@@ -174,6 +178,7 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const [query, search] = useState('');
   const [kindFilter, filter] = useState<Kind | ''>('');
   const [probeResults, setProbeResults] = useState<Partial<Record<string, McpProbe | 'pending'>>>({});
+  const [probeDetail, setProbeDetail] = useState<McpProbeTarget>();
   const requests = useRef(new Map<string, symbol>());
   const activeBatch = useRef<symbol>();
   const [probingAll, setProbingAll] = useState(false);
@@ -250,18 +255,16 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
     if (state.extensionErrors?.includes(item.id)) return t.unavailable;
     return state.registeredTools ? t.enabled : t.waiting;
   }
-  function tested(item: ExtensionInfo) {
-    return probeResults[item.id] === 'pending';
+  function canProbe(item: ProbeTarget) {
+    return item.enabled && state.status === Status.Ready &&
+      (!('kind' in item) || item.kind === 'mcp' && !(item.oauth && !item.authorized));
   }
-  function canProbe(item: ExtensionInfo) {
-    return item.kind === 'mcp' && item.enabled && state.status === Status.Ready && !!state.registeredTools &&
-      !state.extensionErrors?.includes(item.id) && !(item.oauth && !item.authorized);
-  }
-  async function probe(item: ExtensionInfo) {
+  async function probe(item: ProbeTarget, showDetail = false) {
     if (busy || !canProbe(item) || requests.current.has(item.id)) return;
     const key = Symbol();
     requests.current.set(item.id, key);
     setProbeResults(previous => ({ ...previous, [item.id]: 'pending' }));
+    if (showDetail) setProbeDetail(item);
     let result: McpProbe;
     try { result = await window.harness.probeMcp(item.id); }
     catch { result = { status: 'unavailable', tools: [] }; }
@@ -270,20 +273,24 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
       setProbeResults(previous => ({ ...previous, [item.id]: result }));
     }
   }
-  function testButton(item: ExtensionInfo, compact: boolean) {
+  function testButton(item: ProbeTarget, compact: boolean) {
     const checked = probeResults[item.id];
     const label = compact ? t.test + ' · ' + item.name : t.testSaved;
-    const result = checked === 'pending' ? t.testing : checked?.status === 'ok' ? t.testPass : checked ? t.testFailed : '';
+    const result = !item.enabled ? t.probeDisabled :
+      checked === 'pending' ? t.testing : checked?.status === 'ok' ? t.testPass + ' · ' + t.testTools(checked.tools.length) :
+      checked ? t.testFailed : '';
+    const description = result ? label + ' · ' + result : label;
     const Icon = checked === 'pending' ? ArrowPathIcon : ClockIcon;
+    const waitingWithoutDialog = checked === 'pending' && probeDetail?.id !== item.id;
     return <button type="button" id={compact ? undefined : 'test-mcp'}
       className={compact ? 'plugin-hub-state probe-mcp' : 'plugin-hub-action probe-mcp-detail'}
-      title={result ? label + ' · ' + result : label} aria-label={label}
+      title={description} aria-label={description} aria-haspopup="dialog"
       data-probe={checked === 'pending' ? checked : checked?.status}
-      aria-busy={checked === 'pending'} disabled={busy || !canProbe(item) || tested(item)}
-      onClick={() => void probe(item)}>{compact ? <Icon aria-hidden="true" /> : checked === 'pending' ? t.testing : t.testShort}</button>;
+      aria-busy={checked === 'pending' || undefined} disabled={busy || compact && !!overlay || !canProbe(item) || waitingWithoutDialog}
+      onClick={() => void probe(item, true)}>{compact ? <Icon aria-hidden="true" /> : checked === 'pending' ? t.testing : t.testShort}</button>;
   }
 
-  const testable = items.filter(canProbe);
+  const testable = [...items, ...builtinMcp].filter(canProbe);
   async function probeAll() {
     if (busy || overlay || activeBatch.current || requests.current.size || !testable.length) return;
     const batch = Symbol();
@@ -329,13 +336,12 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const localKind = selected?.kind ?? 'mcp';
   const SelectedIcon = artwork[localKind].Icon;
   const selectedApp = state.apps?.find(app => app.id === selected?.id);
-  const selectedProbe = selected && canProbe(selected) ? probeResults[selected.id] : undefined;
-  const availableTools = selectedProbe && selectedProbe !== 'pending' && selectedProbe.status === 'ok' ? selectedProbe.tools
-    : selectedApp?.tools.map(tool => tool.label) ?? [];
-  const showEmpty = !loading && !visible.length && !(term && hasBuiltinMatches);
-  const showGroup = !category || !term || controls || visible.length > 0 || showEmpty;
+  const availableTools = selectedApp?.tools.map(tool => tool.label) ?? [];
+  const count = visible.length;
+  const showEmpty = !loading && count === 0 && !(term && hasBuiltinMatches);
+  const showGroup = !category || !term || controls || count > 0 || showEmpty;
 
-  return <section className="extension-manager" aria-label={t.title}>
+  return <><section className="extension-manager" aria-label={t.title}>
     {!category && controls}
     {!category && <div className="extension-filters">
       <input id="extension-query" type="search" placeholder={t.search} aria-label={t.search}
@@ -346,8 +352,8 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
       </select>
     </div>}
     {!overlay && feedback}
-    {showGroup && <PluginGroup title={t.title} count={visible.length} actions={category && controls} searching={!!category && !!term}>
-      {!!visible.length && <div className="plugin-hub-grid">
+    {showGroup && <PluginGroup title={t.title} count={count} actions={category && controls} searching={!!category && !!term}>
+      {count > 0 && <div className="plugin-hub-grid">
         {visible.map(item => {
           const { Icon, tone } = artwork[item.kind];
           const openLabel = item.kind === 'mcp' ? t.edit : t.details;
@@ -368,15 +374,15 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
             <div className="plugin-hub-meta">
               <div className="plugin-hub-card-header">
                 <strong className="plugin-hub-card-title" title={item.name}>{item.name}</strong>
-                {app?.tools.some(tool => tool.viewKey) && <span className="extension-app-badge" role="note"
-                  title={t.supportsApps} aria-label={t.supportsApps}>APP</span>}
                 {warning && <ExclamationCircleIcon className="extension-warning" role="img" aria-label={status(item)} />}
                 <div className="plugin-hub-card-actions">
-                  {item.kind === 'mcp' && (item.enabled && state.extensionErrors?.includes(item.id)
-                    ? <button type="button" className="plugin-hub-state reconnect-mcp" title={t.reconnect}
+                  {item.kind === 'mcp' && <>
+                    {item.enabled && state.extensionErrors?.includes(item.id) &&
+                    <button type="button" className="plugin-hub-state reconnect-mcp" title={t.reconnect}
                       aria-label={t.reconnect + ' · ' + item.name} disabled={busy || !!overlay}
-                      onClick={() => void change({ type: 'reconnect', id: item.id })}><ArrowPathIcon aria-hidden="true" /></button>
-                    : testButton(item, true))}
+                      onClick={() => void change({ type: 'reconnect', id: item.id })}><ArrowPathIcon aria-hidden="true" /></button>}
+                    {testButton(item, true)}
+                  </>}
                   <PluginState checked={item.enabled} label={(item.enabled ? t.turnOff : t.active) + ' · ' + item.name}
                     locked={!!item.oauth && !item.authorized} disabled={busy || !!overlay}
                     onToggle={() => void change({ type: 'toggle', id: item.id })} />
@@ -413,30 +419,10 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
           })}
         </div>
       </PluginDetail>}
-    {overlay?.kind === 'bulk' &&
-      <PluginDetail className="mcp-bulk-probe" title={t.bulkTitle} icon={<ClockIcon aria-hidden="true" />}
-        tone="sky" busy={probingAll} onClose={close}>
-        <p className="plugin-hub-detail-description" role="status">
-          {t.testProgress(overlay.servers.filter(server => {
-            const result = probeResults[server.id];
-            return !!result && result !== 'pending';
-          }).length, overlay.servers.length)}
-        </p>
-        <ul className="mcp-bulk-results">
-          {overlay.servers.map(server => {
-            const result = probeResults[server.id];
-            return <li key={server.id}>
-              <strong>{server.name}</strong>
-              <span className="mcp-transport-badge">{server.stdio ? 'stdio' : 'Streamable HTTP'}</span>
-              <span className="mcp-test-status" data-result={result === 'pending' ? result : result?.status}>
-                {result === 'pending' ? t.testing : result?.status === 'ok' ? t.testPass : result ? t.testFailed : t.queued}
-              </span>
-            </li>;
-          })}
-        </ul>
-      </PluginDetail>}
+    {overlay?.kind === 'bulk' && <McpBulkProbeDialog servers={overlay.servers} results={probeResults}
+      active={probingAll} onSelect={setProbeDetail} onClose={close} />}
     {overlay?.kind === 'connection' &&
-      <PluginDetail title={selected?.name ?? t.createMcp}
+      <PluginDetail className="mcp-connection-dialog" title={selected ? t.edit + ' · ' + selected.name : t.createMcp}
         icon={selected ? <AppIcon app={selectedApp ?? selected} /> : <LinkIcon />} tone="sky" onClose={close} busy={working}
         management={selected && <button type="button" className="plugin-hub-icon-button remove-extension"
           disabled={busy} aria-label={t.remove} title={t.remove} onClick={() => {
@@ -449,10 +435,7 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
           <button id="connect-mcp" type="submit" form="mcp-connection-form" className="plugin-hub-action" data-primary="true"
             disabled={busy}>{formAuth === 'OAuth' ? t.authorize : t.save}</button>
         </>}>
-        {selected && <p className="extension-connection-status" data-probe-result={selectedProbe === 'pending' ? 'pending' : selectedProbe?.status} role="status">
-          {selectedProbe === 'pending' ? t.testing : selectedProbe?.status === 'ok' ? t.testPass
-            : selectedProbe ? t.testFailed : status(selected)}
-        </p>}
+        {selected && <p className="extension-connection-status" role="status">{status(selected)}</p>}
         {authorizing && <aside role="status" className="mcp-auth-status">
           <span>{t.authenticating}</span><button type="button" id="cancel-mcp-auth" onClick={() => {
             void window.harness.install({ type: 'cancelAuthorization' }).catch(() => {});
@@ -503,5 +486,11 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
         {feedback}
       </PluginDetail>}
     {overlay?.kind === 'transfer' && <TransferDialog items={items} onClose={close} onImport={draft => connect(undefined, draft)} />}
-  </section>;
+  </section>{renderBuiltinMcp?.(id => {
+    const target = builtinMcp.find(item => item.id === id);
+    return target && testButton(target, true);
+  })}
+    {probeDetail && <McpProbeDialog server={probeDetail} result={probeResults[probeDetail.id]}
+      onClose={() => setProbeDetail(undefined)} />}
+  </>;
 }

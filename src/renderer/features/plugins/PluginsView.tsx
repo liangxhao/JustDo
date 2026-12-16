@@ -158,10 +158,11 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
   };
   const visible = cards.filter(card => matches([card.title, card.id, card.description, sourceLabel(card), ...card.names, ...(card.packages ?? [])]))
     .sort((a, b) => Number(!a.toggle) - Number(!b.toggle) || collator.compare(a.title, b.title) || collator.compare(a.id, b.id));
+  const drawioMcp = category === 'mcp' ? visible.find(card => card.id === BundledExtensionFolder.Drawio) : undefined;
   const discovered = state.discoveredSkills ?? [];
   const visibleSkills = discovered.filter(skill => matches([skill.name, skill.description]))
     .sort((a, b) => collator.compare(a.name, b.name));
-  const selected = category === 'plugin' ? cards.find(card => card.id === selectedId) : undefined;
+  const selected = category !== 'skill' ? cards.find(card => card.id === selectedId) : undefined;
   const selectedSkill = category === 'skill' ? discovered.find(skill => skill.name === selectedId) : undefined;
   const extra = [...registered].filter(name => !cards.some(card => card.names.includes(name)))
     .filter(name => tokens.every(token => name.toLowerCase().includes(token))).sort(collator.compare);
@@ -194,8 +195,20 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
             {model.model ? note : <button type="button" className="plugin-hub-action" onClick={onSettings}>{note}</button>}
           </div>}
           <ExtensionManager state={state} locked={applying || active} category={category} searchQuery={query}
-            hasBuiltinMatches={category === 'plugin' && (visible.length > 0 || extra.length > 0) ||
-              category === 'skill' && visibleSkills.length > 0} />
+            hasBuiltinMatches={!!drawioMcp || category === 'plugin' && (visible.length > 0 || extra.length > 0) ||
+              category === 'skill' && visibleSkills.length > 0}
+            builtinMcp={drawioMcp ? [{ id: drawioMcp.id, name: drawioMcp.title, enabled: !!model.drawEnabled }] : []}
+            renderBuiltinMcp={probeButton => drawioMcp &&
+              <PluginGroup title={t.builtin} count={1} searching={!!query.trim()}>
+                <div className="plugin-hub-grid">
+                  <PluginCard id={drawioMcp.id} source={drawioMcp.source} registered={registered.has('create_diagram')}
+                    title={drawioMcp.title} description={drawioMcp.description} icon={<DrawioIcon aria-hidden="true" />}
+                    tone={drawioMcp.tone} onOpen={() => setSelectedId(drawioMcp.id)} actions={<>{probeButton(drawioMcp.id)}
+                      <PluginState label={drawioMcp.title} checked={!!model.drawEnabled} disabled={runtimeLocked}
+                        locked={model.fromEnv} onToggle={() => onToggle('drawEnabled')} />
+                    </>} />
+                </div>
+              </PluginGroup>} />
           {category === 'plugin' && visible.length > 0 &&
             <PluginGroup title={t.builtin} count={visible.length} collapsible defaultExpanded={showBuiltins} searching={!!query.trim()}>
               <div className="plugin-hub-grid">

@@ -440,6 +440,51 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     await check('system plugin group starts collapsed', `q('${groupToggle}')?.checkVisibility()`);
     await click(groupToggle);
   }
+  async function verifyNativePluginCatalog() {
+    const drawio = '[data-plugin-id=drawio]';
+    const toggle = drawio + ' [role=switch]:enabled';
+    await openBuiltinPlugins();
+    await check('Draw.io uses the common extension card', `
+      q('${drawio}')?.checkVisibility() && !q('${drawio} [role=note]')
+    `);
+    await click('#plugin-tab-mcp');
+    await check('MCP lists user installations before built-in Draw.io', `
+      [...document.querySelectorAll('.plugin-hub-body .plugin-hub-group h2 strong')].map(heading => heading.textContent)
+        .join('|') === '用户安装|系统内置' && q('${toggle}[aria-checked=true]')?.checkVisibility() &&
+        !q('${drawio} [role=note]')`);
+    await check('built-in MCP can be tested on its own and in the batch', `
+      q('${drawio} .probe-mcp:enabled') && q('#test-all-mcp:enabled')`);
+    await click(drawio + ' .probe-mcp');
+    await check('Draw.io MCP responds with a separate test result and real tools', `
+      q('${drawio} .probe-mcp[data-probe=ok]') &&
+      q('.mcp-probe-detail[open] [data-probe-field=latency]')?.textContent.match(/[0-9]+/) &&
+      q('.mcp-probe-detail[open] .mcp-probe-tools')?.textContent.includes('create_diagram')
+    `);
+    await click('.mcp-probe-detail [data-probe-entry=resource] .mcp-probe-resource-toggle');
+    await check('the built-in Draw.io resource displays its complete editor as source text', `
+      (() => {
+        const preview = q('.mcp-probe-detail [data-probe-metadata=resource-content] pre');
+        const source = preview && JSON.parse(preview.textContent)[0];
+        return typeof source === 'string' && source.length > 300000 &&
+          source.toLowerCase().includes('<!doctype html') && !preview.querySelector('iframe, script');
+      })()
+    `);
+    await click('.mcp-probe-detail header > button');
+    await click('#test-all-mcp');
+    await check('built-in-only batch completes with a successful Draw.io test', `
+      q('.mcp-bulk-probe[open] [role=status]')?.textContent.trim() === '已测试 1/1 个 MCP' &&
+      q('.mcp-bulk-probe li .mcp-test-status[data-result=ok]')?.closest('li')?.querySelector('strong')?.textContent === 'Draw.io'`);
+    await click('.mcp-bulk-probe header button');
+    await click(toggle);
+    await check('native disable survives reload and keeps the Draw.io card visible', `q('${toggle}[aria-checked=false]')?.checkVisibility() &&
+      q('${drawio} .probe-mcp:disabled') && q('#test-all-mcp:disabled') &&
+      !(await window.harness.state()).registeredTools?.includes('create_diagram')`, 60_000);
+    await click(toggle);
+    await check('the same native entry restores Draw.io with the original registration', `q('${toggle}[aria-checked=true]')?.checkVisibility() &&
+      (await window.harness.state()).registeredTools?.includes('update_diagram')`, 60_000);
+    await click('#nav-home');
+    await check('chat remains ready after native plugin changes', "q('#prompt:enabled')");
+  }
   async function checkQuestionWindow(width: number) {
     await check('centered nonmodal question window (' + width + 'rem)', `(() => {
       const form = q('#pending-question[role=dialog]:not([aria-modal=true])');
@@ -562,6 +607,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
     if (model && process.env.TEST_MCP_APPS_ONLY === '1') {
+      await verifyNativePluginCatalog();
       await verifyMcpApps({ run, click, check, send, reply, capture, directory });
       console.info('[DesktopVerify] Passed MCP Apps message, sidebar, files, runtime permission and disabled settings');
       return;

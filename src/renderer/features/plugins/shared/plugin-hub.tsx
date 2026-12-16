@@ -72,9 +72,11 @@ export function PluginCard({ id, source, title, description, icon, tone, registe
   </article>;
 }
 
-export function PluginDetail({ title, icon, tone, children, onClose, folderId, management, actions, className, busy }: {
-  title: string; icon: ReactNode; tone: PluginTone; children: ReactNode; onClose(): void;
+export function PluginDetail({ title, icon, tone, children, onClose, folderId, management, actions, className, busy,
+  headerMeta, closeOnBackdrop = true, textClose }: {
+  title: string; icon?: ReactNode; tone: PluginTone; children: ReactNode; onClose(): void;
   folderId?: string; management?: ReactNode; actions?: ReactNode; className?: string; busy?: boolean;
+  headerMeta?: ReactNode; closeOnBackdrop?: boolean; textClose?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [folderStatus, setFolderStatus] = useState<'opening' | 'failed'>();
@@ -98,16 +100,19 @@ export function PluginDetail({ title, icon, tone, children, onClose, folderId, m
   return <dialog ref={dialog} className={className ? 'plugin-hub-detail ' + className : 'plugin-hub-detail'} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => {
-      if (event.target !== event.currentTarget) return;
+      if (!closeOnBackdrop || event.target !== event.currentTarget) return;
       const box = event.currentTarget.getBoundingClientRect();
       if (event.clientX < box.left || event.clientX > box.right ||
         event.clientY < box.top || event.clientY > box.bottom) onClose();
     }}>
     <header>
-      <span className="plugin-hub-art" data-tone={tone}>{icon}</span>
-      <h2 id={titleId}>{title}</h2>
-      <button type="button" className="plugin-hub-icon-button" aria-label={t.close} title={t.close} disabled={busy} onClick={onClose}>
-        <XMarkIcon aria-hidden="true" />
+      {icon && <span className="plugin-hub-art" data-tone={tone}>{icon}</span>}
+      {headerMeta
+        ? <div className="plugin-hub-detail-heading"><h2 id={titleId}>{title}</h2>{headerMeta}</div>
+        : <h2 id={titleId}>{title}</h2>}
+      <button type="button" className={textClose ? 'plugin-hub-action' : 'plugin-hub-icon-button'}
+        aria-label={t.close} title={t.close} disabled={busy} onClick={onClose}>
+        {textClose ? t.close : <XMarkIcon aria-hidden="true" />}
       </button>
     </header>
     <div className="plugin-hub-detail-body">

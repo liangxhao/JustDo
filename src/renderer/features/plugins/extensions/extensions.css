@@ -30,16 +30,6 @@
 .extension-manager [role=alert], .plugin-hub-detail [role=alert] { color: var(--destructive); font-size: 13px; }
 
 .extension-warning { width: 14px; height: 14px; color: var(--destructive); flex: none; }
-.extension-app-badge {
-  flex: none;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--primary) 7%, transparent);
-  color: var(--primary);
-  font-size: 10px;
-  line-height: 16px;
-  font-weight: 500;
-}
 .extension-manager .probe-mcp, .extension-manager .reconnect-mcp { color: var(--primary); }
 .extension-manager .probe-mcp[data-probe=unavailable], .extension-connection-status[data-probe-result=unavailable] { color: var(--destructive); }
 .probe-mcp[data-probe=pending] svg, .probe-mcp-detail[data-probe=pending] svg { animation: extension-refresh .8s linear infinite; }
@@ -67,32 +57,6 @@
 .extension-import-sources button svg { width: 20px; height: 20px; margin-bottom: 4px; color: var(--primary); }
 .extension-import-sources button strong { font-size: 13px; font-weight: 500; }
 .extension-import-sources button span { color: var(--text-secondary); font-size: 12px; }
-
-.mcp-bulk-probe { width: min(calc(100% - 32px), 672px); }
-.mcp-bulk-results { display: grid; gap: 8px; margin: 0; padding: 0; list-style-type: none; }
-.mcp-bulk-results li {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 13px;
-}
-.mcp-bulk-results strong { font-weight: 500; }
-.mcp-transport-badge, .mcp-test-status {
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--surface-raised);
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.mcp-test-status { margin-inline-start: auto; }
-.mcp-test-status[data-result=pending] { color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
-.mcp-test-status[data-result=ok] { color: #047857; background: rgb(16 185 129 / 10%); }
-.dark .mcp-test-status[data-result=ok] { color: #34d399; }
-.mcp-test-status[data-result=unavailable] { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 10%, transparent); }
 
 .extension-connection-form fieldset {
   display: grid;

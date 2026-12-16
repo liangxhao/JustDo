@@ -37,6 +37,7 @@ interface Window {
     extensions(): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
     openExtensionFolder(id: string): Promise<boolean>;
     probeMcp(id: string): Promise<import('@shared/protocol.js').McpProbe>;
+    readMcpProbeResource(id: string, uri: string, grant: string): Promise<import('@shared/protocol.js').McpProbeResourceResult>;
     install(change: import('@shared/protocol.js').ExtensionChange): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
     manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').MessageHistoryAction): Promise<string>;
     manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').SessionAction): Promise<void>;

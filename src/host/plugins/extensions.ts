@@ -7,8 +7,6 @@ import { pathToFileURL } from 'node:url';
 import type { Context, Fiber } from '@deepseek-ai/cordis';
 import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
 import type { Installed } from '../../node/plugins/store.js';
@@ -18,7 +16,8 @@ import { readView } from './mcp-history.js';
 import { mcpAppLeases, type McpAppLaunch } from './mcp-app-lease.js';
 import { fileAppExtensions, hasGlobalAppEntry } from '../../shared/preview/file-apps.js';
 import { createMcpProbe } from './mcp-probe.js';
-import { type Credentials, prepareMcpTransport } from './mcp-transport.js';
+import { listMcpCatalog } from './mcp-catalog.js';
+import { type Credentials, mcpTransport } from './mcp-transport.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
 import type { PanelApp } from '../../shared/protocol.js';
 import { readMcpAppIcons } from '../../shared/plugins/mcp-app-icons.js';
@@ -44,30 +43,13 @@ export interface BundledMcpServer {
     read: (seq: number, tool: string, key: string) => ReturnType<typeof readView>): ReturnType<typeof readView>;
 }
 
-function externalTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
-  rules: readonly OutboundHeaderRule[]) {
-  const prepared = prepareMcpTransport(entry, credentials, signal, rules);
-  return prepared.kind === 'stdio' ? new StdioClientTransport({
-    ...prepared.options, stderr: 'ignore', maxBufferSize: 4 * 1024 * 1024,
-  }) : new StreamableHTTPClientTransport(new URL(prepared.url), { fetch: prepared.fetch });
-}
-
-// Bound the catalog retained for the live tool registry.
 async function listMcpTools(client: Client, signal: AbortSignal) {
-  const tools: Awaited<ReturnType<Client['listTools']>>['tools'] = [];
-  let cursor: string | undefined;
-  let budget = 65536;
-  for (let page = 0; page < 16; page++) {
+  const { items, truncated } = await listMcpCatalog(async cursor => {
     const response = await client.listTools({ cursor }, { timeout: 8000, signal });
-    for (const tool of response.tools) {
-      budget -= Buffer.byteLength(JSON.stringify(tool));
-      if (budget < 0 || tools.length >= 64) throw new Error('MCP catalog limit');
-      tools.push(tool);
-    }
-    cursor = response.nextCursor;
-    if (!cursor) return tools;
-  }
-  throw new Error('MCP pagination limit');
+    return { items: response.tools, nextCursor: response.nextCursor };
+  });
+  if (truncated) throw new Error('MCP catalog limit');
+  return items;
 }
 
 async function connect(ctx: Context, entry: Installed, timeout: number, credentials: Credentials,
@@ -100,7 +82,7 @@ async function connect(ctx: Context, entry: Installed, timeout: number, credenti
     if (release() && connected) disconnected(entry.id);
   };
   try {
-    const transport = bundled ? await bundled.connect() : externalTransport(entry, credentials, startup.signal, rules);
+    const transport = bundled ? await bundled.connect() : mcpTransport(entry, credentials, startup.signal, rules);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
     app.icons = readMcpAppIcons(client.getServerVersion()?.icons);
     let uiIcons: PanelApp['icons'];
@@ -368,7 +350,7 @@ export async function registerExtensions(ctx: Context, entries: Installed[],
       apps.push(service.app);
   }
   return { extensionErrors: errors, appServices, listDiscoveredSkills, apps,
-    probeMcp: createMcpProbe(ctx, mcpEntries, credentials, rules),
+    ...createMcpProbe(mcpEntries, credentials, rules, bundledMcp),
     onMcpDisconnect(listener: () => void) {
       disconnectListeners.add(listener);
       return () => { disconnectListeners.delete(listener); };

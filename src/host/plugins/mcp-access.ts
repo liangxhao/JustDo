@@ -52,7 +52,7 @@ export function oauthFetch(entry: Installed, obtain = request) {
     if (typeof options.body === 'string') {
       try { method = JSON.parse(options.body).method; } catch { /* No replay. */ }
     }
-    if (!method || !['initialize', 'tools/list', 'resources/read'].includes(method)) return response;
+    if (!method || !['initialize', 'tools/list', 'prompts/list', 'resources/list', 'resources/read'].includes(method)) return response;
     await response.body?.cancel();
     const renewed = await obtain(entry, signal, access.version);
     if (rejected === access.version) rejected = undefined;
