@@ -40,7 +40,7 @@ const { HostSubprocess, installSubtaskTool, mountPresetFeatures, mountWorkspace,
   trackSubtasks, validateRuntimeSettings, workspaceCommandTool } = await import(url);
 hook.deregister();
 
-async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false } = {}) {
+async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false, defaultPreset } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'session-presets-'));
   const ctx = new Context();
   t.after(async () => {
@@ -70,7 +70,7 @@ async function fixture(t, { approveCommand, persistentShell = 'local', mountSand
     name: 'write_record', description: 'Write a test record.', parameters: {}, output: result,
     execute: () => { writes++; return 'updated'; },
   }));
-  const presets = await mountPresetFeatures(ctx, approveCommand ? { persistentShell } : {});
+  const presets = await mountPresetFeatures(ctx, { defaultPreset, ...(approveCommand && { persistentShell }) });
   if (subtasks) {
     await ctx.plugin(SubagentRuntime, { maxDepth: 1, maxActiveSubagents: 4 });
     await ctx.plugin(SpawnSubagent, { providerName: 'spawn' });
@@ -81,8 +81,20 @@ async function fixture(t, { approveCommand, persistentShell = 'local', mountSand
   const setup = presets.setup;
   const open = () => ctx.agents.create({ sessionId: id, setup, agentOptions, meta: { agentPreset: 'standard' } });
   const resume = () => ctx.agents.resume({ resumeSessionId: id, setup, agentOptions });
-  return { ctx, presets, open, resume, directory, writes: () => writes };
+  return { ctx, presets, open, resume, id, agentOptions, directory, writes: () => writes };
 }
+
+test('reopens a saved session without a recorded preset using the configured default', async t => {
+  const { ctx, presets, resume, id, agentOptions } = await fixture(t, { defaultPreset: 'chat' });
+  const original = await ctx.agents.create({ sessionId: id, agentOptions });
+  assert.equal(await ctx.sessions.flush(original.agent.session), true);
+  await original.dispose();
+
+  const reopened = await resume();
+  assert.equal(reopened.agent.session.id, id);
+  assert.equal(presets.view(reopened.agent).id, 'chat');
+  assert.deepEqual(presets.toolNames(reopened.agent), []);
+});
 
 test('official presets restrict Chat tools and retain the selected preset on reopening', async t => {
   const { ctx, presets, open, resume } = await fixture(t);

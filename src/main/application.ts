@@ -11,7 +11,7 @@ import { ExtensionStore } from './plugins/extensions/extensions.js';
 import { CommandMode, CommandSandboxChannel, isCommandMode } from '../shared/security/command-sandbox.js';
 import { loadCommandSandbox } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
-import { HostStartupPhase, type HostStartupMessage } from '../shared/agents/host-startup.js';
+import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
 import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection, type SessionView, Status, SteerReceipt } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
@@ -267,7 +267,10 @@ function launch() {
       started = status === Status.Ready || status === Status.Running || status === Status.Stopping;
       clearTimeout(startup);
       const log = status === Status.Error ? mainLog.error : mainLog.info;
-      log('Harness', 'Startup completed', { status, phase, elapsedMs: elapsed() });
+      const failure = status === Status.Error && state.failure &&
+        Object.values(HostStartupStep).includes(state.failure.step) && Object.values(HostStartupReason).includes(state.failure.reason)
+        ? state.failure : undefined;
+      log('Harness', 'Startup completed', { status, phase, elapsedMs: elapsed(), step: failure?.step, reason: failure?.reason });
       return;
     }
     if ('mcpTokenRequest' in state) {

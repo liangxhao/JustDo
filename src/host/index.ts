@@ -10,7 +10,7 @@ import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
 
-import { HostStartupPhase, type HostStartupMessage } from '../shared/agents/host-startup.js';
+import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupFailure, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
@@ -32,6 +32,7 @@ import { exportConversation } from './session/session-export.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './session/conversation-inputs.js';
 import { backgroundJobs, jobAction, projectJob } from './execution/background.js';
 import { mountSchedules } from './execution/schedules.js';
+import { startupFailureReason } from './startup-failure.js';
 import { isPresetCommand, isPresetId, requiresDeveloperTools } from '../shared/cowork/presets.js';
 import { relative } from 'node:path';
 import type {} from '@deepseek-ai/dsh-tool-present/types';
@@ -42,9 +43,19 @@ import type {} from '@deepseek-ai/dsh-tool-todo';
 // commands. Deliver those commands exactly once after opening the session.
 type HostCommand = Command & { requestId?: number };
 let startupCommands: HostCommand[] | undefined = [];
-const reportStartup = (message: HostStartupMessage) => {
-  if (process.env.HARNESS_EXTENSIONS && process.connected) process.send?.(message);
+const reportStartup = (message: HostStartupMessage, callback?: () => void) => {
+  if (process.env.HARNESS_EXTENSIONS && process.connected && process.send) process.send(message, undefined, undefined, callback);
+  else callback?.();
 };
+
+async function abortStartup(step: HostStartupStep, error: unknown): Promise<never> {
+  const failure = { step, reason: startupFailureReason(step, error) };
+  await new Promise<void>(done => reportStartup({
+    startupPhase: HostStartupPhase.Complete, initialStatus: Status.Error, failure,
+  }, done));
+  process.exit(1);
+}
+
 process.on('message', (command: HostCommand | import('../node/network/proxy.js').ProxyRoute | import('../shared/plugins/oauth.js').OAuthReply) => {
   if ('proxyRoute' in command) return;
   if ('mcpTokenReply' in command) return answerOAuth(command);
@@ -52,7 +63,7 @@ process.on('message', (command: HostCommand | import('../node/network/proxy.js')
   else dispatch(command);
 });
 reportStartup({ startupPhase: HostStartupPhase.Proxy });
-await configureProxy();
+await configureProxy().catch(error => abortStartup(HostStartupStep.ConfigureProxy, error));
 const cursorPath = 'active.json';
 interface Entry {
   id: string; title: string; updatedAt: number; pinned?: boolean; pending?: string; offset?: number;
@@ -91,9 +102,9 @@ async function readDirectory(): Promise<Entry | undefined> {
     throw error;
   }
   const cursor = JSON.parse(source);
-  const rows: Array<Entry & { deleted?: boolean }> = cursor.sessions;
-  const queued: unknown = cursor.removals ?? [];
-  if (!Array.isArray(rows) || rows.some(row => typeof row.id !== 'string' || !row.id ||
+  const rows: Array<Entry & { deleted?: boolean }> = cursor?.sessions;
+  const queued: unknown = cursor?.removals ?? [];
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id ||
       typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
       (row.hasMessages !== undefined && typeof row.hasMessages !== 'boolean') ||
       (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending)) ||
@@ -102,9 +113,10 @@ async function readDirectory(): Promise<Entry | undefined> {
         new Set(row.guidance).size !== row.guidance.length))) ||
       new Set(rows.map(row => row.id)).size !== rows.length || !Array.isArray(queued) ||
       queued.some(id => typeof id !== 'string' || !id || rows.some(row => row.id === id)) ||
-      new Set(queued).size !== queued.length) throw new Error('Invalid session directory');
+      new Set(queued).size !== queued.length)
+    throw new HarnessError('Invalid session directory', HostStartupReason.InvalidSessionDirectory);
   const active = rows.find(row => row.id === cursor.sessionId);
-  if (!active || active.deleted) throw new Error('Invalid active session');
+  if (!active || active.deleted) throw new HarnessError('Invalid active session', HostStartupReason.InvalidSessionDirectory);
   // A pending first input can reach native storage before its directory marker.
   // Classify those entries and cursors without markers before publishing the list.
   const remaining = rows.filter(row => !row.deleted);
@@ -257,7 +269,7 @@ const {
         if (revoked) throw new HarnessError('The browser target changed. The operation was not executed.', 'BROWSER_APPROVAL_REVOKED');
         return approved;
       });
-  }).catch(() => process.exit(1));
+  }).catch(error => abortStartup(HostStartupStep.CreateRuntime, error));
 const workspaceMutationTools = workspace?.mutations ?? [];
 let projection: MessageProjection | undefined;
 let streamUpdate: ReturnType<typeof setTimeout> | undefined;
@@ -583,7 +595,7 @@ async function recoverPending(id: SessionId, entry?: Entry) {
 async function ready(active: AgentHandle, entry?: Entry, removedId?: string, preserveUnread = false): Promise<SessionView> {
   const { session } = active.agent;
   const id = session.id;
-  if (!await ctx.sessions.flush(session)) throw new Error('Persistence unavailable');
+  if (!await ctx.sessions.flush(session)) throw new HarnessError('Persistence unavailable', HostStartupReason.PersistenceUnavailable);
   const events = await session.readEvents();
   const messages = readProjection(id, events);
   const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
@@ -1006,12 +1018,17 @@ function failed() {
 }
 
 reportStartup({ startupPhase: HostStartupPhase.Session });
+let startupStep: HostStartupStep = HostStartupStep.ReadSessionDirectory;
+let startupFailure: HostStartupFailure | undefined;
 try {
   const active = await readDirectory();
   for (const id of removals) await finishRemoval(id);
   directoryReady = true;
-  await open(active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active);
+  const target = active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active;
+  startupStep = target ? HostStartupStep.RestoreSession : HostStartupStep.CreateSession;
+  await open(target);
   if (desktop) {
+    startupStep = HostStartupStep.InitializeSchedules;
     reportStartup({ startupPhase: HostStartupPhase.Schedules });
     schedules = await mountSchedules(ctx, {
       resolve: async id => (await scheduleAgent(id)).agent,
@@ -1034,7 +1051,8 @@ try {
     });
     if (ctx.get('jobs')) publish({ jobs: backgroundJobs(ctx, entries.map(row => row.id)) });
   }
-} catch {
+} catch (error) {
+  startupFailure = { step: startupStep, reason: startupFailureReason(startupStep, error) };
   failed();
 }
 const mcpProbes = new Set<string>();
@@ -1045,7 +1063,7 @@ onMcpDisconnect(() => publish({
 process.on('disconnect', () => void close());
 const commands = startupCommands;
 startupCommands = undefined;
-reportStartup({ startupPhase: HostStartupPhase.Complete, initialStatus: state.status });
+reportStartup({ startupPhase: HostStartupPhase.Complete, initialStatus: state.status, failure: startupFailure });
 publish({});
 for (const command of commands) dispatch(command);
 

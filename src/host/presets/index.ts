@@ -16,6 +16,7 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter';
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools';
 
 import { Preset, isPresetCommand, isPresetId, maxPlanReviewCharacters, type PresetId, type PresetSessionView } from '../../shared/cowork/presets.js';
+import { HostStartupReason } from '../../shared/agents/host-startup.js';
 import { mountCreatorInspection } from './creator.js';
 import { mountPtcRuntime, ptcRegistryPlugin } from './ptc.js';
 
@@ -172,14 +173,14 @@ export async function mountPresetFeatures(ctx: Context,
 
   return {
     async setup(agentCtx, agent) {
-      const id = ctx.agentPresets.presetForSession(agent.session);
-      if (!isPresetId(id)) throw new Error('Unknown session preset');
+      const id = ctx.agentPresets.presetForSession(agent.session) ?? defaultPreset;
+      if (!isPresetId(id)) throw new HarnessError('Unknown session preset', HostStartupReason.PresetUnavailable);
       await ctx.agentPresets.mount(agentCtx, id);
       restrictPreset(agent, id);
     },
     view(agent) {
       const id = ctx.agentPresets.composedPreset(agent.ctx);
-      if (!isPresetId(id)) throw new Error('No active session preset');
+      if (!isPresetId(id)) throw new HarnessError('No active session preset', HostStartupReason.PresetUnavailable);
       const { values } = ctx.sessionProjections.getProjections(agent.session, ['agentPresetSelectable']);
       const plan = planMode(agent)?.get(agent);
       const goal = taskPreset(id) ? ctx.goals.get(agent) : undefined;

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { type BrowserWindow, dialog, shell } from 'electron';
 
+import { HostStartupReason, HostStartupStep } from '../../src/shared/agents/host-startup.js';
 import { type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
@@ -532,7 +533,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     const startup = await state();
     const marker = randomUUID();
     mainLog.warn('LogVerify', 'First line\r\nSecond line', { authorization: marker });
-    const records = readdirSync(logs).flatMap(name => readFileSync(resolve(logs, name), 'utf8').trimEnd().split('\n'));
+    const logRecords = () => readdirSync(logs).flatMap(name => readFileSync(resolve(logs, name), 'utf8').trimEnd().split('\n'));
+    const records = logRecords();
     assert.ok(records.every(line => /^\[\d{4}-\d\d-\d\dT[^\]]+\] \[(info|warn|error)\] \[\w+\]/.test(line)));
     assert.ok(records.some(line => line.includes('[Harness] Startup completed {"status":"ready",')));
     assert.ok(records.some(line => line.includes('[LogVerify] First line\\r\\nSecond line {"authorization":"[REDACTED]"}')));
@@ -541,6 +543,32 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     assert.deepEqual(startup.sessions, []);
     assert.equal(await run("document.querySelectorAll('[data-session-id]').length"), 0);
     if (model) {
+      const [profile] = readdirSync(profiles);
+      const cursor = resolve(profiles, profile, 'active.json');
+      const savedCursor = readFileSync(cursor, 'utf8');
+      assert.equal(JSON.parse(savedCursor).sessionId, startup.sessionId);
+      const corruptMarker = 'X' + randomUUID().slice(0, 8);
+      assert.throws(() => JSON.parse(corruptMarker), new RegExp(corruptMarker));
+      try {
+        writeFileSync(cursor, corruptMarker);
+        await restart();
+        await check('a corrupt session directory reports startup failure', '(await window.harness.state()).startupFailed === true');
+        const prefix = '[error] [Harness] Startup completed ';
+        const failure = logRecords().find(line => line.includes(prefix));
+        assert.ok(failure, 'the startup failure should be logged');
+        const detail = JSON.parse(failure.slice(failure.indexOf(prefix) + prefix.length));
+        assert.equal(detail.status, 'error');
+        assert.equal(detail.phase, 'session');
+        assert.equal(detail.step, HostStartupStep.ReadSessionDirectory);
+        assert.equal(detail.reason, HostStartupReason.InvalidSessionDirectory);
+        assert.ok(logRecords().every(line => !line.includes(corruptMarker)));
+      } finally {
+        writeFileSync(cursor, savedCursor);
+        await restart();
+      }
+      await check('startup recovers after the test directory is restored', `
+        q('#prompt:enabled') && (await window.harness.state()).sessionId === ${JSON.stringify(startup.sessionId)}
+      `);
       await checkComposerLayout('new conversation composer groups');
       await check('fresh context ring has no reported token count',
         "q('#composer-context-usage[role=img]:not([data-context-used])')");
