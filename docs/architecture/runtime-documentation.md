@@ -2,7 +2,7 @@
 
 `resources/openclaw/docs/desktop/index.md` 是 Agent 查询产品行为的入口。构建把产品文档和旧路径覆盖页合入原生包的 `docs/`，以本地 `docs.json` 发布当前产品导航。`{{productName}}` 来自发布元数据，`{{cliName}}` 复用应用 CLI 命名。模板中的 `<stateDir>` 和 `<cli>` 仍表示当前配置实际解析出的路径。运行时的其他技术参考保留在包内，产品设置和操作以 `desktop/` 指引及现场状态为准。
 
-Main 通过现有的最终 prompt 替换入口调整原生完整 Agent 提示中的 Documentation 段。确认所示可读路径属于随包运行时时，才从其中打开 `desktop/index.md`。原生可能因项目中的 `docs/docs.json` 优先显示项目文档。沙箱继续使用原生确认可读的路径。未提供 Documentation 段的精简提示沿用各自的上下文。产品文档不可读时，模型依据当前工具、能力和设置说明可确认的行为。
+Main 通过现有的最终提示替换入口将产品问题引导至 Runtime Services 的 `product_docs`。该工具按随包索引读取 `docs/desktop/` 的固定指南，沿用原生工具准入。原生通用文件工具仍受工作区和沙箱策略约束，项目的 `docs/docs.json` 也可能让原生优先显示项目文档。`tool_describe` 查到原生 `skill_library` 时会在结果中补充技能指南的查询方法，并注明该工具管理 Gateway 中的版本化个人库。核实加载路径时应以当前应用和会话的发现结果为准。
 
 | 产品行为 | Agent 文档 | 产品证据 |
 | --- | --- | --- |

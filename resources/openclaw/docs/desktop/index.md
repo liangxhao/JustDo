@@ -2,6 +2,8 @@
 
 Use this guide for the running desktop product. OpenClaw is its managed execution runtime. Look here first for product paths, supported clients, settings, and tool behavior. A project can also have its own `docs/` and `AGENTS.md`; those describe the project and do not establish product defaults, access, or current settings.
 
+When `product_docs` is available, pass the guide's filename without `.md` as `page`. Use `skills` for installation locations and discovery rules.
+
 | Task | Read |
 | --- | --- |
 | Find a product setting, configure a model or proxy, or explain when a change takes effect | [Desktop settings](settings.md) |

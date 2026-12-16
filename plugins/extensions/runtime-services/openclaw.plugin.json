@@ -29,7 +29,8 @@
     ],
     "tools": [
       "external_mcp",
-      "finish_goal_turn"
+      "finish_goal_turn",
+      "product_docs"
     ]
   },
   "configContracts": {

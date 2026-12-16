@@ -20,6 +20,7 @@ copies. Skill availability and tool authorization are independent.
 | Import the user's skill into this desktop app for shared use | Plugins → Skills → local import. Select a folder or a supported archive (`.zip`, `.tar`, `.tar.gz`, `.tgz`). The app installs into `<stateDir>/skills/<skill-id>/` with the ID derived from `SKILL.md`. |
 | Keep the skill with the active project | Put it in `<project>/skills/<skill-folder>/` or follow the project's existing `<project>/.agents/skills/<skill-folder>/` convention. Confirm the session's selected project first. |
 | Use the same personal skill across local apps that recognize Agent Skills | Put it under the desktop app user's `~/.agents/skills/<skill-folder>/`. The managed runtime discovers this root by default. |
+| Author a versioned personal library skill | Use the authorized `skill_library` tool. The Gateway owns the library entry and its revisions. Use the returned skill ID. This workflow has its own storage and activation rules. |
 | Create or revise a live skill using the current assistant's Workshop | Follow the advertised `skill_workshop` schema and use the skill creator when available. For learning from a conversation, use the supported native `/learn` flow. |
 | Install or update a skill supplied by an extension | Use the parent extension's installation or update entry. |
 
@@ -30,13 +31,14 @@ personal-library skill, use its advertised editing capability, identity, and
 revision. The current schema determines which operations are available.
 
 Resolve `<stateDir>` using [Data and configuration](data-and-config.md).
-`~/.openclaw/skills` is outside the desktop app's default discovery roots.
-`<stateDir>/plugin-skills` contains generated extension entries. Keep manual
-installs and edits out of that directory. A user-requested local import should
-use the Plugins entry or an authorized app import operation if available.
-When that operation is unavailable, direct the user to the entry or deliver the
-skill folder for them to import. Keep temporary and evaluation files in the
-project, for example under `.agent-tasks/skills/<skill-name>/`.
+Extensions generate `<stateDir>/plugin-skills`. For a local install without a
+requested project or personal scope, use **Plugins → Skills → local import**
+or an authorized app import operation. If the Agent cannot import it, provide
+the skill folder for the user to import. Keep temporary and evaluation files
+in the project, for example under `.agent-tasks/skills/<skill-name>/`.
+
+Verify the effective roots for the current app and session before reporting
+them. A directory listing only proves the folder exists.
 
 Check the existing managed copy before import. Importing a skill with the same
 ID replaces that copy. Treat it as an update when the user intends to replace

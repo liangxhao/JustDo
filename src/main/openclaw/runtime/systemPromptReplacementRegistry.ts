@@ -64,13 +64,13 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
       id: 'remove-public-docs-fallback-guidance',
       pattern: '^(## Documentation\\n(?:Source: [^\\n]+\\n)?)OpenClaw behavior: (?:docs mirror first when web exists; GitHub source if silent/stale;|say docs could not be checked and mark recall unverified;) AGENTS/workspace/memory != product truth\\.$',
       flags: 'gm',
-      replacement: `$1${PRODUCT_NAME} behavior: no readable product documentation path was reported. Use current product settings and exposed capabilities. Say what you could not verify.`,
+      replacement: `$1${PRODUCT_NAME} behavior: use product_docs when exposed to read the bundled product guides. You can also verify current product settings and exposed capabilities. Say what you could not verify.`,
     },
     {
       id: 'prefer-desktop-documentation',
       pattern: '^(## Documentation\\nDocs: [^\\n]+\\n(?:Source: [^\\n]+\\n)?)OpenClaw behavior: docs first(?: \\(`[^`\\n]+`/local search\\))?; AGENTS/workspace/memory != product truth\\.(?: Inspect source if silent/stale\\.)?$',
       flags: 'gm',
-      replacement: `$1${PRODUCT_NAME} behavior: if Docs above points to the installed runtime's bundled docs, read desktop/index.md under that path. Treat a project Docs directory as project reference, even if it has a similar index. If bundled docs are unavailable, use current product settings and exposed capabilities. Say what you could not verify.`,
+      replacement: `$1${PRODUCT_NAME} behavior: use product_docs when exposed for product behavior and paths. Otherwise, if Docs above points to the installed runtime's bundled docs, read desktop/index.md under that path when permitted. Treat a project Docs directory as project reference, even if it has a similar index. Verify what you can through current product settings and tools.`,
     },
     {
       id: 'prefer-desktop-settings',

@@ -7,11 +7,11 @@ summary: "Answer where to install a skill and how its availability is resolved i
 
 ## Where should a skill be installed?
 
-Use Plugins → Skills → local import for the app's shared library at
+Use Plugins → Skills → local import for the app-wide skill directory at
 `<stateDir>/skills`. The runtime discovers `~/.agents/skills` as the user's
 personal layer. Use the active project's `skills/` or `.agents/skills/` for
-project-owned instructions. `~/.openclaw/skills` is outside the app's default
-discovery. Keep manual files out of generated `<stateDir>/plugin-skills`.
+project-owned instructions. `<stateDir>/plugin-skills` contains entries generated
+by extensions. Use the parent extension to install or update them.
 
 ## Why is a skill unavailable?
 

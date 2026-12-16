@@ -240,6 +240,7 @@ describe('registered system prompt replacements', () => {
 
     const registered = applyRegisteredRules(prompt.join('\r\n'));
     expect(registered.split('\n').slice(0, document.length)).toEqual(document);
+    expect(registered).toContain('use product_docs when exposed for product behavior and paths');
     expect(registered).toContain("if Docs above points to the installed runtime's bundled docs, read desktop/index.md under that path");
     expect(registered).toContain('Treat a project Docs directory as project reference, even if it has a similar index.');
     expect(registered).not.toContain('https://');
@@ -264,7 +265,7 @@ describe('registered system prompt replacements', () => {
     ].join('\n');
 
     const registered = applyRegisteredRules(prompt);
-    expect(registered).toContain(`${PRODUCT_NAME} behavior: no readable product documentation path was reported.`);
+    expect(registered).toContain(`${PRODUCT_NAME} behavior: use product_docs when exposed to read the bundled product guides.`);
     expect(registered).toContain(`Capability checks for this session: ${nextCheck}`);
     expect(registered).toContain('Product settings: use the current Settings UI');
     expect(registered).not.toMatch(/https:\/\/|desktop\/index\.md|`openclaw status`/);

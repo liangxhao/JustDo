@@ -32,6 +32,7 @@ import { captureBuiltinModelRequestAuth, replaceBuiltinAuthHeaders } from './mod
 import { registerModelCallObservations } from './model-call-observations';
 import { registerModelTransport } from './model-transport/register';
 import { registerModelRequestContextPolicy } from './model-transport/request-context-policy';
+import { registerProductDocumentation } from './product-documentation';
 import { registerReplayAdmissionObservations } from './replay-admission-observations';
 import { registerScheduledTaskHistory } from './scheduled-task-history';
 import { registerOwnerProvider } from './sdk/owner-provider';
@@ -273,6 +274,7 @@ const plugin = {
     registerCommandResultPolicy(api);
     registerGoalResultPolicy(api);
     registerToolSearchResultPolicy(api);
+    registerProductDocumentation(api);
     const ownerProvider = registerOwnerProvider(api);
     const admission = registerExecutionAdmission(api, ownerProvider);
     registerSessionPolicyOwner(api, ownerProvider);

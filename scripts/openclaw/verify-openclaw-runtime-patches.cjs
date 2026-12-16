@@ -101,6 +101,7 @@ const BUILD_RECIPE_FILES = [
   'plugins/extensions/runtime-services/tool-call-recovery/policy.mjs',
   'plugins/extensions/runtime-services/tool-call-recovery/facts.mjs',
   'plugins/extensions/runtime-services/index.ts',
+  'plugins/extensions/runtime-services/product-documentation.ts',
   'plugins/extensions/runtime-services/openclaw.plugin.json',
   'plugins/extensions/runtime-services/package.json',
   'plugins/extensions/runtime-services/model-auth.ts',
