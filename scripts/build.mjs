@@ -58,6 +58,7 @@ await Promise.all([
     build: {
       outDir: '../../dist/renderer', emptyOutDir: true, reportCompressedSize: false,
       target: 'es2023', chunkSizeWarningLimit: 2500,
+      rolldownOptions: { input: [resolve('src/renderer/index.html'), resolve('src/renderer/session-diagram.html')] },
     },
   }),
 ]);

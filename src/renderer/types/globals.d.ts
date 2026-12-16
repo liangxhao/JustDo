@@ -11,9 +11,10 @@ interface Window {
     mcpUi: import('@shared/plugins/mcp-ui.js').McpUiBridge;
     application: import('@shared/app/application-settings.js').ApplicationBridge;
     worktrees: import('@shared/cowork/worktrees.js').WorktreeBridge;
-    preset(sessionId: string, input: string): Promise<string | undefined>;
+    preset(sessionId: string, input: string): Promise<import('@shared/cowork/presets.js').PresetCommandResult | undefined>;
     background(sessionId: string, action: import('@shared/cowork/background.js').JobAction): Promise<import('@shared/cowork/background.js').JobOutput | undefined>;
     schedules(sessionId: string, action: import('@shared/cowork/schedules.js').ScheduleAction): Promise<import('@shared/cowork/schedules.js').ScheduleDocument>;
+    scheduleResult(sessionId: string, taskId: string, resultId: string): Promise<string | undefined>;
     computer(change?: { enabled: boolean }): Promise<{ enabled: boolean }>;
     commandSandbox(request?: import('@shared/security/command-sandbox.js').CommandMode | 'refresh'): Promise<import('@shared/security/command-sandbox.js').CommandSandboxSettings>;
     runtimeSettings(input?: import('@shared/agents/runtime-settings.js').RuntimeSettings): Promise<import('@shared/agents/runtime-settings.js').RuntimeSettings>;
@@ -52,7 +53,6 @@ interface Window {
     configure(input: import('@shared/protocol.js').ModelChange): Promise<import('@shared/protocol.js').ModelInfo>;
     select(sessionId: string, targetId: string): Promise<void>;
     answer(runId: string, questionId: string, answers: import('@shared/protocol.js').AnswerItem[] | null): Promise<void>;
-    drawio: import('../../../plugins/extensions/drawio/contracts.js').DrawioBridge;
     state(): Promise<Snapshot>;
     subscribe(listener: (snapshot: Snapshot) => void): () => void;
     attach(sessionId: string): Promise<import('@shared/protocol.js').SelectedAttachment[]>;

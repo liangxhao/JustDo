@@ -7,6 +7,7 @@ export interface RuntimeSettings {
   maxOutputTokens: number | null;
   maxParallelToolCalls: number;
   mcpToolTimeoutSeconds: number;
+  mcpAppsEnabled: boolean;
   workspaceCommandTimeoutSeconds: number;
   defaultSessionPreset: PresetId;
   developerTools: boolean;
@@ -17,6 +18,7 @@ export const runtimeSettingsDefaults: Readonly<RuntimeSettings> = {
   maxOutputTokens: null,
   maxParallelToolCalls: 10,
   mcpToolTimeoutSeconds: 30,
+  mcpAppsEnabled: true,
   workspaceCommandTimeoutSeconds: 30,
   defaultSessionPreset: Preset.Standard,
   developerTools: false,
@@ -33,11 +35,13 @@ export const runtimeSettingsLimits = {
 export function validateRuntimeSettings(input: unknown): RuntimeSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid runtime settings');
   const { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
-    workspaceCommandTimeoutSeconds, defaultSessionPreset, developerTools } = input as RuntimeSettings;
+    workspaceCommandTimeoutSeconds, defaultSessionPreset, developerTools,
+    mcpAppsEnabled = runtimeSettingsDefaults.mcpAppsEnabled } = input as RuntimeSettings;
   if (!isPresetId(defaultSessionPreset)) throw new Error('Invalid default session preset');
   if (typeof developerTools !== 'boolean') throw new Error('Invalid developer tools setting');
+  if (typeof mcpAppsEnabled !== 'boolean') throw new Error('Invalid MCP Apps setting');
   const settings = { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
-    workspaceCommandTimeoutSeconds, developerTools,
+    mcpAppsEnabled, workspaceCommandTimeoutSeconds, developerTools,
     defaultSessionPreset: developerTools || !requiresDeveloperTools(defaultSessionPreset) ? defaultSessionPreset : Preset.Standard };
   for (const key of Object.keys(runtimeSettingsLimits) as (keyof typeof runtimeSettingsLimits)[]) {
     const value = settings[key];

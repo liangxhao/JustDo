@@ -5,6 +5,7 @@ import { BrowserWindow, WebContentsView } from 'electron';
 import { WindowsFileClipboard } from '../../src/main/core/filesystem/windows-file-clipboard.js';
 import { verifyFileTreeControls } from './file-tree-ui.js';
 import { showLauncher } from './panel.js';
+import { largeDiagramName, verifyLargeDrawingFile, writeLargeDrawingFixture } from '../plugins/drawio/drawio.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -184,8 +185,10 @@ function wav() {
 export async function verifyFilePreviews({ run, click, check, capture, directory }: Harness) {
   const folder = resolve(directory, 'workspace');
   const md = resolve(folder, '项目说明.md');
-  writeFileSync(md, '\ufeff# 文件预览\n\n| 名称 | 状态 |\n| --- | --- |\n| Markdown | 完成 |\n\n' +
-    '![相对图片](./小图.svg)\n\n[打开源码](./example.ts)\n\n<script>document.title="should not run"</script>\n');
+  writeFileSync(md, '\ufeff# 文件预览\n\n| 名称 | 状态 |\n| --- | ---: |\n| Markdown | 完成 |\n\n' +
+    '![相对图片](./小图.svg)\n\n[打开源码](./example.ts)\n\n' +
+    '网页：**https://example.com/guide**（参考文档）。\n\n[同一文件章节](./项目说明.md#章节)\n\n## 章节\n\n' +
+    '<script>document.title="should not run"</script>\n');
   writeFileSync(resolve(folder, '小图.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="24"><rect width="42" height="24" fill="#258970"/></svg>');
   writeFileSync(resolve(folder, 'example.ts'), 'const message = "offline";\n');
   writeFileSync(resolve(folder, '无效编码.txt'), Buffer.from([0xff, 0x61, 0xfb]));
@@ -205,7 +208,7 @@ export async function verifyFilePreviews({ run, click, check, capture, directory
     'DgkHBhKAAAwYAAAcPn/+TYM8vl//+EAywYYo5OBAMgAhgBAkpwAUAAAAyAAAENAHFO7a5G7j7OBALeK94EB8YIBq/CBAw==',
   ].join(''), 'base64'));
   writeFileSync(resolve(folder, '没有处理器.docx'), Buffer.from([0x50, 0x4b, 0x01, 0x02, 0x00]));
-  writeFileSync(resolve(folder, '流程.drawio'), readFileSync(resolve(__dirname, '../plugins/extensions/drawio/tests/fixture.xml')));
+  writeLargeDrawingFixture(folder);
 
   const openFile = async (path: string) => {
     const selector = '[data-file="' + path + '"]';
@@ -231,7 +234,23 @@ export async function verifyFilePreviews({ run, click, check, capture, directory
   await check('Markdown renders headings, tables and workspace images', `
     q('${activePreview}#file-markdown h1')?.textContent === '文件预览' &&
     q('${activePreview}#file-markdown table td')?.textContent === 'Markdown' &&
+    q('${activePreview}#file-markdown table td:last-child')?.style.textAlign === 'right' &&
     q('${activePreview}#file-markdown img')?.naturalWidth === 42 && !q('${activePreview}#file-markdown script')
+  `);
+  await check('relative link to the current Markdown file scrolls to its heading', `(() => {
+    const preview = q('${activePreview}#file-markdown');
+    const heading = preview.querySelector('[data-file-anchor="章节"]');
+    let scrolled = false;
+    heading.scrollIntoView = () => { scrolled = true; };
+    try {
+      [...preview.querySelectorAll('a')].find(node => node.textContent === '同一文件章节').click();
+      return scrolled;
+    } finally { delete heading.scrollIntoView; }
+  })()`);
+  await check('Markdown preview leaves surrounding CJK prose outside a bold URL', `
+    [...document.querySelectorAll('${activePreview}#file-markdown p')].some(p =>
+      p.textContent === '网页：https://example.com/guide（参考文档）。' &&
+      p.querySelector('strong a[data-file-link]')?.textContent === 'https://example.com/guide')
   `);
   await check('workspace uses shared file tabs above a right-hand tree and preview', `
     q('.panel-tabs [data-file-tab="项目说明.md"][data-selected=true]') &&
@@ -317,18 +336,18 @@ export async function verifyFilePreviews({ run, click, check, capture, directory
   await click('.panel-tab-list [aria-current=true]');
   await check('overflow selection returns to the file', "q('.panel-tab-list[hidden]') && q('[data-file-tab=\"没有处理器.docx\"][data-selected=true]')");
 
-  await openFile('流程.drawio');
-  await check('existing diagram opens its original content', "q('#drawio-canvas[data-ready=true] header strong')?.textContent === '流程.drawio'");
-  await check('diagram tree row, file tab and active drawing tab share the Draw.io icon', `
-    q('[data-file="流程.drawio"] svg[data-app-icon=drawio]') &&
-    q('[data-file-tab="流程.drawio"] svg[data-app-icon=drawio]') &&
-    q('[data-panel-tab=drawio][aria-selected=true] svg[data-app-icon=drawio]')
-  `);
-  await click('#drawio-close');
+  await verifyLargeDrawingFile({ click, check });
+  await check('diagram tree row and active file tab share the same Draw.io catalog icon', `(() => {
+    const src = parent => [...document.querySelectorAll(parent + ' [data-app-icon=drawio] img')]
+      .find(image => image.checkVisibility() && image.naturalWidth > 0)?.currentSrc;
+    const row = src('[data-file="${largeDiagramName}"]');
+    return !!row && row === src('[data-file-tab="${largeDiagramName}"][data-selected=true]');
+  })()`);
+  await click('#panel-close');
   await check('return to the existing file tabs', "q('[data-file-tab=\"项目说明.md\"]') && q('#tool-files') === null");
   await click('#panel-close');
   await click('#panel-home');
   await check('launcher after file previews', "q('#tool-files:enabled')");
   await check('the recent diagram keeps the Draw.io icon',
-    `q('[data-recent-file="流程.drawio"] svg[data-app-icon=drawio]')?.checkVisibility()`);
+    `q('[data-recent-file="${largeDiagramName}"] [data-app-icon=drawio]')?.checkVisibility()`);
 }

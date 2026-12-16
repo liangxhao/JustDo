@@ -1,4 +1,5 @@
 export const ScheduleChannel = 'harness:schedules';
+export const ScheduleResultChannel = 'harness:schedule-result';
 
 export type ScheduleRule =
   | { kind: 'once' | 'daily' | 'weekdays' | 'weekly' | 'monthly' }
@@ -49,6 +50,17 @@ export interface ScheduleDocument {
   confirmationRequired?: boolean;
   tasks: Schedule[];
   results: ScheduleResult[];
+}
+
+export interface ScheduleResultReply {
+  requestId: number;
+  accepted: boolean;
+  scheduleResult: string | undefined;
+}
+
+export interface ScheduleResultRequest {
+  taskId: string;
+  resultId: string;
 }
 
 export type ScheduleAction =

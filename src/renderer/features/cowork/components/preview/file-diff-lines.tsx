@@ -15,7 +15,9 @@ export function DiffLines({ hunk, split, fragment = false }: { hunk: StructuredP
     }];
   });
   const cell = (line: typeof lines[number], side?: 'old' | 'next') =>
-    <div className="file-line" data-sign={line.sign}>
+    <div className="file-line" data-sign={line.sign}
+      data-diff-original-line={fragment && line.old !== undefined ? line.old - hunk.oldStart + 1 : undefined}
+      data-diff-modified-line={fragment && line.next !== undefined ? line.next - hunk.newStart + 1 : undefined}>
       {!fragment && side !== 'next' && <i>{line.old}</i>}{!fragment && side !== 'old' && <i>{line.next}</i>}
       <b>{line.sign}</b><code>{line.text}{!fragment && line.noEnd && <small>{zh ? '文件末尾无换行' : 'No newline at end of file'}</small>}</code>
     </div>;

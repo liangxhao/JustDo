@@ -5,6 +5,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { Status, type ExtensionChange, type ExtensionInfo, type McpProbe } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
+import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
 import { TransferDialog, type McpEndpoint } from '@/features/plugins/mcp/mcp-transfer';
 import { PluginDetail, PluginGroup, PluginState } from '@/features/plugins/shared/plugin-hub';
 import { AppIcon } from '@/shared/components/app-icon';
@@ -487,7 +488,7 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
           onClick={() => void change({ type: 'import', kind: selected.kind === 'plugin' ? 'plugin' : 'skill', id: selected.id, directory: selected.directory })}>
           <ArrowPathIcon aria-hidden="true" />{t.update}
         </button>}>
-        {selected.description && <p className="plugin-hub-detail-description">{selected.description}</p>}
+        {selected.description && <StaticMarkdown className="plugin-hub-detail-description" text={selected.description} />}
         {selected.version && <p className="plugin-hub-detail-description extension-version">
           {t.version} <code>{selected.version}</code>
         </p>}

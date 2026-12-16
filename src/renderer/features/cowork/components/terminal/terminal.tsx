@@ -6,7 +6,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
+import type { AgentTerminalDescription } from '@shared/app/agent-terminal.js';
 import { MAX_LINE, type TerminalTicket } from '@shared/app/terminal.js';
+import { AgentShell } from './agent-shell';
 import { i18nService } from '@/services/i18n';
 
 const labels = {
@@ -16,6 +18,7 @@ const labels = {
     input: '输入一行命令', send: '发送到终端', stopped: '已停止', exited: '进程已退出，退出码',
     failed: '终端连接已中断。', rejected: '输入未确认，请先检查执行结果。', single: '请一次输入一行纯文本。',
     starting: '正在启动…', resize: '无法调整终端尺寸。',
+    userTerminal: '本地终端', agentTerminal: '助手终端',
   },
   en: {
     title: 'Local terminal', choose: 'Choose a workspace folder first.', start: 'Start terminal', stop: 'End process',
@@ -23,14 +26,31 @@ const labels = {
     input: 'Enter one line', send: 'Send to terminal', stopped: 'Stopped', exited: 'Process exited with code',
     failed: 'Terminal disconnected.', rejected: 'Input unconfirmed. Check the result first.',
     single: 'Enter one line of plain text at a time.', starting: 'Starting…', resize: 'Unable to resize the terminal.',
+    userTerminal: 'Local terminal', agentTerminal: 'Agent terminal',
   },
 };
 
-type Props = { sessionId: string; workspace?: string };
+type Props = { sessionId: string; workspace?: string; agentTerminals?: AgentTerminalDescription[] };
 const words = () => labels[i18nService.getLanguage()];
 
 export function Terminal(props: Props) {
-  return <LocalShell key={props.sessionId + ':' + props.workspace} {...props} />;
+  return <TerminalPanel key={props.sessionId + ':' + props.workspace} {...props} />;
+}
+
+function TerminalPanel(props: Props) {
+  const t = words();
+  const agentTerminals = props.agentTerminals ?? [];
+  const [selected, setSelected] = useState<string>();
+  const agent = agentTerminals.find(item => item.id === selected);
+  return <div className="terminal-panel">
+    {agentTerminals.length > 0 && <div className="terminal-selection" aria-label={t.agentTerminal}>
+      <button type="button" aria-pressed={!agent} onClick={() => setSelected(undefined)}>{t.userTerminal}</button>
+      {agentTerminals.map(item => <button type="button" aria-pressed={item.id === agent?.id} key={item.id}
+        title={item.title} onClick={() => setSelected(item.id)}>{item.title}</button>)}
+    </div>}
+    <div className="terminal-content" hidden={!!agent}><LocalShell {...props} /></div>
+    {agent && <div className="terminal-content"><AgentShell key={agent.id} sessionId={props.sessionId} terminal={agent} /></div>}
+  </div>;
 }
 
 function LocalShell({ sessionId, workspace }: Props) {

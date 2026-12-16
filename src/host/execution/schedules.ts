@@ -13,6 +13,7 @@ import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
 import * as ScheduleTools from '@deepseek-ai/dsh-tool-schedule';
 
 import { replaceFileSync } from '../../node/storage/replacement.js';
+import { readScheduleResult } from './schedule-result.js';
 import {
   Delivery, maxScheduleName, maxScheduleText, type ScheduleAction, type ScheduleDocument, type ScheduleDraft,
   type ScheduleRule,
@@ -62,6 +63,7 @@ export async function mountSchedules(ctx: Context, activation: {
   resolve(id: string): Promise<Agent>;
   create(id: string, cwd?: string, agentPreset?: string): Promise<void>;
   title(id: string): string;
+  canRead(id: string): boolean;
   changed(): void;
 }) {
   const pausedPath = resolve('schedule-paused.json');
@@ -207,6 +209,18 @@ export async function mountSchedules(ctx: Context, activation: {
     }
     return snapshot();
   }
+  async function result(taskId: string, id: string) {
+    const prefix = taskId + ':';
+    const history = await ctx.schedule.history({ id: ScheduleId(taskId), limit: 100 });
+    const receipt = 'records' in history ? history.records.find(item => prefix + item.messageId === id) : undefined;
+    const removed = !receipt && receipts.removed.find(item => item.taskId === taskId && item.id === id && item.id.startsWith(prefix));
+    const sessionId = receipt?.targetSessionId ?? (removed ? removed.sessionId : undefined);
+    // Retained receipts already store the exact task and delivery message pair.
+    const messageId = receipt?.messageId ?? (removed ? removed.id.slice(prefix.length) : undefined);
+    if (!sessionId || !messageId || !activation.canRead(sessionId)) return;
+    const text = await readScheduleResult(ctx, sessionId, messageId);
+    return activation.canRead(sessionId) ? text : undefined;
+  }
   if (recovery) {
     if ((await ctx.schedule.catalog()).length) writeFileSync(reviewPath, '', { flush: true });
     else {
@@ -214,5 +228,5 @@ export async function mountSchedules(ctx: Context, activation: {
       if (existsSync(reviewPath)) unlinkSync(reviewPath);
     }
   }
-  return { dispatch, markClosed: () => unlinkSync(runningPath) };
+  return { dispatch, result, markClosed: () => unlinkSync(runningPath) };
 }

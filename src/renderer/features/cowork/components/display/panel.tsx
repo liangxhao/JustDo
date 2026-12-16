@@ -2,14 +2,13 @@ import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
   FolderOpenIcon, GlobeAltIcon, RectangleStackIcon, Square2StackIcon, VideoCameraIcon,
 } from '@heroicons/react/24/outline';
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '@shared/protocol.js';
 import type { BrowserOpenTarget, RecordingOpenedRevision, RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
 import { localHtmlAddress, nativeHtmlInput } from '@shared/browser/local-html.js';
 import type { RecordingBodyDirection } from '@shared/browser/recording-network.js';
 import { defaultShortcuts, keyBinding } from '@shared/app/shortcuts.js';
-import type { Diagram } from '../../../../../../plugins/extensions/drawio/contracts.js';
 import { usePreferences } from '@/services/rendererPreferences';
 import { BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from '@/features/browser/BrowserPanel';
 import { AddressBar } from '@/features/browser/BrowserAddressBar';
@@ -23,8 +22,9 @@ import { SummaryDetail, type SummaryTab } from '@/features/cowork/components/dis
 import { SideChat } from '@/features/cowork/components/chat/side-chat';
 import { Terminal } from '@/features/cowork/components/terminal/terminal';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
+import { type MessageAppTab, useMessageApps } from '@/features/cowork/components/mcpApps/message-app-scope';
+import { drawioAppId } from '@/features/cowork/components/mcpApps/drawio-editors';
 import { AppIcon } from '@/shared/components/app-icon';
-import { DrawioIcon } from '../../../../../../plugins/extensions/drawio/icon';
 import { WorkspaceFileApps } from '@/features/cowork/components/shared/file-type-icon';
 import { useRecentFiles } from '@/features/cowork/components/preview/recent-files';
 import './panel.css';
@@ -35,22 +35,22 @@ const labels = {
     capacity: (limit: number) => '网页标签已达上限（' + limit + '）。请关闭部分标签，或在浏览器设置中提高上限。',
     loading: '正在加载应用…', failed: '部分应用连接失败', check: '检查插件设置',
     count: (n: number) => n + ' 个工具',
-    launch: '打开应用界面', back: '返回工具列表',
+    launch: '打开应用界面', back: '返回工具列表', appFromMessage: '来自消息，关闭标签可移回消息', returnApp: '移回消息',
     home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端', recording: '操作演示',
     files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用', subtasks: '子任务', deliverables: '交付文件',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
-    explain: '选择操作后补充要求并发送。调用服务前仍需确认。', use: '请调用工具',
+    explain: '选择操作后补充要求并发送。', use: '请调用工具',
   },
   en: {
     browserFailed: 'Cannot open this page. Try again or restart the app.',
     capacity: (limit: number) => 'Browser tab limit reached (' + limit + '). Close a tab or raise the limit in Browser settings.',
     loading: 'Loading apps…', failed: 'Some apps could not connect', check: 'Check plugin settings',
     count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
-    launch: 'Open app view', back: 'Back to tools',
+    launch: 'Open app view', back: 'Back to tools', appFromMessage: 'From a message. Closing returns the app to the message', returnApp: 'Return to message',
     home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal', recording: 'Browser demonstration',
     files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps', subtasks: 'Subtasks', deliverables: 'Delivered files',
     resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
-    explain: 'Choose an action, add instructions and send. Calls require confirmation.', use: 'Use tool',
+    explain: 'Choose an action, add instructions and send.', use: 'Use tool',
   },
 };
 
@@ -61,11 +61,21 @@ const toolIcons = { ...tools, ...summaryTools };
 type AppTab = `app:${string}`;
 type Tab = ToolTab | AppTab;
 type HomeTab = `home:${number}`;
-type Page = Tab | HomeTab | 'browser' | 'file' | 'drawio' | 'recording';
-type AppView = { tab: AppTab; tool: string; seq?: number };
+type Page = Tab | MessageAppTab | HomeTab | 'browser' | 'file' | 'recording';
 const firstHome: HomeTab = 'home:1';
 const isHome = (id: string): id is HomeTab => id.startsWith('home:');
 const isApp = (id: string): id is AppTab => id.startsWith('app:');
+const drawioTab = `app:${drawioAppId}` as const;
+const appLaunchers = (app: PanelApp) => app.manualTools ?? app.tools.filter(tool => tool.ui);
+
+function MessageAppDock({ id, active, expanded, allowFullscreen }: {
+  id: MessageAppTab; active: boolean; expanded: boolean; allowFullscreen: boolean;
+}) {
+  const attach = useMessageApps()?.attach;
+  const ref = useCallback((node: HTMLDivElement | null) => attach?.(id, node), [attach, id]);
+  return <div ref={ref} className="panel-page mcp-message-app-dock" data-tool="message-app"
+    hidden={!active} data-presentation={expanded ? 'expanded' : 'sidebar'} data-app-allow-fullscreen={allowFullscreen} />;
+}
 
 function replaceInOrder(order: string[], previous: string, next: string) {
   return order.includes(previous) ? order.filter(id => id !== next).map(id => id === previous ? next : id) :
@@ -100,17 +110,13 @@ interface Props {
   onWorkspaceNavigation(): void;
   onFileNavigationCheck(check?: () => boolean): void;
   onFileDirtyChange(dirty: boolean): void;
-  onDraw(): boolean;
-  onOpenDiagram(diagram: Diagram): void;
-  drawing?: { key: number; close(): boolean; render(active: boolean, close: () => void): ReactNode };
   onPlugins(): void;
   onBrowserSettings(section: BrowserSettingsTarget): void;
   onWorkspace(anchor: HTMLButtonElement): void;
   onDraft(value: string, images?: SelectedAttachment[]): void;
 }
 
-function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'state' | 'model' | 'locked' | 'onPlugins'> & {
-  onDraw(): void;
+function Apps({ state, locked, onPlugins, open }: Pick<Props, 'state' | 'locked' | 'onPlugins'> & {
   open(app: PanelApp): void;
 }) {
   const t = labels[i18nService.getLanguage()];
@@ -140,14 +146,16 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
         <p role="alert"><ExclamationTriangleIcon />{failed}</p>
         <button onClick={onPlugins}>{t.check}</button>
       </div>}
-      {model.drawEnabled && <button id="open-drawio" onClick={onDraw} title="Draw.io">
-        <span className="panel-app-mark"><DrawioIcon /></span><span>Draw.io</span>
-      </button>}
-      {state.apps?.filter(app => app.tools.length).map(app => {
+      {state.apps?.filter(app => app.tools.length || appLaunchers(app).length).map(app => {
+        const openers = appLaunchers(app);
+        const direct = openers.length === 1;
         const summary = t.count(app.tools.length);
-        return <button key={app.id} data-panel-app={app.name} aria-label={app.name} disabled={locked}
-          title={app.name + '\n' + summary} onClick={() => open(app)}>
-          <span className="panel-app-mark"><AppIcon app={app} /></span><span>{app.name}</span><small>{summary}</small>
+        const icon = direct ? openers[0].icons ?? app.icons : app.icons;
+        return <button key={app.id} data-panel-app={app.name} aria-label={app.name}
+          id={app.id === drawioAppId ? 'open-drawio' : undefined} disabled={locked && app.id !== drawioAppId}
+          title={app.name + (direct ? '' : '\n' + summary)} onClick={() => open(app)}>
+          <span className="panel-app-mark"><AppIcon app={{ ...app, icons: icon }} /></span><span>{app.name}</span>
+          {!direct && <small>{summary}</small>}
         </button>;
       })}
     </div>
@@ -159,15 +167,24 @@ function Apps({ state, model, locked, onDraw, onPlugins, open }: Pick<Props, 'st
 let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
-export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
-  drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
+export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onPlugins,
+  onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
   onOpenSummaryFile, browserRequest, onBrowserOpened, recordingRequest, onRecordingOpened,
   onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
+  const messageApps = useMessageApps();
+  const [restoreDrawio] = useState(() => model.drawEnabled ? messageApps?.editors.restore(sessionId, model.workspace) : undefined);
+  const blankDrawio = restoreDrawio?.retained.find(target => target.seq === undefined && !target.file);
+  const previousDrawio = restoreDrawio?.active;
+  const appReferences = [...(messageApps?.tabs ?? [])].filter(([, entry]) => entry.sessionId === sessionId);
   const { shortcuts, browserTabLimit } = usePreferences();
   const browser = useBrowser();
   const revealedBrowserTab = useRef<string>(undefined);
-  const [active, setActive] = useState<Page>(firstHome);
+  const [active, setActive] = useState<Page>(() => {
+    if (previousDrawio?.tab && appReferences.some(([id]) => id === previousDrawio.tab)) return previousDrawio.tab;
+    if (previousDrawio?.target.file) return 'file';
+    return previousDrawio && blankDrawio ? drawioTab : firstHome;
+  });
   const [reviewOpen, setReviewOpen] = useState(false);
   const [openedRevision, setOpenedRevision] = useState<{ workspace: string | undefined; revision: RecordingOpenedRevision }>();
   const savedReview = openedRevision?.workspace === model.workspace && openedRevision?.revision.source.sessionId === sessionId
@@ -214,7 +231,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const [order, setOrder] = useState<string[]>([firstHome]);
   const activePage = useRef(active);
   useLayoutEffect(() => { activePage.current = active; }, [active]);
-  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [tabs, setTabs] = useState<Tab[]>(() => blankDrawio ? [drawioTab] : []);
   const [file, selectFile] = useState<WorkspaceFileRequest>();
   const consumeFileRequest = useCallback((opened: WorkspaceFileRequest) => {
     selectFile(current => current === opened ? undefined : current);
@@ -249,15 +266,29 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     changeFileTabs([], '');
     selectFile(undefined);
   }, [model.workspace, sessionId, changeFileTabs]);
-  const [appView, setAppView] = useState<AppView>();
-  const closeFileApp = useCallback(() => setAppView(undefined), []);
+  const [appViews, setAppViews] = useState<ReadonlyMap<AppTab, string>>(() =>
+    blankDrawio ? new Map([[drawioTab, blankDrawio.tool]]) : new Map());
+  function selectAppView(tab: AppTab, tool?: string) {
+    setAppViews(current => {
+      if (current.get(tab) === tool) return current;
+      const next = new Map(current);
+      if (tool) next.set(tab, tool);
+      else next.delete(tab);
+      return next;
+    });
+  }
   useLayoutEffect(() => {
     if (state.sessionId) return;
     // Local files and browser tabs stay with the conversation across Host reloads.
-    setTabs(current => current.filter(tab => tab === 'files'));
-    setAppView(undefined);
+    setTabs(current => current.filter(tab => tab === 'files' || tab === drawioTab));
+    setAppViews(current => new Map([...current].filter(([tab]) => tab === drawioTab)));
   }, [state.sessionId]);
   const [maximized, maximize] = useState(false);
+  const allowFullscreen = !hidden && !state.approval && !state.question && !locked;
+  const appsReady = state.status !== Status.Starting;
+  const applyAppMode = (mode: 'inline' | 'fullscreen') => {
+    if (mode === 'inline' || allowFullscreen) maximize(mode === 'fullscreen');
+  };
   const [width, setWidth] = useState(520);
   const [resizing, setResizing] = useState(false);
   const resizeCleanup = useRef<() => void>();
@@ -328,10 +359,6 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     requestAnimationFrame(() => root.current?.querySelector<HTMLInputElement>('#launch-url')?.focus());
   }, [canAddHome]);
   useLayoutEffect(() => {
-    if (drawing?.key == null) return;
-    setActive('drawio');
-  }, [drawing?.key]);
-  useLayoutEffect(() => {
     const tab = browser?.approvedTab;
     if (!visible || !tab || tab.sessionId !== sessionId || tab.tabId !== browser.activeId ||
         tab.tabId === revealedBrowserTab.current) return;
@@ -340,22 +367,18 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     setActive('browser');
     onReveal();
   }, [browser, onReveal, sessionId, visible, replaceHome]);
-  useEffect(() => {
-    if (locked || !visible || state.status !== Status.Ready || !state.apps?.length) return;
-    function launch(event: Event) {
-      const row = state.messages.find(item => item.id === (event as CustomEvent).detail);
-      if (!row?.mcpView || !row.toolName) return;
-      const app = state.apps?.find(item => item.tools.some(tool =>
-        tool.name === row.toolName && tool.viewKey === row.mcpView?.key));
-      if (!app) return;
-      const tab: AppTab = `app:${app.id}`;
-      setAppView({ tab, tool: row.toolName, seq: row.mcpView.seq });
-      onReveal();
-      open(tab);
-    }
-    window.addEventListener('open-message-app', launch);
-    return () => window.removeEventListener('open-message-app', launch);
-  }, [locked, visible, state.status, state.apps, state.messages, onReveal, open]);
+  const request = messageApps?.request;
+  const lastMessageAppRequest = useRef<typeof request>(undefined);
+  useLayoutEffect(() => {
+    if (!visible || !request || lastMessageAppRequest.current === request || !messageApps?.tabs.has(request.id)) return;
+    lastMessageAppRequest.current = request;
+    onReveal();
+    setActive(request.id);
+    if (request.mode === 'inline' || request.mode === 'fullscreen' && allowFullscreen)
+      maximize(request.mode === 'fullscreen');
+    requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('[data-panel-tab=message-app][aria-selected=true]')
+      ?.focus({ preventScroll: true }));
+  }, [request, allowFullscreen, messageApps, onReveal, visible]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (!visible || event.defaultPrevented || event.repeat || event.isComposing ||
@@ -418,7 +441,15 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     return navigate(url);
   };
   const close = (tab: Tab) => {
-    if (isApp(tab)) setAppView(current => current?.tab === tab ? undefined : current);
+    if (isApp(tab)) {
+      const tool = appViews.get(tab);
+      if (tab === drawioTab && tool) {
+        const target = { sessionId, appId: drawioAppId, tool };
+        if (messageApps?.editors.allowClose([target]) === false) return false;
+        messageApps?.editors.close([target]);
+      }
+      selectAppView(tab);
+    }
     if (tab === 'review') selectReviewFile(undefined);
     setTabs(list => list.filter(item => item !== tab));
   };
@@ -427,7 +458,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const maxWidth = Math.max(minWidth, workbenchWidth - 360);
   const clamp = (pixels: number) => Math.max(minWidth, Math.min(maxWidth, Math.round(pixels)));
   const panelWidth = clamp(width);
-  const full = maximized && !hidden && !state.approval && !state.question && !locked;
+  const full = maximized && allowFullscreen;
   useLayoutEffect(() => () => resizeCleanup.current?.(), [full, hidden, visible]);
   function beginResize(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -472,10 +503,6 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     id, tool: 'home', title: t.home, icon: <GlobeAltIcon />,
     select: () => setActive(id), close: () => setHomes(list => list.filter(item => item !== id)),
   }));
-  if (drawing) descriptors.push({
-    id: 'drawio', title: 'Draw.io', tool: 'drawio', icon: <DrawioIcon />,
-    select: () => setActive('drawio'), close: drawing.close,
-  });
   if (showingReview && (!recording || active === 'recording')) descriptors.push({
     id: 'recording', tool: 'recording', title: t.recording, icon: <VideoCameraIcon />,
     select: () => setActive('recording'), close: () => { setReviewOpen(false); setOpenedRevision(undefined); },
@@ -515,12 +542,19 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     const appTab = isApp(tab);
     const appId = appTab ? tab.slice(4) : '';
     const app = appTab ? state.apps?.find(item => item.id === appId) : undefined;
+    const entry = appTab && app ? appLaunchers(app).find(tool => tool.name === appViews.get(tab)) : undefined;
     const Icon = tab === 'files' ? DocumentPlusIcon : toolIcons[tab as ToolTab];
     descriptors.push({
       id: tab, tool: appTab ? 'app' : tab,
-      icon: appTab ? <AppIcon app={app ?? { id: appId, name: t.app }} /> : <Icon />,
-      title: appTab ? app?.name ?? t.app : tab === 'files' ? t.browse : t[tab as ToolTab],
+      icon: appTab ? <AppIcon app={app ? { ...app, icons: entry?.icons ?? app.icons } : { id: appId, name: t.app }} /> : <Icon />,
+      title: appTab ? entry?.label || app?.name || t.app : tab === 'files' ? t.browse : t[tab as ToolTab],
       select: () => open(tab), close: () => close(tab),
+    });
+  }
+  for (const [id, entry] of appReferences) {
+    descriptors.push({
+      id, tool: 'message-app', title: entry.title, detail: t.appFromMessage, closeLabel: t.returnApp, reference: true,
+      icon: <AppIcon app={entry.app} />, select: () => setActive(id), close: () => messageApps?.unpin(id),
     });
   }
   for (const tab of fileTabs) {
@@ -621,11 +655,12 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
                 })}
               </div>
             </section>
-            <Apps state={state} model={model} locked={locked} onDraw={() => {
-              onWorkspaceNavigation();
-              if (drawing) setActive('drawio');
-              else if (onDraw() && isHome(page)) replaceHome(page, 'drawio');
-            }} onPlugins={onPlugins} open={app => openFromLauncher(`app:${app.id}`)} />
+            <Apps state={state} locked={locked} onPlugins={onPlugins} open={app => {
+              const tab: AppTab = `app:${app.id}`;
+              const entries = appLaunchers(app);
+              if (entries.length === 1 && !tabs.includes(tab)) selectAppView(tab, entries[0].name);
+              openFromLauncher(tab);
+            }} />
             <RecentSites onOpen={navigateFromLauncher} recent={browser?.recent} visible={visible} files={{
               paths: recentFiles.paths,
               remove: recentFiles.forget,
@@ -661,13 +696,14 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             preview={previewRecording} attach={attachRecording} onClose={() => { onWorkspaceNavigation(); void closeTabs(['recording']); }}
             onDraft={(value, images) => { maximize(false); onDraft(value, images); void reviewRecording('clear'); }} />
         </div>}
-        {drawing && <div className="panel-page" data-tool="drawio" hidden={page !== 'drawio'}>
-          {drawing.render(visible && !hidden && page === 'drawio', () => { void closeTabs(['drawio']); })}
-        </div>}
+        {appReferences.map(([id]) =>
+          <MessageAppDock key={id} id={id} active={appsReady && visible && !hidden && page === id} expanded={full && page === id}
+            allowFullscreen={allowFullscreen} />)}
         {tabs.filter(tab => tab !== 'files' || !model.workspace).map(tab => {
           const app = isApp(tab) ? state.apps?.find(item => item.id === tab.slice(4)) : undefined;
-          const view = appView?.tab === tab ? appView : undefined;
-          const firstView = app?.tools.find(item => item.ui);
+          const view = isApp(tab) ? appViews.get(tab) : undefined;
+          const openers = app ? appLaunchers(app) : [];
+          const firstView = openers[0];
           return <div key={tab} hidden={tab !== page} className="panel-page" data-tool={app ? 'app' : tab}>
           {requiresFolder(tab) && !model.workspace ? page === tab && <div className="panel-prompt">
             <p>{t.folder}</p>
@@ -675,25 +711,27 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
               onClick={event => onWorkspace(event.currentTarget)}>{t.chooseFolder}</button>
           </div> :
             tab === 'review' ? <Review workspace={model.workspace} focus={reviewFile} /> :
-            tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} /> :
-            tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} /> :
+            tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} agentTerminals={state.agentTerminals} /> :
+            tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} onOpenUrl={navigate} /> :
             tab === 'subtasks' || tab === 'deliverables' ? (page === tab &&
               <SummaryDetail tab={tab} state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
-            app && view ? <>
-              <button id={page === tab ? 'back-to-app' : undefined}
-                onClick={() => setAppView(undefined)}>‹ {t.back} · {app.name}</button>
-              <McpUi target={{ sessionId: state.sessionId, appId: app.id, tool: view.tool, seq: view.seq }}
-                active={visible && !hidden && page === tab} />
+            app && view && isApp(tab) && openers.some(item => item.name === view) ? <>
+              {openers.length > 1 && <button id={page === tab ? 'back-to-app' : undefined}
+                onClick={() => selectAppView(tab)}>‹ {t.back}</button>}
+              <McpUi target={{ sessionId, appId: app.id, tool: view }}
+                active={appsReady && visible && !hidden && page === tab} expanded={full && page === tab} allowFullscreen={allowFullscreen}
+                onDisplayMode={applyAppMode}
+                onClose={() => { void closeTabs([tab]); }} />
             </> :
             <section className="panel-prompt"><h2>{app?.name}</h2><p>{t.explain}</p>
-              {app?.tools.map(tool => <article key={tool.name}>
+              {[...(app?.tools ?? []), ...openers.filter(item => !app?.tools.some(tool => tool.name === item.name))].map(tool => <article key={tool.name}>
                 <strong>{tool.label}</strong>
-                {tool.description && <p>{tool.description}</p>}
+                {'description' in tool && typeof tool.description === 'string' && !!tool.description && <p>{tool.description}</p>}
                 <div>
-                  {tool.ui && <button id={tool === firstView && page === tab ? 'open-mcp-ui' : undefined}
-                    disabled={locked} onClick={() => { if (isApp(tab)) setAppView({ tab, tool: tool.name }); }}>{t.launch}</button>}
-                  <button disabled={locked} data-app-tool={tool.name}
-                    onClick={() => { maximize(false); onDraft(t.use + ' ' + tool.name + ' '); }}>{t.draft}</button>
+                  {openers.some(item => item.name === tool.name) && <button id={tool.name === firstView?.name && page === tab ? 'open-mcp-ui' : undefined}
+                    disabled={locked} onClick={() => { if (isApp(tab)) selectAppView(tab, tool.name); }}>{t.launch}</button>}
+                  {app?.tools.some(item => item.name === tool.name) && <button disabled={locked} data-app-tool={tool.name}
+                    onClick={() => { maximize(false); onDraft(t.use + ' ' + tool.name + ' '); }}>{t.draft}</button>}
                 </div>
               </article>)}
             </section>}
@@ -703,9 +741,10 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
           className="panel-page" data-tool="files">
           <Files workspace={model.workspace} sessionId={sessionId} panelVisible={visible && !hidden}
             active={visible && !hidden && (page === 'file' || page === 'files')} browse={page === 'files'}
+            appReady={appsReady}
+            expanded={full} allowAppFullscreen={allowFullscreen} onAppDisplayMode={applyAppMode}
             browseOpen={browse} browseRevision={browseRevision} onTreeVisibilityChange={setTreeVisible}
             request={file} onRequestConsumed={consumeFileRequest} apps={state.apps} onOpenUrl={navigate}
-            onOpenDiagram={model.drawEnabled ? onOpenDiagram : undefined} onOpenFileApp={closeFileApp}
             viewed={recentFiles.viewed} forget={recentFiles.forget} onFileTabsChange={changeFileTabs} onActivateFile={activateFile}
             toolbarTarget={toolbarTarget} treeTarget={treeTarget} onNavigationCheck={onFileNavigationCheck}
             onDirtyChange={onFileDirtyChange} />

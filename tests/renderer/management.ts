@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createServer } from 'node:http';
 import { dirname, resolve, sep } from 'node:path';
 import { type BaseWindow, BrowserWindow, clipboard, dialog, type SaveDialogOptions, shell } from 'electron';
-import { fileAppHtml, mcpHtml, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from '../mcp-apps/mcp-ui.js';
+import { createMcpFixture, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from '../mcp-apps/mcp-ui.js';
 import type { RuntimeSettings } from '../../src/shared/agents/runtime-settings.js';
-import { SessionRuntimeEvent } from '../../src/shared/protocol.js';
+import { SessionRuntimeEvent, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 
 interface Harness {
@@ -58,6 +56,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click('#new-session');
   await check('blank for management', "q('#prompt:enabled') && !root");
   const selected = (await state()).sessionId;
+  const attachmentText = '附件来自选中的原生会话。';
+  await run(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([${JSON.stringify(attachmentText)}], '管理验收.txt', { type: 'text/plain' }));
+    q('#prompt').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  })()`);
+  await check('native text attachment is staged', "q('[data-attachments=draft]')?.textContent.includes('管理验收.txt')");
   await send('会话管理测试');
   await reply(1);
   const output = resolve(directory, 'conversation.md');
@@ -277,8 +282,13 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       for (let i = 0; i < 100 && !existsSync(destination); i++) await delay(50);
       assert.equal(offeredExtension, format);
       const contents = readFileSync(destination, 'utf8');
-      if (format === 'json') assert.deepEqual(JSON.parse(contents).messages[0], { role: 'user', content: '会话管理测试' });
-      else assert.match(contents, /<article class="user">.*会话管理测试/);
+      if (format === 'json') assert.deepEqual(JSON.parse(contents).messages[0],
+        { role: 'user', content: '会话管理测试\n[附件: 管理验收.txt]' });
+      else {
+        assert.match(contents, /<article class="user">.*会话管理测试/);
+        assert.ok(contents.includes('data:text/plain;charset=utf-8;base64,' + Buffer.from(attachmentText).toString('base64')));
+        assert.match(contents, /download="管理验收\.txt"/);
+      }
     } finally {
       dialog.showSaveDialog = originalPicker;
     }
@@ -455,83 +465,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   assert.ok(!existsSync(staged) && existsSync(keptFiles));
   assert.equal(JSON.parse(readFileSync(cursor, 'utf8')).removals, undefined);
 
-  let calls = 0;
-  let timedCalls = 0;
-  let rejectBatchProbe = false;
   const token = process.platform === 'win32' ? randomUUID() : '';
-  const assets: string[] = [];
-  const icon = 'data:image/svg+xml;base64,' + Buffer.from(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="7" fill="#258970"/></svg>'
-  ).toString('base64');
-  const server = createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url !== '/mcp' && req.url !== '/updated' && req.url !== '/batch') {
-      assets.push(req.headers.cookie || req.headers.authorization || req.headers.referer ? 'credential' : req.url ?? '');
-      if (req.url === '/demo.css') {
-        res.writeHead(200, { 'content-type': 'text/css', 'set-cookie': 'test=1' }).end('body{--theme-check:loaded}');
-      } else if (req.url === '/demo.js') {
-        res.writeHead(200, { 'content-type': 'text/javascript' }).end('window.scriptCheck = true;');
-      } else if (req.url === '/redirect.js') {
-        res.writeHead(302, { location: '/unexpected.js' }).end();
-      } else res.writeHead(404).end();
-      return;
-    }
-    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
-    if (req.url === '/updated' && token && req.headers.authorization !== 'Bearer ' + token) {
-      res.writeHead(403).end();
-      return;
-    }
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
-    if (body.id == null) { res.writeHead(202).end(); return; }
-    if (rejectBatchProbe && req.url === '/batch' && body.method === 'tools/list') {
-      res.writeHead(503).end();
-      return;
-    }
-    if (body.method === 'tools/call' && body.params?.arguments?.word === 'timeout') {
-      timedCalls++;
-      return;
-    }
-    const result = body.method === 'initialize' ? {
-      protocolVersion: body.params.protocolVersion, capabilities: { tools: {}, resources: {} },
-      serverInfo: { name: 'local', version: '1', icons: [{ src: icon }] },
-    } : body.method === 'tools/list' ? {
-      tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { word: { type: 'string' } } },
-        _meta: { ui: { resourceUri: 'ui://local/form.html' } } },
-        { name: 'form', inputSchema: { type: 'object' }, _meta: {
-          ui: { resourceUri: 'ui://local/form.html' },
-          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.csv'] }] },
-        } },
-        { name: 'spreadsheet_file', title: '文件查看器', inputSchema: { type: 'object' }, _meta: {
-          ui: { resourceUri: 'ui://local/file.html', visibility: ['app'] },
-          'openai/ui': { entrypoints: [{ type: 'file', extensions: ['.xlsx', '.csv'] }] },
-        } }],
-    } : body.method === 'resources/read' && body.params?.uri === 'ui://local/file.html' ? {
-      contents: [{ uri: 'ui://local/file.html', mimeType: 'text/html;profile=mcp-app', text: fileAppHtml }],
-    } : body.method === 'resources/read' ? {
-      contents: [{ uri: 'ui://local/form.html', mimeType: 'text/html;profile=mcp-app', text: mcpHtml,
-        _meta: { ui: { csp: { resourceDomains: assets.length ? [] : ['http://' + req.headers.host, 'http://127.0.0.1:1'] } } } }],
-    } : { content: [{ type: 'text', text: 'echo-' + body.params?.arguments?.word }] };
-    if (body.method === 'tools/call') calls++;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
-  });
-  // The OS may assign a port that Fetch reserves for a different protocol.
-  let address;
-  for (;;) {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    address = server.address();
-    assert.ok(address && typeof address !== 'string');
-    try {
-      const response = await fetch('http://127.0.0.1:' + address.port + '/mcp');
-      await response.body?.cancel();
-      break;
-    } catch (error) {
-      await new Promise<void>(done => server.close(() => done()));
-      if (!(error instanceof Error && error.cause instanceof Error && error.cause.message === 'bad port')) throw error;
-    }
-  }
+  const fixture = await createMcpFixture(token);
+  const { assets, icon, url: mcpURL } = fixture;
   try {
     const samplePlugin = resolve(plugins, 'sample.mjs');
     const plugin = (version: number) => writeFileSync(samplePlugin, [
@@ -592,7 +528,6 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       q('.mcp-transfer[open] #mcp-import-input') &&
       !q('.mcp-transfer[open] footer') &&
       document.querySelectorAll('.mcp-transfer[open] button[aria-label="关闭"]').length === 1`);
-    const mcpURL = 'http://127.0.0.1:' + address.port + '/mcp';
     const imports = JSON.stringify({ mcpServers: {
       local: { type: 'http', url: mcpURL }, invalid: { url: 'https://user:password@model.example/mcp' },
       localProgram: { command: 'node', args: ['fixture.mjs'] },
@@ -617,7 +552,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('.probe-mcp');
     await check('MCP tool list connection test', "q('.probe-mcp[data-probe=ok]')");
     const afterProbe = await state();
-    assert.equal(calls, 0);
+    assert.equal(fixture.calls, 0);
     assert.equal(afterProbe.sessionId, beforeProbe.sessionId);
     await click('#add-mcp');
     await run("input('#mcp-name','second')");
@@ -628,21 +563,21 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       .find(item => item.name === 'second');
     assert.ok(secondService);
     const second = `[data-extension=mcp][data-extension-id="${secondService.id}"]`;
-    rejectBatchProbe = true;
+    fixture.rejectBatchProbe(true);
     await check('all connected MCP services can be tested together', "q('#test-all-mcp:enabled')");
     await click('#test-all-mcp');
     await check('bulk test reports both MCP results without running tools', `
       q('.mcp-bulk-probe[open] [role=status]')?.textContent.trim() === '已测试 2/2 个 MCP' &&
       q('.mcp-bulk-probe .mcp-test-status[data-result=ok]')?.closest('li').querySelector('strong')?.textContent === 'local' &&
       q('.mcp-bulk-probe .mcp-test-status[data-result=unavailable]')?.closest('li').querySelector('strong')?.textContent === 'second'`);
-    assert.equal(calls, 0);
+    assert.equal(fixture.calls, 0);
     assert.equal((await state()).sessionId, beforeProbe.sessionId);
     await capture('desktop-mcp-test-all.png');
     await click('.mcp-bulk-probe header button');
     await check('batch results also appear on the MCP cards', `
       q('[data-extension-id="${originalService.id}"] .probe-mcp[data-probe=ok]') &&
       q('${second} .probe-mcp[data-probe=unavailable]')`);
-    rejectBatchProbe = false;
+    fixture.rejectBatchProbe(false);
     await click(second + ' .edit-mcp');
     await run("(() => {const confirm=window.confirm;window.confirm=()=>true;try{q('.remove-extension').click();}finally{window.confirm=confirm;}})()");
     await registered('mcp_second_echo', false);
@@ -652,7 +587,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await click('.edit-mcp');
     await check('MCP editor', "q('#mcp-name')?.value === 'local' && q('#mcp-url').value.endsWith('/mcp')");
     await check('disabled MCP has no active connection to probe', "q('#test-mcp:disabled')");
-    await run("input('#mcp-url', 'http://127.0.0.1:" + address.port + "/updated')");
+    await run(`input('#mcp-url', ${JSON.stringify(new URL('/updated', mcpURL).href)})`);
     if (token) {
       await run("(() => {const el=q('#mcp-auth');el.value='Bearer';el.dispatchEvent(new Event('change',{bubbles:true}));})()");
       await check('MCP credential entry', "q('#mcp-secret')");
@@ -684,32 +619,33 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await verifyAppIcon('[data-panel-tab=app][aria-selected=true]');
     await check('MCP action', "q('[data-app-tool=mcp_local_echo]:enabled')");
     await verifyMcpUi({ run, click, check, capture, assets });
-    assert.equal(calls, 1);
-    calls = 0;
+    assert.equal(fixture.calls, 1);
+    fixture.resetCalls();
     await check('MCP tools restored', "q('[data-app-tool=mcp_local_echo]:enabled')");
     await click('[data-app-tool=mcp_local_echo]');
     await check('MCP draft only', "q('#prompt').value.includes('mcp_local_echo')");
-    assert.equal(calls, 0);
+    assert.equal(fixture.calls, 0);
     await click('#panel-close');
     await send('调用外部服务');
-    await check('remote approval', "q('#allow-once:enabled') && q('#approval-content').textContent.includes('sample')");
-    assert.equal(calls, 0);
-    await click('#allow-once');
     await reply(5);
-    assert.equal(calls, 1);
+    assert.equal(fixture.calls, 1);
     assert.ok((await state()).messages.at(-2)?.text.includes('echo-sample'));
-    await verifyMcpMessage({ click, check });
+    await verifyMcpMessage({ run, click, check });
     assert.ok(!(await state()).registeredTools?.includes('mcp_local_spreadsheet_file'));
     writeFileSync(resolve(directory, 'workspace', '文件应用.xlsx'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]));
     writeFileSync(resolve(directory, 'workspace', '多个处理器.csv'), 'a,b\n1,2');
     await verifyMcpFile({ run, click, check }, verifyAppIcon);
-    assert.equal(calls, 1);
+    assert.equal(fixture.calls, 2);
     const defaults = await run<RuntimeSettings>('window.harness.runtimeSettings()');
     const selectRuntime = async (runtime: RuntimeSettings) => {
       await run(`window.harness.runtimeSettings(${JSON.stringify(runtime)})`);
       await check('runtime reconnect keeps the current conversation', `q('#prompt:enabled') &&
         (await window.harness.state()).sessionId === ${JSON.stringify(selected)}`);
     };
+    await selectRuntime({ ...defaults, mcpAppsEnabled: false });
+    await check('MCP Apps can be disabled without removing independent tools', `!q('[data-message-app]') &&
+      (await window.harness.state()).registeredTools?.includes('mcp_local_echo') &&
+      !(await window.harness.state()).registeredTools?.some(name => ['read_diagram', 'update_diagram'].includes(name))`);
     for (const [index, limit] of [1, 2].entries()) {
       await selectRuntime({ ...defaults, maxParallelToolCalls: limit, mcpToolTimeoutSeconds: 1 });
       const offset = (await state()).messages.length;
@@ -720,12 +656,11 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       assert.equal(Math.max(...toolResults.map(message => Number(message.text))), limit);
     }
     await send('MCP timeout test');
-    await check('approval precedes MCP timeout', "q('#allow-once:enabled') && q('#approval-content').textContent.includes('timeout')");
-    assert.equal(timedCalls, 0);
+    await check('MCP turn running without an approval',
+      `(await window.harness.state()).status === '${Status.Running}' && !q('#pending-approval')`);
     await assert.rejects(run(`window.harness.runtimeSettings(${JSON.stringify(defaults)})`));
-    await click('#allow-once');
     await reply(8);
-    assert.equal(timedCalls, 1);
+    assert.equal(fixture.timedCalls, 1);
     assert.ok((await state()).messages.at(-2)?.isError);
     await selectRuntime(defaults);
     await click('#nav-plugins');
@@ -733,7 +668,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     mkdirSync(folder, { recursive: true });
     function bundleManifest(version: string) {
       writeFileSync(resolve(folder, 'package.json'), JSON.stringify({
-        name: 'local-directory', version, description: 'Local reporting tools', dsh: { bundle: { patch: './cordis.patch.yml' } },
+        name: 'local-directory', version, description: '**Local reporting** tools <script>example</script>',
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
       }));
     }
     bundleManifest('1.0.0');
@@ -748,9 +684,10 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       .find(item => item.name === 'local-directory');
     assert.ok(bundle);
     await click(`[data-extension-id="${bundle.id}"] .plugin-hub-card-opener`);
-    await check('installed bundle details show the package version and components', `
+    await check('installed bundle details format its description and show the package version and components', `
       q('.plugin-hub-detail[open] h2')?.textContent === 'local-directory' &&
-      q('.plugin-hub-detail[open] .plugin-hub-detail-description')?.textContent === 'Local reporting tools' &&
+      q('.plugin-hub-detail[open] .plugin-hub-detail-description strong')?.textContent === 'Local reporting' &&
+      !q('.plugin-hub-detail[open] .plugin-hub-detail-description script') &&
       q('.plugin-hub-detail[open] .extension-version code')?.textContent === '1.0.0' &&
       q('.plugin-hub-detail[open] .extension-bundle-components code')?.textContent === './tool.mjs'`);
     await check('folder icon is to the left of removal',
@@ -859,10 +796,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       (await window.harness.state()).sessionId === '${selected}'`);
     await checkFilesRemoved(copyFiles);
     assert.ok(!(await state()).sessions?.some(row => row.id === copy.sessionId));
-    assert.equal(calls, 1);
-    console.info('[DesktopVerify] Passed chat management, skill import, plugin toggling and MCP approval');
+    assert.equal(fixture.calls, 2);
+    console.info('[DesktopVerify] Passed chat management, skill import, plugin toggling, direct MCP calls and MCP Apps presentation and approval');
   } finally {
-    server.close();
-    server.closeAllConnections();
+    await fixture.close();
   }
 }

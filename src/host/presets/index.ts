@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-plan-mode';
 import TokenMeter from '@deepseek-ai/dsh-token-meter';
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools';
 
-import { Preset, isPresetCommand, isPresetId, maxPlanReviewCharacters, type PresetId, type PresetSessionView } from '../../shared/cowork/presets.js';
+import { Preset, isPresetCommand, isPresetId, maxPlanReviewCharacters, type PresetCommandResult, type PresetId, type PresetSessionView } from '../../shared/cowork/presets.js';
 import { HostStartupReason } from '../../shared/agents/host-startup.js';
 import { mountCreatorInspection } from './creator.js';
 import { mountPtcRuntime, ptcRegistryPlugin } from './ptc.js';
@@ -40,7 +40,8 @@ export interface PresetFeatures {
   view(agent: Agent): PresetSessionView;
   toolNames(agent: Agent): string[];
   select(agent: Agent, id: PresetId): Promise<void>;
-  runCommand(agent: Agent, line: string, signal: AbortSignal): Promise<string | undefined>;
+  runCommand(agent: Agent, line: string, signal: AbortSignal): Promise<PresetCommandResult>;
+  settlePlanExit(agent: Agent): void;
 }
 
 export async function mountPresetFeatures(ctx: Context,
@@ -59,6 +60,7 @@ export async function mountPresetFeatures(ctx: Context,
   await ctx.plugin(Compact);
   await ctx.plugin(Goals);
   const defaultPreset = options.defaultPreset ?? Preset.Standard;
+  const requestedPlanExits = new WeakSet<Agent>();
   await ctx.plugin(AgentPresets, { default: defaultPreset });
   await mountCreatorInspection(ctx);
   const workspacePolicy = ctx.get('sandboxPolicy');
@@ -210,9 +212,25 @@ export async function mountPresetFeatures(ctx: Context,
     },
     async runCommand(agent, line, signal) {
       if (!isPresetCommand(line)) throw new HarnessError('This command is unavailable.', 'COMMAND_NOT_AVAILABLE');
-      const response = await ctx.commands.execute(agent, line, [], signal);
-      if (!response) throw new HarnessError('This preset does not provide that command.', 'COMMAND_NOT_AVAILABLE');
-      return response.result.text;
+      const exit = line === '/plan off';
+      if (exit) requestedPlanExits.add(agent);
+      try {
+        const response = await ctx.commands.execute(agent, line, [], signal);
+        if (!response) throw new HarnessError('This preset does not provide that command.', 'COMMAND_NOT_AVAILABLE');
+        return response.result;
+      } finally {
+        if (exit && planMode(agent)?.get(agent).pending !== false) requestedPlanExits.delete(agent);
+      }
+    },
+    settlePlanExit(agent) {
+      if (!requestedPlanExits.delete(agent)) return;
+      const controller = planMode(agent);
+      const plan = controller?.get(agent);
+      if (!controller || !plan?.active || plan.pending !== false) return;
+      // If this was the final step, the native controller is still holding
+      // the exit in memory. Clear the pending choice between turns and let
+      // the controller commit the user's selection to the native session.
+      if (controller.set(agent, true) === 'cancelled') controller.set(agent, false);
     },
   };
 }

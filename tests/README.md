@@ -15,6 +15,7 @@
 | `workspace-window/` | 右侧工作区、文件树、文件预览、终端和 Git 工作树 |
 
 - `npm test` 构建应用并运行 Electron 验收。入口为 `tooling/run.ts`，模型和网络用例使用本机测试服务。
+- Windows PowerShell 可通过 `$env:TEST_MCP_APPS_ONLY='1'` 后运行 `npm test` 单独验收 MCP Apps。`TEST_DRAWIO_ONLY` 对应 Draw.io 专项。
 - `npm run test:workspace` 在 Node 下运行 `package.json` 列出的用例。Chromium 代理用例需要 Electron，HTTPS 用例需要 OpenSSL。
 - `npm run test:live` 通过同一个 Electron 入口使用应用设置中已保存的本机回环模型，检查两轮真实对话与上下文恢复。
 - `node --test tests/browser/browser-transport-requests.mjs tests/browser/browser-authentication-smoke.mjs` 验证认证请求范围。后一个用例在 Windows 上使用 Electron 和 OpenSSL 的临时证书验证实际通道。

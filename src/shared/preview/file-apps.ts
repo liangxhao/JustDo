@@ -1,7 +1,6 @@
 import type { PanelApp } from '../protocol.js';
-import { filePreviewKind } from './file-preview.js';
 
-export const OpenedFileMethod = 'ui/read-opened-file';
+export { OpenedFileMethod } from '../../../plugins/sdk/app-plugin-sdk/mcp-app.js';
 
 const extension = /^\.[a-z\d][a-z\d_-]{0,31}$/;
 
@@ -30,6 +29,12 @@ export function fileAppExtensions(metadata: unknown): string[] {
   return [...result];
 }
 
+export function hasGlobalAppEntry(metadata: unknown) {
+  if (!metadata || typeof metadata !== 'object') return false;
+  const { entrypoints } = metadata as { entrypoints?: unknown };
+  return Array.isArray(entrypoints) && entrypoints.length <= 64 && entrypoints.some(entry => entry?.type === 'global');
+}
+
 export function matchingFileApps(apps: readonly PanelApp[] | undefined, path: string) {
   const value = fileAppExtension(path);
   if (!value || !apps) return [];
@@ -37,8 +42,7 @@ export function matchingFileApps(apps: readonly PanelApp[] | undefined, path: st
     .map(tool => ({ appId: app.id, tool: tool.name, label: tool.label || app.name })));
 }
 
-export function defaultFileApp(apps: readonly PanelApp[] | undefined, path: string, drawEnabled = false) {
-  if (drawEnabled && filePreviewKind(path) === 'drawio') return;
+export function defaultFileApp(apps: readonly PanelApp[] | undefined, path: string) {
   const candidates = matchingFileApps(apps, path);
   return candidates.length === 1 ? candidates[0] : undefined;
 }

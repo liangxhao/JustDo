@@ -55,7 +55,7 @@
 #new-session:hover:enabled, .sessions button:hover:enabled, .sessions [aria-current=page] {
   background: var(--surface);
 }
-#new-session svg, .room > header svg, .diagrams svg { width: 16px; height: 16px; flex: none; }
+#new-session svg, .room > header svg { width: 16px; height: 16px; flex: none; }
 
 .search, .sessions button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
  .find-chats .search {
@@ -134,17 +134,6 @@
 }
 .workspace { flex: none; border-left: 1px solid var(--border); }
 .workspace > header { border-bottom: 1px solid var(--border); }
-.diagrams button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--surface-raised);
-}
-.diagrams { display: flex; gap: 8px; overflow-x: auto; padding: 2px 1px 8px; }
-.diagrams button { flex: none; padding: 6px 10px; font-size: 13px; border: 1px solid var(--border); }
-.diagrams button:hover { color: var(--primary); background: var(--primary-muted); }
 
 .thread[data-empty=true] { justify-content: safe center; overflow-y: auto; }
 .welcome { margin: 24px 20px 40px; text-align: center; }
@@ -190,6 +179,13 @@
 .composer-leading, .composer-actions { display: flex; align-items: center; max-width: 100%; min-width: 0; gap: 4px; }
 .composer-leading { flex-wrap: wrap; }
 .composer-actions { flex: 1 1 10rem; justify-content: flex-end; margin-inline-start: auto; }
+.composer-command-feedback {
+  display: block;
+  margin: 1px 7px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: end;
+}
 .composer-context-meter { flex: none; }
 #composer-context-usage {
   display: grid;

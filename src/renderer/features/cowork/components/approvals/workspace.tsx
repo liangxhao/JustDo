@@ -1,6 +1,6 @@
 import './workspace.css';
 
-import { CommandLineIcon, ComputerDesktopIcon, DocumentPlusIcon, PencilSquareIcon, ServerIcon } from '@heroicons/react/24/outline';
+import { CommandLineIcon, ComputerDesktopIcon, DocumentPlusIcon, PencilSquareIcon } from '@heroicons/react/24/outline';
 
 import { DrawioIcon } from '../../../../../../plugins/extensions/drawio/icon';
 import { i18nService } from '@/services/i18n';
@@ -12,7 +12,7 @@ const labels = {
     patch: '允许对工作目录应用此补丁吗？', patchContent: '补丁内容',
     command: '允许运行这条命令吗？', background: '允许在后台运行这条命令吗？', cwd: '运行目录', shell: '命令解释器',
     warning: '命令遵循「沙箱与隔离」中的执行方式。本机执行可修改工作目录外的文件。命令可以联网，输出会发送给模型。停止无法撤销已发生的操作。',
-    mcp: '调用 MCP 工具', params: '调用参数', mcpWarning: '参数会发送给指定的 MCP 服务，操作可能修改远程数据。',
+    params: '调用参数',
     computer: '允许本次电脑操作吗？', application: '允许助手访问该应用吗？', appAllow: '允许本会话',
     deviceWarning: '请核对下方操作。截图会保存到本机会话并发送给模型。键鼠动作可能提交数据，停止无法撤销。',
     drawio: '允许本次画布操作吗？', drawingWarning: '读取会将全部页面发送给模型并保存到会话。替换只更新当前画布，文件仍需手动保存。',
@@ -28,7 +28,7 @@ const labels = {
     patch: 'Apply this patch in the working folder?', patchContent: 'Patch contents',
     command: 'Run this command?', background: 'Run this command in the background?', cwd: 'Working directory', shell: 'Interpreter',
     warning: 'The command follows Sandbox & isolation settings. Local execution can change files outside the working folder. Commands can use the network and their output goes to the model. Stopping cannot undo changes.',
-    mcp: 'Call MCP tool', params: 'Arguments', mcpWarning: 'Arguments will be sent to the specified MCP service. This action may change remote data.',
+    params: 'Arguments',
     browser: 'Allow this browser action?', webWarning: 'Page content may be sent to the model. Clicking, filling, pressing a key or selecting an option may submit data. Check the page and action.',
     allow: 'Allow once', deny: 'Deny',
   },
@@ -45,18 +45,17 @@ export function FileApproval({ approval, workspace, disabled, onDecide }: {
   const command = approval.kind === 'command';
   const edit = approval.kind === 'edit';
   const patch = approval.kind === 'patch';
-  const mcp = approval.kind === 'mcp';
   const computer = approval.kind === 'computer';
   const application = computer && approval.scope === 'application';
   const drawing = approval.kind === 'drawio';
   const browser = approval.kind === 'browser';
   const requiresWorkspace = command || edit || patch || approval.kind === 'create';
-  const Icon = drawing ? DrawioIcon : computer ? ComputerDesktopIcon : mcp ? ServerIcon :
+  const Icon = drawing ? DrawioIcon : computer ? ComputerDesktopIcon :
     command ? CommandLineIcon : edit || patch ? PencilSquareIcon : DocumentPlusIcon;
   return <section id="pending-approval" aria-labelledby="approval-label">
     <h3 id="approval-label"><Icon />{application ? t.application : approval.background ? t.background : t[approval.kind]}</h3>
     <div className="approval-preview" key={approval.id} tabIndex={0}>
-      {(command || mcp) && <p role="alert">{mcp ? t.mcpWarning : t.warning}</p>}
+      {command && <p role="alert">{t.warning}</p>}
       {command && <span>{t.cwd}</span>}
       {browser && <p role="alert">{t.webWarning}</p>}
       {computer && !application && <p role="alert">{t.deviceWarning}</p>}
@@ -68,7 +67,7 @@ export function FileApproval({ approval, workspace, disabled, onDecide }: {
         <span>{t.before}</span>
         <pre id="approval-before" tabIndex={0} dir="ltr" style={{ whiteSpace: 'pre-wrap' }}>{approval.before}</pre>
       </>}
-      {!application && (mcp || browser || computer || drawing ? <span>{t.params}</span>
+      {!application && (browser || computer || drawing ? <span>{t.params}</span>
         : command ? <span>{t.shell} · {navigator.userAgent.includes('Windows') ? 'PowerShell' : 'Bash'}</span>
         : patch ? <span>{t.patchContent}</span>
         : <span>{edit && t.after + ' · '}{approval.content ? t.content : t.empty}</span>)}

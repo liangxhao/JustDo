@@ -1,107 +1,109 @@
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow } from 'electron';
 
+import {
+  drawioApplyTool, drawioInspectTool, drawioSnapshotTool, type CanvasView,
+} from '../../../../plugins/extensions/drawio/contracts.js';
 import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
-import type { CanvasReply, CanvasRequest, CanvasView } from '../../../../plugins/extensions/drawio/contracts.js';
 import { type CanvasAction, checkUpdate } from '../../../../plugins/extensions/drawio/editing.js';
-import { CanvasChannel } from '../../../shared/plugins/app/drawio-channels.js';
+import type { BrowserToolResult } from '../../../shared/protocol.js';
 
 type Owner = { sessionId: string; runId: string };
 type Read = Owner & { view: CanvasView; version: string };
 type Proposal = Read & { id: string; action: CanvasAction };
-type Listen = (channel: string, handler: (id: unknown, reply: unknown) => unknown) => void;
+type Call = (owner: Owner, name: string, args: object, deadline: number, signal: AbortSignal) => Promise<unknown>;
 
-function same(view: CanvasView, expected: CanvasView) {
-  return view.canvasId === expected.canvasId && view.revision === expected.revision && view.title === expected.title;
+const invalid = () => new Error('Unavailable or changed diagram');
+
+function canvas(value: unknown) {
+  const result = value as Partial<CanvasView> & { xml?: unknown } | undefined;
+  if (typeof result?.canvasId !== 'string' || !result.canvasId || result.canvasId.length > 128 ||
+      typeof result.title !== 'string' || result.title.length > 160 || typeof result.revision !== 'number' ||
+      !Number.isSafeInteger(result.revision) || result.revision < 0 ||
+      (result.diagramId !== undefined && (typeof result.diagramId !== 'string' || result.diagramId.length > 128))) throw invalid();
+  const view: CanvasView = { canvasId: result.canvasId, revision: result.revision, title: result.title, diagramId: result.diagramId };
+  return { view, xml: result.xml };
 }
 
-// Only the title and revision cross IPC before consent. The version is a
-// single-use reference to the approved editor snapshot, not a file path.
-export function drawingControl(win: BrowserWindow, listen: Listen, language: () => string) {
+function sameIdentity(a: CanvasView, b: CanvasView) {
+  return a.canvasId === b.canvasId && a.diagramId === b.diagramId && a.title === b.title;
+}
+
+function same(a: CanvasView, b: CanvasView) {
+  return sameIdentity(a, b) && a.revision === b.revision;
+}
+
+// Only metadata crosses before consent. Both phases of replacement stay bound
+// to the same editor, revision, run, and one-use approval.
+export function drawingControl(call: Call, language: () => string) {
   let read: Read | undefined;
   let proposal: Proposal | undefined;
-  let pending: { id: string; expiresAt: number; canCommit: boolean; finish(reply?: unknown): void } | undefined;
-  const invalid = () => new Error('Unavailable or changed diagram');
+  let operation: AbortController | undefined;
 
   function reset() {
-    pending?.finish();
+    operation?.abort();
+    operation = undefined;
     proposal = undefined;
     read = undefined;
-  }
-
-  listen(CanvasChannel.Reply, (id, value) => {
-    if (pending && id === pending.id) pending.finish(value);
-  });
-
-  // The initial delivery only checks the frame. Issue one short-lived commit
-  // grant after the editor acknowledges readiness, never after stop or reset.
-  listen(CanvasChannel.Commit, id => {
-    if (!pending?.canCommit || pending.id !== id || Date.now() >= pending.expiresAt) return 0;
-    pending.canCommit = false;
-    return Math.min(pending.expiresAt, Date.now() + 750);
-  });
-
-  function request(owner: Owner, action: { action: 'inspect' } |
-    { action: 'read'; view: CanvasView; version: string } |
-    { action: 'replace'; view: CanvasView; version: string; xml: string }) {
-    if (pending || win.isDestroyed()) throw invalid();
-    const id = randomUUID();
-    return new Promise<CanvasReply>((resolve, reject) => {
-      function finish(value?: unknown) {
-        if (pending?.id !== id) return;
-        const uncommitted = pending.canCommit;
-        pending = undefined;
-        clearTimeout(timer);
-        const reply = value as CanvasReply;
-        if (uncommitted || typeof reply?.canvasId !== 'string' || !reply.canvasId || !Number.isSafeInteger(reply.revision) ||
-            typeof reply.title !== 'string' || ('view' in action && reply.canvasId !== action.view.canvasId))
-          reject(invalid());
-        else resolve(reply);
-      }
-      const timer = setTimeout(finish, 8000);
-      const expiresAt = Date.now() + 7000;
-      pending = { id, finish, expiresAt, canCommit: action.action === 'replace' };
-      win.webContents.send(CanvasChannel.Request, {
-        id, expiresAt, sessionId: owner.sessionId, runId: owner.runId, ...action,
-      } satisfies CanvasRequest);
-    });
   }
 
   async function prepare(raw: unknown, owner: Owner) {
-    if (pending || proposal) throw invalid();
+    if (operation || proposal) throw invalid();
     const action: CanvasAction = (raw as CanvasAction)?.action === 'read' ? { action: 'read' } : checkUpdate(raw);
-    if (action.action === 'replace' && (!read || action.version !== read.version ||
-        owner.runId !== read.runId || owner.sessionId !== read.sessionId)) throw invalid();
-    const view = await request(owner, { action: 'inspect' });
-    if (action.action === 'replace' && (!read || !same(view, read.view))) throw invalid();
-    const id = randomUUID();
-    const zh = language() === 'zh';
-    const path = (action.action === 'read' ? (zh ? '读取画布' : 'Read canvas') :
-      (zh ? '替换画布' : 'Replace canvas')) + ' · ' + view.title;
-    const content = action.action === 'read'
-      ? (zh ? '读取所有页面，包括未保存的编辑。' : 'Read every page, including unsaved edits.')
-      : action.summary + '\n\n' + action.xml;
-    proposal = { sessionId: owner.sessionId, runId: owner.runId, id, view, action,
-      version: action.action === 'read' ? randomUUID() : action.version };
-    return { id, path, content };
+    const saved = read;
+    if (action.action === 'replace' && (!saved || saved.version !== action.version ||
+        owner.runId !== saved.runId || owner.sessionId !== saved.sessionId)) throw invalid();
+    const controller = new AbortController();
+    operation = controller;
+    try {
+      const { view } = canvas(await call(owner, drawioInspectTool, saved && action.action === 'replace' ?
+        { view: saved.view } : {}, Date.now() + 7000, controller.signal));
+      if (controller.signal.aborted || action.action === 'replace' && (!saved || !same(view, saved.view))) throw invalid();
+      const id = randomUUID();
+      const zh = language() === 'zh';
+      const path = (action.action === 'read' ? (zh ? '读取画布' : 'Read canvas') :
+        (zh ? '替换画布' : 'Replace canvas')) + ' · ' + view.title;
+      const content = action.action === 'read'
+        ? (zh ? '读取所有页面，包括未保存的编辑。' : 'Read every page, including unsaved edits.')
+        : action.summary + '\n\n' + action.xml;
+      proposal = { sessionId: owner.sessionId, runId: owner.runId, id, view, action,
+        version: action.action === 'read' ? randomUUID() : action.version };
+      return { id, path, content };
+    } finally {
+      if (operation === controller) operation = undefined;
+    }
   }
 
-  async function execute(id: string) {
-    if (!proposal || proposal.id !== id) throw invalid();
-    const current = proposal;
-    const { action, view, version, sessionId, runId } = current;
+  async function execute(id: string): Promise<BrowserToolResult> {
+    if (!proposal || proposal.id !== id || operation) throw invalid();
+    const approved = proposal;
+    const { action, view, version, sessionId, runId } = approved;
     proposal = undefined;
     read = undefined;
-    if (action.action === 'read') {
-      const result = await request(current, { action: 'read', view, version });
-      const { xml } = validateDiagram({ xml: result.xml });
-      read = { version, sessionId, runId, view: {
-        canvasId: result.canvasId, title: result.title, revision: result.revision,
-      } };
-      return { text: JSON.stringify({ version, xml }) };
+    const controller = new AbortController();
+    operation = controller;
+    const expiresAt = Date.now() + 7000;
+    const input = { id, view, version, expiresAt };
+    try {
+      if (action.action === 'read') {
+        const result = canvas(await call(approved, drawioSnapshotTool, input, expiresAt, controller.signal));
+        // The editor checks the exact starting revision and commits any active label edit before serializing.
+        if (controller.signal.aborted || !sameIdentity(view, result.view) || result.view.revision < view.revision) throw invalid();
+        const { xml } = validateDiagram({ xml: result.xml });
+        read = { version, sessionId, runId, view: result.view };
+        return { text: JSON.stringify({ version, xml }) };
+      }
+      const checked = canvas(await call(approved, drawioApplyTool, { ...input, phase: 'check' }, expiresAt, controller.signal));
+      if (controller.signal.aborted || !same(view, checked.view)) throw invalid();
+      const commit = Math.min(expiresAt, Date.now() + 750);
+      const result = canvas(await call(approved, drawioApplyTool, { ...input, phase: 'replace', expiresAt: commit,
+        xml: action.xml }, expiresAt, controller.signal));
+      if (controller.signal.aborted || !sameIdentity(result.view, view) || result.view.revision !== view.revision + 1) throw invalid();
+      const { diagramId, title, revision } = result.view;
+      return { text: language() === 'zh' ? '已更新画布 · 未保存' : 'Canvas updated · Unsaved',
+        ...(diagramId && { diagram: { diagramId, title, revision } }) };
+    } finally {
+      if (operation === controller) operation = undefined;
     }
-    await request(current, { action: 'replace', view, version, xml: action.xml });
-    return { text: language() === 'zh' ? '已更新画布 · 未保存' : 'Canvas updated · Unsaved' };
   }
 
   function cancel(id: string) {

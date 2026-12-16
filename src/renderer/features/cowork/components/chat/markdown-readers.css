@@ -1,0 +1,179 @@
+.markdown-reader {
+  --reader-surface: #f1f2f4;
+  --reader-border: rgb(13 13 13 / 10%);
+  --reader-text: #0d0d0d;
+  --reader-muted: #5d5d5d;
+  --reader-hover: rgb(13 13 13 / 8%);
+  --reader-comment: #6e6e73;
+  --reader-keyword: #0169cc;
+  --reader-string: #008030;
+  --reader-number: #8046d9;
+  --reader-title: #c0660d;
+  --reader-property: #e04c91;
+  min-width: 0;
+}
+
+.dark .markdown-reader {
+  --reader-surface: #2a2a2a;
+  --reader-border: #333333;
+  --reader-text: #ffffff;
+  --reader-muted: #afafaf;
+  --reader-hover: rgb(255 255 255 / 8%);
+  --reader-comment: #b9b9b9;
+  --reader-keyword: #f8a6c8;
+  --reader-string: #83d197;
+  --reader-number: #f1a275;
+  --reader-title: #b897f4;
+  --reader-property: #f9dc78;
+}
+
+.chat-code.markdown-reader {
+  overflow: hidden;
+  border: 1px solid var(--reader-border);
+  border-radius: 20px;
+  background: var(--reader-surface);
+  color: var(--reader-text);
+}
+
+.chat-code .markdown-reader-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 8px 12px 8px 20px;
+  background: transparent;
+  color: inherit;
+}
+
+.markdown-reader-title,
+.markdown-reader-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.markdown-reader-title { gap: 10px; font-size: 13px; font-weight: 600; }
+.markdown-reader-actions { flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
+.markdown-reader-title > svg { width: 16px; height: 16px; flex: none; }
+
+.markdown-reader .markdown-reader-actions > button,
+.markdown-reader-dialog-bar > button {
+  display: inline-flex;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--reader-muted, var(--text-secondary));
+  background: transparent;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+:is(.markdown-reader-actions, .markdown-reader-dialog-bar) > button > svg { width: 17px; height: 17px; }
+.markdown-reader .markdown-reader-actions > button:is(:hover, [aria-pressed=true]),
+.markdown-reader-dialog-bar > button:hover {
+  color: var(--reader-text, var(--foreground));
+  background: var(--reader-hover, var(--surface-raised));
+}
+
+:is(.markdown-reader-actions, .markdown-reader-dialog-bar) > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .markdown-reader:not(:hover, :focus-within) .markdown-reader-actions > button:not(.chat-copy) {
+    opacity: 0;
+  }
+}
+
+.markdown-reader > .markdown-code-source,
+.markdown-reader > .markdown-json-tree {
+  box-sizing: border-box;
+  max-height: 640px;
+  margin: 0;
+  padding: 0 20px 20px;
+  overflow: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 14px / 1.5 ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+  tab-size: 4;
+  white-space: pre;
+}
+
+.markdown-reader[data-expanded=true] > :is(.markdown-code-source, .markdown-json-tree) { max-height: none; }
+.markdown-reader .markdown-code-source.chat-pre--wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown-code-source > code { background: none; font: inherit; color: inherit; }
+.markdown-reader .markdown-code-source[data-box-drawing] {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, 'Segoe UI', Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 24px;
+}
+.markdown-reader :is(.markdown-code-source, .markdown-json-tree)[hidden] { display: none; }
+.markdown-json-tree summary { cursor: pointer; }
+.markdown-json-children { padding-inline-start: 18px; }
+.markdown-json-children button { color: var(--primary); }
+
+.markdown-reader .hljs :is(.hljs-comment, .hljs-quote) { color: var(--reader-comment); }
+.markdown-reader .hljs :is(.hljs-keyword, .hljs-selector-tag) { color: var(--reader-keyword); }
+.markdown-reader .hljs :is(.hljs-string, .hljs-regexp) { color: var(--reader-string); }
+.markdown-reader .hljs :is(.hljs-number, .hljs-literal) { color: var(--reader-number); }
+.markdown-reader .hljs :is(.hljs-title, .hljs-built_in, .hljs-type) { color: var(--reader-title); }
+.markdown-reader .hljs :is(.hljs-attr, .hljs-attribute, .hljs-property) { color: var(--reader-property); }
+
+.markdown-table-reader { position: relative; }
+.markdown-table-reader > .markdown-reader-actions {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  z-index: 1;
+  flex-wrap: nowrap;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--reader-surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+}
+@media (hover: hover) and (pointer: fine) {
+  .markdown-table-reader:not(:hover, :focus-within) > .markdown-reader-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+:is(.markdown-table-reader, .markdown-reader-dialog) .markdown-table-scroll { max-width: 100%; overflow: auto; }
+:is(.markdown-table-reader, .markdown-reader-dialog) .markdown-table-scroll > table {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  border-collapse: collapse;
+}
+.markdown-reader-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: min(90vw, 1000px);
+  max-height: 85vh;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  color: var(--foreground);
+  background: var(--surface);
+}
+
+.markdown-reader-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.markdown-reader-dialog-bar { display: flex; justify-content: flex-end; padding-bottom: 8px; }
+.markdown-diagram-viewport { height: min(70vh, 680px); overflow: hidden; cursor: grab; touch-action: none; }
+.markdown-diagram-viewport[data-dragging] { cursor: grabbing; }
+.markdown-diagram-viewport > img { display: block; max-width: 100%; max-height: 100%; transform-origin: 0 0; user-select: none; }

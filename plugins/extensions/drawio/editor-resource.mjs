@@ -4,7 +4,7 @@ import { extname } from 'node:path';
 
 import { SaxesParser } from 'saxes';
 
-import { DRAWIO_XML_MAX_BYTES } from './file-contracts.mjs';
+import { DRAWIO_FILE_MAX_BYTES, DRAWIO_XML_MAX_BYTES } from './file-contracts.mjs';
 
 const MAX_PORT_ATTEMPTS = 32;
 // An OS-assigned port can still be forbidden to the embedded browser (e.g. X11/6000).
@@ -122,14 +122,22 @@ export async function startAssets(readAsset) {
 }
 
 export function validateDiagram(args, structure) {
+  return validateXml(args, DRAWIO_XML_MAX_BYTES, structure);
+}
+
+export function validateOpenedDiagram(args) {
+  return validateXml(args, DRAWIO_FILE_MAX_BYTES);
+}
+
+function validateXml(args, limit, structure) {
   const xml = args?.xml;
   if (
     typeof xml !== 'string' ||
-    Buffer.byteLength(xml) > DRAWIO_XML_MAX_BYTES ||
+    Buffer.byteLength(xml) > limit ||
     !/^\s*(?:<\?xml[^>]*>\s*)?<(?:mxfile|mxGraphModel)\b/.test(xml) ||
     /<!DOCTYPE|<!ENTITY/i.test(xml)
   ) {
-    throw new Error('Expected draw.io mxfile or mxGraphModel XML (maximum 1 MiB, no DTD).');
+    throw new Error(`Expected draw.io mxfile or mxGraphModel XML (maximum ${limit / 1024 ** 2} MiB, no DTD).`);
   }
   const parser = new SaxesParser();
   let depth = 0;

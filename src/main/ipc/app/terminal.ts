@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { app, type BrowserWindow } from 'electron';
 
 import { TerminalChannel, type TerminalOutput, type TerminalSize, type TerminalTicket } from '../../../shared/app/terminal.js';
+import { isAgentTerminalAction, type AgentTerminalAction, type AgentTerminalResult } from '../../../shared/app/agent-terminal.js';
 import { pythonRuntime } from '../../core/runtime/python-runtime.js';
 
 const windows = process.platform === 'win32';
@@ -50,9 +51,17 @@ function release(child: ChildProcessWithoutNullStreams) {
   child.stderr.destroy();
 }
 
-export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: () => string | undefined) {
+export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: () => string | undefined,
+  agentTerminal: (sessionId: string, action: AgentTerminalAction) => Promise<AgentTerminalResult>) {
   let session = '';
   let active: Shell | undefined;
+  let agentAttachment: (TerminalTicket & { attachment: string }) | undefined;
+
+  function detachAgent() {
+    const ticket = agentAttachment;
+    agentAttachment = undefined;
+    if (ticket) void agentTerminal(ticket.sessionId, { type: 'detach', id: ticket.id, attachment: ticket.attachment }).catch(() => {});
+  }
 
   function close() {
     const shell = active;
@@ -149,17 +158,41 @@ export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: (
   });
 
   listen(TerminalChannel.Close, ticket => { if (owned(ticket)) close(); });
-  win.webContents.on('did-start-navigation', event => {
-    if (event.isMainFrame && !event.isSameDocument) close();
+  listen(TerminalChannel.Agent, async (action, sessionId) => {
+    if (!session || session !== sessionId || !isAgentTerminalAction(action)) throw new Error('Invalid Agent terminal request');
+    if (action.type !== 'attach') {
+      if (action.id === agentAttachment?.id &&
+          (action.type === 'close' || (action.type === 'detach' && action.attachment === agentAttachment.attachment))) {
+        agentAttachment = undefined;
+      }
+      return agentTerminal(session, action);
+    }
+    detachAgent();
+    const ticket = { sessionId: session, id: action.id, attachment: action.attachment };
+    agentAttachment = ticket;
+    try {
+      const result = await agentTerminal(ticket.sessionId, action);
+      if (agentAttachment !== ticket) return { type: 'closed' };
+      if (result.type !== 'accepted') agentAttachment = undefined;
+      return result;
+    } catch (error) {
+      if (agentAttachment === ticket) detachAgent();
+      throw error;
+    }
   });
-  win.webContents.on('render-process-gone', close);
-  win.once('closed', close);
+  function closeRenderer() { detachAgent(); close(); }
+  win.webContents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) closeRenderer();
+  });
+  win.webContents.on('render-process-gone', closeRenderer);
+  win.once('closed', closeRenderer);
 
   return {
     sync(sessionId: string) {
+      if (session !== sessionId) detachAgent();
       session = sessionId;
       if (active && (active.sessionId !== session || active.folder !== workspace())) close();
     },
-    close() { session = ''; close(); },
+    close() { closeRenderer(); session = ''; },
   };
 }

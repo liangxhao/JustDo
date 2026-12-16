@@ -1,62 +1,64 @@
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { extname, join } from 'node:path';
 
 import { type BrowserWindow, dialog } from 'electron';
 
-import type { Diagram, DrawioBridge } from '../../../../plugins/extensions/drawio/contracts.js';
-import { decodeDiagramExport, openEditorAssets } from '../../../../plugins/extensions/drawio/editor-files.js';
-import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
-import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
+import { openEditorAssets, validateDrawioExport } from '../../../../plugins/extensions/drawio/editor-files.js';
+import { DRAWIO_FILE_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
+import type { readMcpExport } from '../../../node/plugins/mcp-ui-export.js';
+import { openedFileAsset } from '../../ipc/app/file-app-asset.js';
 import { writeDocument } from '../../storage/replace-file.js';
 
 type Assets = Awaited<ReturnType<typeof openEditorAssets>>;
-
 export const drawioAssetDirectory = join(__dirname, 'drawio');
 
-export function createDrawioHost(win: BrowserWindow, profile: string, testing: boolean):
-  Pick<DrawioBridge, 'url' | 'open'> & { save(input: unknown): Promise<boolean>; close(): void } {
+export function createDrawioHost(win: BrowserWindow, profile: string, testing: boolean) {
   let assets: Promise<Assets> | undefined;
   let closed = false;
-  let editorUrl: string | undefined;
-  // Only this session's editor can occupy the child frame. Checking event.source
-  // alone would not distinguish a navigation that kept the same WindowProxy.
-  win.webContents.on('will-frame-navigate', event => {
-    if (!event.isMainFrame && (!editorUrl || event.url.split(/[?#]/, 1)[0] !== editorUrl))
-      event.preventDefault();
-  });
   return {
-    async url() {
+    async assetBase() {
       if (closed) throw new Error('Diagram editor closed');
       assets ??= openEditorAssets(drawioAssetDirectory).catch(error => { assets = undefined; throw error; });
-      editorUrl = new URL('editor/index.html', (await assets).base).href;
-      return editorUrl;
+      return (await assets).base;
     },
-    async open(): Promise<Diagram | null> {
+    async open(dirty: boolean, language: string, current: () => boolean) {
+      if (dirty && !testing) {
+        const zh = language === 'zh';
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'warning', message: zh ? '打开其他文件会丢弃当前画布的未保存更改。' :
+            'Opening a different file discards unsaved changes to the current drawing.',
+          buttons: zh ? ['取消', '继续打开'] : ['Cancel', 'Continue'], defaultId: 0, cancelId: 0,
+        });
+        if (response !== 1 || !current()) return null;
+      }
       const path = testing ? join(profile, 'diagram.drawio') : (await dialog.showOpenDialog(win, {
         properties: ['openFile'], filters: [{ name: 'draw.io', extensions: ['drawio'] }],
       })).filePaths[0];
-      if (!path || closed) return null;
+      if (!path || closed || !current()) return null;
       if (extname(path).toLowerCase() !== '.drawio') throw new Error('Expected a .drawio file');
-      const file = await open(path, 'r');
+      const descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
-        const info = await file.stat();
-        if (!info.isFile() || info.size > DRAWIO_XML_MAX_BYTES) throw new Error('Invalid draw.io source');
-        return validateDiagram({ title: basename(path), xml: await file.readFile('utf8') });
+        const info = await descriptor.stat({ bigint: true });
+        if (!info.isFile() || info.nlink !== 1n || info.size > DRAWIO_FILE_MAX_BYTES || info.size === 0n)
+          throw new Error('Invalid draw.io source');
+        return closed || !current() ? null : openedFileAsset({ file: path, info, current: () => !closed }, current);
       } finally {
-        await file.close();
+        await descriptor.close();
       }
     },
-    async save(input: unknown) {
-      if (closed) return false;
-      const { bytes, name, format } = decodeDiagramExport(input);
-      // The editor proposes a name. The dialog selects the destination.
-      const path = testing ? join(profile, 'diagram.' + format) : (await dialog.showSaveDialog(win, {
-        defaultPath: name, filters: [{ name: format, extensions: [format] }],
+    async save(file: NonNullable<ReturnType<typeof readMcpExport>>, current: () => boolean) {
+      const { name, extension, bytes } = file;
+      const writable = () => !closed && !win.isDestroyed() && current();
+      if (!writable()) return { isError: true };
+      validateDrawioExport(extension, bytes);
+      const path = testing ? join(profile, 'diagram.' + extension) : (await dialog.showSaveDialog(win, {
+        defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
       })).filePath;
-      if (!path || closed) return false;
-      if (extname(path).toLowerCase() !== '.' + format) throw new Error('Mismatched export format');
-      await writeDocument(path, bytes, () => !closed && !win.isDestroyed());
-      return true;
+      if (!path) return { isError: true, _meta: { canceled: true } };
+      if (!writable() || extname(path).toLowerCase() !== '.' + extension) return { isError: true };
+      await writeDocument(path, bytes, writable);
+      return {};
     },
     close() {
       if (closed) return;

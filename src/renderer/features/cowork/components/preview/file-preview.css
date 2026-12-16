@@ -93,7 +93,10 @@
 .file-markdown ul { list-style: disc; }
 .file-markdown ol { list-style: decimal; }
 .file-markdown .file-markdown-task { list-style: none; }
-.file-markdown-task input { vertical-align: middle; }
+.file-markdown-surface { display: contents; }
+.file-markdown .task-list-item { list-style: none; }
+.file-markdown .task-list-item-checkbox { vertical-align: middle; margin-inline-end: 0.4em; accent-color: var(--primary); }
+.file-markdown .markdown-box-drawing-diagram { font-family: var(--font-mono, monospace); white-space: pre; overflow-x: auto; }
 .file-markdown eqn { display: block; padding: .3em; overflow-x: auto; }
 .file-markdown-code { position: relative; margin: 1.25rem 0; background: var(--surface-raised); border-radius: 6px; }
 .file-markdown-code .file-preview-tools { position: absolute; z-index: 1; top: 0; right: 0; }

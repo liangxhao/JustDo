@@ -12,6 +12,9 @@ export async function verifyChat({ run, click, check, capture }: Harness) {
   await check('chat authors use You and the recorded model',
     "chat('.chat-group--user .chat-author')?.textContent === 'You' && " +
     "chat('.chat-group--assistant .chat-author')?.textContent === 'controlled'");
+  await check('user message Markdown retains formatting without displaying the markers',
+    "chat('.chat-group--user .chat-message-text strong')?.textContent === '询问报告类型' && " +
+    "chat('.chat-group--user .chat-message-text')?.textContent.trim() === '询问报告类型'");
   await check('short user bubble fits its own text and stays aligned to the right', `(() => {
     const bubble = chat('.chat-group--user .chat-plain');
     const rect = bubble.getBoundingClientRect();
@@ -69,4 +72,62 @@ export async function verifyChat({ run, click, check, capture }: Harness) {
   await check('question receipt', "chat('.chat-question-receipt dd')?.textContent === '摘要' && chat('.chat-question-receipt em')");
   await click('#chat-expand');
   await check('collapse process', "!chat('details[open]')");
+}
+
+export async function verifyRichChat({ run, click, check, capture }: Harness) {
+  const details = '.chat-answer details[data-markdown-detail]';
+  await check('Markdown details start folded with a summary',
+    `chat('${details}:not([open]) > summary')?.textContent.trim() === '验收详情'`);
+  await click(details + ' > summary');
+  await check('opening Markdown details shows the formatted body',
+    `chat('${details}[open] > p')?.textContent.trim() === '折叠正文。'`);
+  await click(details + ' > summary');
+  await click('#chat-find');
+  await run("input('.chat-find-bar input','折叠正文')");
+  await check('find reveals a matching Markdown disclosure',
+    `chat('${details}[open]') && CSS.highlights.get('chat-current')?.values().next().value.toString() === '折叠正文'`);
+  await click('#chat-find');
+  await check('closing find restores the Markdown disclosure', `chat('${details}:not([open])')`);
+
+  const code = '.chat-answer .markdown-code-reader:has(code.language-json)';
+  const table = '.chat-answer .markdown-table-reader';
+  const action = (scope: string, zh: string, en: string) =>
+    `${scope} button:is([aria-label="${zh}"], [aria-label="${en}"])`;
+  await click(action(code, 'JSON 树', 'JSON tree'));
+  await check('JSON switches from source to an expandable tree',
+    `chat('${code} pre')?.hidden && chat('${code} .markdown-json-tree:not([hidden]) summary')`);
+  await click(code + ' .markdown-json-tree summary');
+  await check('JSON tree retains duplicate keys and exact integers', `(() => {
+    const entries = [...root.querySelectorAll('${code} .markdown-json-children > div')].map(node => node.textContent);
+    return entries.join('|') === '"amount": 9007199254740993|"amount": 2';
+  })()`);
+  await click('#chat-find');
+  await run("input('.chat-find-bar input','9007199254740993')");
+  await check('find does not navigate to hidden JSON source',
+    "chat('.chat-find-bar output').textContent && !CSS.highlights.has('chat-current')");
+  await click(action(code, '源码', 'Source'));
+  await check('switching to visible JSON source updates the active search',
+    `CSS.highlights.get('chat-current')?.values().next().value.startContainer.parentElement.closest('${code} pre:not([hidden])')`);
+  await click('#chat-find');
+  await click(action(code, '展开', 'Expand'));
+  await check('large code can be expanded to full height',
+    `getComputedStyle(chat('${code} pre')).maxHeight === 'none'`);
+  await click(action(code, '收起', 'Collapse'));
+
+  const copyTable = action(table, '复制表格（TSV）', 'Copy table (TSV)');
+  assert.equal(await run(`(() => {
+    const write = navigator.clipboard.writeText;
+    let text;
+    navigator.clipboard.writeText = async value => { text = value; };
+    try { chat(${JSON.stringify(copyTable)}).click(); return text; }
+    finally { navigator.clipboard.writeText = write; }
+  })()`), '项目\t数量\n样本\t2');
+  const expandTable = action(table, '放大表格', 'Enlarge table');
+  await run(`(() => { const button = chat(${JSON.stringify(expandTable)}); button.focus(); button.click(); })()`);
+  await check('table opens in its reading dialog',
+    "q('.markdown-reader-dialog[open] table tbody td:last-child')?.textContent.trim() === '2'");
+  await capture('desktop-markdown-table-reader.png');
+  await click(action('.markdown-reader-dialog[open]', '关闭', 'Close'));
+  await check('closing the table reader restores the opening button focus',
+    `!q('.markdown-reader-dialog') && document.activeElement === chat(${JSON.stringify(expandTable)})`);
 }

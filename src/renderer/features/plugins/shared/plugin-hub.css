@@ -280,6 +280,7 @@ button.plugin-hub-state:enabled:hover, .plugin-hub-icon-button:enabled:hover { b
 }
 .plugin-hub-detail-body p { line-height: 20px; }
 .plugin-hub-detail-description { margin: 0; color: var(--text-secondary); font-size: 13px; white-space: pre-line; }
+.plugin-hub-detail-description .chat-markdown { white-space: normal; overflow-wrap: anywhere; }
 .plugin-hub-detail > footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 24px 16px; }
 .plugin-hub-detail-management { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-end: auto; }
 .plugin-hub-detail-management .plugin-hub-icon-button {

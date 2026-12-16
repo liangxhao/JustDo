@@ -18,6 +18,7 @@ import type { ProxyConfig } from '../../src/shared/network/proxy.js';
 import { dragPanel, showLauncher } from '../workspace-window/panel.js';
 import { verifyBrowserAnnotation } from './browser-annotation.js';
 import { verifyBrowserImport } from './browser-import.js';
+import { activatePageButton } from './browser-input.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -623,15 +624,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
     assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
     assert.equal(await page.executeJavaScript("document.elementFromPoint(12, 12)?.id"), 'recording-sample');
-    // Allocate the native guest surface before routing a trusted Chromium pointer gesture.
-    page.focus();
-    await page.capturePage();
-    const pointer = acquireBrowserDebugger(page);
-    const button = { x: 12, y: 12, button: 'left', clickCount: 1 };
-    try {
-      await pointer.session.sendCommand('Input.dispatchMouseEvent', { ...button, type: 'mousePressed', buttons: 1 });
-      await pointer.session.sendCommand('Input.dispatchMouseEvent', { ...button, type: 'mouseReleased', buttons: 0 });
-    } finally { pointer.release(); }
+    await activatePageButton(page, '#recording-sample');
     await waitFor('page receives the trusted recording click', () => page.executeJavaScript(
       "document.getElementById('recording-sample').dataset.trustedClick === 'true'"));
     await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
@@ -716,10 +709,9 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await page.executeJavaScript("document.querySelector('#next').click()", true);
     assert.equal((await state()).tabs.length, 2);
     await capture('desktop-browser-tabs.png');
-    // Hidden WebContentsViews have no surface to capture. Keep the window
-    // transparent through teardown so later MCP views remain composited.
+    // Keep a composited surface without taking over the visible desktop.
     popupPage.setBackgroundThrottling(false);
-    owner.setOpacity(0);
+    owner.setOpacity(0.01);
     owner.setIgnoreMouseEvents(true);
     owner.setSkipTaskbar(true);
     owner.showInactive();
@@ -1652,10 +1644,15 @@ export async function verifyBrowserFileTools({ run, click, check, send, reply }:
 async function verifyBrowserOptions({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>,
   view: WebContentsView, openOptions: () => Promise<void>, closeOptions: () => Promise<void>) {
   const page = view.webContents;
-  await page.executeJavaScript(`new Promise(resolve => {
-    document.documentElement.style.background = '#18795b';
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  })`);
+  const backgroundThrottling = page.getBackgroundThrottling();
+  page.setBackgroundThrottling(false);
+  try {
+    await page.executeJavaScript("document.documentElement.style.background = '#18795b'");
+    const painted = await page.capturePage(undefined, { stayHidden: true, stayAwake: true });
+    assert.equal(painted.isEmpty(), false, 'the test webpage must be composited for the menu snapshot');
+  } finally {
+    page.setBackgroundThrottling(backgroundThrottling);
+  }
   await openOptions();
   await check('overflow menu shows the rendered webpage underneath', `(() => {
     const image = q('#browser-viewport .browser-menu-frame');

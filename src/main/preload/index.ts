@@ -5,12 +5,11 @@ import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js'
 import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
 import { BackgroundChannel } from '../../shared/cowork/background.js';
 import { PresetChannel } from '../../shared/cowork/presets.js';
-import { ScheduleChannel } from '../../shared/cowork/schedules.js';
+import { ScheduleChannel, ScheduleResultChannel } from '../../shared/cowork/schedules.js';
 import { ProxyChannel } from '../../shared/network/proxy.js';
 import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../../shared/browser/browser-link.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
 import { browser } from './browser.js';
-import { watch, commit } from './drawio.js';
 import { files } from './files.js';
 import { terminal } from './terminal.js';
 import { mcpUi } from './mcp-ui.js';
@@ -39,6 +38,7 @@ const api: Window['harness'] = {
   preset: (sessionId, input) => ipcRenderer.invoke(PresetChannel, input, sessionId),
   background: (sessionId, action) => ipcRenderer.invoke(BackgroundChannel, action, sessionId),
   schedules: (sessionId, action) => ipcRenderer.invoke(ScheduleChannel, action, sessionId),
+  scheduleResult: (sessionId, taskId, resultId) => ipcRenderer.invoke(ScheduleResultChannel, { taskId, resultId }, sessionId),
   preferences: patch => ipcRenderer.invoke(Channel.Preferences, patch),
   proxy: (scope, config) => ipcRenderer.invoke(ProxyChannel, scope, config),
   outboundHeaders: update => ipcRenderer.invoke(OutboundHeaderChannel, update),
@@ -83,12 +83,6 @@ const api: Window['harness'] = {
   select: (sessionId, targetId) => ipcRenderer.invoke(Channel.Select, targetId, sessionId),
   answer: async (runId, questionId, answers) => {
     if (!await ipcRenderer.invoke(Channel.Answer, { runId, questionId, answers })) throw new Error('Answer rejected');
-  },
-  drawio: {
-    watch, commit,
-    url: () => ipcRenderer.invoke(Channel.DrawURL),
-    open: () => ipcRenderer.invoke(Channel.DrawOpen),
-    save: input => ipcRenderer.invoke(Channel.DrawSave, input),
   },
   state: () => ipcRenderer.invoke(Channel.Read),
   subscribe(listener) {

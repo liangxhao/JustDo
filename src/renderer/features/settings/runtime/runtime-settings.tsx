@@ -18,6 +18,8 @@ const copy = {
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
     workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
     mcpToolTimeoutSeconds: ['MCP 工具调用超时', '发出工具请求后，超过此时限会停止等待。服务端操作可能仍在执行。'],
+    mcpApps: 'MCP 应用界面', mcpAppsHint: '在对话消息、侧边栏和文件预览中显示 MCP Apps 交互界面。',
+    enabled: '启用', disabled: '关闭',
     seconds: '秒', tokens: 'token', calls: '个', automatic: '自动', cancel: '取消', save: '保存', saving: '正在保存…',
     defaults: '恢复默认值', loading: '正在加载运行设置…', loadFailed: '无法加载运行设置。', retry: '重试',
     reconnect: '保存时会重连，并关闭临时侧聊和终端。',
@@ -36,6 +38,8 @@ const copy = {
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
     workspaceCommandTimeoutSeconds: ['Workspace command time limit', 'Limit the time the assistant can spend executing one PowerShell or Bash command.'],
     mcpToolTimeoutSeconds: ['MCP tool call timeout', 'Stop waiting when a tool request exceeds this limit. The server may still be working.'],
+    mcpApps: 'MCP Apps interface', mcpAppsHint: 'Show interactive MCP Apps in chat messages, the sidebar, and file previews.',
+    enabled: 'Enabled', disabled: 'Off',
     seconds: 'sec', tokens: 'tokens', calls: 'tools', automatic: 'Auto', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
     defaults: 'Restore defaults', loading: 'Loading runtime settings…', loadFailed: 'Could not load runtime settings.', retry: 'Retry',
     reconnect: 'Saving reconnects the runtime and closes temporary chats and terminals.',
@@ -52,7 +56,7 @@ const fields = {
   mcpToolTimeoutSeconds: { id: 'mcp-tool-timeout', unit: 'seconds' },
 } as const;
 type Field = keyof typeof fields;
-type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools'>;
+type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools' | 'mcpAppsEnabled'>;
 
 function asDraft(settings: Readonly<Settings>): Draft {
   return {
@@ -60,6 +64,7 @@ function asDraft(settings: Readonly<Settings>): Draft {
     maxOutputTokens: settings.maxOutputTokens === null ? '' : String(settings.maxOutputTokens),
     maxParallelToolCalls: String(settings.maxParallelToolCalls),
     mcpToolTimeoutSeconds: String(settings.mcpToolTimeoutSeconds),
+    mcpAppsEnabled: settings.mcpAppsEnabled,
     workspaceCommandTimeoutSeconds: String(settings.workspaceCommandTimeoutSeconds),
     defaultSessionPreset: settings.defaultSessionPreset,
     developerTools: settings.developerTools,
@@ -102,6 +107,7 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
         maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),
         maxParallelToolCalls: Number(draft.maxParallelToolCalls),
         mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
+        mcpAppsEnabled: draft.mcpAppsEnabled,
         workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
         defaultSessionPreset: draft.defaultSessionPreset,
         developerTools: draft.developerTools,
@@ -152,6 +158,14 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
       <section aria-labelledby="runtime-tools-title">
         <h2 id="runtime-tools-title">{t.tools}</h2><p>{t.toolsHelp}</p>
         <div className="settings-card">{row('maxParallelToolCalls')}{row('workspaceCommandTimeoutSeconds')}{row('mcpToolTimeoutSeconds')}
+          <div className="settings-row">
+            <div><label htmlFor="runtime-mcp-apps">{t.mcpApps}</label><p id="runtime-mcp-apps-hint">{t.mcpAppsHint}</p></div>
+            <select id="runtime-mcp-apps" aria-describedby="runtime-mcp-apps-hint" disabled={disabled}
+              value={draft.mcpAppsEnabled ? 'enabled' : 'disabled'}
+              onChange={event => change({ ...draft, mcpAppsEnabled: event.currentTarget.value === 'enabled' })}>
+              <option value="enabled">{t.enabled}</option><option value="disabled">{t.disabled}</option>
+            </select>
+          </div>
           <div className="settings-row">
             <div><label htmlFor="runtime-developer-tools">{t.developerTools}</label>
               <p id="runtime-developer-tools-hint">{t.developerToolsHint}</p></div>

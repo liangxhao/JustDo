@@ -4,18 +4,19 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { type MessageHistoryAction, SessionSubtaskStatus, Status } from '@shared/protocol.js';
 import { AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
-import { AppIcon } from '@/shared/components/app-icon';
+import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
+import { drawioUpdateTool } from '../../../../../../plugins/extensions/drawio/contracts.js';
 import { useLanguage } from '@/services/i18n';
-import { CopyButton } from './markdown';
+import { CopyButton, Markdown } from './markdown';
 import { ChatActions } from './find';
 import { SessionSummary, type SummaryTab } from '../display/summary/session-summary';
 import { FileScope } from './file-links';
 import { DeliveryCards, type DragDelivery } from './delivery-cards';
-import { MessageReferences } from './message-references';
 import { UserMessageActions, UserMessageDeleteDialog, UserMessageEditor } from './user-message-actions';
 import type { Reference } from '../composer/references';
 import { ChatMinimap } from './minimap';
 import { answerStart, ProcessMode, Timeline } from './process';
+import { ToolDiffModeProvider } from './tool-diff-mode';
 import { SpeakButton } from '@/features/speech/speech';
 import './chat.css';
 import './chat-navigation.css';
@@ -84,7 +85,7 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
 }
 
 const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
-  onOpenDelivery, onDragDelivery, apps, model }: {
+  onOpenDelivery, onDragDelivery, apps, canOpenApp, model }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
@@ -93,6 +94,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   onOpenDelivery?(path: string): void;
   onDragDelivery?: DragDelivery;
   apps?: Snapshot['apps'];
+  canOpenApp: boolean;
   model?: string;
 }) {
   const { user, rows } = turn;
@@ -105,13 +107,25 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
       setConfirmDelete(false);
     }
   }, [canChangeUser, committing]);
-  const zh = useLanguage() === 'zh';
   const last = rows.at(-1);
   const files = main && !active ? rows.flatMap(row => row.delivery?.files ?? []) : [];
   const start = active ? 0 : answerStart(rows);
   const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
   const replyModel = active ? undefined :
     rows.findLast(row => row.role === 'assistant' && row.model)?.model ?? rows.findLast(row => row.model)?.model ?? model;
+  const messageApps = new Map<string, ReactNode>();
+  if (apps?.length) for (const row of rows) {
+    const view = row.mcpView;
+    if (!view || !row.toolName) continue;
+    const app = apps.find(item => item.tools.some(tool => tool.name === row.toolName && tool.viewKey === view.key));
+    const tool = app?.tools.find(item => item.name === row.toolName && item.viewKey === view.key);
+    if (app && tool) messageApps.set(row.id, <McpUi active canOpen={canOpenApp}
+      target={{ sessionId, appId: app.id, tool: tool.name, seq: view.seq, resultId: view.resultId }}
+      message={{
+        id: row.id, app: { ...app, icons: tool.icons ?? app.icons }, title: tool.label || app.name,
+        initiallyClosed: tool.name === drawioUpdateTool,
+      }} />);
+  }
   return (
     <article className="chat-turn">
       {user && (
@@ -126,7 +140,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                   finally { setCommitting(false); }
                 }} /> : <>
                 {user.text && <div className="chat-plain chat-message-bubble">
-                  <span className="chat-message-text"><MessageReferences text={user.text} onOpen={onReference} /></span>
+                  <Markdown className="chat-message-text" text={user.text} userMessage onReference={onReference} />
                   <CopyButton text={user.text} floating />
                 </div>}
                 {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
@@ -145,21 +159,10 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
         <section className="chat-group--assistant" aria-busy={active}>
           <div className="chat-avatar"><SparklesIcon width={16} /></div>
           <div className="chat-content">
-            <Timeline rows={rows} active={active} turnId={turn.id} start={start} />
+            <Timeline rows={rows} active={active} turnId={turn.id} start={start} apps={messageApps} />
             {rows.map(row => row.browserScreenshot && <div key={row.id} data-browser-screenshot>
               <AttachmentList sessionId={sessionId} messageId={row.browserScreenshot.seq} files={[row.browserScreenshot.file]} />
             </div>)}
-            {apps?.length ? rows.map(row => {
-              const view = row.mcpView;
-              if (!view) return null;
-              const app = apps.find(item => item.tools.some(tool => tool.name === row.toolName && tool.viewKey === view.key));
-              const tool = app?.tools.find(item => item.name === row.toolName);
-              return app && tool && <button className="open-message-app" key={row.id} type="button" data-mcp-result={row.id}
-                onClick={() => window.dispatchEvent(new CustomEvent('open-message-app', { detail: row.id }))}>
-                <AppIcon app={app} />
-                {zh ? '在应用中查看' : 'Open in app'} · {app.name} / {tool.label}
-              </button>;
-            }) : null}
             {!!files.length && onOpenDelivery && <DeliveryCards files={files} onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
@@ -241,15 +244,15 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
           if (!navigating.current) follow.current = atLatest;
           setAway(!atLatest);
         }}>
-        <div className="chat-list"><ProcessMode.Provider value={mode}>
+        <div className="chat-list"><ProcessMode.Provider value={mode}><ToolDiffModeProvider key={state.sessionId}>
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn} main={main}
-              apps={main && state.status === Status.Ready ? state.apps : undefined}
+              apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
               stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
               onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
           ))}
-        </ProcessMode.Provider></div>
+        </ToolDiffModeProvider></ProcessMode.Provider></div>
       </div>
       {!searching && <ChatMinimap key={state.sessionId} turns={turns} scrollRef={view}
         onNavigate={() => {

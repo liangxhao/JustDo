@@ -1,6 +1,7 @@
 import { normalizeProxy } from '../../shared/network/proxy.js';
 import { type ProxyLookup, type ProxyRoute, applyApplicationProxy } from '../../node/network/proxy.js';
 import { trustSystemCertificates } from '../../node/network/trust.js';
+import { withMcpProbeFetch } from '../plugins/mcp-probe.js';
 
 export async function configureProxy() {
   trustSystemCertificates();
@@ -38,4 +39,5 @@ export async function configureProxy() {
     finally { process.off('message', receive); }
   }
   applyApplicationProxy(config, lookup, token);
+  globalThis.fetch = withMcpProbeFetch(globalThis.fetch);
 }

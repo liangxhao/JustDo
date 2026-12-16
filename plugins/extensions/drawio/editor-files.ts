@@ -4,16 +4,15 @@ import { join } from 'node:path';
 
 import { SaxesParser } from 'saxes';
 
-import type { SaveInput } from './contracts.js';
-import { startAssets, validateDiagram } from './editor-resource.mjs';
+import { startAssets, validateOpenedDiagram } from './editor-resource.mjs';
 import { DRAWIO_FILE_MAX_BYTES } from './file-contracts.mjs';
 
 type Entry = { offset: number; size: number; sha256: string };
 
-export async function openEditorAssets(directory: string) {
+async function editorAssetReader(directory: string) {
   const index: Record<string, Entry> = JSON.parse(await readFile(join(directory, 'integrity.json'), 'utf8'));
   const file = join(directory, 'public.pack');
-  return startAssets(async name => {
+  return async (name: string) => {
     if (!Object.hasOwn(index, name)) return;
     const { offset, size, sha256 } = index[name];
     if (!Number.isSafeInteger(offset) || offset < 8 || !Number.isSafeInteger(size) ||
@@ -27,13 +26,19 @@ export async function openEditorAssets(directory: string) {
     } finally {
       await handle.close();
     }
-  });
+  };
 }
 
-function suggestedName(title: string): string {
-  const name = title.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_')
-    .replace(/\.drawio$/i, '').slice(0, 100).trim().replace(/[. ]+$/g, '');
-  return name && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? name : 'Diagram';
+export async function openEditorAssets(directory: string) {
+  const read = await editorAssetReader(directory);
+  return startAssets(async name => name.startsWith('editor/') ? read(name) : undefined);
+}
+
+export async function readDrawioApp(directory: string) {
+  const read = await editorAssetReader(directory);
+  const bytes = await read('app.html');
+  if (!bytes?.length || bytes.length > 2 * 1024 * 1024) throw new Error('Offline Draw.io MCP App resource unavailable');
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 function validateSvg(bytes: Buffer) {
@@ -57,25 +62,14 @@ function validateSvg(bytes: Buffer) {
   parser.write(xml).close();
 }
 
-export function decodeDiagramExport(input: unknown) {
-  const { format, data, title } = (input ?? {}) as Partial<SaveInput>;
-  if ((format !== 'drawio' && format !== 'svg' && format !== 'png') ||
-      typeof title !== 'string' || typeof data !== 'string' || data.length > DRAWIO_FILE_MAX_BYTES * 2)
+export function validateDrawioExport(format: string, bytes: Buffer): void {
+  if (!bytes.length || bytes.length > DRAWIO_FILE_MAX_BYTES ||
+      (format !== 'drawio' && format !== 'svg' && format !== 'png'))
     throw new Error('Invalid diagram save request');
-  let bytes: Buffer;
   if (format === 'drawio') {
-    bytes = Buffer.from(validateDiagram({ xml: data }).xml);
-  } else {
-    const prefix = format === 'png' ? 'data:image/png;base64,' : 'data:image/svg+xml;base64,';
-    if (!data.startsWith(prefix)) throw new Error('Invalid diagram export');
-    const payload = data.slice(prefix.length);
-    bytes = Buffer.from(payload, 'base64');
-    if (bytes.length > DRAWIO_FILE_MAX_BYTES || bytes.toString('base64') !== payload)
-      throw new Error('Invalid diagram export length');
-    if (format === 'svg') validateSvg(bytes);
-    else if (!bytes.subarray(0, 16).equals(Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')) ||
-        !bytes.subarray(-12).equals(Buffer.from('0000000049454e44ae426082', 'hex')))
-      throw new Error('Invalid PNG export');
-  }
-  return { format, bytes, name: suggestedName(title) + '.' + format };
+    validateOpenedDiagram({ xml: new TextDecoder('utf-8', { fatal: true }).decode(bytes) });
+  } else if (format === 'svg') validateSvg(bytes);
+  else if (!bytes.subarray(0, 16).equals(Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')) ||
+      !bytes.subarray(-12).equals(Buffer.from('0000000049454e44ae426082', 'hex')))
+    throw new Error('Invalid PNG export');
 }

@@ -2,20 +2,95 @@
 .mcp-ui-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  flex: none;
+  gap: 8px;
+  padding: 4px 10px;
   font-size: 12px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border);
 }
 .mcp-ui-bar svg { flex: none; width: 16px; height: 16px; }
-.mcp-ui-bar span { flex: 1; }
-.mcp-ui-bar button { border-radius: 5px; padding: 5px; }
+.mcp-ui-bar button { display: inline-flex; align-items: center; gap: 5px; border-radius: 5px; padding: 5px; }
 .mcp-ui-bar button:hover { color: var(--foreground); background: var(--surface-raised); }
-#mcp-ui-viewport { flex: 1; min-height: 0; display: grid; place-content: center; background: var(--surface); }
-#mcp-ui-viewport p { margin: 12px 16px; color: var(--text-secondary); font-size: 13px; }
-#mcp-resources { color: var(--primary); flex: none; white-space: nowrap; }
-#mcp-resource-dialog ul {
+.mcp-ui-viewport {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-content: center;
+  background: var(--surface);
+}
+.mcp-ui-loading {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin: 12px 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.mcp-ui-loading svg {
+  width: 16px;
+  height: 16px;
+  animation: mcp-app-loading 880ms linear infinite;
+}
+@keyframes mcp-app-loading { to { transform: rotate(1turn); } }
+
+.mcp-message-app {
+  position: relative;
+  margin-block: 8px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.mcp-message-app > .mcp-ui-viewport { flex: none; height: 340px; min-height: 160px; }
+.mcp-message-app-heading, .mcp-ui-expanded-heading { min-height: 44px; gap: 8px; justify-content: space-between; }
+.mcp-message-app-heading bdi, .mcp-ui-expanded-heading bdi {
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mcp-ui-heading-label { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.mcp-ui-heading-label > .workspace-app-icon { width: 18px; height: 18px; flex: none; }
+.mcp-ui-actions { display: flex; flex: none; gap: 3px; }
+.mcp-ui-notice { color: var(--text-secondary); flex: none; white-space: nowrap; }
+.mcp-ui-heading-label .mcp-ui-notice { padding: 1px 6px; background: var(--surface-raised); border-radius: 4px; }
+.mcp-message-app[data-pinned=true] .mcp-message-app-heading { min-height: 38px; border-bottom: 0; }
+.mcp-message-app[data-merged=true] .mcp-message-app-heading {
+  position: absolute;
+  inset: 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+}
+.mcp-message-app[data-merged=true] > .mcp-ui-resources { border-bottom: 0; }
+.mcp-message-app-dock { display: flex; flex: 1; min-height: 0; }
+
+.mcp-ui-expanded {
+  position: fixed;
+  inset: 0;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: clamp(12px, 4vw, 64px);
+  border: 0;
+  background: transparent;
+}
+.mcp-ui-expanded[open] { display: grid; }
+.mcp-ui-expanded::backdrop { background: #0008; }
+.mcp-ui-expanded-card {
+  width: min(100%, 1250px);
+  height: min(100%, 850px);
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+.mcp-ui-resources button:first-of-type { color: var(--primary); }
+.mcp-resource-dialog ul {
   list-style: none;
   background: var(--background);
   border-radius: 8px;

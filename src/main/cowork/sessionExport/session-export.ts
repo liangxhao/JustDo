@@ -3,6 +3,7 @@ import { type BrowserWindow, dialog } from 'electron';
 import type { SessionDiagnostics } from '../../../shared/protocol.js';
 import { type SessionExportDocument, SessionExportFormat } from '../../../shared/cowork/session-export.js';
 import { writeDocument } from '../../storage/replace-file.js';
+import { materializeSessionDiagrams } from './session-diagram.js';
 
 const filters = {
   [SessionExportFormat.Markdown]: { name: 'Markdown', extensions: ['md'] },
@@ -17,18 +18,20 @@ function filename(title: string, extension: string) {
 }
 
 async function saveDocument(win: BrowserWindow, defaultPath: string, filter: { name: string; extensions: string[] },
-  content: string, current: () => boolean) {
+  content: string | (() => Promise<string>), current: () => boolean) {
   if (!current()) throw new Error('Conversation changed');
   const path = (await dialog.showSaveDialog(win, { defaultPath, filters: [filter] })).filePath;
   if (!path) return false;
   if (!path.toLowerCase().endsWith('.' + filter.extensions[0])) throw new Error('Invalid export destination');
-  await writeDocument(path, content, current);
+  await writeDocument(path, typeof content === 'string' ? content : await content(), current);
   return true;
 }
 
 export function saveConversation(win: BrowserWindow, document: SessionExportDocument, current: () => boolean) {
   const filter = filters[document.format];
-  return saveDocument(win, filename(document.title, filter.extensions[0]), filter, document.content, current);
+  const diagrams = document.format === SessionExportFormat.Html ? document.diagrams : undefined;
+  const content = diagrams?.length ? () => materializeSessionDiagrams(win, document.content, diagrams, current) : document.content;
+  return saveDocument(win, filename(document.title, filter.extensions[0]), filter, content, current);
 }
 
 export function diagnosticSummary(sessionId: string, data: SessionDiagnostics) {

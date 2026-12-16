@@ -41,7 +41,7 @@ const types: Array<[string, Appearance]> = [
   ['tsx', { color: '#61dafb', glyph: 'TS', kind: 'typescript-react' }],
   ['css', { color: '#3b82f6', glyph: '#', kind: 'css' }],
   ['scss', { color: '#ec4899', glyph: '#', kind: 'stylesheet' }],
-  ['htm html', html],
+  ['htm html xhtml', html],
   ['json jsonc jsonl', json],
   ['md markdown', markdown],
   ['yaml yml', yaml],
@@ -52,7 +52,7 @@ const types: Array<[string, Appearance]> = [
   ['zip rar 7z tar tgz gz bz2', { color: '#f59e0b', icon: ArchiveBoxArrowDownIcon, kind: 'archive' }],
   ['vsdx', { color: '#e87924', icon: ShareIcon, kind: 'diagram' }],
   ['txt log rst toml ini cfg env', text],
-  ['py java go rs c cpp h xhtml xml sh bat rb php swift kt less ps1 cs sql vue svelte', code],
+  ['py java go rs c cpp h xml sh bat rb php swift kt less ps1 cs sql vue svelte', code],
 ];
 
 const extensions = new Map(types.flatMap(([group, appearance]) =>
@@ -81,13 +81,14 @@ function getAppearance(name: string): Appearance {
   return unknown;
 }
 
-export function WorkspaceFileIcon({ name, appId }: { name: string; appId?: string | null }) {
+export function WorkspaceFileIcon({ name, appId, tool }: { name: string; appId?: string | null; tool?: string }) {
   const catalog = useContext(WorkspaceFileApps);
   const appearance = getAppearance(name);
-  const candidates = appId === undefined && appearance !== drawio
-    ? matchingFileApps(catalog, name) : undefined;
-  const owner = appId ?? (candidates?.length === 1 ? candidates[0].appId : undefined);
+  const candidates = appId === undefined ? matchingFileApps(catalog, name) : undefined;
+  const handler = candidates?.length === 1 ? candidates[0] : undefined;
+  const owner = appId ?? handler?.appId;
   const app = owner ? catalog?.find(item => item.id === owner) : undefined;
+  const icons = app?.fileTools?.find(item => item.name === (tool ?? handler?.tool))?.icons ?? app?.icons;
   let fallback;
   if ('glyph' in appearance) {
     fallback = <span className="workspace-file-glyph">{appearance.glyph}</span>;
@@ -105,6 +106,6 @@ export function WorkspaceFileIcon({ name, appId }: { name: string; appId?: strin
   }
   return <span className="workspace-file-icon" aria-hidden="true"
     data-file-icon-kind={appearance.kind} style={{ color: appearance.color }}>
-    {app?.icons?.length ? <AppIcon app={app} fallback={fallback} /> : fallback}
+    {app && icons?.length ? <AppIcon app={{ ...app, icons }} fallback={fallback} /> : fallback}
   </span>;
 }

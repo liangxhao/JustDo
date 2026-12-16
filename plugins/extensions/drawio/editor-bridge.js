@@ -30,7 +30,15 @@
     let observed;
     const invalidate = () => { observed = undefined; };
     ui.editor.graph.getModel().addListener('change', invalidate);
-    const serialize = () => new XMLSerializer().serializeToString(ui.getXmlFileData(true, false, true));
+    const serialize = () => {
+      const document = ui.getXmlFileData(true, false, true);
+      const models = document.nodeName === 'mxGraphModel' ? [document] : document.getElementsByTagName('mxGraphModel');
+      for (const model of models) {
+        model.removeAttribute('dx');
+        model.removeAttribute('dy');
+      }
+      return new XMLSerializer().serializeToString(document);
+    };
     // Run the last comparison and replacement on the iframe's own event loop.
     // A parent-side autosave notification alone can arrive after an edit.
     function canvasCommand(data) {
@@ -54,14 +62,18 @@
             return;
           }
           if (previous.ticket !== data.id || typeof data.xml !== 'string' || Date.now() >= data.expiresAt) return;
+          if (!ui.isFileDataLoadable(data.xml)) return;
+          const root = new DOMParser().parseFromString(data.xml, 'application/xml').documentElement;
+          const pages = root.nodeName === 'mxfile' ? root.children.length : 1;
+          if (pages < (ui.pages?.length ?? 1) || Date.now() >= data.expiresAt) return;
           invalidate();
-          const pageCount = ui.pages?.length ?? 1;
           try {
-            ui.setFileData(data.xml);
-            if (ui.pages?.length < pageCount) throw new Error('Missing page');
+            // The pinned editor applies the document as one undoable action.
+            ui.replaceFileData(data.xml);
             ui.editor.setModified(true);
           } catch {
-            ui.setFileData(previous.xml);
+            // The editor may already have applied part of the operation.
+            // Leave the exact outcome unknown and retain the App restore point.
             return;
           }
         } else return;
@@ -89,6 +101,10 @@
         }
         if (data.action === 'diagram-theme' && typeof data.dark === 'boolean')
           ui.setDarkMode(data.dark);
+        if (data.action === 'diagram-readonly' && typeof data.readOnly === 'boolean') {
+          if (data.readOnly) ui.editor.graph.stopEditing(false);
+          ui.editor.graph.setEnabled(!data.readOnly);
+        }
         if (
           data.action === 'diagram-commit' &&
           typeof data.requestId === 'string' &&

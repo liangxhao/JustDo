@@ -1,15 +1,15 @@
-import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { FileScope, relativeFile } from './file-links';
-import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
-import DOMPurify from 'dompurify';
-import MarkdownIt from 'markdown-it';
-import texmath from 'markdown-it-texmath';
-import * as katex from 'katex';
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import 'katex/dist/katex.min.css';
-import hljs from 'highlight.js/lib/common';
+
+import { highlightCode } from '@shared/markdown/codeHighlighting.js';
+import { markdownParseLimit, streamingMarkdownParts } from '@shared/markdown/streaming.js';
 import { useLanguage } from '@/services/i18n';
-import { getSavedPreferences, usePreferences } from '@/services/rendererPreferences';
-import { browserLinkAddress, localHtmlNavigationSuffix } from '@shared/browser/browser-link.js';
+import type { Reference } from '../composer/references';
+import { FileScope } from './file-links';
+import { chatMarkdown, renderChatMarkdown } from './markdown-render';
+import { MarkdownCodeReader, MarkdownTableReader, type MarkdownReaderPreferences } from './markdown-readers';
 
 export const WebLinkScope = createContext(false);
 
@@ -45,198 +45,170 @@ export function CopyButton({ text, floating = false }: { text: string; floating?
   );
 }
 
-function highlight(text: string, language: string) {
-  if (language && text.length < 64000 && hljs.getLanguage(language)) {
-    return hljs.highlight(text, { language, ignoreIllegals: true }).value;
-  }
-  return '';
-}
-
 export function CodeText({ text, language }: { text: string; language: string }) {
-  const highlighted = highlight(text, language);
-  return highlighted ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} /> : <code>{text}</code>;
+  return <code className="hljs" dangerouslySetInnerHTML={{ __html: highlightCode(text, language) }} />;
 }
 
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
-md.use(texmath, {
-  engine: katex,
-  delimiters: ['dollars', 'brackets'],
-  katexOptions: { trust: false, throwOnError: false, maxExpand: 500, maxSize: 30, strict: 'ignore' },
-});
-// Remote links are inert unless the containing chat explicitly handles a user click.
-md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
-function pathButton(path: string, suffix?: string) {
-  const safe = md.utils.escapeHtml(path);
-  return '<button type="button" data-file-path="' + safe + '" title="' + safe + '"' +
-    (suffix ? ' data-file-suffix="' + md.utils.escapeHtml(suffix) + '"' : '') + '>';
-}
-md.renderer.rules.link_open = (tokens, i, _options, env) => {
-  const url = tokens[i].attrGet('href') ?? '';
-  let path: string | undefined;
-  let suffix: string | undefined;
-  try {
-    const html = /^([^?#]+\.(?:html?|xhtml))([?#].*)$/iu.exec(url);
-    suffix = localHtmlNavigationSuffix(html?.[2]);
-    path = relativeFile(env.workspace, decodeURIComponent(suffix && html ? html[1] : url));
-  } catch { /* Invalid URL. */ }
-  const address = env.webLinks && browserLinkAddress(url);
-  env.link = path || address ? 'button' : 'span';
-  if (path) return pathButton(path, suffix);
-  if (address) {
-    const safe = md.utils.escapeHtml(address);
-    return '<button type="button" data-web-url="' + safe + '" title="' + safe + '">';
-  }
-  return '<span class="chat-link" title="' + md.utils.escapeHtml(url) + '">';
-};
-md.renderer.rules.link_close = (_tokens, _i, _options, env) => {
-  const close = '</' + env.link + '>';
-  env.link = undefined;
-  return close;
-};
-const inlineCode = md.renderer.rules.code_inline!;
-md.renderer.rules.code_inline = (tokens, i, options, env, renderer) => {
-  const code = inlineCode(tokens, i, options, env, renderer);
-  const source = tokens[i].content;
-  const path = !env.link && /(?:[\\/]|\.[a-z0-9]{1,12}(?:[:#]\S+)?$)/i.test(source) && relativeFile(env.workspace, source);
-  return path ? pathButton(path) + code + '</button>' : code;
-};
-md.renderer.rules.text = (tokens, i, _options, env) => {
-  const text = tokens[i].content;
-  const escape = md.utils.escapeHtml;
-  if (!env.workspace || env.link || !text.includes('.')) return escape(text);
-  // Only infer standalone filenames or paths with a directory. Explicit links
-  // and inline code above also work for filenames containing spaces.
-  const trimmed = text.trim();
-  let html = '';
-  let from = 0;
-  for (const hit of text.matchAll(/[^\s"'“”‘’，。、；：！？（）()<>[\]{},;!?]+/gu)) {
-    const label = hit[0].replace(/\.$/, '');
-    if ((label !== trimmed && !/[\\/]/.test(label)) || !/\.[a-z][a-z0-9]{0,11}(?:#L\d+|:\d+(?::\d+)?)?$/i.test(label)) continue;
-    const path = relativeFile(env.workspace, label);
-    if (!path) continue;
-    html += escape(text.slice(from, hit.index)) + pathButton(path) + escape(label) + '</button>';
-    from = hit.index + label.length;
-  }
-  return html + escape(text.slice(from));
+type DisclosureChoices = Map<string, boolean>;
+type ReaderChoices = Map<string, MarkdownReaderPreferences>;
+type InlineImage = { src: string; alt: string };
+type SectionOptions = Parameters<typeof renderChatMarkdown>[1];
+const noTargets: HTMLElement[] = [];
+
+const markdownLabels = {
+  zh: { details: '查看详情', image: '预览图片', close: '关闭预览' },
+  en: { details: 'View details', image: 'Preview image', close: 'Close preview' },
 };
 
-let chartId = 0;
-export function MermaidDiagram({ source }: { source: string }) {
-  const zh = useLanguage() === 'zh';
-  const [url, setUrl] = useState<string>();
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    let disposed = false;
-    async function render() {
-      const { default: mermaid } = await import('mermaid');
-      if (disposed) return;
-      mermaid.initialize({
-        startOnLoad: false, securityLevel: 'strict',
-        theme: document.documentElement.classList.contains('dark') ? 'dark' : 'default',
-        flowchart: { htmlLabels: false },
-      });
-      // Keep even a syntax-error drawing out of the document after rendering.
-      const host = document.createElement('div');
-      host.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none;';
-      document.body.append(host);
-      const { svg } = await mermaid.render('chart-' + ++chartId, source, host).finally(() => host.remove());
-      if (disposed) return;
-      const safe = DOMPurify.sanitize(svg, {
-        USE_PROFILES: { svg: true, svgFilters: true },
-        FORBID_TAGS: ['script', 'foreignObject', 'image', 'use', 'animate', 'animateTransform', 'set'],
-      });
-      setUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(safe));
-    }
-    void render().catch(() => { if (!disposed) setError(true); });
-    return () => { disposed = true; };
-  }, [source]);
-  if (error) return <p role="alert">{zh ? '无法绘制图表，请查看源码。' : 'Unable to render chart. Check the source.'}</p>;
-  return url ? <img alt={zh ? '图表' : 'Diagram'} src={url} /> : <p>{zh ? '绘制中…' : 'Rendering…'}</p>;
+function ImagePreview({ image, onClose }: { image: InlineImage; onClose(): void }) {
+  const t = markdownLabels[useLanguage()];
+  const modal = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = modal.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return createPortal(<dialog className="attachment-preview" ref={modal} aria-label={t.image}
+    onCancel={event => { event.preventDefault(); onClose(); }}>
+    <header><strong>{image.alt}</strong><button type="button" aria-label={t.close}
+      title={t.close} onClick={onClose}><XMarkIcon /></button></header>
+    <img src={image.src} alt={image.alt} />
+  </dialog>, document.body);
 }
 
-const CodeBlock = memo(function CodeBlock({ source, language, complete }: {
-  source: string;
-  language: string;
-  complete: boolean;
+const MarkdownSection = memo(function MarkdownSection({
+  text, className, options, disclosures, readerChoices, onReference,
+}: {
+  text: string;
+  className?: string;
+  options: SectionOptions;
+  disclosures?: DisclosureChoices;
+  readerChoices?: ReaderChoices;
+  onReference?(reference: Reference): void;
 }) {
-  const { wrapCode, resolvedLanguage } = usePreferences();
-  const savedWrap = getSavedPreferences().wrapCode;
-  const zh = resolvedLanguage === 'zh';
-  const [override, setWrap] = useState<boolean>();
-  useEffect(() => setWrap(undefined), [savedWrap]);
-  const wrap = wrapCode !== savedWrap ? wrapCode : override ?? savedWrap;
-  const [preview, setPreview] = useState(false);
-  const chart = language === 'mermaid' && complete;
-  return (
-    <div className="chat-code">
-      <div className="chat-code__header">
-        <span>{language || 'text'}</span>
-        {chart && (
-          <button type="button" aria-pressed={preview} onClick={() => setPreview(!preview)}>
-            {preview ? (zh ? '源码' : 'Source') : (zh ? '图表' : 'Diagram')}
-          </button>
-        )}
-        {!preview && (
-          <button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
-            {zh ? '换行' : 'Wrap'}
-          </button>
-        )}
-        <CopyButton text={source} />
-      </div>
-      {preview && chart ? <MermaidDiagram source={source} /> : (
-        <pre className={wrap ? 'chat-pre--wrap' : undefined}>
-          <CodeText text={source} language={language} />
-        </pre>
-      )}
-    </div>
-  );
+  const root = useRef<HTMLDivElement>(null);
+  const userToggles = useRef(new WeakSet<HTMLDetailsElement>());
+  const [targets, setTargets] = useState<HTMLElement[]>([]);
+  const [image, setImage] = useState<InlineImage>();
+  const rendered = useMemo(() => renderChatMarkdown(text, options), [text, options]);
+
+  useLayoutEffect(() => {
+    const host = root.current!;
+    setTargets(rendered.readers.length ? Array.from(host.querySelectorAll<HTMLElement>('[data-markdown-reader]')) : noTargets);
+    if (!disclosures?.size) return;
+    for (const detail of host.querySelectorAll<HTMLDetailsElement>('details[data-markdown-detail]')) {
+      const open = disclosures.get(detail.dataset.markdownDetail!);
+      if (open !== undefined) detail.open = open;
+    }
+  }, [rendered, disclosures]);
+
+  useLayoutEffect(() => {
+    const host = root.current;
+    if (!host || !disclosures) return;
+    const remember = (event: Event) => {
+      const detail = event.target;
+      if (detail instanceof HTMLDetailsElement && detail.dataset.markdownDetail && userToggles.current.delete(detail)) {
+        disclosures.set(detail.dataset.markdownDetail, detail.open);
+      }
+    };
+    host.addEventListener('toggle', remember, true);
+    return () => host.removeEventListener('toggle', remember, true);
+  }, [disclosures]);
+
+  function click(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const reference = target.closest<HTMLElement>('button[data-chat-reference]');
+    const value = reference && rendered.references?.[Number(reference.dataset.chatReference)];
+    if (value) onReference?.(value);
+    const preview = target.closest('button[data-markdown-image]')?.querySelector('img');
+    if (preview) setImage({ src: preview.src, alt: preview.alt });
+    const disclosure = target.closest('summary')?.parentElement;
+    if (disclosure instanceof HTMLDetailsElement && !target.closest('button, a, input') && !event.defaultPrevented) {
+      delete disclosure.dataset.markdownFindOpen;
+      userToggles.current.add(disclosure);
+    }
+  }
+
+  return <>
+    <div ref={root} className={className ?? 'chat-markdown'} onClick={click}
+      dangerouslySetInnerHTML={{ __html: rendered.html }} />
+    {targets.map(node => {
+      if (!root.current?.contains(node)) return null;
+      const id = Number(node.dataset.markdownReader);
+      const reader = rendered.readers[id];
+      if (!reader) return null;
+      if (reader.kind === 'table') return createPortal(<MarkdownTableReader html={reader.html} onContentClick={click} />, node, id);
+      let preferences = readerChoices?.get(reader.identity);
+      if (!preferences && readerChoices) {
+        preferences = {};
+        readerChoices.set(reader.identity, preferences);
+      }
+      return createPortal(<MarkdownCodeReader source={reader.source} language={reader.language}
+        complete={reader.complete} preferences={preferences} />, node, id);
+    })}
+    {image && <ImagePreview image={image} onClose={() => setImage(undefined)} />}
+  </>;
 });
 
-function safeMarkup(html: string) {
-  return DOMPurify.sanitize(html, {
-    FORBID_TAGS: ['img', 'iframe', 'object', 'script', 'style', 'form'],
-  });
-}
+const MarkdownContent = memo(function MarkdownContent({
+  text, streaming = false, userMessage = false, rich = false, allowDetails = false,
+  className, workspace, webLinks, onReference,
+}: {
+  text: string;
+  streaming?: boolean;
+  userMessage?: boolean;
+  rich?: boolean;
+  allowDetails?: boolean;
+  className?: string;
+  workspace?: string;
+  webLinks?: boolean;
+  onReference?(reference: Reference): void;
+}) {
+  const labels = markdownLabels[useLanguage()];
+  const disclosures = useRef<DisclosureChoices>(new Map());
+  const readerChoices = useRef<ReaderChoices>(new Map());
+  const openReferences = Boolean(onReference);
+  const options = useMemo<SectionOptions>(() => ({
+    workspace, webLinks, userMessage, rich, allowDetails, openReferences,
+    detailsLabel: labels.details, imageLabel: labels.image,
+  }), [workspace, webLinks, userMessage, rich, allowDetails, openReferences, labels]);
+  const parts = useMemo(() => streaming && text.length <= markdownParseLimit
+    ? streamingMarkdownParts(text, chatMarkdown, allowDetails) : undefined, [text, streaming, allowDetails]);
+  const stable = parts?.stable ?? text;
+  const offset = useMemo(() => stable.split('\n').length - 1, [stable]);
+  const tailOptions = useMemo<SectionOptions>(() => ({
+    ...options, streaming: true, streamingDetails: parts?.streamingDetails, lineOffset: offset,
+  }), [options, parts?.streamingDetails, offset]);
 
-function markdown(text: string, streaming: boolean, workspace: string | undefined, webLinks: boolean) {
-  const env = { workspace, webLinks };
-  const tokens = md.parse(text, env);
-  const nodes: ReactNode[] = [];
-  let start = 0;
-  function append(end: number) {
-    if (start === end) return;
-    const html = md.renderer.render(tokens.slice(start, end), md.options, env);
-    const safe = safeMarkup(html);
-    nodes.push(<div className="chat-markdown" key={start} dangerouslySetInnerHTML={{ __html: safe }} />);
-  }
-  for (const [index, token] of tokens.entries()) {
-    if (token.level || (token.type !== 'fence' && token.type !== 'code_block')) continue;
-    append(index);
-    const language = token.info.trim().split(/\s+/)[0].toLowerCase();
-    nodes.push(<CodeBlock key={index} language={language} source={token.content}
-      complete={!streaming || index < tokens.length - 1} />);
-    start = index + 1;
-  }
-  append(tokens.length);
-  return nodes;
-}
+  if (text.length > markdownParseLimit) return <div dir="auto" className={className ?? 'chat-plain'}>{text}</div>;
+  return <div dir="auto" className={className}>
+    {stable && <MarkdownSection text={stable} options={options} disclosures={disclosures.current}
+      readerChoices={readerChoices.current} onReference={onReference} />}
+    {parts?.tail && (parts.tailMode === 'plain'
+      ? <div className="chat-plain markdown-streaming-tail">{parts.tail}</div>
+      : <MarkdownSection text={parts.tail} options={tailOptions} disclosures={disclosures.current}
+        readerChoices={readerChoices.current} onReference={onReference} />)}
+  </div>;
+});
 
-export const Markdown = memo(function Markdown({ text, streaming }: { text: string; streaming: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming, userMessage, className, onReference }: {
+  text: string;
+  streaming?: boolean;
+  userMessage?: boolean;
+  className?: string;
+  onReference?(reference: Reference): void;
+}) {
   const workspace = useContext(FileScope);
   const webLinks = useContext(WebLinkScope);
-  try {
-    return <>{markdown(text, streaming, workspace, webLinks)}</>;
-  } catch {
-    return <div className="chat-plain">{text}</div>;
-  }
+  return <MarkdownContent text={text} streaming={streaming} userMessage={userMessage} rich allowDetails
+    className={className} workspace={workspace} webLinks={webLinks} onReference={onReference} />;
 });
 
-export const ThinkingMarkdown = memo(function ThinkingMarkdown({ text }: { text: string }) {
-  if (text.length <= 40000) {
-    try {
-      const safe = safeMarkup(md.render(text, {}));
-      return <div className="chat-markdown" dangerouslySetInnerHTML={{ __html: safe }} />;
-    } catch { /* Display the original text if formatting fails. */ }
-  }
-  return <div className="chat-plain">{text}</div>;
+export const ThinkingMarkdown = memo(function ThinkingMarkdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  return <MarkdownContent text={text} streaming={streaming} />;
+});
+
+export const StaticMarkdown = memo(function StaticMarkdown({ text, className }: { text: string; className?: string }) {
+  return <MarkdownContent text={text} className={className} />;
 });

@@ -26,19 +26,27 @@ import SessionReferences from '@deepseek-ai/dsh-session-reference';
 import SessionQuery from '@deepseek-ai/dsh-session-query-sqlite';
 
 import * as Drawio from '../../plugins/extensions/drawio/index.js';
+import {
+  drawioAppId, drawioAppResource, drawioAppServer, drawioCreateTool, drawioUpdateTool,
+} from '../../plugins/extensions/drawio/contracts.js';
+import { readDrawioApp } from '../../plugins/extensions/drawio/editor-files.js';
+import { latestDrawioView } from '../../plugins/extensions/drawio/history.js';
+import { DRAWIO_XML_MAX_BYTES } from '../../plugins/extensions/drawio/file-contracts.mjs';
+import { connectDrawioServer, drawioCreateParameters } from '../../plugins/extensions/drawio/server.js';
 import { installBrowser } from '../../plugins/extensions/browser-control/index.js';
 import { browserAutomationSkill } from '../../plugins/extensions/browser-control/skills/browser-automation.js';
 import { installLocalSkills } from './plugins/local-skills.js';
 import { installModel } from './providers/model.js';
 import { mountComputerUse } from './execution/computer-use.js';
 import { installBackgroundJobs } from './execution/background.js';
+import { agentTerminalMutationTools, mountAgentTerminals } from './execution/agent-terminals.js';
 import { installSubtaskTool } from './execution/subtasks.js';
 import { mountHostStorage } from './execution/schedules.js';
 import { mountPresetFeatures } from './presets/index.js';
 import { mountWorkspace, type ApproveWorkspace } from './execution/workspace.js';
 import { HostSubprocess, workspaceCommandTool } from './execution/workspace-shell.js';
 import { sessionStorageRoot } from './session/session-files.js';
-import { type Approve, type Credentials, registerExtensions } from './plugins/extensions.js';
+import { type Credentials, registerExtensions } from './plugins/extensions.js';
 import { readExtensions } from '../node/plugins/store.js';
 import type { OutboundHeaderRule } from '../shared/network/outbound-headers.js';
 import { runtimeSettingsDefaults, validateRuntimeSettings } from '../shared/agents/runtime-settings.js';
@@ -48,7 +56,7 @@ interface Bootstrap {
   outboundHeaders: readonly OutboundHeaderRule[];
 }
 
-export async function createRuntime(approve: Approve, approveWorkspace: ApproveWorkspace,
+export async function createRuntime(approveWorkspace: ApproveWorkspace,
   operate: (kind: import('../shared/protocol.js').DeviceJob['kind'], input: unknown, signal: AbortSignal, callId?: string) => Promise<import('../shared/protocol.js').BrowserToolResult>) {
   const extensions = readExtensions(process.env.HARNESS_EXTENSIONS).filter(row => row.enabled);
   const bootstrap = process.env.HARNESS_BOOTSTRAP === '1';
@@ -106,8 +114,8 @@ export async function createRuntime(approve: Approve, approveWorkspace: ApproveW
   if (process.env.HARNESS_TODO === '1') await ctx.plugin(Todo, { allowParallelInProgress: false, reminder: { enabled: false } });
   if (desktop || enableAsk || computer) await ctx.plugin(UserQuestions);
   if (enableAsk) await ctx.plugin(AskUser);
-  if (enableDrawio) await ctx.plugin(Drawio, {
-    invoke: async (input, signal) => (await operate('drawio', input, signal)).text,
+  if (enableDrawio && runtime.mcpAppsEnabled) await ctx.plugin(Drawio, {
+    invoke: (input, signal) => operate('drawio', input, signal),
   });
   if (enableBrowser) installBrowser(ctx, async (command, signal, callId) => {
     const result = await operate('browser', command, signal, callId);
@@ -118,6 +126,9 @@ export async function createRuntime(approve: Approve, approveWorkspace: ApproveW
   const sandboxEnabled = process.env.HARNESS_COMMAND_SANDBOX === '1';
   const workspace = folder ? await mountWorkspace(ctx, folder, workspaceAccess,
     sandboxEnabled, approveWorkspace, desktop, runtime.workspaceCommandTimeoutSeconds * 1000) : undefined;
+  const agentTerminals = desktop && workspace?.mutations.includes(workspaceCommandTool)
+    ? await mountAgentTerminals(ctx, sandboxEnabled, approveWorkspace, runtime.workspaceCommandTimeoutSeconds * 1000) : undefined;
+  if (agentTerminals && workspace) workspace.mutations.push(...agentTerminalMutationTools);
   if (desktop && workspace) {
     await ctx.plugin(Present, { maxFiles: 8 });
     await ctx.plugin(DeliverableReferences);
@@ -142,7 +153,17 @@ export async function createRuntime(approve: Approve, approveWorkspace: ApproveW
       installSubtaskTool(ctx);
     }
   }
-  const extensionsView = await registerExtensions(ctx, extensions, approve, credentials, outboundHeaders,
-    runtime.mcpToolTimeoutSeconds * 1000, localSkills, enableBrowser ? [browserAutomationSkill] : []);
-  return { ctx, agentOptions, contextModel, workspace, desktop, presets, computerUseUnavailable, executeComputerUse, ...extensionsView };
+  const extensionsView = await registerExtensions(ctx, extensions, credentials, outboundHeaders,
+    runtime.mcpToolTimeoutSeconds * 1000, localSkills, enableBrowser ? [browserAutomationSkill] : [], runtime.mcpAppsEnabled,
+    enableDrawio ? {
+      entry: { id: drawioAppId, name: 'Draw.io', kind: 'mcp', enabled: true, description: 'Draw.io', source: drawioAppServer },
+      connect: () => connectDrawioServer(() => readDrawioApp(resolve(import.meta.dirname, 'drawio'))),
+      nativeParameters: new Map([[drawioCreateTool, drawioCreateParameters]]),
+      presentationBytes: 5 * DRAWIO_XML_MAX_BYTES,
+      restoreView: latestDrawioView,
+      nativeViews: [{
+        name: drawioUpdateTool, uri: drawioAppResource, viewKey: Drawio.drawioUpdateViewKey, description: 'Open the diagram saved in this tool result.',
+      }],
+    } : undefined);
+  return { ctx, agentOptions, contextModel, workspace, desktop, presets, agentTerminals, computerUseUnavailable, executeComputerUse, ...extensionsView };
 }

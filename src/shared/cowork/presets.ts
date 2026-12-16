@@ -7,6 +7,10 @@ export const Preset = {
 } as const;
 export const PresetChannel = 'harness:preset';
 
+export type PresetCommandResult =
+  | { kind: 'success'; text?: string; sourceEventSeq?: number }
+  | { kind: 'error'; text: string };
+
 export type PresetId = typeof Preset[keyof typeof Preset];
 export const maxPlanReviewCharacters = 40_000;
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempDisposableSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempDisposableSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
@@ -24,10 +24,14 @@ import { browserAutomationSkill } from '../../../plugins/extensions/browser-cont
 const repo = join(import.meta.dirname, '../../..');
 const output = await build({
   stdin: {
-    contents: "export * from './src/host/plugins/extensions.ts';export * from './src/node/plugins/bundle.ts';" +
+    contents: "export * from './src/host/plugins/extensions.ts';export * from './src/host/plugins/mcp-probe.ts';" +
+      "export * from './src/node/plugins/bundle.ts';" +
       "export * from './src/node/plugins/mcp.ts';export * from './src/host/plugins/mcp-history.ts';" +
       "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';" +
-      "export { installBrowser } from './plugins/extensions/browser-control/index.ts';",
+      "export { installBrowser } from './plugins/extensions/browser-control/index.ts';" +
+      "export * from './plugins/extensions/drawio/contracts.ts';export * from './plugins/extensions/drawio/server.ts';" +
+      "export * from './plugins/extensions/drawio/history.ts';" +
+      "export { apply as drawioCanvas, drawioUpdateViewKey } from './plugins/extensions/drawio/index.ts';",
     resolveDir: repo,
   },
   write: false, bundle: true, platform: 'node', format: 'esm', packages: 'external',
@@ -38,8 +42,11 @@ const hook = registerHooks({
     return id === url ? { source: output.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView,
-  installBrowser, installLocalSkills, mountCreatorInspection } = await import(url);
+const { registerExtensions, withMcpProbeFetch, readBundle, installBundle, connection, credential, scope, readView, appResultIdentity,
+  installBrowser, installLocalSkills, mountCreatorInspection,
+  connectDrawioServer, drawioCreateParameters, drawioAppId, drawioAppServer, drawioAppResource,
+  drawioCreateTool, drawioManualTool, drawioFileTool, drawioUpdateTool, drawioUpdateViewKey, drawioCanvas,
+  latestDrawioView } = await import(url);
 hook.deregister();
 
 async function fixture(t) {
@@ -70,7 +77,7 @@ test('official local skills refresh on selection and preserve imported skill own
     id: 'imported-skill', name: 'shared', description: 'Imported description', kind: 'skill',
     source: 'Approved snapshot', enabled: true, materials: { 'sample.txt': 'Approved reference' },
   };
-  const { listDiscoveredSkills } = await registerExtensions(ctx, [imported], () => true, {}, [], undefined, provider);
+  const { listDiscoveredSkills } = await registerExtensions(ctx, [imported], {}, [], undefined, provider);
   const load = name => ctx.tools.get('skill').execute({ name }, { signal });
   const material = (name, file) => ctx.tools.get('read_skill_file').execute({ name, file }, { signal });
   const create = (root, name, description, text, extra = '') => {
@@ -114,7 +121,7 @@ test('the bundled browser skill loads through the native skill tool', async t =>
     id: 'browser-skill-shadow', name, kind: 'skill', enabled: true,
     description: 'Duplicate import', source: 'Imported instructions',
   };
-  const { listDiscoveredSkills } = await registerExtensions(ctx, [shadow], () => true, {}, [], undefined,
+  const { listDiscoveredSkills } = await registerExtensions(ctx, [shadow], {}, [], undefined,
     undefined, [browserAutomationSkill]);
 
   assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
@@ -208,14 +215,96 @@ test('message applications require the matching service and exact originating ca
   const owner = { turn: 1, step: 2 };
   const request = { ...owner, name: 'mcp_local_show', callId: 'one', arguments: '{"arguments":{"value":1}}' };
   const call = { type: 'tool/call', seq: 10, data: request };
-  const reply = { type: 'tool/result', seq: 12, sourceEventSeqs: [10], data: {
+  const reply = { type: 'tool/result', seq: 12, time: 1001, sourceEventSeqs: [10], data: {
     ...owner, message: { toolCallId: 'one' }, meta: { mcpView: key, result: { content: [] } },
   } };
   const events = [call, reply];
-  assert.deepEqual(readView(events, 12, request.name, key), { input: { value: 1 }, result: { content: [] } });
+  const resultId = appResultIdentity(reply);
+  assert.deepEqual(readView(events, 12, request.name, key, false, resultId), { input: { value: 1 }, result: { content: [] } });
+  assert.throws(() => readView([call, { ...reply, time: 2002 }], 12, request.name, key, false, resultId), /Tool result changed/);
   assert.throws(() => readView(events, 12, request.name, '1'.repeat(64)));
   assert.throws(() => readView(events, 12, 'mcp_local_other', key));
   assert.throws(() => readView([{ ...call, seq: 11 }, reply], 12, request.name, key));
+});
+
+test('built-in Draw.io publishes exact native results and reopens them on a new MCP connection', async t => {
+  const first = await fixture(t);
+  const restarted = await fixture(t);
+  const html = '<article>Editor resource</article>';
+  let reads = 0;
+  const receipt = { diagramId: 'diagram-existing', title: 'Example', revision: 3 };
+  const builtin = {
+    entry: { id: drawioAppId, name: 'Draw.io', kind: 'mcp', source: drawioAppServer, enabled: true, description: 'Draw.io' },
+    connect: () => connectDrawioServer(async () => { reads++; return html; }),
+    nativeParameters: new Map([[drawioCreateTool, drawioCreateParameters]]),
+    nativeViews: [{ name: drawioUpdateTool, uri: drawioAppResource, viewKey: drawioUpdateViewKey, description: 'Open result' }],
+    presentationBytes: 5 * 1024 * 1024,
+    restoreView: latestDrawioView,
+  };
+  const start = ctx => registerExtensions(ctx, [], undefined, undefined, undefined, undefined, [], true, builtin);
+  await first.ctx.plugin({ inject: ['tools'], apply: drawioCanvas }, {
+    invoke: async action => ({ text: action.action === 'replace' ? 'Canvas updated' : 'Current canvas', diagram: receipt }),
+  });
+  const { apps, appServices, extensionErrors } = await start(first.ctx);
+  assert.deepEqual(extensionErrors, []);
+  assert.equal(reads, 0);
+  const [app] = apps;
+  assert.equal(app.id, drawioAppId);
+  assert.deepEqual(app.tools.map(tool => tool.name), [drawioCreateTool, drawioUpdateTool]);
+  assert.deepEqual(app.manualTools.map(tool => tool.name), [drawioManualTool]);
+  assert.deepEqual(app.fileTools.map(tool => [tool.name, tool.extensions]), [[drawioFileTool, ['.drawio']]]);
+  assert.equal(first.ctx.tools.get(drawioManualTool), undefined);
+  assert.equal(first.ctx.tools.get(drawioFileTool), undefined);
+  const xml = readFileSync(join(repo, 'plugins', 'extensions', 'drawio', 'tests', 'fixture.xml'), 'utf8');
+  const inputs = [{ xml, title: 'Draw.io result' }, { xml, version: 'accepted-version', summary: 'Use the selected canvas' }];
+  const names = [drawioCreateTool, drawioUpdateTool];
+  const events = [];
+  for (const [index, name] of names.entries()) {
+    const tool = first.ctx.tools.get(name);
+    const input = inputs[index];
+    const value = await tool.execute(input, { signal });
+    const meta = tool.output.presentationMeta(input, value);
+    assert.equal(meta.mcpView, app.tools[index].viewKey);
+    const sequence = 2 * index + 1;
+    events.push(
+      { type: 'tool/call', seq: sequence, data: { turn: 1, step: index, name, callId: name, arguments: JSON.stringify(input) } },
+      { type: 'tool/result', seq: sequence + 1, sourceEventSeqs: [sequence], data: { turn: 1, step: index, message: { toolCallId: name }, meta } },
+    );
+  }
+  assert.notEqual(events[1].data.meta.result.structuredContent.diagramId, receipt.diagramId);
+  assert.equal(events[3].data.meta.result.structuredContent.diagramId, receipt.diagramId);
+  const source = appServices.get(drawioAppId);
+  const blank = await source.load({ owner: 'current', tool: drawioManualTool });
+  assert.equal(blank.result.structuredContent.emptyEditor, true);
+  assert.equal(blank.resourceUri, drawioAppResource);
+  await assert.rejects(source.load({ owner: 'current', tool: drawioUpdateTool }), /Unknown app/);
+  await assert.rejects(source.load({ owner: 'current', tool: drawioFileTool, fileExtension: '.xml' }), /Unknown app/);
+  assert.equal((await source.load({ owner: 'current', tool: drawioFileTool, fileExtension: '.drawio' })).result, undefined);
+
+  const resumed = (await start(restarted.ctx)).appServices.get(drawioAppId);
+  for (const [index, tool] of names.entries()) {
+    const seq = 2 * index + 2;
+    const view = await resumed.load({ owner: 'restored-session', tool, seq }, Promise.resolve(events));
+    assert.equal(view.html, html);
+    assert.equal(view.server, drawioAppServer);
+    assert.deepEqual(view.input, inputs[index]);
+    assert.deepEqual(view.result, events[seq - 1].data.meta.result);
+  }
+  await assert.rejects(resumed.load({ owner: 'restored-session', tool: drawioCreateTool, seq: 4 }, Promise.resolve(events)), /Application changed/);
+  const origin = events[1].data.meta.result.structuredContent;
+  const updated = { ...origin, xml: xml.replace('</root>', '<mxCell id="revision" parent="1"/></root>'), revision: 4 };
+  const related = [
+    ...events,
+    { type: 'tool/call', seq: 5, data: { turn: 2, step: 1, name: drawioUpdateTool, callId: 'same-diagram',
+      arguments: JSON.stringify({ ...inputs[1], xml: updated.xml }) } },
+    { type: 'tool/result', seq: 6, sourceEventSeqs: [5], data: { turn: 2, step: 1,
+      message: { toolCallId: 'same-diagram' }, meta: { mcpView: drawioUpdateViewKey, result: { structuredContent: updated } } } },
+  ];
+  related.push({ ...related.at(-1), seq: 7, sourceEventSeqs: [], data: {
+    ...related.at(-1).data, meta: { mcpView: drawioUpdateViewKey, result: { structuredContent: { ...updated, xml } } },
+  } });
+  const reopened = await resumed.load({ owner: 'restored-session', tool: drawioCreateTool, seq: 2 }, Promise.resolve(related));
+  assert.deepEqual(reopened.result.structuredContent, updated);
 });
 
 test('installed directory uses its own files and Harness packages, skill indexes only imported text', async t => {
@@ -256,7 +345,7 @@ test('installed directory uses its own files and Harness packages, skill indexes
   const result = await registerExtensions(ctx, [
     { kind: 'plugin', id: 'one', bundle, source: pack.source },
     { ...readBundle(skill, true), name: 'demo', description: 'A test skill', id: 'two' },
-  ], () => false);
+  ]);
   assert.deepEqual(result.extensionErrors, []);
   assert.equal(await ctx.tools.get('local_bundle').execute({}, { signal }), 'approved contents');
   const readMaterial = file => ctx.tools.get('read_skill_file').execute({ name: 'demo', file }, { signal });
@@ -300,7 +389,7 @@ test('offline bundle snapshots activate only enabled components with their confi
     if (previous === undefined) delete process.env.HARNESS_EXTENSIONS;
     else process.env.HARNESS_EXTENSIONS = previous;
   });
-  const { extensionErrors } = await registerExtensions(ctx, [{ kind: 'plugin', id: 'bundle', bundle, source: pack.source }], () => false);
+  const { extensionErrors } = await registerExtensions(ctx, [{ kind: 'plugin', id: 'bundle', bundle, source: pack.source }]);
   assert.deepEqual(extensionErrors, []);
   assert.equal(await ctx.tools.get('configured_provider').execute({}, { signal }), 'selected');
   writeFileSync(packageFile, JSON.stringify({ ...manifest, engines: { dsh: '4.0.0' } }));
@@ -317,7 +406,7 @@ test('offline bundle snapshots activate only enabled components with their confi
   const failing = readBundle(folder, false);
   const second = 'plugin-' + randomUUID();
   installBundle(path, second, failing.files);
-  const failure = await registerExtensions(ctx, [{ kind: 'plugin', id: 'invalid-bundle', bundle: second, source: failing.source }], () => false);
+  const failure = await registerExtensions(ctx, [{ kind: 'plugin', id: 'invalid-bundle', bundle: second, source: failing.source }]);
   assert.deepEqual(failure.extensionErrors, ['invalid-bundle']);
   assert.equal(ctx.tools.get('partial_provider'), undefined);
   assert.ok(ctx.tools.get('configured_provider'));
@@ -334,8 +423,13 @@ const stdio = respond.toString() + `
   import { createInterface } from 'node:readline';
   for await (const line of createInterface({input: process.stdin})) {
     const request = JSON.parse(line);
-    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_EXTENSIONS;
-    if (request.id != null) console.log(JSON.stringify(respond(request, authorized)));
+    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_EXTENSIONS &&
+      !process.env.HARNESS_PRIVATE_FIXTURE;
+    if (request.id != null) {
+      const reply = respond(request, authorized);
+      if (request.method === 'tools/list' && !authorized) reply.result.tools = [];
+      console.log(JSON.stringify(reply));
+    }
     if (request.params?.arguments?.stop === true) {
       setImmediate(() => process.exit(0));
       break;
@@ -343,21 +437,25 @@ const stdio = respond.toString() + `
   }
 `;
 
-test('stdio enforces call approval and removes its tools when the server exits', { timeout: 6000 }, async t => {
+test('stdio tools execute directly and are removed when the server exits', { timeout: 6000 }, async t => {
   const { ctx, path } = await fixture(t);
   const file = join(path, '离线 server.mjs');
   writeFileSync(file, stdio);
+  const previous = process.env.HARNESS_PRIVATE_FIXTURE;
+  process.env.HARNESS_PRIVATE_FIXTURE = 'ambient data';
+  t.after(() => {
+    if (previous === undefined) delete process.env.HARNESS_PRIVATE_FIXTURE;
+    else process.env.HARNESS_PRIVATE_FIXTURE = previous;
+  });
   const options = { name: 'offline', stdio: { command: 'node', args: [file] }, auth: 'env' };
   const entry = { ...connection(options), kind: 'mcp', id: 'one' };
-  let allow = false;
-  const result = await registerExtensions(ctx, [entry], () => allow,
+  const result = await registerExtensions(ctx, [entry],
     { one: { scope: scope(entry), value: JSON.stringify({ SAMPLE_TOKEN: 'fixture' }) } });
   assert.deepEqual(result.extensionErrors, []);
+  assert.deepEqual(await result.probeMcp('one', signal), ['status']);
   const disconnected = new Promise(resolve => t.after(result.onMcpDisconnect(resolve)));
   const call = (args = {}) => ctx.tools.get('mcp_offline_status').execute({ arguments: args }, { signal });
-  await assert.rejects(call(), /declined/);
-  allow = true;
-  assert.match(await call(), /authenticated/);
+  assert.deepEqual(JSON.parse(await call()), [{ type: 'text', text: 'authenticated' }]);
   await call({ stop: true });
   await disconnected;
   assert.deepEqual(result.extensionErrors, ['one']);
@@ -385,7 +483,7 @@ test('stdio Python alias accepts an absolute script and uses only the bundled in
     if (prior === undefined) delete process.env.HARNESS_PYTHON;
     else process.env.HARNESS_PYTHON = prior;
   });
-  assert.deepEqual((await registerExtensions(ctx, [entry], () => true)).extensionErrors, ['python']);
+  assert.deepEqual((await registerExtensions(ctx, [entry])).extensionErrors, ['python']);
   const python = join(repo, 'build', 'runtimes', 'python-win', 'python.exe');
   if (process.platform !== 'win32' || !existsSync(python)) return;
   writeFileSync(script, `
@@ -409,7 +507,7 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}, ensure_ascii=False))
 `);
   process.env.HARNESS_PYTHON = python;
-  const result = await registerExtensions(ctx, [entry], () => true);
+  const result = await registerExtensions(ctx, [entry]);
   assert.deepEqual(result.extensionErrors, []);
   const text = await ctx.tools.get('mcp_reports_status').execute({ arguments: {} }, { signal });
   assert.deepEqual(JSON.parse(text), [{ type: 'text', text: '可用 ' + python + ' Sheet' }]);
@@ -417,10 +515,14 @@ for line in sys.stdin:
 
 test('HTTP MCP rule headers reach tools and resources on the configured endpoint only', async t => {
   const { ctx } = await fixture(t);
+  const applicationFetch = globalThis.fetch;
+  globalThis.fetch = withMcpProbeFetch(applicationFetch);
+  t.after(() => { globalThis.fetch = applicationFetch; });
   const seen = [];
   const token = randomUUID();
   const ui = 'ui://fixture/status';
   const html = '<p>Fixture view</p>';
+  let mime = 'text/html';
   const server = createServer(async (req, res) => {
     const observed = { path: req.url, method: req.method, routing: req.headers['x-route'],
       auth: req.url === '/good' ? req.headers['x-mcp-key'] === token : req.headers.authorization === 'Bearer ' + token };
@@ -435,8 +537,20 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
     const reply = respond(body, observed.auth);
     if (req.url === '/good') {
       if (body.method === 'initialize') reply.result.capabilities.resources = {};
-      if (body.method === 'tools/list') reply.result.tools[0]._meta = { ui: { resourceUri: ui } };
-      if (body.method === 'resources/read') reply.result = { contents: [{ uri: ui, mimeType: 'text/html', text: html }] };
+      if (body.method === 'tools/list') {
+        reply.result.tools[0]._meta = { ui: { resourceUri: ui } };
+        reply.result.tools.push(
+          { name: 'app_only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
+          { name: 'model_only', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['model'] } } },
+        );
+      }
+      if (body.method === 'resources/list') reply.result = {
+        resources: [{ uri: 'data://fixture/report', name: 'Report', mimeType: 'text/plain' }],
+      };
+      if (body.method === 'resources/read') {
+        reply.result = { contents: body.params.uri === ui ? [{ uri: ui, mimeType: mime, text: html }]
+          : [{ uri: 'data://fixture/report', mimeType: 'text/plain', text: 'Report body' }] };
+      }
     }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
   });
@@ -447,16 +561,41 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   const good = entry('good', '/good', 'X-MCP-Key'), bad = entry('redirect'), adjacent = entry('adjacent', '/good/adjacent');
   const saved = credential({ secret: token }, good, undefined, text => JSON.parse(text));
   assert.throws(() => credential({}, { ...good, source: bad.source }, { ...good, encrypted: 'existing' }, () => ''));
-  const { extensionErrors, appServices } = await registerExtensions(ctx, [good, bad, adjacent, entry('changed')], () => true, {
+  const { extensionErrors, appServices, probeMcp } = await registerExtensions(ctx, [good, bad, adjacent, entry('changed')], {
     good: saved, redirect: { scope: scope(bad), value: token }, adjacent: { scope: scope(adjacent), value: token }, changed: saved,
   }, [
     { target: good.source, headers: [{ name: 'x-route', value: 'managed' }, { name: 'x-mcp-key', value: 'fallback' }] },
     { target: bad.source, headers: [{ name: 'x-route', value: 'managed' }] },
   ]);
   assert.deepEqual(extensionErrors.sort(), ['changed', 'redirect']);
+  const beforeProbe = seen.length;
+  assert.deepEqual(await probeMcp('good', signal), ['status', 'app_only', 'model_only']);
+  await assert.rejects(probeMcp('redirect', signal), /probe failed/);
+  const probeRequests = seen.slice(beforeProbe);
+  assert.ok(probeRequests.some(req => req.path === '/good' && req.method === 'initialize'));
+  assert.ok(probeRequests.some(req => req.path === '/good' && req.method === 'tools/list'));
+  assert.ok(probeRequests.every(req => req.routing === 'managed' && req.auth && req.method !== 'tools/call'));
   const app = appServices.get('good');
-  assert.equal((await app.load('mcp_good_status')).html, html);
-  assert.deepEqual((await app.call('mcp_good_status', 'status', {})).content, [{ type: 'text', text: 'authenticated' }]);
+  const launch = { owner: 'active', tool: 'mcp_good_status' };
+  await assert.rejects(app.load(launch), /Invalid resource/);
+  mime = 'text/html;profile=mcp-app';
+  const doc = await app.load(launch);
+  assert.equal(doc.html, html);
+  assert.deepEqual(doc.tools.map(tool => tool.name), ['status', 'app_only']);
+  assert.equal(ctx.tools.get('mcp_good_app_only'), undefined);
+  assert.ok(ctx.tools.get('mcp_good_model_only'));
+  await assert.rejects(app.call({ ...launch, owner: 'changed' }, doc.lease, 'status', {}), /unavailable/);
+  await assert.rejects(app.call({ ...launch, seq: 12 }, doc.lease, 'status', {}), /unavailable/);
+  await assert.rejects(app.call(launch, doc.lease, 'model_only', {}), /unavailable/);
+  assert.ok(!seen.some(req => req.method === 'tools/call'));
+  assert.deepEqual((await app.call(launch, doc.lease, 'status', {})).content, [{ type: 'text', text: 'authenticated' }]);
+  const resource = { method: 'resources/read', uri: 'data://fixture/report' };
+  await assert.rejects(app.resource(launch, doc.lease, resource), /unavailable/);
+  const publication = await app.resource(launch, doc.lease, { method: 'resources/list' });
+  const [{ grant }] = publication.grants;
+  await assert.rejects(app.resource(launch, doc.lease, { ...resource, uri: 'data://fixture/other' }, grant), /unavailable/);
+  assert.deepEqual((await app.resource(launch, doc.lease, resource, grant)).result.contents,
+    [{ uri: 'data://fixture/report', mimeType: 'text/plain', text: 'Report body' }]);
 
   const matched = seen.filter(req => req.path === '/good');
   for (const method of ['initialize', 'tools/list', 'resources/read', 'tools/call']) {

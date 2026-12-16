@@ -105,12 +105,18 @@ async function exercise(baseURL, restore) {
   query('[data-testid=toggle-workspace]').click();
   await until('Draw.io app entry', () => query('#open-drawio')?.checkVisibility());
   query('#open-drawio').click();
-  await until('Draw.io', () => query('#drawio-canvas[data-ready=true]'));
-  query('#drawio-close').click();
-  await until('canvas closed', () => !query('#drawio-canvas') && query('#open-drawio')?.checkVisibility());
+  await until('Draw.io offline editor', () => query('#mcp-ui-viewport[data-editor-ready=true]')?.checkVisibility());
+  query('#panel-close').click();
+  await until('canvas closed', () => !query('[data-panel-tab=app]') && !query('#mcp-ui-viewport'));
+  if (!query('[data-testid=right-workspace]')) query('[data-testid=toggle-workspace]').click();
+  await until('workspace toolbar', () => query('#panel-home'));
+  if (!query('#open-drawio')?.checkVisibility()) query('#panel-home').click();
+  await until('Draw.io launcher after closing', () => query('#open-drawio')?.checkVisibility());
   query('#nav-plugins').click();
+  await until('built-in plugin group', () => query('.plugin-hub-group-header button[aria-expanded=false]')?.checkVisibility());
+  query('.plugin-hub-group-header button[aria-expanded=false]').click();
   const taskChecklist = '[data-plugin-id=task-checklist] [role=switch]';
-  await until('official checklist switch', () => query(taskChecklist + ':enabled[aria-checked=false]'));
+  await until('official checklist switch', () => query(taskChecklist + ':enabled[aria-checked=false]')?.checkVisibility());
   query(taskChecklist).click();
   await until('bundled official checklist', async () => query(taskChecklist + ':enabled[aria-checked=true]') &&
     (await window.harness.state()).registeredTools?.includes('todo_write'));

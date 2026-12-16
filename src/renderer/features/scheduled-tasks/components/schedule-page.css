@@ -326,6 +326,8 @@
 .schedule-meta dt { color: var(--text-secondary); }
 .schedule-meta dd { margin: 0; overflow-wrap: anywhere; }
 .schedule-receipt-hint { margin-top: 14px; color: var(--text-secondary); }
+.schedule-result-reply { margin-top: 16px; overflow-wrap: anywhere; }
+.schedule-result-reply h3 { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
 
 @media (max-width: 1040px) {
   .schedule-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

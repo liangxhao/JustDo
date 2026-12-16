@@ -1,11 +1,25 @@
 import { type BrowserWindow, Menu } from 'electron';
 
+import { readInlineRasterImage } from '../../../shared/markdown/inline-image.js';
 import { Channel, type MainWindowState, WindowAction } from '../../../shared/protocol.js';
 
 const copy = {
-  zh: { restore: '还原', minimize: '最小化', maximize: '最大化', close: '关闭' },
-  en: { restore: 'Restore', minimize: 'Minimize', maximize: 'Maximize', close: 'Close' },
+  zh: { restore: '还原', minimize: '最小化', maximize: '最大化', close: '关闭', saveImage: '图片另存为…' },
+  en: { restore: 'Restore', minimize: 'Minimize', maximize: 'Maximize', close: 'Close', saveImage: 'Save Image As…' },
 };
+
+export function connectInlineImageMenu(win: BrowserWindow, language: () => keyof typeof copy) {
+  const web = win.webContents;
+  web.on('context-menu', (_event, { frame, mediaType, hasImageContents, srcURL }) => {
+    if (frame !== web.mainFrame || mediaType !== 'image' || !hasImageContents) return;
+    const source = readInlineRasterImage(srcURL);
+    if (!source) return;
+    Menu.buildFromTemplate([{
+      label: copy[language()].saveImage,
+      click: () => { if (!web.isDestroyed()) web.downloadURL(source); },
+    }]).popup({ window: win });
+  });
+}
 
 export function connectWindowControls(win: BrowserWindow, listen: (channel: string, handler: (input: unknown) => unknown) => void,
   language: () => 'zh' | 'en') {

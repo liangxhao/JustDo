@@ -1,34 +1,25 @@
-export interface Diagram {
-  title: string;
-  xml: string;
-}
-
-export interface SaveInput {
-  format: 'drawio' | 'png' | 'svg';
-  title: string;
-  data: string;
-}
-
-export interface DrawioBridge {
-  url(): Promise<string>;
-  open(): Promise<Diagram | null>;
-  save(input: SaveInput): Promise<boolean>;
-  watch(listener: (request: CanvasRequest) => Promise<CanvasReply | null>): () => void;
-  commit(id: string): Promise<number>;
-}
-
 export interface CanvasView {
   canvasId: string;
   revision: number;
   title: string;
+  diagramId?: string;
 }
 
-export type CanvasRequest = {
-  id: string;
-  sessionId: string;
-  runId: string;
-  expiresAt: number;
-} & ({ action: 'inspect' } | { action: 'read'; view: CanvasView; version: string }
-  | { action: 'replace'; view: CanvasView; version: string; xml: string });
+export const drawioStateNotification = 'ui/drawio-state';
+export const drawioOpenFileMethod = 'ui/drawio-open-file';
+export const drawioInspectTool = 'drawio_app_inspect';
+export const drawioSnapshotTool = 'drawio_app_snapshot';
+export const drawioApplyTool = 'drawio_app_apply';
+export const drawioAppId = 'drawio';
+export const drawioAppServer = 'builtin:drawio';
+export const drawioAppResource = 'ui://drawio/editor';
+export const drawioManualTool = 'mcp_drawio_open_editor';
+export const drawioFileTool = 'mcp_drawio_open_file';
+export const drawioCreateTool = 'create_diagram';
+export const drawioUpdateTool = 'update_diagram';
 
-export type CanvasReply = CanvasView & { xml?: string };
+export interface DrawioRevision {
+  diagramId: string;
+  title: string;
+  revision: number;
+}

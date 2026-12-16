@@ -1,11 +1,12 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
 import { CopyButton, Markdown, ThinkingMarkdown } from './markdown';
-import { InlineToolPreview, ToolText, readableToolArguments, readableToolResult } from './tool-preview';
+import { InlineToolPreview, ToolText } from './tool-preview';
+import { readableToolArguments, readableToolResult, toolArguments } from './tool-reader-data';
 
 type Row = Snapshot['messages'][number];
 
@@ -126,7 +127,7 @@ function Thinking({ row, live }: { row: Row; live: boolean }) {
       </div>
       <div className="chat-thinking-card">
         <div data-thinking-body="" data-expanded={expanded} data-tail={tail} id={id} ref={body}>
-          <div ref={content}><ThinkingMarkdown text={row.text} /></div>
+          <div ref={content}><ThinkingMarkdown text={row.text} streaming={live} /></div>
         </div>
         {overflow && <button type="button" className="chat-thinking-toggle" aria-expanded={expanded} aria-controls={id}
           disabled={mode.searching}
@@ -168,23 +169,21 @@ function compact(text: string) {
   return line.length <= 160 ? line : line.slice(0, 159) + '…';
 }
 
-function toolInput(name: string, args: string | undefined) {
+function toolInput(name: string, args: ReturnType<typeof toolArguments>) {
   if (!args) return;
-  try {
-    const { file_path, path, pattern, description } = JSON.parse(args);
-    const fields = name === 'pwsh' || name === 'bash' ? [description] : [file_path, path, pattern];
-    const target = fields.filter(value => typeof value === 'string' && value.trim()).join(' · ');
-    if (target) return compact(target);
-  } catch { /* Keep malformed input in the disclosure only. */ }
+  const { file_path, path, pattern, description } = args;
+  const fields = name === 'pwsh' || name === 'bash' ? [description] : [file_path, path, pattern];
+  const target = fields.filter(value => typeof value === 'string' && value.trim()).join(' · ');
+  if (target) return compact(target);
 }
 
-function ToolDetails({ row, phase, status }: { row: Row; phase: MessagePhase; status: string }) {
+function ToolDetails({ row, phase, status, fields }: {
+  row: Row; phase: MessagePhase; status: string; fields: ReturnType<typeof toolArguments>;
+}) {
   const { zh, labels } = usePhaseLabels();
   const { searching } = useContext(ProcessMode);
-  const args = readableToolArguments(row.args, row.toolPreview);
-  const plainResult = row.toolName === 'read' || row.toolName === 'pwsh' || row.toolName === 'bash' ||
-    row.toolName === 'skill' || row.toolName === 'read_skill_file' || row.toolName === 'load_skill';
-  const result = readableToolResult(row.text, plainResult);
+  const args = readableToolArguments(row.args, fields, row.toolPreview);
+  const result = readableToolResult(row.text, row.toolName, fields, phase === Phase.Completed && !row.isError);
   const waitingResult = zh ? '正在等待结果' : 'Waiting for result';
   return <>
     <div className="process-summary__tool-args">
@@ -194,7 +193,7 @@ function ToolDetails({ row, phase, status }: { row: Row; phase: MessagePhase; st
     </div>
     <div className="process-summary__tool-result" data-tool-error={row.isError || undefined}>
       <div className="process-summary__detail-label">{zh ? '执行结果' : 'Result'}</div>
-      <ToolText text={result.text} copiedText={row.text} language={result.language} compact searching={searching}
+      <ToolText text={result.text} copiedText={row.text} language={result.language} terminal={result.terminal} compact searching={searching}
         empty={pending(phase) ? waitingResult : phase === Phase.Completed ? undefined : status} />
     </div>
   </>;
@@ -206,11 +205,12 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
   const phase = toolPhase(row, active);
   const live = pending(phase);
   const style = live ? Phase.Running : phase;
+  const fields = useMemo(() => toolArguments(row.args), [row.args]);
   const receipt = phase === Phase.Completed && row.toolName === 'ask_user_question' && row.args
     ? questionReceipt(row.args, row.text) : undefined;
   const name = row.toolName || 'Tool';
   const status = phase === Phase.Waiting && name !== 'ask_user_question' ? (zh ? '等待批准' : 'Awaiting approval') : labels[phase];
-  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(name, row.args);
+  const preview = receipt ? compact(receipt.map(item => item.question).join(' · ')) : toolInput(name, fields);
   const input = phase === Phase.Preparing && row.argumentChars != null
     ? status + ' · ' + row.argumentChars + (zh ? ' 字符' : ' characters')
     : phase === Phase.Waiting && preview ? status + ' · ' + preview : preview ?? (phase === Phase.Completed ? '' : status);
@@ -220,15 +220,17 @@ function Tool({ row, active, turnId }: { row: Row; active: boolean; turnId: stri
     <strong title={name}>{name}</strong>
     <span className="process-summary__tool-input" title={input}>{input}</span>
   </>;
-  const inline = (live || phase === Phase.Completed) && row.toolPreview?.kind !== 'patch' ? row.toolPreview : undefined;
+  const inline = live || phase === Phase.Completed ? row.toolPreview : undefined;
+  const toolIdentity = JSON.stringify([turnId, row.id]);
   return (
     <div className={(live ? 'process-live--tool' : 'process-tool') + (inline || receipt ? ' process-tool-preview-layout' : '')}
       data-message-id={row.id} data-question-receipt={receipt ? '' : undefined}>
-      <Disclosure className="chat-tool process-summary__tool" toolIdentity={JSON.stringify([turnId, row.id])} summary={summary}>
-        <ToolDetails row={row} phase={phase} status={status} />
+      <Disclosure className="chat-tool process-summary__tool" toolIdentity={toolIdentity} summary={summary}>
+        <ToolDetails row={row} phase={phase} status={status} fields={fields} />
       </Disclosure>
       {inline && <div className="process-tool-preview" data-preview-kind={inline.kind}>
-        <InlineToolPreview preview={inline} result={phase === Phase.Completed ? row.text : undefined} searching={searching} />
+        <InlineToolPreview preview={inline} result={phase === Phase.Completed ? row.text : undefined}
+          searching={searching} toolIdentity={toolIdentity} />
       </div>}
       {receipt && <dl className="chat-question-receipt">
         {receipt.map(({ id, question, answer }) => <div key={id}>
@@ -300,22 +302,29 @@ export function answerStart(rows: Row[]) {
   return start < 0 ? rows.length : start;
 }
 
-export function Timeline({ rows, active, turnId, start }: {
-  rows: Row[]; active: boolean; turnId: string; start: number;
+export function Timeline({ rows, active, turnId, start, apps }: {
+  rows: Row[]; active: boolean; turnId: string; start: number; apps?: ReadonlyMap<string, ReactNode>;
 }) {
   const zh = useLanguage() === 'zh';
-  if (active || !start) {
-    return <Sequence rows={rows} active={active} turnId={turnId} />;
-  }
-  return (
-    <>
-      <Disclosure className="completed-process" summary={open => <>
+  const content: ReactNode[] = [];
+  function process(from: number, to: number, key: string) {
+    if (from >= to) return;
+    const steps = <Sequence rows={rows.slice(from, to)} active={active} turnId={turnId} />;
+    content.push(active ? <Fragment key={key}>{steps}</Fragment> :
+      <Disclosure key={key} className="completed-process" summary={open => <>
         <ClockIcon width={22} />
         {open ? (zh ? '收起处理过程' : 'Hide process') : (zh ? '展开处理过程' : 'Show process')}
-      </>}>
-        <Sequence rows={rows.slice(0, start)} active={false} turnId={turnId} />
-      </Disclosure>
-      <Sequence rows={rows.slice(start)} active={false} turnId={turnId} />
-    </>
-  );
+      </>}>{steps}</Disclosure>);
+  }
+  let from = 0;
+  if (apps?.size) for (const [index, row] of rows.entries()) {
+    if (!apps.has(row.id)) continue;
+    process(from, index + 1, 'process:' + row.id);
+    content.push(<Fragment key={'app:' + row.id}>{apps.get(row.id)}</Fragment>);
+    from = index + 1;
+  }
+  const answer = active ? from : Math.max(from, start);
+  process(from, answer, 'process-end');
+  content.push(<Sequence key="response" rows={rows.slice(answer)} active={active} turnId={turnId} />);
+  return content;
 }

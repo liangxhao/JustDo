@@ -7,9 +7,10 @@ interface Controls {
   capture(name: string): Promise<void>;
   reply(turn: number): Promise<string>;
   restart(): Promise<void>;
+  releaseManualRun(): void;
 }
 
-export async function verifySchedules({ run, click, check, capture, reply, restart }: Controls) {
+export async function verifySchedules({ run, click, check, capture, reply, restart, releaseManualRun }: Controls) {
   await click('#new-session');
   await check('empty chat for schedule', "q('#prompt:enabled') && !root");
   const sessionId = await run<string>('(await window.harness.state()).sessionId');
@@ -67,7 +68,15 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await click('#schedule-results');
   const receiptLink = result(manualTask) + "?.querySelector('[data-open-session]:enabled')";
   await check('receipt links to its target conversation', receiptLink);
-  await check('background execution settles in its target', `(await window.harness.state()).sessions?.some(row => row.id === ${JSON.stringify(sessionId)} && !row.running)`);
+  await run(result(manualTask) + ".querySelector('button[aria-label=运行详情]').click()");
+  await check('receipt opened while its delivery is still running', `
+    q('#schedule-run-details[open]') && !q('.schedule-result-reply') &&
+    (await window.harness.state()).sessions?.some(row => row.id === ${JSON.stringify(sessionId)} && row.running)
+  `);
+  releaseManualRun();
+  await check('open receipt updates when the native reply is committed',
+    "q('#schedule-run-details[open] .schedule-result-reply strong')?.textContent === '手动调度'");
+  await click('#schedule-run-details .schedule-modal-close');
   await run(receiptLink + '.click()');
   await check('opening a background conversation restores the submitted message and its reply', `
     q('#prompt:enabled') && root?.querySelectorAll('.chat-group--user').length === 2 &&

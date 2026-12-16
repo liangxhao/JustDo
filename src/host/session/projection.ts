@@ -6,7 +6,7 @@ import { Phase, type SessionView } from '../../shared/protocol.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from '../providers/model.js';
 import { browserScreenshot } from './attachments.js';
-import { viewKey } from '../plugins/mcp-history.js';
+import { appResultIdentity, viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
 
@@ -361,12 +361,12 @@ export class MessageProjection {
       const toolPreview = phase === Phase.Completed ? completedPreview(this.rows[index].toolPreview, event.data.meta) : undefined;
       const changed = toolPreview?.kind === 'edit' || toolPreview?.kind === 'write';
       this.rows[index] = {
-        mcpView: view ? { key: view, seq: event.seq } : undefined,
+        mcpView: view ? { key: view, seq: event.seq, resultId: appResultIdentity(event) } : undefined,
         ...this.rows[index], phase, argumentChars: undefined,
         toolPreview,
         ...(changed && { delivery: { files: [{ path: toolPreview.path, kind: 'change' }] } }),
         text: message.isError ? error?.code ?? '' : text, isError: message.isError,
-        diagramXml: diagramXml(call?.data.name, call?.data.arguments, message.isError),
+        diagramXml: view ? undefined : diagramXml(call?.data.name, call?.data.arguments, message.isError),
         ...(screenshot && { browserScreenshot: { file: screenshot.file, seq: event.seq } }),
       };
       this.tools.delete(identity);

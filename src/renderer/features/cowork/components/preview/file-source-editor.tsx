@@ -1,32 +1,10 @@
 import { ArrowTurnDownLeftIcon } from '@heroicons/react/24/outline';
-import * as monaco from 'monaco-editor';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { i18nService, useLanguage } from '@/services/i18n';
+import { retainFileEditorMonacoTheme } from '@/shared/editor/file-editor-monaco-theme';
+import { fileEditorLanguage, monaco } from '@/shared/editor/monaco';
 import './file-source-editor.css';
-
-const editorWorker = () => import('monaco-editor/esm/vs/editor/editor.worker.js?worker&inline');
-const cssWorker = () => import('monaco-editor/esm/vs/language/css/css.worker.js?worker&inline');
-const htmlWorker = () => import('monaco-editor/esm/vs/language/html/html.worker.js?worker&inline');
-const jsonWorker = () => import('monaco-editor/esm/vs/language/json/json.worker.js?worker&inline');
-const typeScriptWorker = () => import('monaco-editor/esm/vs/language/typescript/ts.worker.js?worker&inline');
-
-const workerLoaders = new Map<string, typeof editorWorker>([
-  ['css', cssWorker], ['less', cssWorker], ['scss', cssWorker],
-  ['html', htmlWorker], ['handlebars', htmlWorker], ['razor', htmlWorker],
-  ['json', jsonWorker], ['javascript', typeScriptWorker], ['typescript', typeScriptWorker],
-]);
-
-// Load only the worker Monaco requests. Its bundled source runs as a local Blob
-// URL under the file:// renderer's existing content security policy.
-const environment = globalThis as typeof globalThis & { MonacoEnvironment?: monaco.Environment };
-environment.MonacoEnvironment = {
-  async getWorker(_moduleId, label) {
-    const loadWorker = workerLoaders.get(label) ?? editorWorker;
-    const { default: Worker } = await loadWorker();
-    return new Worker();
-  },
-};
 
 const darkTheme = 'file-source-dark';
 const lightTheme = 'file-source-light';
@@ -124,14 +102,6 @@ const labels = {
   },
 };
 
-function languageFor(path: string) {
-  const name = path.split('/').at(-1)?.toLowerCase() ?? '';
-  const languages = monaco.languages.getLanguages();
-  const detected = languages.find(item => item.filenames?.some(file => file.toLowerCase() === name)) ??
-    languages.find(item => item.extensions?.some(extension => name.endsWith(extension.toLowerCase())));
-  return detected?.id ?? 'plaintext';
-}
-
 export default function FileSourceEditor({ path, value, visible, readOnly, onChange, onSave, onFindReady }: {
   path: string; value: string; visible: boolean; readOnly: boolean;
   onChange(value: string): void; onSave(): void; onFindReady(find?: () => void): void;
@@ -141,7 +111,7 @@ export default function FileSourceEditor({ path, value, visible, readOnly, onCha
   const instance = useRef<monaco.editor.IStandaloneCodeEditor>();
   const latest = useRef({ value, onChange, onSave });
   const [position, setPosition] = useState({ lineNumber: 1, column: 1 });
-  const [wrap, setWrap] = useState(() => /^(?:plaintext|markdown)$/.test(languageFor(path)));
+  const [wrap, setWrap] = useState(() => /^(?:plaintext|markdown)$/.test(fileEditorLanguage(path)));
   const [target, setTarget] = useState<string>();
   const [invalidTarget, setInvalidTarget] = useState(false);
   const targetInput = useRef<HTMLInputElement>(null);
@@ -153,9 +123,9 @@ export default function FileSourceEditor({ path, value, visible, readOnly, onCha
   useLayoutEffect(() => {
     const node = host.current;
     if (!node) return;
-    const model = monaco.editor.createModel(latest.current.value, languageFor(path));
+    const model = monaco.editor.createModel(latest.current.value, fileEditorLanguage(path));
     const editor = monaco.editor.create(node, {
-      model, automaticLayout: true, editContext: false,
+      model, automaticLayout: true, autoDetectHighContrast: true, editContext: false,
       fontFamily: "'SFMono-Regular', 'Cascadia Code', 'Fira Code', Consolas, monospace",
       fontLigatures: true, fontSize: 14, lineHeight: 22, cursorBlinking: 'smooth',
       minimap: { enabled: false }, stickyScroll: { enabled: false },
@@ -164,6 +134,7 @@ export default function FileSourceEditor({ path, value, visible, readOnly, onCha
       unicodeHighlight: { allowedLocales: { 'zh-hans': true, 'zh-hant': true }, invisibleCharacters: true },
       links: false, quickSuggestions: false, contextmenu: true,
     });
+    const releaseTheme = retainFileEditorMonacoTheme();
     instance.current = editor;
     const change = model.onDidChangeContent(() => {
       const text = model.getValue();
@@ -203,6 +174,7 @@ export default function FileSourceEditor({ path, value, visible, readOnly, onCha
       instance.current = undefined;
       editor.dispose();
       model.dispose();
+      releaseTheme();
     };
   }, [path, onFindReady]);
   useLayoutEffect(() => {

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
 import { Context } from '@deepseek-ai/cordis';
 import AgentRegistry from '@deepseek-ai/dsh-agent';
@@ -158,7 +160,7 @@ test('official planning blocks a mutation and goal and compaction commands settl
   const { ctx, presets, open, writes } = await fixture(t);
   const { agent } = await open();
   const signal = globalThis.AbortSignal.timeout(10_000);
-  assert.match(await presets.runCommand(agent, '/plan', signal), /plan mode on/i);
+  assert.equal((await presets.runCommand(agent, '/plan', signal)).kind, 'success');
   assert.equal(presets.view(agent).plan.active, true);
   const { results } = await ctx.tools.execute({
     agent, signal, calls: [{ type: 'tool-call', name: 'write_record', id: randomUUID(), arguments: '{}' }],
@@ -171,7 +173,9 @@ test('official planning blocks a mutation and goal and compaction commands settl
   assert.equal(presets.view(agent).goal.objective, 'Review the draft');
   await presets.runCommand(agent, '/goal pause', signal);
   assert.equal(presets.view(agent).goal.phase, 'paused');
-  assert.match(await presets.runCommand(agent, '/compact', signal), /compactable history/i);
+  const compact = await presets.runCommand(agent, '/compact', signal);
+  assert.equal(compact.kind, 'success');
+  assert.equal(compact.sourceEventSeq, undefined);
   const events = await agent.session.readEvents();
   assert.ok(events.some(event => event.type === 'command/done' && event.data.kind === 'success'));
 });
@@ -286,7 +290,8 @@ test('manual compaction writes an official summary on the configured model', asy
   await assert.rejects(presets.select(agent, 'chat'), /already started/);
   const result = await presets.runCommand(agent, '/compact', globalThis.AbortSignal.timeout(10_000));
   const events = await agent.session.readEvents();
-  assert.match(result, /Compacted \d+ history items/, JSON.stringify(events.filter(event => event.type === 'compaction/end')));
+  assert.equal(result.kind, 'success');
+  assert.equal(events.find(event => event.seq === result.sourceEventSeq)?.type, 'compaction/summary');
   assert.ok(events.some(event => event.type === 'compaction/summary'));
   assert.ok(events.some(event => event.type === 'user/message'));
 });
@@ -307,7 +312,23 @@ test('context pressure compacts old history before a later model step', async t 
   assert.equal(events.filter(event => event.type === 'assistant/message').length, 8);
 });
 
-test('Minimal uses the same approved shell process on successive calls', { timeout: 30_000 }, async t => {
+function testNativeTerminal(name, options, exercise) {
+  test(name, options, async t => {
+    if (process.platform !== 'win32' || process.env.PRESET_TERMINAL_TEST === name) return exercise(t);
+    // Windows ConPTY retains native handles after the provider finishes closing the shell.
+    // Run only the native PTY case in a child whose test runner exits after reporting its outcome.
+    const pattern = '^' + name.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&') + '$';
+    try {
+      await promisify(execFile)(process.execPath,
+        ['--test', '--test-force-exit', '--test-isolation=none', '--test-name-pattern', pattern, import.meta.filename],
+        { env: { ...process.env, PRESET_TERMINAL_TEST: name }, timeout: options.timeout, windowsHide: true });
+    } catch (error) {
+      assert.fail(error.stdout || error.stderr || error.message);
+    }
+  });
+}
+
+testNativeTerminal('Minimal uses the same approved shell process on successive calls', { timeout: 30_000 }, async t => {
   const commands = [];
   const { ctx, presets, open } = await fixture(t, {
     approveCommand: async (_path, command) => {
@@ -352,7 +373,7 @@ test('Minimal requiring a sandbox refuses to start without the provider', async 
   assert.equal(results[0].result.error?.info.code, 'NO_SANDBOX', JSON.stringify(results[0].result));
 });
 
-test('Minimal PowerShell retains the Windows sandbox on the persistent process', {
+testNativeTerminal('Minimal PowerShell retains the Windows sandbox on the persistent process', {
   skip: process.env.TEST_PERSISTENT_WINDOWS_SANDBOX !== '1' || process.platform !== 'win32',
   timeout: 45_000,
 }, async t => {

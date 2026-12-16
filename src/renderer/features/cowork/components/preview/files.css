@@ -186,8 +186,6 @@
 .file-change > button { width: 100%; gap: 6px; }
 .file-change > button .file-arrow { width: 12px; height: 12px; color: var(--text-muted); transition: transform .15s; }
 .file-change > button[aria-expanded=true] .file-arrow { transform: rotate(90deg); }
-.file-diagram-preview { min-height: 160px; display: grid; place-content: center; justify-items: center; gap: 12px; }
-.file-diagram-preview > .workspace-file-icon { width: 30px; height: 30px; color: var(--primary); }
 .file-content > .mcp-ui { height: 100%; }
 .file-content img { display: block; margin: 12px auto; max-width: 96%; height: auto; }
 .file-content pre, .file-code {

@@ -12,7 +12,8 @@ import { build } from 'esbuild';
 const built = resolve('build/tests/harness-schedule-host.mjs');
 await build({ entryPoints: ['src/host/index.ts'], bundle: true, packages: 'external', format: 'esm', platform: 'node', outfile: built });
 
-async function hostTest(t, exercise, { jobs = false } = {}) {
+async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
+  const responseGate = holdReply ? Promise.withResolvers() : undefined;
   const folder = await mkdtemp(join(tmpdir(), 'harness-schedule-'));
   const extensionFile = join(folder, 'extensions.json');
   await writeFile(extensionFile, '[]');
@@ -29,7 +30,10 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
     const text = JSON.stringify(last?.content);
     const submitted = JSON.stringify(request.messages);
     const referenced = submitted.includes('Reference context evidence') && submitted.includes('Use @Source');
-    if (text?.includes('Keep this reply in progress')) await delay(900);
+    if (text?.includes('Keep this reply in progress')) {
+      if (responseGate) await responseGate.promise;
+      else await delay(900);
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
       id: 'schedule-response', object: 'chat.completion.chunk', created: 1, model: 'test-model',
@@ -45,10 +49,17 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
           run_in_background: true,
         }) } }] });
       send({}, 'tool_calls');
+    } else if (jobs && last.role === 'user' && text.includes('Open TERMINAL_TEST')) {
+      send({ tool_calls: [{ index: 0, id: 'test-terminal', type: 'function',
+        function: { name: 'terminal_open', arguments: JSON.stringify({ type: 'shell', name: 'Test terminal' }) } }] });
+      send({}, 'tool_calls');
     } else if (jobs && last.role === 'user' && text.includes('Present REPORT_TEST')) {
       send({ tool_calls: [{ index: 0, id: 'test-deliverable', type: 'function',
         function: { name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'Report' }] }) } }] });
       send({}, 'tool_calls');
+    } else if (text?.includes('Read the later unrelated reply')) {
+      send({ content: 'An unrelated follow-up' });
+      send({}, 'stop');
     } else {
       send({ role: 'assistant', content: referenced
         ? 'The model received the referenced conversation' : 'Native schedule response' });
@@ -82,10 +93,11 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
     await exit;
   };
   t.after(async () => {
+    responseGate?.resolve();
     await stop();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const start = async runtime => {
     state = undefined;
@@ -113,7 +125,7 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
     child.on('message', receive);
     child.send({ ...command, sessionId, requestId });
   });
-  await exercise({ start, stop, crash, wait, request, workspace });
+  await exercise({ start, stop, crash, wait, request, workspace, releaseReply: () => responseGate?.resolve() });
 }
 
 test('only a new conversation can change its preset, even after deleting the first turn', async t => {
@@ -157,6 +169,29 @@ test('only a new conversation can change its preset, even after deleting the fir
   });
 });
 
+test('plan mode can be left while a response is in progress', async t => {
+  await hostTest(t, async ({ start, wait, request, releaseReply }) => {
+    await start();
+    await request({ type: 'presetCommand', line: '/plan' });
+    const planning = await wait(view => view.status === 'ready' && view.preset?.plan?.active);
+    assert.equal(planning.messages.length, 0);
+    await request({ type: 'send', text: 'Keep this reply in progress' });
+    await wait(view => view.status === 'running' && view.steerAvailable);
+    const exit = await request({ type: 'presetCommand', line: '/plan off' });
+    assert.equal(exit.commandFeedback.kind, 'success');
+    const next = await wait(view => !(view.preset?.plan?.pending ?? view.preset?.plan?.active));
+    assert.equal(next.status, 'running');
+    releaseReply();
+    const settled = await wait(view => view.status === 'ready' && view.outcome === 'completed');
+    assert.deepEqual(settled.preset.plan, { active: false });
+    await request({ type: 'new' });
+    await wait(view => view.status === 'ready' && view.sessionId !== planning.sessionId);
+    await request({ type: 'select', targetId: planning.sessionId });
+    const reopened = await wait(view => view.status === 'ready' && view.sessionId === planning.sessionId);
+    assert.deepEqual(reopened.preset.plan, { active: false });
+  }, { holdReply: true });
+});
+
 test('native schedules deliver to a background conversation and recover its reply and receipt after restart', async t => {
   await hostTest(t, async ({ start, stop, wait, request }) => {
     const original = await start();
@@ -168,12 +203,21 @@ test('native schedules deliver to a background conversation and recover its repl
     await request({ type: 'new' });
     const foreground = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
     const delivery = await request({ type: 'schedule', action: { type: 'run', id } });
-    assert.equal(delivery.schedule.results[0].sessionId, original.sessionId);
-    assert.equal(delivery.schedule.results[0].trigger, 'manual');
+    const [receipt] = delivery.schedule.results;
+    assert.equal(receipt.sessionId, original.sessionId);
+    assert.equal(receipt.trigger, 'manual');
     await wait(view => view.sessionId === foreground.sessionId && view.sessions.some(row => row.id === original.sessionId && row.unread && !row.running));
+    const details = { type: 'scheduleResult', taskId: id, resultId: receipt.id };
+    const result = await request(details);
+    assert.equal(result.scheduleResult, 'Native schedule response');
+    assert.equal(Object.hasOwn(result, 'state'), false);
+    assert.equal((await request({ ...details, resultId: receipt.id + ':invalid' })).scheduleResult, undefined);
     await request({ type: 'select', targetId: original.sessionId });
     const visible = await wait(view => view.sessionId === original.sessionId && view.status === 'ready');
     assert.ok(visible.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule response'));
+    await request({ type: 'send', text: 'Read the later unrelated reply' });
+    await wait(view => view.status === 'ready' && view.messages.at(-1)?.text === 'An unrelated follow-up');
+    await request({ type: 'schedule', action: { type: 'remove', id } });
     await stop();
     const recovered = await start();
     assert.equal(recovered.sessionId, original.sessionId);
@@ -181,6 +225,7 @@ test('native schedules deliver to a background conversation and recover its repl
     const saved = await request({ type: 'schedule', action: { type: 'read' } });
     assert.equal(saved.schedule.results[0].sessionId, original.sessionId);
     assert.equal(saved.schedule.results[0].trigger, 'manual');
+    assert.equal((await request(details)).scheduleResult, 'Native schedule response');
   });
 });
 
@@ -207,7 +252,7 @@ test('a goal uses the native autonomous loop and keeps its run state in the conv
   await hostTest(t, async ({ start, wait, request }) => {
     await start();
     const result = await request({ type: 'presetCommand', line: '/goal Continue a test objective' });
-    assert.match(result.commandFeedback, /Goal created/u);
+    assert.equal(result.commandFeedback.kind, 'success');
     const view = await wait(state => state.preset?.goal?.roundsStarted > 0 &&
       state.messages.some(row => row.role === 'assistant'));
     assert.equal(view.preset.goal.objective, 'Continue a test objective');
@@ -313,6 +358,76 @@ test('the official command job survives a conversation switch and permits output
     const file = delivered.messages.find(row => row.toolName === 'present')?.delivery?.files[0];
     assert.equal(file?.path, join(workspace, 'report.md'));
     assert.equal(file?.label, 'Report');
+  }, { jobs: true });
+});
+
+test('an official Agent terminal uses workspace approval and reconnects with the same PTY after switching conversations', async t => {
+  await hostTest(t, async ({ start, stop, wait, request }) => {
+    const original = await start();
+    assert.ok(original.registeredTools.includes('terminal_open'));
+    await request({ type: 'permissionMode', mode: 'read-only' });
+    const readOnly = await wait(view => view.permissionMode === 'read-only');
+    assert.ok(!readOnly.registeredTools.includes('terminal_open'));
+    await request({ type: 'permissionMode', mode: 'workspace-write' });
+    const open = async allow => {
+      await request({ type: 'send', text: 'Open TERMINAL_TEST' });
+      const { approval, runId } = await wait(view => view.approval?.content.includes('Open persistent terminal'));
+      await request({ type: 'approve', runId, id: approval.id, allow });
+      return wait(view => view.status === 'ready' && view.messages.some(row => row.role === 'assistant'));
+    };
+    const declined = await open(false);
+    assert.deepEqual(declined.agentTerminals, []);
+    const ready = await open(true);
+    const [entry] = ready.agentTerminals;
+    assert.equal(entry.title, 'Test terminal');
+    assert.equal(entry.control, 'agent');
+    const message = ready.messages.findLast(row => row.role === 'user');
+    const deleteTurn = { type: 'manage', targetId: original.sessionId, language: 'en',
+      action: { type: 'delete-message', messageId: message.id } };
+    const archive = { type: 'manage', targetId: original.sessionId, language: 'en', action: { type: 'archive', archived: true } };
+    await assert.rejects(request({ type: 'configurationBarrier', locked: true }), /Host rejected/);
+    await assert.rejects(request(deleteTurn), /Host rejected/);
+    await assert.rejects(request(archive), /Host rejected/);
+
+    const terminal = async extra => {
+      const reply = await request({ type: 'agentTerminal', action: { id: entry.id, ...extra } });
+      assert.equal('state' in reply, false);
+      return reply.agentTerminal;
+    };
+    const binding = { attachment: 'test-attachment' };
+    assert.equal((await terminal({ ...binding, type: 'attach' })).type, 'accepted');
+    assert.equal((await terminal({ ...binding, type: 'read' })).frame.type, 'snapshot');
+    const data = process.platform === 'win32' ? "Write-Output ('terminal-' + 'takeover-evidence')\r"
+      : "printf 'terminal-%s\\n' takeover-evidence\r";
+    assert.equal((await terminal({ ...binding, type: 'write', data, typed: true })).type, 'accepted');
+    const takeover = await wait(view => view.agentTerminals?.some(item => item.control === 'user'));
+    assert.equal(takeover.agentTerminals[0].id, entry.id);
+    let output = '';
+    for (let frame = 0; frame < 150 && !output.includes('terminal-takeover-evidence'); frame++) {
+      const result = await terminal({ ...binding, type: 'read' });
+      if (result.frame?.type === 'output') output += result.frame.data;
+    }
+    assert.match(output, /terminal-takeover-evidence/u);
+
+    await request({ type: 'new' });
+    await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    assert.equal((await terminal({ ...binding, type: 'attach' })).type, 'closed');
+    await assert.rejects(request(archive), /Host rejected/);
+    await request({ type: 'select', targetId: original.sessionId });
+    const reopened = await wait(view => view.status === 'ready' && view.sessionId === original.sessionId && view.agentTerminals?.length);
+    assert.equal(reopened.agentTerminals[0].id, entry.id);
+    assert.equal(reopened.agentTerminals[0].control, 'user');
+    assert.equal((await terminal({ type: 'handBack', confirmed: true })).result, 'returned');
+    await terminal({ type: 'close' });
+    await wait(view => view.agentTerminals?.length === 0);
+    await request({ type: 'configurationBarrier', locked: true });
+    await request({ type: 'configurationBarrier', locked: false });
+    await request(deleteTurn);
+    await open(true);
+    await stop();
+    const restarted = await start();
+    assert.equal(restarted.sessionId, original.sessionId);
+    assert.deepEqual(restarted.agentTerminals, []);
   }, { jobs: true });
 });
 

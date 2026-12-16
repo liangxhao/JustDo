@@ -1,0 +1,52 @@
+import { dirname } from 'node:path';
+import { connection, environment, scope } from '../../node/plugins/mcp.js';
+import type { Installed } from '../../node/plugins/store.js';
+import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
+import { oauthFetch } from './mcp-access.js';
+
+export type Credentials = Record<string, { scope: string; value: string }>;
+
+export function prepareMcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
+  rules: readonly OutboundHeaderRule[]) {
+  const { source, stdio, auth } = connection({ type: 'connect', name: entry.name, url: entry.source,
+    stdio: entry.stdio, auth: entry.auth, oauth: entry.oauth });
+  if (entry.source !== source) throw new Error('Invalid MCP connection');
+  const saved = credentials[entry.id];
+  const secret = auth && saved?.scope === scope(entry) ? saved.value : undefined;
+  const authorized = auth === 'OAuth' && entry.grant ? oauthFetch(entry) : undefined;
+  if (auth && !authorized && !secret) throw new Error('Missing MCP credentials');
+  if (stdio) {
+    const node = stdio.command === 'node';
+    const python = stdio.command === 'python';
+    const command = node ? process.execPath : python ? process.env.HARNESS_PYTHON : stdio.command;
+    if (!command) throw new Error('Bundled Python is unavailable');
+    return {
+      kind: 'stdio' as const,
+      options: {
+        command, args: python ? ['-B', '-X', 'utf8', '-u', ...stdio.args] : stdio.args,
+        cwd: stdio.cwd || dirname(node || python ? stdio.args[0] : command),
+        env: secret ? environment(secret) : undefined,
+      },
+    };
+  }
+  const outboundHeaders = rules.find(rule => rule.target === source)?.headers ?? [];
+  const fetchEndpoint: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : undefined;
+    if ((request?.url ?? String(input)) !== source) throw new Error('Unexpected MCP endpoint');
+    const requestSignal = init?.signal ?? request?.signal;
+    const live = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+    live.throwIfAborted();
+    const headers = new Headers(init?.headers ?? request?.headers);
+    if (auth && secret) {
+      if (auth === 'Bearer') headers.set('Authorization', 'Bearer ' + secret);
+      else headers.set(auth, secret);
+    }
+    for (const { name, value } of outboundHeaders) if (!headers.has(name)) headers.set(name, value);
+    if (authorized) {
+      const body = init?.body === undefined && request?.body ? await request.text() : init?.body;
+      return authorized({ method: request?.method, ...init, body, headers }, live);
+    }
+    return fetch(input, { ...init, headers, redirect: 'error', signal: live });
+  };
+  return { kind: 'http' as const, url: source, fetch: fetchEndpoint };
+}

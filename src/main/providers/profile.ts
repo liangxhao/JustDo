@@ -271,6 +271,10 @@ export class ModelProfile {
     return this.value ? this.folder : undefined;
   }
 
+  get drawEnabled() {
+    return this.value?.drawEnabled !== false;
+  }
+
   info(): ModelInfo {
     return {
       workspace: this.workspace, defaultWorkspace: this.defaultWorkspace,
@@ -280,7 +284,7 @@ export class ModelProfile {
       execution: this.value?.execution,
       hasKey: !!this.value?.apiKey, fromEnv: this.fromEnv,
       askEnabled: this.value?.askEnabled !== false,
-      drawEnabled: this.value?.drawEnabled !== false,
+      drawEnabled: this.drawEnabled,
       browserEnabled: this.browserEnabled,
       todoEnabled: !!this.value?.todoEnabled,
     };

@@ -1,43 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { constants, type BigIntStats } from 'node:fs';
-import { open, type FileHandle } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 import { type BrowserWindow, protocol, session, WebContentsView } from 'electron';
 
 import { previewAssetMime } from '../../../shared/preview/file-preview.js';
 import type { FilePreviewBounds } from '../../../shared/preview/files.js';
-
-export interface PreviewFileLease {
-  file: string;
-  info: BigIntStats;
-  connected(): boolean;
-  current(): boolean;
-}
+import { workspaceBrowserScheme } from '../../../shared/browser/local-html.js';
+import { previewFileResponse, type PreviewFileLease } from '../../storage/preview-file.js';
 
 const scheme = 'workspace-file';
 const pdfViewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
 const capLimit = 128;
 
 export function registerFilePreviewScheme() {
-  protocol.registerSchemesAsPrivileged([{ scheme, privileges: { secure: true, standard: true, stream: true } }]);
-}
-
-export function sameFileVersion(a: BigIntStats, b: BigIntStats) {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
-    a.ctimeNs === b.ctimeNs && a.mtimeNs === b.mtimeNs && a.isFile() && b.isFile();
-}
-
-export function previewRange(range: string | null, size: number): { start: number; end: number } | undefined {
-  if (range === null) return { start: 0, end: size - 1 };
-  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-  if (!match || (!match[1] && !match[2])) return;
-  const suffix = match[1] === '';
-  const first = Number(match[1]);
-  const last = Number(match[2]);
-  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return;
-  const start = suffix ? Math.max(0, size - last) : first;
-  const end = suffix || !match[2] ? size - 1 : Math.min(size - 1, last);
-  if (start <= end && start < size) return { start, end };
+  protocol.registerSchemesAsPrivileged([
+    { scheme, privileges: { secure: true, standard: true, stream: true } },
+    { scheme: workspaceBrowserScheme, privileges: { secure: true, standard: true, stream: true,
+      supportFetchAPI: true, corsEnabled: true } },
+  ]);
 }
 
 function pathFromURL(url: URL) {
@@ -54,51 +32,6 @@ function sameDocument(a: string, b: string) {
 
 const htmlPolicy = "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data:; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
-
-async function responseFor(request: Request, lease: PreviewFileLease, mime: string, html = false) {
-  const response = (status: number) => new Response(null, { status });
-  if ((request.method !== 'GET' && request.method !== 'HEAD') || !lease.current()) return response(404);
-  const size = Number(lease.info.size);
-  if (!Number.isSafeInteger(size)) return response(413);
-  const range = request.headers.get('range');
-  const interval = previewRange(range, size);
-  if (!interval) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + size } });
-  const length = Math.max(0, interval.end - interval.start + 1);
-  const headers = new Headers({
-    'Content-Type': mime, 'Content-Length': String(length), 'Accept-Ranges': 'bytes',
-    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-  });
-  if (html) {
-    headers.set('Content-Security-Policy', htmlPolicy);
-    headers.set('X-DNS-Prefetch-Control', 'off');
-  }
-  if (range) headers.set('Content-Range', 'bytes ' + interval.start + '-' + interval.end + '/' + size);
-  const status = range ? 206 : 200;
-  if (request.method === 'HEAD' || !length) return new Response(null, { status, headers });
-  let handle: FileHandle | undefined;
-  try {
-    handle = await open(lease.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!sameFileVersion(await handle.stat({ bigint: true }), lease.info) || !lease.current() || request.signal.aborted)
-      return response(404);
-    const source = handle.createReadStream({ ...interval, signal: request.signal });
-    source.on('error', () => {}); // The async iterator forwards stream errors to the Response body.
-    const body = Readable.from((async function* () {
-      try {
-        for await (const chunk of source) {
-          if (!lease.connected()) throw new Error('File preview ended');
-          yield chunk;
-        }
-      } finally { source.destroy(); }
-    })(), { objectMode: false });
-    body.once('close', () => source.destroy());
-    handle = undefined; // The stream now owns the descriptor.
-    return new Response(Readable.toWeb(body) as ReadableStream<Uint8Array>, { status, headers });
-  } catch {
-    return response(404);
-  } finally {
-    await handle?.close();
-  }
-}
 
 type AssetKind = 'pdf' | 'html' | 'audio' | 'video' | 'image';
 type Asset = {
@@ -127,7 +60,7 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
     if (!path || !asset || !asset.lease.connected() ||
         (document ? active?.asset !== asset : !['audio', 'video', 'image'].includes(asset.kind)))
       return new Response(null, { status: 404 });
-    if (path === asset.path) return responseFor(request, asset.lease, asset.mime, asset.kind === 'html');
+    if (path === asset.path) return previewFileResponse(request, asset.lease, asset.mime, asset.kind === 'html' ? htmlPolicy : undefined);
     if (asset.kind !== 'html' || !asset.lease.current()) return new Response(null, { status: 404 });
     const mime = previewAssetMime(path);
     // Local HTML is a static sandbox. A prepared page may request only passive local assets.
@@ -136,7 +69,7 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
       return new Response(null, { status: 404 });
     const resource = await asset.resource(path);
     if (!resource || active?.asset !== asset) return new Response(null, { status: 404 });
-    return responseFor(request, resource, mime);
+    return previewFileResponse(request, resource, mime);
   }
 
   renderer.protocol.handle(scheme, request => serve(request, false));

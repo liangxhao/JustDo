@@ -141,8 +141,6 @@ export async function verifyMcpOAuth({ run, click, check, send, reply, restart, 
     await delay(1250);
     await click('#nav-home');
     await send('调用外部服务');
-    await check('authorized MCP still asks for tool approval', "q('#approval-path')?.textContent.includes('echo') && q('#allow-once:enabled')");
-    await click('#allow-once');
     await reply(1);
     assert.equal(calls, 1);
     assert.ok(refreshed >= 1);

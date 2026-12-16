@@ -8,12 +8,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { app, BrowserWindow, dialog, WebContentsView } from 'electron';
 
 import { createBackgroundBrowser } from '../../src/main/browser/agent/background-browser.js';
-import { acquireBrowserDebugger } from '../../src/main/browser/agent/browser-debugger.js';
 import { applyBrowserProxy, connectBrowser } from '../../src/main/browser/browser.js';
 import { flushFileWrites } from '../../src/main/storage/replace-file.js';
 import { BrowserImportChannel, BrowserImportKind } from '../../src/shared/browser/browser-import.js';
 import { BrowserChannel, type BrowserState } from '../../src/shared/browser/browser.js';
 import type { DeviceJob } from '../../src/shared/protocol.js';
+import { activatePageButton } from './browser-input.js';
 
 async function verify() {
   await app.whenReady();
@@ -166,9 +166,10 @@ async function verify() {
     }
 
     assert.equal(await profile('team-test'), true);
-    owner.setOpacity(0);
+    owner.setOpacity(0.01);
     owner.setSkipTaskbar(true);
-    owner.showInactive();
+    owner.show();
+    owner.focus();
     let prompts = 0;
     let accept = false;
     dialog.showMessageBox = async () => {
@@ -184,17 +185,10 @@ async function verify() {
       return form;
     }
     async function submitLogin(page: Electron.WebContents) {
-      page.focus();
-      await page.executeJavaScript('document.querySelector("[name=password]").focus()');
-      const keyboard = acquireBrowserDebugger(page);
-      try {
-        await Promise.all([
-          once(page, 'did-finish-load', { signal: AbortSignal.timeout(6000) }),
-          keyboard.session.sendCommand('Input.dispatchKeyEvent', {
-            type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-          }),
-        ]);
-      } finally { keyboard.release(); }
+      await Promise.all([
+        once(page, 'did-finish-load', { signal: AbortSignal.timeout(6000) }),
+        activatePageButton(page, 'form button'),
+      ]);
       assert.equal(page.getURL(), url + 'signed');
       await flushFileWrites();
     }

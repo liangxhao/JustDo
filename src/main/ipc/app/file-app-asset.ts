@@ -1,6 +1,7 @@
 import { type BigIntStats, constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename } from 'node:path';
+import type { McpAppOpenedFileCapability } from '../../../../plugins/sdk/app-plugin-sdk/mcp-app.js';
 
 const maxChunkBytes = 4 * 1024 * 1024;
 
@@ -14,7 +15,7 @@ export function openedFileAsset(lease: Lease, sessionCurrent: () => boolean) {
     stat.ino === info.ino && stat.size === info.size && stat.ctimeNs === info.ctimeNs && stat.mtimeNs === info.mtimeNs;
   const current = () => sessionCurrent() && lease.current();
   return {
-    info: { version: 1, name: basename(file), byteLength, maxChunkBytes },
+    info: { version: 1, name: basename(file), byteLength, maxChunkBytes } satisfies McpAppOpenedFileCapability,
     current,
     async read(offset: unknown, length: unknown) {
       if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > byteLength ||

@@ -194,16 +194,3 @@
 }
 .extension-transfer-entries li div { display: grid; gap: 4px; min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
 .extension-transfer-entries code { color: var(--text-secondary); }
-
-.open-message-app {
-  color: var(--primary);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  margin: 6px 6px 0 0;
-  padding: 7px 12px;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.open-message-app:hover { border-color: currentColor; }
-.open-message-app > .workspace-app-icon { margin-inline-end: 6px; }

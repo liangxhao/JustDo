@@ -89,9 +89,24 @@
 }
 .preset-controls .icon-button { width: 26px; height: 26px; }
 .preset-controls .icon-button svg { width: 15px; height: 15px; }
-#preset-plan-status { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); font-size: 12px; }
-#preset-plan-status svg { width: 15px; height: 15px; }
-.preset-goal, .preset-notice {
+.preset-plan-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--primary-muted);
+  color: var(--primary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.preset-plan-chip:enabled:is(:hover, :focus-visible) { outline: 1px solid var(--primary); }
+.preset-plan-chip:disabled { opacity: .65; }
+.preset-plan-chip svg { width: 14px; height: 14px; }
+.preset-plan-chip svg:last-child { width: 12px; height: 12px; }
+.preset-goal {
   position: absolute;
   z-index: 6;
   bottom: calc(100% + 8px);
@@ -110,13 +125,4 @@
 .preset-goal label { display: grid; gap: 5px; }
 .preset-goal textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .preset-goal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.preset-notice { width: max-content; white-space: pre-wrap; }
-.preset-controls:has(.preset-goal) .preset-notice {
-  position: static;
-  max-width: 160px;
-  max-height: 45px;
-  overflow: auto;
-  box-shadow: none;
-  padding: 0;
-  border: 0;
-}
+.preset-notice { color: var(--text-secondary); }

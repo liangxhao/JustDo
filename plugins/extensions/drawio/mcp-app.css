@@ -1,0 +1,115 @@
+:root {
+  --drawio-foreground: #172033;
+  --drawio-surface: #fff;
+  --drawio-hover: #f4f5f7;
+  --drawio-border: #e5e7eb;
+  --drawio-muted: #667085;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  color: var(--color-text-primary, var(--drawio-foreground));
+  background: var(--color-background-primary, var(--drawio-surface));
+  color-scheme: light dark;
+}
+:root[data-theme="dark"] {
+  --drawio-foreground: #e7e9ee;
+  --drawio-surface: #202124;
+  --drawio-hover: #303236;
+  --drawio-border: #45474d;
+  --drawio-muted: #b8beca;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px var(--app-header-right, 12px) 4px var(--app-header-left, 12px);
+  border-bottom: 1px solid var(--color-border-primary, var(--drawio-border));
+  height: var(--app-header-height, 46px);
+  flex-shrink: 0;
+}
+#title {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 44%;
+}
+#status {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--color-text-secondary, var(--drawio-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-shared-header] #title {
+  display: none;
+}
+:root[data-shared-header] #toolbar {
+  gap: 4px;
+}
+:root[data-shared-header] #toolbar button {
+  min-width: 28px;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+:root[data-shared-header] #status {
+  min-width: 0;
+}
+:root[data-compact-header] #toolbar {
+  height: auto;
+  padding: calc(var(--app-header-height) + 4px) 8px 4px;
+  flex-wrap: wrap;
+}
+dialog {
+  color: inherit;
+  background: var(--color-background-primary, var(--drawio-surface));
+  border: 1px solid var(--color-border-primary, var(--drawio-border));
+  border-radius: 8px;
+  max-width: calc(100% - 32px);
+}
+dialog footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+dialog::backdrop {
+  background: #0006;
+}
+button {
+  border: 1px solid var(--color-border-primary, var(--drawio-border));
+  background: var(--color-background-primary, var(--drawio-surface));
+  color: inherit;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 24px;
+  min-width: 42px;
+  padding: 0 9px;
+  cursor: pointer;
+}
+button:hover:enabled {
+  background: var(--color-background-secondary, var(--drawio-hover));
+}
+button:focus-visible {
+  outline: 2px solid #628bf5;
+  outline-offset: 2px;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+iframe {
+  border: 0;
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}

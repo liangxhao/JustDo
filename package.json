@@ -16,7 +16,7 @@
   "scripts": {
     "package:win": "npm run build && node scripts/packaging/windows.mjs",
     "verify:win": "node scripts/packaging/verify.mjs",
-    "test:workspace": "node --test tests/runtime/workspace-tools.mjs tests/runtime/presets.mjs tests/runtime/ptc.mjs tests/runtime/schedules.mjs tests/browser/device-jobs.mjs tests/browser/browser-script.mjs tests/browser/browser-workspace-files.mjs tests/browser/browser-recording-guest.mjs tests/browser/browser-recording-lifecycle.mjs tests/browser/browser-recording-artifact.mjs tests/browser/browser-recording-network-probe.mjs tests/browser/chrome-connector.mjs tests/browser/chrome-native.mjs tests/plugins/host/extensions.mjs tests/workspace-window/file-replacement.mjs tests/plugins/management/oauth.mjs tests/runtime/proxy.mjs tests/runtime/proxy-network.mjs tests/runtime/outbound-headers.mjs tests/workspace-window/file-tree.mjs tests/runtime/speech-catalog.mjs",
+    "test:workspace": "node --test tests/runtime/workspace-tools.mjs tests/runtime/presets.mjs tests/runtime/ptc.mjs tests/runtime/schedules.mjs tests/browser/device-jobs.mjs tests/browser/browser-script.mjs tests/browser/browser-workspace-files.mjs tests/browser/browser-recording-guest.mjs tests/browser/browser-recording-lifecycle.mjs tests/browser/browser-recording-artifact.mjs tests/browser/browser-recording-network-probe.mjs tests/browser/chrome-connector.mjs tests/browser/chrome-native.mjs tests/mcp-apps/sdk.mjs tests/plugins/host/extensions.mjs tests/workspace-window/file-replacement.mjs tests/plugins/management/oauth.mjs tests/runtime/proxy.mjs tests/runtime/proxy-network.mjs tests/runtime/outbound-headers.mjs tests/workspace-window/file-tree.mjs tests/runtime/speech-catalog.mjs",
     "setup:electron": "node node_modules/electron/install.js",
     "setup:python": "node scripts/runtime/python.mjs",
     "start": "node scripts/start.mjs",
@@ -36,6 +36,7 @@
     "@deepseek-ai/dsh-agent-preset": "0.3.0-rc.1",
     "@deepseek-ai/dsh-agent-preset-registry": "0.3.0-rc.1",
     "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-terminal-controller": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
     "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-bash-local": "0.3.0-rc.1",
@@ -60,6 +61,7 @@
     "@deepseek-ai/dsh-jobs-local": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.1",
     "@deepseek-ai/dsh-plan-mode": "0.3.0-rc.1",
     "@deepseek-ai/dsh-ptc-runtime": "0.3.0-rc.1",
     "@deepseek-ai/dsh-pwsh-local": "0.3.0-rc.1",
@@ -87,6 +89,7 @@
     "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
     "@deepseek-ai/dsh-terminal": "0.3.0-rc.1",
     "@deepseek-ai/dsh-terminal-bash": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-terminal-panel": "0.3.0-rc.1",
     "@deepseek-ai/dsh-timeout": "0.3.0-rc.1",
     "@deepseek-ai/dsh-token-meter": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-ask-user": "0.3.0-rc.1",
@@ -104,13 +107,17 @@
     "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-schedule": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-skill": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-terminal": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tool-todo": "0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-registry": "0.3.0-rc.1",
     "@deepseek-ai/dsh-user-questions": "0.3.0-rc.1",
     "@deepseek-ai/dsh-util-file-operations": "0.3.0-rc.1",
     "@deepseek-ai/dsh-working-directory": "0.3.0-rc.1",
     "@heroicons/react": "2.2.0",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@modelcontextprotocol/ext-apps": "2.0.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
@@ -131,7 +138,8 @@
     "semver": "7.8.6",
     "undici": "7.30.5",
     "ws": "8.23.2",
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -154,6 +162,9 @@
   "overrides": {
     "monaco-editor": {
       "dompurify": "3.4.15"
+    },
+    "@deepseek-ai/dsh-subprocess-local": {
+      "node-pty": "1.1.0"
     }
   }
 }

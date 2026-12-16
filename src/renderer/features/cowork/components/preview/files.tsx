@@ -9,7 +9,6 @@ import { DiffLines } from './file-diff-lines';
 import { memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 
-import type { Diagram } from '../../../../../../plugins/extensions/drawio/contracts.js';
 import { defaultFileApp, matchingFileApps } from '@shared/preview/file-apps.js';
 import type { FileChange, FilePreview } from '@shared/preview/files.js';
 import type { PanelApp } from '@shared/protocol.js';
@@ -19,13 +18,16 @@ import { FilePreviewContent } from './file-preview';
 import { FileTree, WorkspaceFileIcon } from './file-tree';
 import { useLanguage } from '@/services/i18n';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
+import { useMessageApps } from '@/features/cowork/components/mcpApps/message-app-scope';
+import { drawioAppId } from '@/features/cowork/components/mcpApps/drawio-editors';
+import type { McpUiTarget } from '@shared/plugins/mcp-ui.js';
 
 const labels = {
   zh: {
     refresh: '刷新', loading: '加载中…', open: '打开文件', choose: '从工作区目录树中选择文件',
     showTree: '展示文件树', hideTree: '隐藏文件树', resizeTree: '拖动调整文件树宽度，向右拖动可隐藏',
     fileInfo: '工作区文件信息', expandPath: '查看完整文件路径',
-    unavailable: '无法读取，请刷新或重新连接工作目录。', openDrawio: '打开 Draw.io',
+    unavailable: '无法读取，请刷新或重新连接工作目录。',
     binary: '无法预览此文件类型。', blank: '空文件',
     scope: '自连接目录以来的变更，包含其他程序的改动。', omitted: '部分文件过大、不可读或超出扫描范围。',
     filter: '筛选文件路径', wrap: '自动换行', split: '并排比较', unchanged: '暂无文件变更',
@@ -36,7 +38,7 @@ const labels = {
     refresh: 'Refresh', loading: 'Loading…', open: 'Open a file', choose: 'Choose a file from the workspace tree',
     showTree: 'Show file tree', hideTree: 'Hide file tree', resizeTree: 'Resize file tree; drag right to hide',
     fileInfo: 'Workspace file information', expandPath: 'Show full file path',
-    unavailable: 'Unable to read. Refresh or reconnect the folder.', openDrawio: 'Open Draw.io',
+    unavailable: 'Unable to read. Refresh or reconnect the folder.',
     binary: 'Preview unavailable for this file type.', blank: 'Empty file',
     scope: 'Changes since connecting the folder, including edits from other apps.', omitted: 'Some files were large, unreadable or outside the scan limit.',
     filter: 'Filter by path', wrap: 'Wrap lines', split: 'Compare side by side', unchanged: 'No file changes',
@@ -80,33 +82,23 @@ export function FileTreeIcon() {
   </svg>;
 }
 
-function WorkspacePreview({ workspace, tab, active, visible, viewed, onOpenFile, onOpenUrl, onOpenDiagram,
+function WorkspacePreview({ workspace, tab, active, visible, viewed, onOpenFile, onOpenUrl,
   onReload, toolbarTarget, onNavigationCheck, onDirtyChange, readOnly }: {
   workspace: string; tab: OpenFile; active: boolean; visible: boolean; viewed(path: string): void;
-  onOpenFile(path: string): void; onOpenUrl(url: string): void; onOpenDiagram?(diagram: Diagram): void;
+  onOpenFile(path: string): void; onOpenUrl(url: string): void;
   onReload(): void; toolbarTarget?: HTMLElement | null; readOnly: boolean;
   onNavigationCheck(check?: () => boolean): void; onDirtyChange?(dirty: boolean): void;
 }) {
   const t = labels[useLanguage()];
   const { path, revision } = tab;
   const data = useRead({ workspace, path, revision }, window.harness.files.preview, tab.preview);
-  const diagramOpened = useRef(false);
   useEffect(() => {
     if (active && data && !['binary', 'large', 'invalid-text'].includes(data.type)) viewed(path);
   }, [active, data, path, viewed]);
-  useEffect(() => {
-    if (!visible || data?.type !== 'drawio' || !onOpenDiagram || diagramOpened.current) return;
-    diagramOpened.current = true;
-    onOpenDiagram(data.diagram);
-  }, [data, onOpenDiagram, visible]);
   if (!data) return <p>{data === null ? t.unavailable : t.loading}</p>;
   return <FileActions file={data} workspace={workspace} path={path} active={active} visible={visible} readOnly={readOnly}
     toolbarTarget={toolbarTarget} onNavigationCheck={onNavigationCheck} onDirtyChange={onDirtyChange} onReload={onReload}>
-    {file => file.type === 'drawio' && onOpenDiagram ?
-      <div className="file-diagram-preview"><WorkspaceFileIcon name={path} />
-        <button type="button" className="primary-action" onClick={() => onOpenDiagram(file.diagram)}>{t.openDrawio}</button>
-      </div> :
-      <FilePreviewContent file={file} workspace={workspace} path={path} active={visible}
+    {file => <FilePreviewContent file={file} workspace={workspace} path={path} active={visible}
         onOpenFile={onOpenFile} onOpenUrl={onOpenUrl} onReload={onReload} />}
   </FileActions>;
 }
@@ -128,14 +120,16 @@ interface ExplorerProps {
   browse?: boolean;
   browseOpen?: boolean;
   browseRevision?: number;
+  expanded?: boolean;
+  allowAppFullscreen?: boolean;
+  onAppDisplayMode?(mode: 'inline' | 'fullscreen'): void;
   toolbarTarget?: HTMLElement | null;
   treeTarget?: HTMLElement | null;
   request?: WorkspaceFileRequest;
   onRequestConsumed?(request: WorkspaceFileRequest): void;
   apps?: readonly PanelApp[];
+  appReady?: boolean;
   onOpenUrl(url: string): void;
-  onOpenDiagram?(diagram: Diagram): void;
-  onOpenFileApp(): void;
   onActivateFile?(): void;
   onFileTabsChange?(tabs: readonly WorkspaceFileTab[], selected: string): void;
   onTreeVisibilityChange?(visible: boolean): void;
@@ -154,11 +148,29 @@ const minPreviewWidth = 180;
 const collapseTreeWidth = 80;
 
 const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVisible = true, browse, browseOpen, browseRevision,
-  toolbarTarget, treeTarget, request, onRequestConsumed, apps, viewed, forget, onOpenUrl, onOpenDiagram, onOpenFileApp,
-  onActivateFile, onFileTabsChange, onTreeVisibilityChange, onNavigationCheck, onDirtyChange }: ExplorerProps) {
+  toolbarTarget, treeTarget, request, onRequestConsumed, apps, viewed, forget, onOpenUrl,
+  onActivateFile, onFileTabsChange, onTreeVisibilityChange, onNavigationCheck, onDirtyChange, expanded,
+  allowAppFullscreen, onAppDisplayMode, appReady = true }: ExplorerProps) {
   const t = labels[useLanguage()];
+  const editors = useMessageApps()?.editors;
+  const editorAllowClose = editors?.allowClose;
+  const editorClose = editors?.close;
+  const drawingTargets = useCallback((tabs: readonly OpenFile[]): McpUiTarget[] =>
+    tabs.flatMap(tab => tab.app?.appId === drawioAppId ? [{
+      sessionId, appId: tab.app.appId, tool: tab.app.tool, file: { workspace, path: tab.path },
+    }] : []), [sessionId, workspace]);
   const [revision, refresh] = useState(0);
-  const [files, update] = useState<OpenFiles>({ tabs: [], active: '' });
+  const [files, update] = useState<OpenFiles>(() => {
+    const initial = editors?.restore(sessionId, workspace);
+    const tabs = (initial?.retained ?? []).flatMap(target => {
+      const path = target.file?.path;
+      if (!path) return [];
+      const app = { appId: target.appId, tool: target.tool, label: 'Draw.io' };
+      return [{ key: fileKey(path, app), path, app, revision: 0 }];
+    });
+    const active = initial?.active?.target.file?.path;
+    return { tabs, active: tabs.find(tab => tab.path === active)?.key ?? tabs[0]?.key ?? '' };
+  });
   const [mutationPaths, setMutationPaths] = useState<readonly string[]>([]);
   const [treeVisible, showTree] = useState(browseOpen ?? true);
   const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null);
@@ -194,19 +206,17 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
 
   const chooseExisting = useCallback((tab: OpenFile) => {
     if (files.active !== tab.key && navigation.current?.() === false) return false;
-    if (tab.app) onOpenFileApp();
     const key = tab.key;
     update(current => ({ ...current, active: key }));
     onActivateFile?.();
     return true;
-  }, [files.active, onActivateFile, onOpenFileApp]);
+  }, [files.active, onActivateFile]);
 
   const select = useCallback((path: string, handler?: FileApp, preview?: FilePreview) => {
     if (!path) return;
-    const app = handler ?? defaultFileApp(apps, path, Boolean(onOpenDiagram));
+    const app = handler ?? defaultFileApp(apps, path);
     const key = fileKey(path, app);
     if (files.active !== key && navigation.current?.() === false) return;
-    if (app) onOpenFileApp();
     const prepared = !app && (files.active !== key || !protectsPreview.current) ? preview : undefined;
     update(current => {
       const existing = current.tabs.find(tab => tab.key === key);
@@ -219,7 +229,7 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
       return current.active === key ? current : { ...current, active: key };
     });
     onActivateFile?.();
-  }, [apps, files.active, onActivateFile, onOpenDiagram, onOpenFileApp]);
+  }, [apps, files.active, onActivateFile]);
 
   useEffect(() => {
     if (!request) {
@@ -235,18 +245,21 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
 
   const closeFile = useCallback((key: string) => {
     if (key === files.active && navigation.current?.() === false) return false;
+    const targets = drawingTargets(files.tabs.filter(tab => tab.key === key));
+    if (targets.length && editorAllowClose?.(targets) === false) return false;
+    if (targets.length) editorClose?.(targets);
     update(files => {
       const index = files.tabs.findIndex(tab => tab.key === key);
       const tabs = files.tabs.filter(tab => tab.key !== key);
       return { tabs, active: files.active === key ? (tabs[index] ?? tabs[index - 1])?.key ?? '' : files.active };
     });
     return true;
-  }, [files.active]);
+  }, [drawingTargets, editorAllowClose, editorClose, files.active, files.tabs]);
 
   useLayoutEffect(() => {
     onFileTabsChange?.(files.tabs.map(tab => ({
       key: tab.key, path: tab.path, label: filename(tab.path),
-      icon: <WorkspaceFileIcon name={tab.path} appId={tab.app?.appId ?? null} />,
+      icon: <WorkspaceFileIcon name={tab.path} appId={tab.app?.appId ?? null} tool={tab.app?.tool} />,
       onSelect: () => chooseExisting(tab), onClose: () => closeFile(tab.key),
     })), files.active);
   }, [chooseExisting, closeFile, files, onFileTabsChange]);
@@ -269,6 +282,9 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
   }, [treeTarget]);
 
   function reload(path?: string) {
+    const targets = path ? drawingTargets(files.tabs.filter(tab => tab.path === path)) : [];
+    if (targets.length && editorAllowClose?.(targets) === false) return;
+    if (targets.length) editorClose?.(targets);
     refresh(value => value + 1);
     if (path) update(files => ({ ...files, tabs: files.tabs.map(tab => tab.path === path ? { ...tab, preview: undefined, revision: tab.revision + 1 } : tab) }));
   }
@@ -279,10 +295,14 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
   }
 
   function beforeMutation(paths: readonly string[]) {
-    return !current || !affected(paths, current.path) || navigation.current?.() !== false;
+    const targets = drawingTargets(files.tabs.filter(tab => affected(paths, tab.path)));
+    return (!targets.length || editorAllowClose?.(targets) !== false) &&
+      (!current || !affected(paths, current.path) || navigation.current?.() !== false);
   }
 
   function changed(next?: string, removed: string[] = []) {
+    const targets = drawingTargets(files.tabs.filter(tab => affected(removed, tab.path)));
+    if (targets.length) editorClose?.(targets);
     for (const tab of files.tabs) {
       if (affected(removed, tab.path)) forget(tab.path);
     }
@@ -364,7 +384,7 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
         beforeMutation={beforeMutation} onMutationPathsChange={setLockedPaths}
         onRefresh={() => reload(path && navigation.current?.() !== false ? path : undefined)}
         fileApps={path => matchingFileApps(apps, path).map(app => ({
-          id: fileKey(path, app), label: app.label, icon: <WorkspaceFileIcon name={path} appId={app.appId} />,
+          id: fileKey(path, app), label: app.label, icon: <WorkspaceFileIcon name={path} appId={app.appId} tool={app.tool} />,
           open: () => select(path, app),
         }))} />
     </div>
@@ -380,10 +400,12 @@ const Explorer = memo(function Explorer({ workspace, sessionId, active, panelVis
         {files.tabs.map(tab => {
           const shown = active && !browse && tab === current;
           return <div className="file-content" key={tab.key + ':' + tab.revision} hidden={!shown}>
-            {tab.app ? shown && <McpUi active target={{
+            {tab.app ? <McpUi active={appReady && shown} expanded={expanded && shown} allowFullscreen={allowAppFullscreen}
+              onDisplayMode={onAppDisplayMode} onFileViewed={viewed}
+              onClose={() => { closeFile(tab.key); }} target={{
               sessionId, appId: tab.app.appId, tool: tab.app.tool, file: { workspace, path: tab.path },
             }} /> : <WorkspacePreview workspace={workspace} tab={tab} active={tab === current} visible={shown}
-              toolbarTarget={actionsTarget} viewed={viewed} onOpenDiagram={onOpenDiagram} onOpenUrl={onOpenUrl}
+              toolbarTarget={actionsTarget} viewed={viewed} onOpenUrl={onOpenUrl}
               onOpenFile={path => { focus(path); select(path); }} onReload={() => reload(tab.path)}
               readOnly={affected(mutationPaths, tab.path)} onNavigationCheck={setNavigationCheck} onDirtyChange={reportDirty} />}
           </div>;

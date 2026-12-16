@@ -201,14 +201,13 @@ async function verifyMessageLinks({ run, click, check, messageLink, messageLinkR
 Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>) {
   const link = 'button[data-web-url="' + messageLink + '"]';
   const html = 'button[data-file-path="浏览.html"]';
-  const htmlTab = '[data-file-tab="浏览.html"]';
   await check('message links expose only safe addresses',
     `chat(${JSON.stringify(link)}) && chat(${JSON.stringify(html)}) &&
       !chat('button[data-web-url*="example.invalid"]') && !!chat('.chat-link[title*="example.invalid"]')`);
   assert.equal(messageLinkRequests(), 0, 'rendering a link must not contact its server');
   await click(link);
   await check('message URL opens in the embedded browser by default',
-    `q('#browser-url')?.value === ${JSON.stringify(messageLink)} && (await window.harness.browser.state()).title === 'Linked page from chat'`);
+    `q('#browser-url')?.title === ${JSON.stringify(messageLink)} && (await window.harness.browser.state()).title === 'Linked page from chat'`);
   assert.equal(messageLinkRequests(), 1);
   await click('#panel-close');
   await check('linked web tab closed',
@@ -216,9 +215,13 @@ Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>
   await run(`window.harness.browser.history(${JSON.stringify(messageLink)}, 'delete')`);
 
   await click(html);
-  await check('local message HTML uses the embedded preview by default', `q('${htmlTab}[data-selected=true]')`);
+  const htmlUrl = 'file:';
+  await check('local message HTML opens a native embedded tab by default', `
+    q('#browser-url')?.title.startsWith('file:') &&
+    (await window.harness.browser.state()).title === '本地网页'`);
   await click('#panel-close');
-  await check('linked HTML tab closed', `!q('${htmlTab}')`);
+  await check('linked HTML tab closed',
+    `!(await window.harness.browser.state()).tabs.some(tab => tab.url.startsWith(${JSON.stringify(htmlUrl)}))`);
 
   async function chooseTarget(target: 'embedded' | 'system' | 'chrome') {
     await click('#nav-settings');

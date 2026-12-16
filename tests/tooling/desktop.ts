@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,15 +14,18 @@ import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
 import { openSessionMenu, verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
-import { diagramTools, reviseDiagram, verifyDrawing } from '../plugins/drawio/drawio.js';
+import {
+  diagramTools, reviseDiagram, verifyCreatedDrawing, verifyDrawing, verifyLargeDrawingFile, writeLargeDrawingFixture,
+} from '../plugins/drawio/drawio.js';
 import { verifyBrowser, verifyBrowserFileTools, verifyBrowserTools } from '../browser/browser.js';
 import { verifyProxy } from '../runtime/proxy.js';
 import { verifyMcpOAuth } from '../plugins/management/mcp-oauth.js';
+import { verifyMcpApps } from '../mcp-apps/mcp-ui.js';
 import { showLauncher, verifyPanel } from '../workspace-window/panel.js';
 import { verifyToolSettings } from '../renderer/tool-settings.js';
 import { verifyCodeWrap, verifyPreferences } from '../renderer/preferences.js';
 import { verifyApplicationSettings } from '../renderer/application-settings.js';
-import { verifyChat } from '../renderer/chat.js';
+import { verifyChat, verifyRichChat } from '../renderer/chat.js';
 import { verifySpeech } from '../runtime/speech.js';
 import { verifyWorktrees } from '../workspace-window/worktrees.js';
 import { verifySchedules } from '../renderer/schedules.js';
@@ -35,11 +38,15 @@ import { verifyModels } from '../renderer/models.js';
 import { verifyPermissions } from '../runtime/permissions.js';
 import { verifySandboxSettings } from '../runtime/sandbox-settings.js';
 
-const report = ['| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~'].join('\n');
+const report = [
+  '| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~',
+  '', '<details>', '<summary>验收详情</summary>', '', '折叠正文。', '', '</details>',
+  '', '~~~json', '{"amount":9007199254740993,"amount":2}', '~~~',
+].join('\n');
 const burstFragments = 160;
 const burstFragment = ' 流式片段';
 const burstReply = burstFragment.repeat(burstFragments).trimStart();
-const thoughtChecklist = ['**核对清单**', ...Array.from({ length: 14 }, (_, i) => '核对条目 ' + (i + 1))].join('\n');
+const thoughtChecklist = ['**核对清单**', '', ...Array.from({ length: 14 }, (_, i) => '核对条目 ' + (i + 1))].join('\n');
 
 const source = { path: '项目记录.txt', content: '采购清单\n备货数量为三件' };
 const proposal = { path: '核对结果.txt', content: '第一行\n<b>仅按纯文本保存</b>' };
@@ -49,7 +56,8 @@ const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash';
 const shellArgs = { description: 'Print a desktop verification marker', command: 'echo sample-command-819' };
 const createRequest = '请在工作目录新建核对结果.txt';
 const workspaceTools = ['apply_patch', 'edit', 'glob', 'grep', 'read', 'read_image', shellTool, 'write',
-  'job_kill', 'job_list', 'job_output', 'present', 'subagent'];
+  'job_kill', 'job_list', 'job_output', 'present', 'subagent',
+  'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_list', 'terminal_close'];
 const standardTools = ['create_goal', 'get_goal', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'update_goal'];
 const filesystemSkill = { name: 'desktop-discovery', description: 'Filesystem discovery fixture', body: 'Local skill body for the desktop verification.' };
 const outsideMarker = 'outside-test-marker';
@@ -93,6 +101,7 @@ async function provider(win: BrowserWindow) {
   const preparing = pause();
   const answering = pause();
   const interleaved = pause();
+  const manualSchedule = pause();
   const followup = pause();
   const badFollowup = pause();
   const guidance = pause();
@@ -309,7 +318,8 @@ async function provider(win: BrowserWindow) {
     } else if (last.role === 'user' && content.includes('验证后续轮')) {
       emit({ content: content.includes('排队附件正文')
         ? '定位的专属文本 [项目文件](项目记录.txt) [上级文件](../outside.txt) ' +
-          '[浏览文档](浏览.html) [示例网页](' + messageLink + ') [带凭据地址](http://name:key@example.invalid/)'
+          '[浏览文档](浏览.html) 网页已打开：**' + messageLink +
+          '**（标题：Example Domain），[带凭据地址](http://name:key@example.invalid/)'
         : '缺少排队附件' });
       emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('测试进行中引导')) {
@@ -339,6 +349,10 @@ async function provider(win: BrowserWindow) {
     } else if (last.role === 'user' && content.includes('标签')) {
       emit({ content: '示例标签 <think>示例内容</think>。' });
       emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('手动运行测试')) {
+      await manualSchedule.wait;
+      emit({ content: '**手动调度**已处理。' });
+      emit({}, 'stop');
     } else if (last.role === 'user' && content.includes('画图')) {
       tool('create_diagram', { title: '采购', xml });
     } else {
@@ -354,13 +368,13 @@ async function provider(win: BrowserWindow) {
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
   return {
-    url: origin + '/v1', first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, burst, child, messageLink,
+    url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, child, messageLink,
     get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
-      for (const step of [first, second, preparing, answering, interleaved, followup, badFollowup, guidance, guided, burst, child]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, child]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -530,6 +544,28 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
+    if (model && process.env.TEST_MCP_APPS_ONLY === '1') {
+      await verifyMcpApps({ run, click, check, send, reply, capture, directory });
+      console.info('[DesktopVerify] Passed MCP Apps message, sidebar, files, runtime permission and disabled settings');
+      return;
+    }
+    if (model && process.env.TEST_DRAWIO_ONLY === '1') {
+      const controls = { run, click, check, send, reply, capture, directory };
+      await send('画图');
+      await reply(1);
+      await verifyCreatedDrawing(controls);
+      await click('#new-session');
+      await check('new conversation for Draw.io permissions', "q('#prompt:enabled') && !root");
+      await verifyDrawing(controls);
+      const { workspace } = await run<ModelInfo>('window.harness.modelInfo()');
+      assert.ok(workspace);
+      writeLargeDrawingFixture(workspace);
+      await showLauncher({ run, click, check });
+      await click('#tool-files');
+      await verifyLargeDrawingFile(controls);
+      console.info('[DesktopVerify] Passed native Draw.io message app, exports, sidebar edits, approvals and large workspace file');
+      return;
+    }
     const startup = await state();
     const marker = randomUUID();
     mainLog.warn('LogVerify', 'First line\r\nSecond line', { authorization: marker });
@@ -774,7 +810,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             for (let i = 0; i < 50 && !openedFolder; i++) await delay(20);
             assert.equal(openedFolder, resolve(__dirname, 'drawio'));
             await check('opening the Draw.io folder leaves its details open',
-              `q('${detail} .open-extension-folder:enabled') && !q('#drawio-canvas')`);
+              `q('${detail} .open-extension-folder:enabled') && !q('[data-tab-id="app:drawio"]')`);
           } finally {
             shell.openPath = openPath;
           }
@@ -789,7 +825,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('Browser Control skill is disabled with the tool', "!q('[data-plugin-id=bundled-skill-browser-automation]')");
       await click('#nav-home');
       const requestsBeforeDraft = model.requests;
-      await run("input('#prompt', '询问报告类型')");
+      await run("input('#prompt', '**询问报告类型**')");
       await check('typed first draft stays out of the conversation list',
         "q('#send button:enabled') && !q('[data-session-id]') && !(await window.harness.state()).sessions.length");
       assert.equal(model.requests, requestsBeforeDraft);
@@ -953,34 +989,17 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     const second = await reply(2);
     assert.ok(live ? second.includes('蓝') : second === report, 'Unexpected follow-up answer');
     if (!live) await check('render table and code', "chat('table tbody td:last-child')?.textContent.trim() === '2' && chat('.chat-answer .chat-code pre code.hljs')?.textContent.includes('const total')");
-    if (!live) await verifyCodeWrap({ run, click, check });
+    if (!live) {
+      await verifyCodeWrap({ run, click, check });
+      await verifyRichChat({ run, click, check, capture });
+    }
     await check('visible follow-up', `[...root.querySelectorAll('.chat-group--assistant')].at(-1)
       .querySelector('.chat-answer')?.getAnimations().length === 0`);
     await capture(live ? 'desktop-chat.png' : 'desktop-test.png');
     if (!live) {
       await send('画图');
       await reply(3);
-      await check('diagram card', "q('[data-diagram-id]')");
-      await click('[data-diagram-id]');
-      await check('editor', "q('#drawio-canvas[data-ready=true]')", 35000);
-      await delay(850);
-      await capture('desktop-drawio.png');
-      for (const [button, ext] of [['save', 'drawio'], ['svg', 'svg'], ['png', 'png']]) {
-        await click('#drawio-' + button);
-        await check('save ' + ext, `q('[data-drawio-saved=${ext}]')`, 20000);
-        assert.ok(statSync(resolve(directory, 'diagram.' + ext)).size > 0);
-      }
-      await click('#drawio-close');
-      await check('close canvas', "!q('#drawio-canvas')");
-      await showLauncher({ run, click, check });
-      await click('#open-drawio');
-      await check('blank editor', "q('#drawio-canvas[data-ready=true]')", 30000);
-      await click('#drawio-open');
-      await check('open saved file', "q('#drawio-canvas[data-ready=true]')?.textContent.includes('diagram')");
-      await click('#drawio-save');
-      await check('resave diagram', "q('[data-drawio-saved=drawio]')");
-      assert.ok(readFileSync(resolve(directory, 'diagram.drawio'), 'utf8').includes('采购'));
-      await click('#drawio-close');
+      await verifyCreatedDrawing({ run, click, check, send, reply, capture, directory });
       await openBuiltinPlugins();
       const drawSwitch = '[data-plugin-id=drawio] [role=switch]:enabled';
       await check('drawing plugin is enabled', `q('${drawSwitch}[aria-checked=true]')?.checkVisibility()`);
@@ -1270,10 +1289,48 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('edit diff is visible with folded details', `${edit}.querySelector('details:not([open]) + [data-preview-kind=edit] .edit-diff')?.checkVisibility() &&
         ${edit}.querySelector('.file-line[data-sign="-"] code')?.textContent.includes('三件') &&
         ${edit}.querySelector('.file-line[data-sign="+"] code')?.textContent.includes('四件')`);
+      await check('inline edit diff retains the Monokai colors', `(() => {
+        const diff = ${edit}.querySelector('.edit-diff');
+        const added = diff.querySelector('.file-line[data-sign="+"]');
+        const removed = diff.querySelector('.file-line[data-sign="-"]');
+        return getComputedStyle(diff).backgroundColor === 'rgb(39, 40, 34)' &&
+          getComputedStyle(added).backgroundColor === 'rgba(75, 102, 22, 0.5)' &&
+          getComputedStyle(removed).backgroundColor === 'rgba(144, 39, 74, 0.44)' &&
+          getComputedStyle(added.querySelector('b')).color === 'rgb(166, 226, 46)' &&
+          getComputedStyle(removed.querySelector('b')).color === 'rgb(249, 38, 114)';
+      })()`);
       await run(`${edit}.scrollIntoView({ block: 'center' })`);
+      const characterDiff = (tool: string) => `(() => {
+        const host = ${tool}.querySelector('.edit-diff__monaco');
+        const editor = host?.closest('[data-monaco-ready]') && host.querySelector('.monaco-diff-editor');
+        if (!editor) { host?.scrollIntoView({ block: 'center', inline: 'nearest' }); return false; }
+        const split = editor?.closest('.edit-diff')?.dataset.mode === 'split';
+        const added = editor?.querySelector('.editor.modified .view-overlays .char-insert');
+        const removed = editor?.querySelector(split ? '.editor.original .view-overlays .char-delete' :
+          '.editor.modified .view-zones .char-delete');
+        const addedLine = editor?.querySelector('.editor.modified .view-overlays .line-insert');
+        const width = added?.getBoundingClientRect().width;
+        return removed?.checkVisibility() && width > 0 && width < addedLine?.getBoundingClientRect().width &&
+          getComputedStyle(added).backgroundColor === 'rgba(75, 102, 22, 0.5)';
+      })()`;
+      await check('unified edit highlights the individual changed characters', characterDiff(edit));
       await capture('desktop-tool-edit.png');
       await run(`${edit}.querySelector('.edit-diff__mode-switch button:last-child').click()`);
-      await check('edit diff supports side by side', `${edit}.querySelector('.edit-diff[data-mode=split] .file-pair')?.children.length === 2`);
+      await check('side-by-side edit preserves the character highlight',
+        `${edit}.querySelector('.edit-diff[data-mode=split]') && ${characterDiff(edit)}`);
+      await run(`${edit}.querySelector('.monaco-diff-editor').dataset.findFixture = 'retained'`);
+      await click('#chat-find');
+      await run("input('.chat-find-bar input', '四件')");
+      const selected = `${edit}.querySelector('[data-find-fixture=retained] .editor.modified .selected-text')`;
+      await check('find selects the changed text without recreating the split editor',
+        `${selected}?.checkVisibility() && !${edit}.querySelector('[data-monaco-search-fallback]')`);
+      const twoCharacters = await run<number>(`${selected}.getBoundingClientRect().width`);
+      await run("input('.chat-find-bar input', '四')");
+      await check('changing the query reselects the match in the same editor',
+        `${selected}?.checkVisibility() && ${selected}.getBoundingClientRect().width < ${twoCharacters}`);
+      await click('#chat-find');
+      await check('closing find retains the native diff in the selected mode',
+        `${edit}.querySelector('.edit-diff[data-mode=split] [data-find-fixture=retained]') && ${characterDiff(edit)}`);
       await openToolDetails(edit);
       assert.deepEqual(await run(`JSON.parse(${edit}.querySelector('.process-summary__tool-args pre').textContent)`),
         editArgs);
@@ -1296,7 +1353,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('command and result use the inline terminal', `${command}.querySelector('details:not([open]) + [data-preview-kind=command] .tool-terminal-command pre')
         ?.textContent === 'echo sample-command-819' && ${command}.querySelector('.tool-terminal .tool-output-bubble pre')?.textContent.includes('sample-command-819')`);
       const patchFile = '补丁结果.txt';
-      const patch = `*** Begin Patch\n*** Add File: ${patchFile}\n+补丁已应用\n*** End Patch`;
+      const patchUpdate = '补丁字符.txt';
+      writeFileSync(resolve(folder, patchUpdate), '批次数量为三件\n');
+      const patch = `*** Begin Patch\n*** Add File: ${patchFile}\n+补丁已应用\n` +
+        `*** Update File: ${patchUpdate}\n@@\n-批次数量为三件\n+批次数量为四件\n*** End Patch`;
       const patchTarget = resolve(folder, patchFile);
       await send('browser-test ' + JSON.stringify({ name: 'apply_patch', args: { input: patch } }));
       await check('patch approval displays the exact proposed input', `q('#allow-once:enabled') &&
@@ -1306,7 +1366,33 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#allow-once');
       await reply(fileCases.length + 3);
       assert.equal(readFileSync(patchTarget, 'utf8').trim(), '补丁已应用');
-      assert.equal((await state()).messages.findLast(row => row.toolName === 'apply_patch')?.phase, Phase.Completed);
+      assert.equal(readFileSync(resolve(folder, patchUpdate), 'utf8').trim(), '批次数量为四件');
+      const appliedPatch = (await state()).messages.findLast(row => row.toolName === 'apply_patch');
+      assert.ok(appliedPatch?.phase === Phase.Completed);
+      const patchTool = await revealTool(appliedPatch.id);
+      await check('patch diff is visible with folded details', `
+        ${patchTool}.querySelector('details:not([open]) + [data-preview-kind=patch] .file-line[data-sign="+"] code')
+          ?.textContent === '补丁已应用' &&
+        getComputedStyle(${patchTool}.querySelector('[data-preview-kind=patch] .edit-diff')).backgroundColor === 'rgb(39, 40, 34)'`);
+      await run(`${patchTool}.querySelectorAll('[data-preview-kind=patch] .edit-diff')[1].scrollIntoView({ block: 'center' })`);
+      await check('a precise patch replacement has character highlighting', characterDiff(patchTool));
+      const patchFileDiff = `${patchTool}.querySelectorAll('details[data-patch-file]')[1]`;
+      await run(`${patchFileDiff}.querySelector('summary').click()`);
+      await check('collapsing the patch file releases its preview',
+        `!${patchFileDiff}.open && !${patchFileDiff}.querySelector('.edit-diff__monaco')`);
+      await click('#chat-find');
+      await run("input('.chat-find-bar input', '批次数量为四件')");
+      const patchMatches = `[...CSS.highlights.get('chat-matches') ?? []].findIndex(range =>
+        ${patchFileDiff}.contains(range.startContainer))`;
+      await check('find includes the rendered patch alongside the submitted text', `${patchMatches} > 0`);
+      const patchMatch = await run<number>(patchMatches);
+      for (let index = 0; index < patchMatch; index++) await click('.chat-find-bar button[aria-label="下一处"]');
+      await check('a find match in a collapsed patch file replays after Monaco becomes ready',
+        `${patchFileDiff}.open && ${patchFileDiff}.querySelector('[data-monaco-ready] .editor.modified .selected-text')?.checkVisibility()`);
+      await click('#chat-find');
+      await check('closing find returns the patch file to its original collapsed state', `!${patchFileDiff}.open`);
+      await openToolDetails(patchTool);
+      assert.equal(await run(`JSON.parse(${patchTool}.querySelector('.process-summary__tool-args pre').textContent).input`), patch);
       await verifyFiles({ run, click, check, capture, directory });
       await verifyFilePreviews({ run, click, check, capture, directory });
       await verifyChatNavigation({ run, click, check, capture, send, reply,
@@ -1609,7 +1695,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
-      await verifySchedules({ run, click, check, capture, reply, restart });
+      await verifySchedules({ run, click, check, capture, reply, restart, releaseManualRun: model.manualSchedule.resume });
       await verifyMessageHistory({ run, click, check, send, reply, restart, requestCount: () => model.requests,
         pointer: win.webContents.debugger, capture });
       await openBuiltinPlugins();

@@ -1,0 +1,13 @@
+{
+  "name": "desktop-app-plugin-sdk",
+  "version": "0.1.0",
+  "description": "Desktop capabilities for sandboxed MCP Apps",
+  "type": "module",
+  "exports": {
+    "./mcp-app": "./mcp-app.ts"
+  },
+  "files": [
+    "mcp-app.ts",
+    "README.md"
+  ]
+}

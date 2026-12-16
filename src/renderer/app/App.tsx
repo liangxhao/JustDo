@@ -1,15 +1,11 @@
 import './desktop.css';
 import '@/shared/components/dialogs.css';
 
-import {
-  ArrowUpIcon, ArrowUpRightIcon, FolderIcon,
-} from '@heroicons/react/24/outline';
+import { ArrowUpIcon, FolderIcon } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import logo from '../../../resources/icons/logo.png';
-import type { Diagram } from '../../../plugins/extensions/drawio/contracts.js';
-import { DrawioCanvas } from '../../../plugins/extensions/drawio/app';
-import { DrawioIcon } from '../../../plugins/extensions/drawio/icon';
+import { drawioAppId, drawioCreateTool, drawioUpdateTool } from '../../../plugins/extensions/drawio/contracts.js';
 import { browserLinkAddress } from '@shared/browser/browser-link.js';
 import { useBrowserControl } from '@/features/browser/BrowserControl';
 import { type BrowserOpenTarget, type RecordingOpenedRevision, webAddress } from '@shared/browser/browser.js';
@@ -30,8 +26,8 @@ import { ComposerModelPicker } from '@/features/cowork/components/composer/compo
 import { ComposerPermissionPicker } from '@/features/cowork/components/composer/composer-permission-picker';
 import { useComposerSuggestions } from '@/features/cowork/components/composer/composer-suggestions';
 import type { Reference } from '@/features/cowork/components/composer/references';
-import { PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
-import { presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
+import { PlanModeChip, PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
+import { planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
 import { isPresetCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
 import { Conversation } from '@/features/cowork/components/chat/conversation';
@@ -57,6 +53,8 @@ import { WorkspaceFileApps } from '@/features/cowork/components/shared/file-type
 import type { WorkspaceFileRequest } from '@/features/cowork/components/preview/files';
 import { WorkspaceSidebarIcon } from '@/features/cowork/components/display/tabs/panel-tabs';
 import { AppPermissionDialog } from '@/features/cowork/components/mcpApps/app-permission';
+import { MessageAppProvider } from '@/features/cowork/components/mcpApps/message-app-scope';
+import { useDrawioEditors } from '@/features/cowork/components/mcpApps/drawio-editors';
 
 const labels = {
   zh: {
@@ -71,12 +69,13 @@ const labels = {
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
+    planDraft: '描述你想规划的任务', presetFailed: '操作未完成，请重试。',
+    compacted: '已压缩上下文。', nothingToCompact: '暂无可压缩的历史消息。', compactFailed: '上下文压缩未完成。',
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
     recordingUnavailable: '找不到此消息中的录制版本或其原始工作目录。',
     startupFailed: '会话引擎未能就绪。请重启应用，或查看数据目录中的 logs。',
     messageActionFailed: '更新消息失败。', retainedEdit: '已保留编辑内容，可复制取回。', dismiss: '关闭',
-    drawing: '打开画布', diagrams: '对话中的图表', diagram: '图表',
     discard: '当前图表有未保存的更改，确定放弃吗？',
     unknown: '无法确认这次执行的结果，请勿重复发送。可新建对话继续。', blocked: '本轮请求已被阻止。请调整问题后继续。',
     failure: {
@@ -98,12 +97,13 @@ const labels = {
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
+    planDraft: 'Describe the task you want to plan', presetFailed: 'The action did not complete. Try again.',
+    compacted: 'Context compacted.', nothingToCompact: 'There is no history to compact yet.', compactFailed: 'Context compaction did not complete.',
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
     recordingUnavailable: 'Could not open this recording revision from its original working folder.',
     startupFailed: 'The conversation engine is unavailable. Restart the app or check the logs in the data directory.',
     messageActionFailed: 'Could not update the message.', retainedEdit: 'Your edited text is available to copy.', dismiss: 'Dismiss',
-    drawing: 'Open diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
     discard: 'Discard unsaved changes to the drawing?',
     unknown: 'The outcome is unknown. Avoid resending this request. Start a new chat to continue.',
     blocked: 'This request was blocked. Edit your question to continue.',
@@ -130,6 +130,7 @@ export function Desktop() {
   const language = i18nService.getLanguage();
   const t = labels[language];
   const [state, update] = useState<Snapshot>();
+  const drawing = useDrawioEditors(t.discard, state?.sessionId);
   const browserControl = useBrowserControl(state?.sessionId ?? '');
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | SettingsTarget>(false);
@@ -146,9 +147,9 @@ export function Desktop() {
   const [summaryRequest, requestSummaryTab] = useState<{ sessionId: string; tab: SummaryTab }>();
   const [browserRequest, openBrowserPage] = useState<{ sessionId: string; target: BrowserOpenTarget }>();
   const [recordingRequest, openRecordingReview] = useState<{ workspace?: string; revision: RecordingOpenedRevision }>();
-  const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
+  const [composerFeedback, setComposerFeedback] = useState<{ sessionId: string; text: string }>();
   const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string }>();
   const [waiting, setWaiting] = useState(false);
   const [browserOwner, keepBrowser] = useState('');
@@ -163,17 +164,16 @@ export function Desktop() {
   const workspaceToggle = useRef<HTMLButtonElement>(null);
   const [workspaceAnchor, anchorWorkspace] = useState<HTMLButtonElement>();
   const dismissWorkspace = useCallback(() => anchorWorkspace(undefined), []);
-  const dirty = useRef(false);
-  const drawingBusy = useRef(false);
   const fileDirty = useRef(false);
   const leaveFile = useRef<() => boolean>();
   const setFileDirty = useCallback((value: boolean) => { fileDirty.current = value; }, []);
   const setFileNavigationCheck = useCallback((check?: () => boolean) => { leaveFile.current = check; }, []);
-  const sequence = useRef(0);
   const pending = useRef(false);
   const configured = !!model?.model;
   const ready = configured && state?.status === Status.Ready && !waiting;
   const busy = state?.status === Status.Running || state?.status === Status.Stopping;
+  const planning = planModeEnabled(state?.preset?.plan);
+  const promptLabel = planning ? t.planDraft : t.draft;
   const modelSwitchBlocked = waiting || busy || state?.status === Status.Starting;
   const locked = !configured || modelSwitchBlocked;
   useLayoutEffect(() => {
@@ -246,7 +246,7 @@ export function Desktop() {
     }).catch(() => fail(true));
     void api.state().then(first => update(current => current ?? first)).catch(() => fail(true));
     const beforeClose = (event: BeforeUnloadEvent) => {
-      if (dirty.current || fileDirty.current) {
+      if (fileDirty.current) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -278,7 +278,10 @@ export function Desktop() {
   const draftId = state?.sessionId;
   useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, model?.workspace, composerVisible]);
   const [goalEditor, showGoalEditor] = useState<string>();
-  useEffect(() => showGoalEditor(undefined), [composerVisible, draftId]);
+  useEffect(() => {
+    showGoalEditor(undefined);
+    setComposerFeedback(undefined);
+  }, [composerVisible, draftId]);
   const appendDraft = useCallback((text: string) => {
     if (!draftId) return;
     setDrafts(current => ({ ...current, [draftId]: [current[draftId], text].filter(Boolean).join('\n\n') }));
@@ -286,7 +289,7 @@ export function Desktop() {
   }, [draftId]);
 
   const scheduleSessionId = state?.sessionId ?? '';
-  const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !canvas && !queued;
+  const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !drawing.open && !queued;
   const scheduleController = useSchedules({ sessionId: scheduleSessionId, revision: state?.scheduleRevision });
   const [extensions, setExtensions] = useState<Awaited<ReturnType<typeof api.extensions>>>([]);
   useEffect(() => {
@@ -355,7 +358,6 @@ export function Desktop() {
   const folderAction = workspacePath ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? (state.startupFailed ? t.startupFailed : t.failed) :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
-  const diagrams = model.drawEnabled ? messages.filter(row => row.role === 'tool' && !row.isError && row.diagramXml) : [];
 
   function appendAttachments(added: SelectedAttachment[]) {
     if (added.length) setFileDrafts(current => ({ ...current, [sessionId]: [...(current[sessionId] ?? []), ...added] }));
@@ -402,13 +404,32 @@ export function Desktop() {
     }, attachmentError());
   }
 
+  async function runComposerCommand(line: string) {
+    setComposerFeedback(undefined);
+    if (line === '/goal' && state?.preset?.plan) {
+      showGoalEditor(sessionId);
+      return true;
+    }
+    const compact = line === '/compact';
+    try {
+      const feedback = await api.preset(sessionId, line);
+      if (feedback?.kind !== 'success') throw new Error('Preset command rejected');
+      if (compact) setComposerFeedback({
+        sessionId, text: feedback.sourceEventSeq === undefined ? t.nothingToCompact : t.compacted,
+      });
+      return true;
+    } catch {
+      setComposerFeedback({ sessionId, text: compact ? t.compactFailed : t.presetFailed });
+      return false;
+    }
+  }
+
   function submit() {
     if (!canSubmit) return;
     void perform(async () => {
       const text = draft.trim();
       if (state?.preset && !files.length && isPresetCommand(text)) {
-        const feedback = await api.preset(sessionId, text);
-        if (feedback) setNotice(feedback);
+        if (!await runComposerCommand(text)) return;
       } else if (await api.send(text, sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
         setNotice(attachmentError());
         return;
@@ -418,35 +439,21 @@ export function Desktop() {
     });
   }
 
-  const canLeaveDrawing = () => !drawingBusy.current && (!dirty.current || window.confirm(t.discard));
-  const canLeave = () => canLeaveDrawing() && leaveFile.current?.() !== false;
+  const currentDrawings = { sessionIds: [sessionId] };
+  const canChangeSession = () => leaveFile.current?.() !== false;
+  const canLeave = () => canChangeSession() && drawing.allowClose(currentDrawings);
   const canOpenScheduledSession = (id: string) => id === sessionId ||
     (!locked && (sessions.some(item => item.id === id && !item.archived) || state.draftSessionIds?.includes(id) === true));
-  function closeDrawing() {
-    dirty.current = false;
-    drawingBusy.current = false;
-    draw(undefined);
-  }
-  function openDrawing(xml?: string, title?: string) {
-    if (pending.current || !canLeaveDrawing()) return false;
-    dirty.current = false;
-    setPage('chat');
-    showWorkspace(true);
-    draw({ key: ++sequence.current, diagram: xml ? { xml, title: title?.trim() || t.diagram } : undefined });
-    return true;
-  }
   function changeSession(action: () => Promise<void>) {
-    if (pending.current || !canLeave()) return;
+    if (pending.current || !canChangeSession()) return;
     locate(undefined);
-    closeDrawing();
     void perform(action);
   }
   function chooseModel(id: string) {
-    if (id === model?.activeId || modelSwitchBlocked || pending.current || !canLeave()) return;
+    if (id === model?.activeId || modelSwitchBlocked || pending.current || !canChangeSession()) return;
     void perform(async () => {
       const next = await api.configure({ type: 'activate', id });
       locate(undefined);
-      closeDrawing();
       setModel(next);
     });
   }
@@ -459,9 +466,15 @@ export function Desktop() {
     const row = action.type === 'fork'
       ? messages.find(message => message.id === action.messageId && message.role === 'user')
       : messages.findLast(message => message.role === 'user');
-    if (row?.id !== action.messageId || (action.type === 'fork' ? !row.canFork || !canLeave() : !row.canEdit)) return false;
+    if (row?.id !== action.messageId || (action.type === 'fork' ? !row.canFork || !canChangeSession() : !row.canEdit)) return false;
+    const affectedDrawings = action.type === 'fork' ? [] : messages.slice(messages.indexOf(row) + 1).flatMap(message =>
+      message.mcpView && (message.toolName === drawioCreateTool || message.toolName === drawioUpdateTool)
+        ? [{ appId: drawioAppId, sessionId, tool: message.toolName, seq: message.mcpView.seq, resultId: message.mcpView.resultId }]
+        : []);
+    if (affectedDrawings.length && !drawing.allowClose(affectedDrawings)) return false;
     let applied = false;
     await perform(async () => {
+      if (affectedDrawings.length) drawing.close(affectedDrawings);
       try {
         await api.manage(sessionId, sessionId, action);
       } catch (error) {
@@ -469,10 +482,7 @@ export function Desktop() {
         if (action.type === 'edit' && action.text.trim()) setFailedEdit({ sessionId, text: action.text });
         throw error;
       }
-      if (action.type === 'fork') {
-        locate(undefined);
-        closeDrawing();
-      }
+      if (action.type === 'fork') locate(undefined);
       if (action.type === 'edit') setFailedEdit(edit => edit?.sessionId === sessionId ? undefined : edit);
       applied = true;
     }, t.messageActionFailed);
@@ -483,7 +493,7 @@ export function Desktop() {
     const previous = model?.workspace;
     void perform(async () => {
       const next = await api.workspace(selection);
-      if (next.workspace !== previous) closeDrawing();
+      if (next.workspace !== previous) drawing.close(currentDrawings);
       setModel(next);
       if (typeof selection === 'object' && next.workspace !== selection.recent)
         setNotice(t.missingFolder);
@@ -541,10 +551,9 @@ export function Desktop() {
     const generation = ++deliveryOpenGeneration.current;
     setNotice('');
     const kind = filePreviewKind(path);
-    const drawEnabled = model?.drawEnabled === true;
     const externalAction = kind === 'html' ? externalHtmlAction : undefined;
     if (!externalAction) {
-      if (defaultFileApp(state?.apps, path, drawEnabled)) {
+      if (defaultFileApp(state?.apps, path)) {
         revealConversationFile({ path });
         return;
       }
@@ -552,7 +561,7 @@ export function Desktop() {
         showEmbeddedPage({ workspace: workspacePath, localHtml: path });
         return;
       }
-      if (kind && (kind !== 'drawio' || drawEnabled)) {
+      if (kind && kind !== 'drawio') {
         const preview = await api.files.preview(workspacePath, path).catch(() => null);
         if (generation !== deliveryOpenGeneration.current) return;
         if (!preview) {
@@ -585,14 +594,14 @@ export function Desktop() {
   }
 
   function removeChats(ids: string[]) {
-    if (locked || (ids.includes(sessionId) && !canLeave())) return;
-    if (ids.includes(sessionId)) closeDrawing();
+    if (locked || (ids.includes(sessionId) && !canChangeSession()) || !drawing.allowClose({ sessionIds: ids })) return;
     void perform(async () => {
       // Keep the active identity valid until every other requested chat is removed.
       const order = ids.filter(id => id !== sessionId);
       if (ids.includes(sessionId)) order.push(sessionId);
       for (const id of order) {
         await api.manage(sessionId, id, { type: 'delete' });
+        drawing.close({ sessionIds: [id] });
         setDrafts(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
         if (fileDrafts[id]?.length) {
           setFileDrafts(current => ({ ...current, [id]: [] }));
@@ -615,7 +624,7 @@ export function Desktop() {
         if (action.type === 'duplicate' || (action.type === 'archive' && action.archived && targetId === sessionId)) changeSession(manage);
         else void perform(manage);
       }}
-      page={page} minContent={canvas ? 680 : workspace ? 720 : 320}
+      page={page} minContent={workspace ? 720 : 320}
       onPage={next => {
         if (plugins && waiting) return;
         revealBuiltinPlugins(false);
@@ -635,19 +644,20 @@ export function Desktop() {
       reference={pluginReference} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
-        if (disablingDraw && !canLeaveDrawing()) return;
+        if (disablingDraw && !drawing.allowClose()) return;
         void perform(async () => {
           const { model: id, baseURL, drawEnabled, askEnabled } = model;
           const next = key === 'browserEnabled'
             ? await api.configure({ type: 'browserControl', enabled: !model.browserEnabled })
             : await api.configure({ id: model.activeId, model: id, baseURL, drawEnabled, askEnabled, [key]: !model[key] });
-          if (disablingDraw) closeDrawing();
+          if (disablingDraw) drawing.close();
           setModel(next);
         });
       }} onSettings={() => showSettings('model')} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId} sessionTitle={title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
       canRun={canRunSchedule} awaitingUser={!!(question || approval)}
+      sessionRunning={id => id === sessionId ? busy : sessions.some(row => row.id === id && row.running)}
       onClose={returnToChat}
       canOpenSession={canOpenScheduledSession}
       onOpenSession={id => {
@@ -662,6 +672,8 @@ export function Desktop() {
       }} />}
     {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={model}
       onDismiss={dismissWorkspace} onSelect={changeWorkspace} />}
+    <MessageAppProvider editors={drawing} liveSessions={status === Status.Ready && state.sessions
+      ? [sessionId, ...state.sessions.map(item => item.id), ...(state.draftSessionIds ?? [])] : undefined}>
     <main className="workbench" hidden={!showingChat}>
       <section ref={room} className="room" data-home={!messages.length}>
         <header>
@@ -731,26 +743,20 @@ export function Desktop() {
               <CopyButton text={failedEdit.text} />
               <button type="button" onClick={() => setFailedEdit(undefined)}>{t.dismiss}</button>
             </div>}
-            {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
-              {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
-                title={text} onClick={() => openDrawing(diagramXml, text)}>
-                <DrawioIcon />{t.drawing}{diagrams.length > 1 && ' ' + (index + 1)}<ArrowUpRightIcon />
-              </button>)}
-            </div>}
             {approval && runId && <FileApproval key={approval.id} approval={approval} workspace={model.workspace}
               disabled={waiting || status !== Status.Running}
               onDecide={allow => void perform(() => api.approve(runId, approval.id, allow))} />}
             {error && <p role="alert">{error}</p>}
             <div className="composer-context">
-              <AssistantPicker model={model} disabled={locked || !!canvas} choose={target => {
-                if (!model.activeId || locked || canvas || !canLeave()) return;
+              <AssistantPicker model={model} disabled={locked || drawing.open} choose={target => {
+                if (!model.activeId || locked || drawing.open || !canLeave()) return;
                 const id = model.activeId;
                 void perform(async () => setModel(await api.configure({ type: 'assistant', action: 'select', id, target })));
               }} />
-              {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || !!canvas}
+              {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || drawing.open}
                 expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'} onSelect={selectWorkspace} />}
               {state.preset && <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
-                allowPause={busy && composerVisible} goalOpen={composerVisible && goalEditor === sessionId}
+                allowPause={state.goalPauseAvailable && composerVisible && !waiting} goalOpen={composerVisible && goalEditor === sessionId}
                 onGoalOpen={open => {
                   showGoalEditor(open ? sessionId : undefined);
                   if (!open) prompt.current?.focus({ preventScroll: true });
@@ -781,12 +787,13 @@ export function Desktop() {
                 })} />}
               {suggestions.menu}
               <textarea {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready && !busy}
-                placeholder={t.draft} aria-label={t.draft} onPaste={event => {
+                placeholder={promptLabel} aria-label={promptLabel} onPaste={event => {
                   if (!event.clipboardData.files.length) return;
                   event.preventDefault();
                   importAttachments(event.clipboardData.files);
                 }} onChange={event => {
                   const text = event.target.value;
+                  setComposerFeedback(undefined);
                   setDrafts(current => ({ ...current, [sessionId]: text }));
                   suggestions.updateCaret(event.currentTarget);
                 }} onKeyDown={event => {
@@ -808,18 +815,15 @@ export function Desktop() {
                     commands={ready && composerVisible ? commands : []}
                     chooseCommand={command => {
                       if (!ready || !composerVisible || pending.current) return;
-                      if (command.name === 'goal') {
-                        showGoalEditor(sessionId);
-                        return;
-                      }
-                      void perform(async () => {
-                        const feedback = await api.preset(sessionId, command.line);
-                        if (feedback) setNotice(feedback);
-                      });
+                      if (command.name === 'goal') showGoalEditor(sessionId);
+                      else void perform(async () => { await runComposerCommand(command.line); });
                     }} />
                   <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
                     disabled={!ready || !composerVisible}
                     choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
+                  {planning && <PlanModeChip
+                    disabled={!composerVisible || waiting || (!ready && status !== Status.Running)}
+                    exit={() => void perform(async () => { await runComposerCommand('/plan off'); })} />}
                   {ready && composerVisible && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
                   {status === Status.Starting && <span>{t.starting}</span>}
                   {state.outcome === 'aborted' && <span>{t.stopped}</span>}
@@ -841,6 +845,8 @@ export function Desktop() {
                   </span>}
                 </div>
               </div>
+              {composerFeedback?.sessionId === sessionId &&
+                <output className="composer-command-feedback" role="status">{composerFeedback.text}</output>}
             </div>
           </ComposerColumn>
         </div>
@@ -871,20 +877,6 @@ export function Desktop() {
         }}
         onWorkspaceNavigation={cancelDeliveryOpen}
         onFileNavigationCheck={setFileNavigationCheck} onFileDirtyChange={setFileDirty}
-        onDraw={() => openDrawing()} onOpenDiagram={({ xml, title }) => openDrawing(xml, title)}
-        drawing={canvas && {
-          key: canvas.key,
-          close: () => {
-            if (!canLeaveDrawing()) return false;
-            closeDrawing();
-            return true;
-          },
-          render: (visible, close) => <DrawioCanvas key={canvas.key} diagram={canvas.diagram}
-            bridge={window.harness.drawio} language={language}
-            sessionId={sessionId} runId={runId} active={visible && status === Status.Running}
-            onDirtyChange={value => { dirty.current = value; }} onBusyChange={value => { drawingBusy.current = value; }}
-            onClose={close} />,
-        }}
         onPlugins={() => { revealBuiltinPlugins(true); setPluginReference(undefined); setPage('plugins'); }}
         onBrowserSettings={showSettings}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
@@ -894,6 +886,7 @@ export function Desktop() {
         }}
         onWorkspace={selectWorkspace} />
     </main>
+    </MessageAppProvider>
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
     {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} browserControl={browserControl}
@@ -901,7 +894,7 @@ export function Desktop() {
         if (pending.current || !canLeave()) return;
         const next = await api.worktrees.apply(request);
         if (next.workspace === model.workspace) return;
-        closeDrawing();
+        drawing.close(currentDrawings);
         setModel(next);
         showSettings(false);
         setPage('chat');
@@ -915,9 +908,10 @@ export function Desktop() {
           (input.type === 'assistant' && input.action !== 'select' &&
             !(input.action === 'archive' && input.target === model.assistantId))
         );
-        if (!keepSession && !canLeave()) return;
+        const disablesDrawing = 'drawEnabled' in input && input.drawEnabled === false && model.drawEnabled;
+        if ((!keepSession && !canChangeSession()) || (disablesDrawing && !drawing.allowClose())) return;
         const next = await api.configure(input);
-        if (!keepSession) closeDrawing();
+        if (disablesDrawing) drawing.close();
         setModel(next);
         showSettings(false);
         setPage('chat');

@@ -2,13 +2,12 @@ import { useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChatBubbleLeftRightIcon, CheckIcon, ChevronDownIcon, ClipboardDocumentListIcon, CommandLineIcon, FlagIcon,
-  LockClosedIcon, RectangleStackIcon, SparklesIcon, WrenchScrewdriverIcon,
+  LockClosedIcon, RectangleStackIcon, SparklesIcon, WrenchScrewdriverIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 
-import { Preset, requiresDeveloperTools, type PresetId, type PresetSessionView } from '@shared/cowork/presets';
+import { Preset, requiresDeveloperTools, type PresetCommandResult, type PresetId, type PresetSessionView } from '@shared/cowork/presets';
 import { useLanguage } from '@/services/i18n';
 import { useComposerMenu } from '../composer-menu';
-import { planModeEnabled } from './preset-commands';
 import './preset-controls.css';
 
 const messages = {
@@ -22,7 +21,7 @@ const messages = {
       minimal: '使用工作目录中的终端和图片读取工具。工具可用性取决于工作目录和权限。',
       cordis: '制作 Harness 插件，组合工具和提示词，定制预设。',
     },
-    plan: '计划模式',
+    plan: '计划模式', exitPlan: '退出计划模式',
     goal: '目标', objective: '目标描述', save: '保存目标', pause: '暂停', resume: '继续', clear: '清除',
     close: '关闭', busy: '处理中…', failed: '操作未完成，请重试',
     active: '进行中', paused: '已暂停', blocked: '受阻', complete: '已完成',
@@ -37,7 +36,7 @@ const messages = {
       minimal: 'Use the terminal and image reader. Availability depends on the working folder and permissions.',
       cordis: 'Build Harness plugins and combine tools and instructions into custom presets.',
     },
-    plan: 'Plan mode',
+    plan: 'Plan mode', exitPlan: 'Leave plan mode',
     goal: 'Goal', objective: 'Objective', save: 'Save goal', pause: 'Pause', resume: 'Resume', clear: 'Clear',
     close: 'Close', busy: 'Working…', failed: 'The operation did not complete. Try again.',
     active: 'Active', paused: 'Paused', blocked: 'Blocked', complete: 'Complete',
@@ -60,6 +59,15 @@ export function PresetLabel({ id }: { id: PresetId }) {
   </span>;
 }
 
+export function PlanModeChip({ disabled, exit }: { disabled: boolean; exit(): void }) {
+  const t = messages[useLanguage()];
+  return <button id="preset-plan-status" className="preset-plan-chip" type="button"
+    disabled={disabled} aria-label={t.exitPlan} title={t.exitPlan} onClick={exit}>
+    <ClipboardDocumentListIcon aria-hidden="true" />
+    <span>{t.plan}</span><XMarkIcon aria-hidden="true" />
+  </button>;
+}
+
 interface Props {
   state: PresetSessionView;
   disabled: boolean;
@@ -67,38 +75,38 @@ interface Props {
   goalOpen: boolean;
   onGoalOpen(open: boolean): void;
   select(id: PresetId): Promise<unknown>;
-  run(line: string): Promise<string | undefined>;
+  run(line: string): Promise<PresetCommandResult | undefined>;
 }
 
 export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOpen, select, run }: Props) {
   const t = messages[useLanguage()];
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
+  const [action, setAction] = useState<{ target: 'preset' | 'goal'; status: 'busy' | 'failed' }>();
+  const busy = action?.status === 'busy';
   const [objective, setObjective] = useState<string>();
   const unavailable = disabled || busy;
   const menuId = useId();
   const canSelect = state.selectable && !unavailable;
   const { trigger, menu, expanded, close, toggle, triggerKey, menuKey } = useComposerMenu(canSelect, 'left', 400);
   const CurrentIcon = presetIcons[state.id];
-  const planning = planModeEnabled(state.plan);
   const showGoal = !!state.plan && goalOpen;
   const goal = state.goal;
   const draft = objective ?? goal?.objective ?? '';
 
-  async function act(action: () => Promise<unknown>) {
-    setBusy(true);
-    setNotice(undefined);
+  async function act(target: 'preset' | 'goal', apply: () => Promise<unknown>) {
+    setAction({ target, status: 'busy' });
     try {
-      const result = await action();
-      if (typeof result === 'string') setNotice(result);
+      await apply();
+      setAction(undefined);
     } catch {
-      setNotice(t.failed);
-    } finally {
-      setBusy(false);
+      setAction({ target, status: 'failed' });
     }
   }
 
-  if (!state.selectable && !planning && !showGoal && !goal && !busy && !notice) return null;
+  async function runGoal(line: string) {
+    if ((await run(line))?.kind !== 'success') throw new Error(t.failed);
+  }
+
+  if (!state.selectable && !showGoal && !goal && action?.target !== 'preset') return null;
 
   return <div className="preset-controls">
     {state.selectable && <button ref={trigger} id="composer-preset-picker" className="preset-trigger" type="button"
@@ -117,14 +125,13 @@ export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOp
         const descriptionId = menuId + '-' + id;
         return <button key={id} type="button" role="menuitemradio" tabIndex={-1} data-preset-option={id}
           aria-checked={selected} aria-label={t[id]} aria-describedby={descriptionId}
-          onClick={() => { close(); if (!selected) void act(() => select(id)); }}>
+          onClick={() => { close(); if (!selected) void act('preset', () => select(id)); }}>
           <Icon aria-hidden="true" />
           <span><strong>{t[id]}</strong><small id={descriptionId}>{t.descriptions[id]}</small></span>
           <span className="preset-selection-mark" aria-hidden="true">{selected && <CheckIcon />}</span>
         </button>;
       })}
     </div>, document.body)}
-    {planning && <span id="preset-plan-status"><ClipboardDocumentListIcon aria-hidden="true" />{t.plan}</span>}
     {goal && <button className="icon-button" type="button" aria-label={t.goal} title={t.goal} aria-expanded={showGoal}
       onClick={() => onGoalOpen(!showGoal)}><FlagIcon aria-hidden="true" /></button>}
     {showGoal && <form className="preset-goal" onKeyDown={event => {
@@ -136,10 +143,9 @@ export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOp
     }} onSubmit={event => {
       event.preventDefault();
       const text = draft.trim().replace(/\s+/gu, ' ');
-      if (!unavailable && text) void act(async () => {
-        const result = await run(goal ? '/goal edit ' + text : '/goal ' + text);
+      if (!unavailable && text) void act('goal', async () => {
+        await runGoal(goal ? '/goal edit ' + text : '/goal ' + text);
         setObjective(undefined);
-        return result;
       });
     }}>
       <label>{t.objective}<textarea value={draft} maxLength={4000} rows={3} disabled={unavailable} autoFocus
@@ -148,13 +154,14 @@ export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOp
       <div className="preset-goal-actions">
         <button type="submit" disabled={unavailable || !draft.trim()}>{t.save}</button>
         {goal?.phase === 'active' && <button type="button" disabled={busy || (disabled && !allowPause)}
-          onClick={() => void act(() => run('/goal pause'))}>{t.pause}</button>}
+          onClick={() => void act('goal', () => runGoal('/goal pause'))}>{t.pause}</button>}
         {(goal?.phase === 'paused' || goal?.phase === 'blocked') && <button type="button" disabled={unavailable}
-          onClick={() => void act(() => run('/goal resume'))}>{t.resume}</button>}
-        {goal && <button type="button" disabled={unavailable} onClick={() => void act(() => run('/goal clear'))}>{t.clear}</button>}
+          onClick={() => void act('goal', () => runGoal('/goal resume'))}>{t.resume}</button>}
+        {goal && <button type="button" disabled={unavailable} onClick={() => void act('goal', () => runGoal('/goal clear'))}>{t.clear}</button>}
         <button type="button" id="close-goal-editor" onClick={() => onGoalOpen(false)}>{t.close}</button>
       </div>
+      {action?.target === 'goal' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
     </form>}
-    {(busy || notice) && <output className="preset-notice" aria-live="polite">{busy ? t.busy : notice}</output>}
+    {action?.target === 'preset' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
   </div>;
 }

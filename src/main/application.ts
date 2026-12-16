@@ -21,7 +21,9 @@ import { isLoopback, ModelProfile } from './providers/profile.js';
 import { loadWorkspaceHistory } from './cowork/sessions/workspace-history.js';
 import { BackgroundChannel } from '../shared/cowork/background.js';
 import { isPresetCommand, isPresetId, PresetChannel } from '../shared/cowork/presets.js';
-import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel } from '../shared/cowork/schedules.js';
+import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
+import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
+  type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
 import { Attachments } from './cowork/attachments.js';
 import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork/sessionExport/session-export.js';
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
@@ -52,14 +54,14 @@ import { connectSpeech } from './speech/speech.js';
 import { connectApplication } from './ipc/app/application-settings.js';
 import { ApplicationChannel, isUsageDays } from '../shared/app/application-settings.js';
 import { PreferenceStore } from './core/app/preferences.js';
-import { connectWindowControls } from './ipc/app/window.js';
+import { connectInlineImageMenu, connectWindowControls } from './ipc/app/window.js';
 import { loadProxySettings, ProxyLoadError } from './core/network/proxy.js';
 import { loadOutboundHeaders, OutboundHeaderLoadError } from './core/network/outbound-headers.js';
 import { createOutboundHeaderPolicy, loadExtensionHeaderPolicies } from './core/network/outbound-header-policy.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../shared/network/outbound-headers.js';
 import { trustSystemCertificates } from '../node/network/trust.js';
 import { dataPaths, DataLayoutError, prepareDataLayout, type DataPaths } from './storage/data-paths.js';
-import type { McpUiDocument } from '../shared/plugins/mcp-ui.js';
+import type { McpUiDocument, McpUiResourceResult } from '../shared/plugins/mcp-ui.js';
 import type { DeviceJob } from '../shared/protocol.js';
 
 interface DesktopTest {
@@ -87,7 +89,11 @@ let disposeBrowserControl: (() => Promise<void>) | undefined;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
 let workspaceSession = '';
+let workspaceRun: string | undefined;
 let workspaceGeneration = 0;
+let workspaceAppAccess = false;
+let workspaceAppAccessVersion = 0;
+let workspaceMcpAccess: AbortController | undefined;
 let syncFilesPreview: (() => void) | undefined;
 let closing = false;
 let switching = false;
@@ -127,11 +133,14 @@ function workspaceIdentity() {
 }
 
 function forward(state: Snapshot) {
-  pendingExecution = !!(state.runId || state.sessions?.some(row => row.running) ||
+  workspaceRun = state.runId;
+  pendingExecution = !!(state.runId || state.hasRunningAgentTerminals || state.sessions?.some(row => row.running) ||
     state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
   if (state.sessionId !== workspaceSession) {
     workspaceSession = state.sessionId;
     workspaceGeneration++;
+    ui?.reset();
+    uiOwner = undefined;
     syncFilesPreview?.();
   }
   // Switching away and back cannot revive an export waiting on a dialog or file lock.
@@ -140,9 +149,16 @@ function forward(state: Snapshot) {
     if (state.sessionId !== job.sessionId || (!job.allowRunning && state.runId) || state.status === Status.Starting ||
         !target || (job.title !== undefined && target.title !== job.title)) pendingExports.delete(job);
   }
-  if (uiOwner && state.sessionId !== uiOwner) {
-    ui?.close();
-    uiOwner = undefined;
+  const appAccess = state.status === Status.Ready || state.status === Status.Running;
+  if (state.status === Status.Ready) workspaceMcpAccess ??= new AbortController();
+  else {
+    workspaceMcpAccess?.abort();
+    workspaceMcpAccess = undefined;
+  }
+  if (workspaceAppAccess !== appAccess) {
+    workspaceAppAccess = appAccess;
+    workspaceAppAccessVersion++;
+    ui?.syncAccess();
   }
   terminal?.sync(state.sessionId);
   syncBrowser(state.sessionId);
@@ -153,22 +169,21 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
+type HostReply = Reply | AgentTerminalReply | ScheduleResultReply;
+function requestReply(child: ChildProcess, command: Command): Promise<HostReply> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
-    function finish(reply?: Reply) {
+    function finish(reply?: HostReply) {
       child.off('close', exited);
       child.off('message', receive);
-      if (reply?.accepted && (child === host || side.owns(child))) accept({
-        ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
-        appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
-        schedule: reply.schedule, jobOutput: reply.jobOutput, commandFeedback: reply.commandFeedback,
-      });
-      else if (child === host && (command.type === 'send' || command.type === 'steer') && reply?.attachmentRejected) reject(attachmentRejected);
-      else if (child === host && command.type === 'steer' && reply?.steerUnavailable) reject(steerUnavailable);
+      if (reply?.accepted && (child === host || side.owns(child))) accept(reply);
+      else if (child === host && reply && 'state' in reply &&
+          (command.type === 'send' || command.type === 'steer') && reply.attachmentRejected) reject(attachmentRejected);
+      else if (child === host && reply && 'state' in reply && command.type === 'steer' && reply.steerUnavailable)
+        reject(steerUnavailable);
       else reject(new Error('Host did not accept this request'));
     }
-    function receive(message: Reply | SessionView) {
+    function receive(message: HostReply | SessionView) {
       if ('requestId' in message && message.requestId === requestId) finish(message);
     }
     const exited = () => finish();
@@ -176,6 +191,17 @@ function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick
     child.on('message', receive);
     child.send({ ...command, requestId }, error => { if (error) finish(); });
   });
+}
+
+async function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply,
+  'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
+  const reply = await requestReply(child, command);
+  if (!('state' in reply)) throw new Error('The Host reply did not contain a session state');
+  return {
+    ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
+    appResult: reply.appResult, mcpProbe: reply.mcpProbe, diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
+    schedule: reply.schedule, jobOutput: reply.jobOutput, commandFeedback: reply.commandFeedback,
+  };
 }
 
 const serviceFetch: typeof fetch = (input, init) => {
@@ -254,7 +280,7 @@ function launch() {
     mainLog.error('Harness', 'Startup timed out', { phase, elapsedMs: elapsed() });
     child.kill();
   }, hostStartupTimeoutMs);
-  child.on('message', (state: SessionView | Reply | DeviceJob | HostStartupMessage | import('../shared/plugins/oauth.js').OAuthRequest) => {
+  child.on('message', (state: SessionView | Reply | AgentTerminalReply | DeviceJob | HostStartupMessage | import('../shared/plugins/oauth.js').OAuthRequest) => {
     if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
     if ('startupPhase' in state) {
       if (!starting || !Object.values(HostStartupPhase).includes(state.startupPhase)) return;
@@ -320,7 +346,7 @@ function launch() {
 }
 
 async function shutdown() {
-  ui?.close();
+  ui?.reset();
   uiOwner = undefined;
   jobs?.sync();
   terminal?.close();
@@ -385,6 +411,8 @@ async function connectRenderer() {
   listen(RuntimeSettingsChannel, async input => {
     if (input !== undefined) await reconfigure(() => {
       if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      if (runtimeSettings.current().mcpAppsEnabled && input && typeof input === 'object' &&
+          'mcpAppsEnabled' in input && input.mcpAppsEnabled === false && !confirmDiscardDrawings()) return false;
       return runtimeSettings.save(input);
     });
     return runtimeSettings.current();
@@ -446,7 +474,7 @@ async function connectRenderer() {
         const profile = models.partition(false);
         if (!session || !profile) return null;
         const origin = await recordingOrigins.original({ profile, sessionId, reference }, session.current, async () => {
-          try { await request(session.child, { type: 'recordingReference', sessionId, messageId, reference }); return true; }
+          try { await requestReply(session.child, { type: 'recordingReference', sessionId, messageId, reference }); return true; }
           catch { return false; }
         });
         return origin ? { root: origin.workspace, current: origin.current,
@@ -474,13 +502,23 @@ async function connectRenderer() {
   };
   listen(BrowserLinkChannel, openSystemBrowserLink);
   listen(ChromeBrowserLinkChannel, openChromeBrowserLink);
-  jobs = deviceJobs(control, drawingControl(win, listen, () => preferences.language()));
+  jobs = deviceJobs(control, drawingControl((owner, name, args, deadline, signal) => {
+    if (!ui || !host?.connected || closing || switching || owner.sessionId !== workspaceSession || owner.runId !== workspaceRun)
+      throw new Error('No active drawing run');
+    return ui.editorTool(owner.sessionId, name, args, deadline, signal);
+  }, () => preferences.language()));
   const confirm = appPermission(win, listen);
   const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity, () => workspaceSession);
   syncFilesPreview = files.syncPreviewSession;
+  if (!editor) throw new Error('Missing diagram host');
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
-    async load({ sessionId, appId, tool, seq, file }) {
+    directory: () => models.workspace,
+    owner: () => workspaceSession,
+    drawing: editor,
+    drawingEnabled: () => !closing && models.drawEnabled && runtimeSettings.current().mcpAppsEnabled,
+    accessVersion: () => workspaceAppAccess ? workspaceAppAccessVersion : null,
+    async load({ sessionId, appId, tool, seq, resultId, file }) {
       const child = host;
       const identity = workspaceIdentity();
       if (closing || switching || !child?.connected || workspaceSession !== sessionId) throw new Error('No app host');
@@ -490,27 +528,69 @@ async function connectRenderer() {
       const access = file && fileExtension ? await files.access(file.workspace, file.path) : undefined;
       if (file && (!access || !access.current() || !current())) throw new Error('File unavailable');
       uiOwner = sessionId;
-      const result = await request(child, { type: 'appView', sessionId, appId, tool, seq, fileExtension });
+      const result = await request(child, { type: 'appView', sessionId, appId, tool, seq, resultId, fileExtension });
       if (!current()) throw new Error('App context changed');
       const doc = result.appResult as McpUiDocument;
-      return access ? { ...doc, openedFile: openedFileAsset(access, current) } : doc;
+      return access ? { ...doc, openedFile: openedFileAsset(access, () => workspaceAppAccess && current()) } : doc;
     },
-    async call({ sessionId, appId, tool }, server, name, args, signal) {
+    async call({ sessionId, appId, tool, seq, file }, server, name, args, signal, lease) {
       const child = host;
       const entry = extensions.list().find(item => item.id === appId && item.enabled && item.kind === 'mcp');
-      if (!child?.connected || !entry || entry.description !== server || closing || switching || uiOwner !== sessionId ||
-          !await confirm(server, name, args, signal) || signal.aborted ||
-          closing || switching || child !== host || uiOwner !== sessionId) throw new Error('App call declined');
+      const identity = workspaceIdentity();
+      const access = workspaceMcpAccess;
+      const current = () => access && access === workspaceMcpAccess &&
+        !closing && !switching && !signal.aborted && host === child && child?.connected &&
+        uiOwner === sessionId && workspaceSession === sessionId && identity === workspaceIdentity();
+      if (!lease || !child || !entry || !access || entry.description !== server || !current() ||
+          !await confirm(server, name, args, AbortSignal.any([signal, access.signal])) || !current())
+        throw new Error('App call declined');
       activeMcpAppCalls++;
       try {
-        return (await request(child, { type: 'appCall', sessionId, appId, tool, name, args })).appResult;
+        const fileExtension = file && fileAppExtension(file.path);
+        const response = await request(child, { type: 'appCall', sessionId, appId, tool, seq, fileExtension, lease, name, args });
+        if (!current()) throw new Error('App context changed');
+        return response.appResult;
+      } finally {
+        activeMcpAppCalls--;
+      }
+    },
+    async resource({ sessionId, appId, tool, seq, file }, server, operation, signal, lease, resourceGrant) {
+      const child = host;
+      const entry = extensions.list().find(item => item.id === appId && item.enabled && item.kind === 'mcp');
+      const identity = workspaceIdentity();
+      const access = workspaceMcpAccess;
+      const current = () => access && access === workspaceMcpAccess &&
+        !closing && !switching && !signal.aborted && host === child && child?.connected &&
+        uiOwner === sessionId && workspaceSession === sessionId && identity === workspaceIdentity();
+      if (!child || !entry || !access || entry.description !== server || !current()) throw new Error('App resource unavailable');
+      if (operation.method === 'resources/read' && resourceGrant &&
+          (!await confirm(server, operation.method, { uri: operation.uri }, AbortSignal.any([signal, access.signal])) || !current()))
+        throw new Error('App resource declined');
+      activeMcpAppCalls++;
+      try {
+        const fileExtension = file && fileAppExtension(file.path);
+        const response = await request(child, {
+          type: 'appResource', sessionId, appId, tool, seq, fileExtension, lease, request: operation, resourceGrant,
+        });
+        if (!current()) throw new Error('App context changed');
+        return response.appResult as McpUiResourceResult;
       } finally {
         activeMcpAppCalls--;
       }
     },
   });
 
-  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.workspace : undefined);
+  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.workspace : undefined,
+    async (sessionId, action) => {
+      const child = host;
+      const detaching = action.type === 'detach';
+      if (!child?.connected || closing || (switching && !detaching) || sessionId !== workspaceSession)
+        throw new Error('No active Agent terminal');
+      const reply = await requestReply(child, { type: 'agentTerminal', sessionId, action });
+      if (!('agentTerminal' in reply) || !reply.agentTerminal || child !== host || sessionId !== workspaceSession || closing ||
+          (switching && !detaching)) throw new Error('Agent terminal scope changed');
+      return reply.agentTerminal;
+    });
   function detachRenderer() {
     jobs.sync();
     void side.close();
@@ -608,6 +688,16 @@ async function connectRenderer() {
     const schedule = (await request(host, { type: 'schedule', sessionId, action })).schedule;
     if (!schedule) throw new Error('Scheduler unavailable');
     return schedule;
+  });
+  listen(ScheduleResultChannel, async (input, sessionId) => {
+    const { taskId, resultId } = (input ?? {}) as Partial<ScheduleResultRequest>;
+    const child = host;
+    const current = () => child === host && child?.connected && !switching && !closing && sessionId === workspaceSession;
+    if (!child || !current() || typeof sessionId !== 'string' || typeof taskId !== 'string' ||
+        !taskId || taskId.length > 256 || typeof resultId !== 'string' || !resultId || resultId.length > 513)
+      throw new Error('Invalid schedule result');
+    const reply = await requestReply(child, { type: 'scheduleResult', sessionId, taskId, resultId });
+    return current() && 'scheduleResult' in reply ? reply.scheduleResult : undefined;
   });
   listen(Channel.Attach, async sessionId => {
     const { key, current } = await attachmentDraft(sessionId);
@@ -758,6 +848,7 @@ async function connectRenderer() {
           (action.type === 'rename' && typeof action.title === 'string' && action.title.trim() && action.title.length <= 120)))
       throw new Error('Invalid session action');
     const result = await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
+    if (action.type === 'delete') ui?.closeSession(targetId);
     if (history) return result.sessionId;
   });
   listen(Channel.Answer, async payload => {
@@ -880,14 +971,17 @@ async function connectRenderer() {
       switching = false;
     }
   }
-  const drawing = () => {
-    if (!models.info().drawEnabled || !editor) throw new Error('Drawing is disabled');
-    return editor;
-  };
-  listen(Channel.DrawURL, () => drawing().url());
-  listen(Channel.DrawOpen, () => drawing().open());
-  listen(Channel.DrawSave, input => drawing().save(input));
   await files.sync();
+}
+
+function confirmDiscardDrawings() {
+  if (testing || !ui?.hasUnsavedEditors()) return true;
+  const zh = preferences.language() === 'zh';
+  return dialog.showMessageBoxSync(win, {
+    type: 'warning', title: PRODUCT_NAME,
+    message: zh ? 'Draw.io 中有未保存的更改，确定放弃吗？' : 'Discard unsaved Draw.io changes?',
+    buttons: zh ? ['继续编辑', '放弃更改'] : ['Keep editing', 'Discard changes'], defaultId: 0, cancelId: 0,
+  }) === 1;
 }
 
 async function quit(code: number) {
@@ -1004,13 +1098,19 @@ async function start(test?: DesktopTest) {
       preload: resolve(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
+  connectInlineImageMenu(win, () => preferences.language());
   if (process.platform === 'win32') win.setAppDetails({ appId: APP_USER_MODEL_ID });
   win.on('close', event => {
-    if (closing || testing || !pendingExecution) return;
+    if (closing || testing) return;
+    if (!confirmDiscardDrawings()) {
+      event.preventDefault();
+      return;
+    }
+    if (!pendingExecution) return;
     const zh = preferences.language() === 'zh';
     if (dialog.showMessageBoxSync(win, {
       type: 'warning', title: PRODUCT_NAME,
-      message: zh ? '仍有会话或后台任务正在运行，关闭窗口将停止它们。' : 'Closing this window will stop running conversations and background jobs.',
+      message: zh ? '仍有会话、后台任务或助手终端正在运行，关闭窗口将停止它们。' : 'Closing this window will stop running conversations, background jobs, and assistant terminals.',
       buttons: zh ? ['返回', '停止并退出'] : ['Go back', 'Stop and quit'], defaultId: 0, cancelId: 0,
     }) !== 1) event.preventDefault();
   });

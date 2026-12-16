@@ -8,3 +8,4 @@ export function validateDiagram(
   input: unknown,
   structure?: { open(tag: SaxesTagPlain): void; close(): void },
 ): { xml: string; title: string };
+export function validateOpenedDiagram(input: unknown): { xml: string; title: string };

@@ -125,6 +125,9 @@ export interface SessionView {
   subtasks?: readonly SessionSubtask[];
   canSwitchSession?: boolean;
   preset?: import('./cowork/presets.js').PresetSessionView;
+  goalPauseAvailable?: boolean;
+  agentTerminals?: import('./app/agent-terminal.js').AgentTerminalDescription[];
+  hasRunningAgentTerminals?: boolean;
   jobs?: import('./cowork/background.js').JobSummary[];
   scheduleRevision?: number;
   usage?: import('./app/application-settings.js').ReportedUsage;
@@ -142,7 +145,7 @@ export interface SessionView {
   sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean; running?: boolean }>;
   question?: QuestionBatch;
   approval?: {
-    id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'mcp' | 'computer' | DeviceJob['kind'];
+    id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'computer' | DeviceJob['kind'];
     before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true; background?: true;
   };
   extensionErrors?: string[];
@@ -166,7 +169,7 @@ export interface SessionView {
     isError?: boolean;
     diagramXml?: string;
     toolPreview?: ToolPreview;
-    mcpView?: { key: string; seq: number };
+    mcpView?: { key: string; seq: number; resultId: string };
     browserScreenshot?: { file: Attachment; seq: number };
     delivery?: { files: { path: string; label?: string; kind?: 'file' | 'change' }[] };
   }>;
@@ -225,8 +228,9 @@ export interface PanelApp {
   id: string;
   name: string;
   icons?: import('./plugins/mcp-app-icons.js').McpAppIcon[];
-  tools: { name: string; label: string; description: string; ui?: boolean; viewKey?: string }[];
-  fileTools?: { name: string; label: string; extensions: string[] }[];
+  tools: { name: string; label: string; description: string; icons?: PanelApp['icons']; ui?: boolean; viewKey?: string }[];
+  manualTools?: { name: string; label: string; description: string; icons?: PanelApp['icons'] }[];
+  fileTools?: { name: string; label: string; extensions: string[]; icons?: PanelApp['icons'] }[];
 }
 
 export type McpProbe = { status: 'ok' | 'unavailable'; tools: string[] };
@@ -281,6 +285,7 @@ export type DeviceJob = {
 export interface BrowserToolResult {
   text: string;
   image?: { mimeType: 'image/png' | 'image/jpeg'; data: string };
+  diagram?: import('../../plugins/extensions/drawio/contracts.js').DrawioRevision;
 }
 
 export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: BrowserToolResult;
@@ -291,13 +296,18 @@ export type Command =
   | DeviceAnswer
   | { type: 'revokeDeviceApproval'; id: string; sessionId: string; runId: string }
   | { type: 'schedule'; sessionId: string; action: import('./cowork/schedules.js').ScheduleAction }
+  | { type: 'scheduleResult'; sessionId: string; taskId: string; resultId: string }
   | { type: 'job'; sessionId: string; action: import('./cowork/background.js').JobAction }
+  | { type: 'agentTerminal'; sessionId: string; action: import('./app/agent-terminal.js').AgentTerminalAction }
   | { type: 'selectPreset'; sessionId: string; preset: import('./cowork/presets.js').PresetId }
   | { type: 'presetCommand'; sessionId: string; line: string }
   | { type: 'configurationBarrier'; locked: boolean }
   | { type: 'probeMcp'; appId: string; sessionId: string }
-  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string }
-  | { type: 'appCall'; sessionId: string; appId: string; tool: string; name: string; args: Record<string, unknown> }
+  | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; resultId?: string; fileExtension?: string }
+  | { type: 'appCall'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string;
+    lease: string; name: string; args: Record<string, unknown> }
+  | { type: 'appResource'; sessionId: string; appId: string; tool: string; seq?: number; fileExtension?: string;
+    lease: string; request: import('./plugins/mcp-ui.js').McpUiResourceRequest; resourceGrant?: string }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
   | { type: 'usage'; sessionId: string; days: import('./app/application-settings.js').UsageDays }
@@ -319,7 +329,7 @@ export type Command =
 export interface Reply {
   schedule?: import('./cowork/schedules.js').ScheduleDocument;
   jobOutput?: import('./cowork/background.js').JobOutput;
-  commandFeedback?: string;
+  commandFeedback?: import('./cowork/presets.js').PresetCommandResult;
   attachmentRejected?: true;
   steerUnavailable?: true;
   appResult?: unknown;
@@ -398,7 +408,4 @@ export const Channel = {
   Workspace: 'harness:workspace',
   PermissionMode: 'harness:permission-mode',
   Approve: 'harness:approve',
-  DrawURL: 'diagram:url',
-  DrawOpen: 'diagram:open',
-  DrawSave: 'diagram:save',
 } as const;

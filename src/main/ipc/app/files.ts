@@ -11,7 +11,8 @@ import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file
 import { localHtmlNavigationSuffix } from '../../../shared/browser/browser-link.js';
 import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../../../shared/preview/file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../../../shared/preview/files.js';
-import { connectFilePreviewAssets, type PreviewFileLease, sameFileVersion } from './file-preview-assets.js';
+import { connectFilePreviewAssets } from './file-preview-assets.js';
+import { type PreviewFileLease, sameFileVersion } from '../../storage/preview-file.js';
 import { localImage, previewImageLimit, remotePreviewImage } from './file-preview-images.js';
 import { launchChrome } from '../../chrome/chrome-launch.js';
 import { showWindowsOpenWithDialog } from '../../core/filesystem/windows-open-with.js';

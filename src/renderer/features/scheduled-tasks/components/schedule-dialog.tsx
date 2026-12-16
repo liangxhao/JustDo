@@ -5,6 +5,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
+import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
 import { i18nService } from '@/services/i18n';
 import {
   Delivery, maxScheduleInterval, maxScheduleName, maxScheduleText,
@@ -48,6 +49,7 @@ const labels = {
     deleteReceiptHint: '删除此条记录后，原对话和任务计划仍会保留。',
     automatic: '定时触发', manual: '手动运行', receiptTime: '尝试时间', trigger: '触发方式', state: '状态',
     sentHint: '消息已被对话接纳。可以打开原对话查看实际回复。',
+    resultReply: '对话回复',
     skippedHint: '这一轮未发送。详情以计划和当时的会话可用状态为准。',
     unknownHint: '可能已发送。请先查看原对话。',
     confirm: '删除', record: '条', originalTask: '历史任务',
@@ -89,6 +91,7 @@ const labels = {
     deleteReceiptHint: 'Deleting this entry keeps the chat and task schedule.',
     automatic: 'Scheduled', manual: 'Manual', receiptTime: 'Attempted at', trigger: 'Trigger', state: 'Status',
     sentHint: 'The chat accepted the message. Open the original chat to see the actual reply.',
+    resultReply: 'Conversation reply',
     skippedHint: 'The message was skipped. Check the schedule and chat availability.',
     unknownHint: 'The message may have been sent. Check the original chat before running again.',
     confirm: 'Delete', record: 'entries', originalTask: 'Historical task',
@@ -324,6 +327,24 @@ function RefreshButton({ label, onRefresh, iconOnly = false }: { label: string; 
   </button>;
 }
 
+function ScheduleResultPreview({ sessionId, taskId, resultId, label, targetRunning }: {
+  sessionId: string; taskId: string; resultId: string; label: string; targetRunning: boolean;
+}) {
+  const [text, setText] = useState<string>();
+  useEffect(() => {
+    if (text !== undefined) return;
+    let current = true;
+    void window.harness.scheduleResult(sessionId, taskId, resultId).then(result => {
+      if (current) setText(result);
+    }, () => {});
+    return () => { current = false; };
+  }, [sessionId, taskId, resultId, targetRunning, text]);
+  return text ? <section className="schedule-result-reply">
+    <h3>{label}</h3>
+    <StaticMarkdown text={text} />
+  </section> : null;
+}
+
 export interface SchedulePageProps {
   controller: ScheduleController;
   sessionId: string;
@@ -331,13 +352,14 @@ export interface SchedulePageProps {
   canCreate: boolean;
   canRun: boolean;
   awaitingUser?: boolean;
+  sessionRunning(sessionId: string): boolean;
   onClose(): void;
   onOpenSession(sessionId: string): void;
   canOpenSession?(sessionId: string): boolean;
 }
 
 export function SchedulePage({
-  controller, sessionId, sessionTitle, canCreate, canRun, awaitingUser, onClose, onOpenSession, canOpenSession,
+  controller, sessionId, sessionTitle, canCreate, canRun, awaitingUser, sessionRunning, onClose, onOpenSession, canOpenSession,
 }: SchedulePageProps) {
   const language = i18nService.getLanguage();
   const t = labels[language];
@@ -575,6 +597,10 @@ export function SchedulePage({
           <dt>{t.bound}</dt><dd>{receipt.sessionTitle || t.currentChat}</dd>
         </dl>
         <p className="schedule-receipt-hint">{t[`${receipt.status}Hint`]}</p>
+        {receipt.status === Delivery.Sent && sessionAvailable(receipt.sessionId) &&
+          <ScheduleResultPreview key={JSON.stringify([sessionId, receipt.id])}
+            sessionId={sessionId} taskId={receipt.taskId} resultId={receipt.id} label={t.resultReply}
+            targetRunning={sessionRunning(receipt.sessionId)} />}
       </div>
       {receipt.status !== Delivery.Skipped && sessionAvailable(receipt.sessionId) && <footer>
         <button type="button" className="schedule-action" data-primary onClick={() => openLinkedChat(receipt.sessionId)}>{t.openChat}</button>

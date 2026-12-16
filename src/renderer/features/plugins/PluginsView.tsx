@@ -1,6 +1,6 @@
 import {
   BoltIcon, CalendarDaysIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon,
-  ComputerDesktopIcon, DocumentDuplicateIcon, FlagIcon, FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon,
+  CommandLineIcon, ComputerDesktopIcon, DocumentDuplicateIcon, FlagIcon, FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon,
 } from '@heroicons/react/24/outline';
 import { useState } from 'react';
 
@@ -10,6 +10,7 @@ import { DrawioIcon } from '../../../../plugins/extensions/drawio/icon';
 import { i18nService } from '@/services/i18n';
 import { ExtensionManager } from '@/features/plugins/extensions/ExtensionsManager';
 import { PluginCard, PluginDetail, PluginGroup, PluginState, type PluginTone } from '@/features/plugins/shared/plugin-hub';
+import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
 import type { Reference } from '@/features/cowork/components/composer/references';
 
 const copy = {
@@ -29,6 +30,7 @@ const copy = {
     scheduler: '定时任务', scheduleTools: '在对话中创建、查询或修改定时任务。',
     goal: '目标模式', goalTools: '管理当前标准会话的目标并继续执行。',
     jobs: '后台任务', jobTools: '查看工作目录命令的后台任务、输出和执行状态。',
+    terminal: '助手终端', terminalTools: '助手可在工作目录中使用独立的持久终端。在右侧终端查看输出或接管。',
     present: '交付文件', prepareFiles: '把工作目录内的交付文件放到对话中，供用户预览或保存。',
     discovered: '本机发现', packages: '官方组件',
     configure: '先连接模型以管理工具', answer: '正在等待你的回答，返回对话', approve: '有操作等待你确认，返回对话',
@@ -51,6 +53,7 @@ const copy = {
     scheduler: 'Scheduled tasks', scheduleTools: 'Create, inspect or change scheduled tasks from a conversation.',
     goal: 'Goal mode', goalTools: 'Manage and continue the objective for a Standard conversation.',
     jobs: 'Background jobs', jobTools: 'List workspace command jobs and inspect their output and status.',
+    terminal: 'Assistant terminal', terminalTools: 'The assistant can use its own persistent terminal in the working folder. View or take over the terminal in the right panel.',
     present: 'File delivery', prepareFiles: 'Present workspace files for previewing and saving from the conversation.',
     discovered: 'Discovered on this device', packages: 'Official components',
     configure: 'Connect a model to manage tools', answer: 'Return to chat to answer', approve: 'Return to chat to review an action',
@@ -128,6 +131,13 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
       id: 'goal', source: 'harness', names: ['create_goal', 'get_goal', 'update_goal'],
       title: t.goal, description: t.goalTools, Icon: FlagIcon, tone: 'violet',
       packages: ['@deepseek-ai/dsh-goal', '@deepseek-ai/dsh-goal-round-driver', '@deepseek-ai/dsh-tool-goal'],
+    },
+    {
+      id: 'agent-terminal', source: 'harness', names: [
+        'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_list', 'terminal_close',
+      ],
+      title: t.terminal, description: t.terminalTools, Icon: CommandLineIcon, tone: 'slate',
+      packages: ['@deepseek-ai/dsh-api-terminal-controller', '@deepseek-ai/dsh-terminal-panel', '@deepseek-ai/dsh-tool-terminal'],
     },
     {
       id: 'jobs', source: 'harness', names: ['job_list', 'job_output', 'job_kill'],
@@ -223,7 +233,7 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
     {selected && <PluginDetail title={selected.title} icon={<selected.Icon aria-hidden="true" />} tone={selected.tone}
       folderId={Object.values(BundledExtensionFolder).find(id => id === selected.id)}
       onClose={() => setSelectedId(undefined)}>
-      <p className="plugin-hub-detail-description">{selected.description}</p>
+      <StaticMarkdown className="plugin-hub-detail-description" text={selected.description} />
       {selected.packages && <div className="extension-tools">
         <h3>{t.packages}</h3>
         <ul>{selected.packages.map(name => <li key={name}><code>{name}</code></li>)}</ul>
@@ -231,7 +241,7 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
     </PluginDetail>}
     {selectedSkill && <PluginDetail title={selectedSkill.name} icon={<SparklesIcon aria-hidden="true" />} tone="amber"
       onClose={() => setSelectedId(undefined)}>
-      <p className="plugin-hub-detail-description">{selectedSkill.description}</p>
+      <StaticMarkdown className="plugin-hub-detail-description" text={selectedSkill.description} />
     </PluginDetail>}
   </main>;
 }
