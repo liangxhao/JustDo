@@ -22,6 +22,17 @@ interface Harness {
   directory: string;
 }
 
+const activeRow = '[data-session-id][aria-current=page]';
+
+export function openSessionMenu(check: Harness['check'], selector = activeRow) {
+  return check('open session menu for ' + selector, `(() => {
+    const row = q(${JSON.stringify(selector)} + ':enabled');
+    if (!row) return false;
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+    return true;
+  })()`);
+}
+
 export async function verifyManagement({ run, click, check, send, reply, restart, capture, directory }: Harness) {
   const state = () => run<Snapshot>('window.harness.state()');
   const { harness, plugins } = dataPaths(directory);
@@ -67,7 +78,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   } finally {
     dialog.showSaveDialog = originalPicker;
   }
-  const manage = '.session-item:has([aria-current=page]) .manage-chat';
+  const manage = (selector?: string) => openSessionMenu(check, selector);
   const other = '[data-session-id="' + original + '"]';
   const press = (key: string) => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
     key: '${key}', shiftKey: ${key === 'F10'}, bubbles: true, cancelable: true
@@ -75,6 +86,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   const actions = () => run<string[]>(`Array.from(document.querySelectorAll('.session-menu [role=menuitem]'), item => item.id)`);
   const order = ['batch-select', 'session-details', 'session-diagnostics', 'pin-chat', 'rename-chat',
     'copy-session-id', 'export-chat', 'duplicate-chat', 'mark-session-unread', 'archive-chat'];
+  await check('rows have no additional action button', `
+    q('${activeRow}') && [...document.querySelectorAll('.session-item > button')].every(button => button.hasAttribute('data-session-id'))
+  `);
   // Exercise the actual platform context-menu gesture in the isolated, hidden test window.
   const point = await run<{ x: number; y: number }>(`(() => {
     const row = q('${other}');
@@ -210,7 +224,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   } finally {
     clipboard.writeText = originalClipboardWrite;
   }
-  await click(manage);
+  await manage();
   await click('#session-details');
   await check('details count exactly one user message and one reply in a new conversation', `
     q('#session-details-dialog[open]') && ${fact('#session-detail-stats', '用户消息')} === '1' &&
@@ -237,7 +251,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   }
   await run(`window.harness.select('${original}', '${selected}')`);
   await check('return to selected conversation', `q('[data-session-id="${selected}"][aria-current=page]') && q('#prompt:enabled')`);
-  await click(manage);
+  await manage();
   await check('export formats', "q('#export-chat:enabled')");
   await click('#export-chat');
   await check('choose an export format before saving',
@@ -256,7 +270,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       return { canceled: false, filePath: destination };
     };
     try {
-      await click(manage);
+      await manage();
       await click('#export-chat');
       await click(`#session-export-dialog input[value=${format}]`);
       await click('#session-export-dialog button[type=submit]');
@@ -270,19 +284,19 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     }
   }
 
-  await click(manage);
+  await manage();
   await click('#rename-chat');
   await check('rename in the selected row', "q('.session-item #chat-title')?.value === '临时标题' && document.activeElement === q('#chat-title')");
   await run("input('#chat-title', '不保存')");
   await press('Escape');
   await check('cancel inline rename', "!q('#chat-title') && q('.room header strong')?.textContent === '临时标题'");
-  await click(manage);
+  await manage();
   await click('#rename-chat');
   await check('restart inline rename', "q('#chat-title')?.value === '临时标题' && document.activeElement === q('#chat-title')");
   await run("input('#chat-title', '管理验收')");
   await press('Enter');
   await check('rename saved', "q('.room header strong')?.textContent === '管理验收' && q('#new-session:enabled')");
-  await click(manage);
+  await manage();
   await check('pin button', "q('#pin-chat:enabled')");
   await click('#pin-chat');
   const pinnedRow = `[data-session-id="${selected}"]`;
@@ -351,7 +365,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click('.group-context-menu input[data-group-color="#4f8edc"]');
   await check('updated group color appears on folder', `q('#new-group:enabled') &&
     q('.session-group-header .group-indicator')?.style.getPropertyValue('--group-color') === '#4f8edc'`);
-  await click(manage);
+  await manage();
   await click('#move-group');
   await check('temporary group is a valid destination', "document.querySelectorAll('.session-group-option').length === 2");
   await click('.session-group-option:last-child');
@@ -369,7 +383,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     q('[data-session-id="${selected}"][aria-current=page]') && !q('[data-session-group] [data-session-id="${selected}"]')`);
   const move = async (grouped: boolean) => {
     await check('ready to move a chat', "q('#new-group:enabled')");
-    await click(manage);
+    await manage();
     await check('move action after creating a group', "q('#move-group:enabled')");
     assert.deepEqual(await actions(), [...order, 'move-group', 'delete-chat']);
     await click('#move-group');
@@ -411,8 +425,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   const target = `[data-session-id="${doomed}"]`;
   await click(`[data-session-id="${selected}"]`);
   await check('select the conversation to keep', `q('#prompt:enabled') && (await window.harness.state()).sessionId === '${selected}'`);
-  const remove = `.session-item:has(${target}) .manage-chat`;
-  await click(remove);
+  await manage(target);
   await check('delete button', "q('.session-menu #delete-chat:enabled')");
   await click('#delete-chat');
   await check('delete requires confirmation', "!q('.session-menu') && q('#session-delete-dialog[open] .chat-delete:enabled')");
@@ -420,7 +433,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await click('#session-delete-dialog button[type=button]');
   await check('cancel keeps the target visible', `!q('#session-delete-dialog[open]') && q('${target}')`);
   assert.ok(existsSync(doomedFiles));
-  await click(remove);
+  await manage(target);
   await click('#delete-chat');
   assert.equal((await state()).sessionId, selected);
   await click('#session-delete-dialog .chat-delete');
@@ -795,8 +808,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       'update_diagram', 'update_goal',
     ]);
     await click('#nav-home');
-    await check('chat menu available', `q('${manage}:enabled')`);
-    await click(manage);
+    await manage();
     await check('export action', "q('#export-chat')");
     await run("root.dispatchEvent(new Event('scroll'))");
     await click('#export-chat');
@@ -810,7 +822,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     }
     assert.match(readFileSync(exported, 'utf8'), /调用外部服务/);
     assert.doesNotMatch(readFileSync(exported, 'utf8'), /询问报告类型/);
-    await click(manage);
+    await manage();
     await click('#duplicate-chat');
     await check('duplicate opens', "q('#prompt:enabled') && (await window.harness.state()).sessionId !== " + JSON.stringify(selected));
     const copy = await state();
@@ -836,7 +848,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     } finally {
       rmdirSync(copyCursor + '.tmp');
     }
-    await click(manage);
+    await manage();
     await check('batch action', "q('#batch-select')");
     await click('#batch-select');
     await check('batch controls', "q('#batch-delete:enabled')");

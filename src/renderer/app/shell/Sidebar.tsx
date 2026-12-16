@@ -398,9 +398,6 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
               {row.archived && <small className="session-archived">{t.archived}</small>}
               {row.unread && !row.archived && <span className="session-unread" title={t.unreadStatus} aria-label={t.unreadStatus} />}
             </button>}
-            {!selection && !editingTitle && <button className="manage-chat" aria-label={t.more} title={t.more} disabled={locked && !busy}
-              aria-haspopup="menu" aria-expanded={menu?.id === row.id && menu.owner === sessionId}
-              onClick={event => manage(row.id, event.currentTarget)}>•••</button>}
           </div>;
         })}
         {rows.length > limit && <button onClick={() => setLimits({ ...limits, [key]: limit + 30 })}>{t.moreRows}</button>}

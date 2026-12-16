@@ -11,7 +11,7 @@ import { type BrowserWindow, dialog, shell } from 'electron';
 import { type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
-import { verifyManagement } from '../renderer/management.js';
+import { openSessionMenu, verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from '../plugins/drawio/drawio.js';
 import { verifyBrowser, verifyBrowserFileTools, verifyBrowserTools } from '../browser/browser.js';
@@ -1473,8 +1473,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(stored(parentId) && stored(childId));
 
       const parentRow = `[data-session-id="${parentId}"]`;
-      const parentMenu = `.session-item:has(${parentRow}) .manage-chat`;
-      await click(parentMenu);
+      await openSessionMenu(check, parentRow);
       await click('#duplicate-chat');
       await check('the duplicate has its own conversation without inherited subtasks', `
         q('#prompt:enabled') && (await window.harness.state()).sessionId !== ${JSON.stringify(parentId)} &&
@@ -1485,7 +1484,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click(parentRow);
       await check('select the subtask owner for deletion', `q('#prompt:enabled') &&
         (await window.harness.state()).sessionId === ${JSON.stringify(parentId)}`);
-      await click(parentMenu);
+      await openSessionMenu(check, parentRow);
       await click('#delete-chat');
       await click('#session-delete-dialog .chat-delete');
       await check('the duplicate opens after the owner is deleted', `q('#prompt:enabled') &&
