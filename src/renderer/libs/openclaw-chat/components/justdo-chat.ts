@@ -464,13 +464,15 @@ export class JustDoChatElement extends LitElement {
       if (shifted) await this.historyRenderComplete;
       return shifted;
     },
-    undefined,
     dragging => {
       if (!dragging && this.scrollbarRenderDeferred) this.requestUpdate();
       for (const viewport of this.historyViewports.values()) viewport.refresh();
     },
   );
   private readonly historyViewports = new Map<string, HistoryViewportHandle>();
+  private renderedScrollScope: readonly [
+    ChatController | null, string, string | undefined, string | null | undefined,
+  ] | undefined;
   private historyReadingHandoffKey?: string;
   private directLiveReadingAnchor?: { rowKey: string; anchor: string };
   private followPresentation?: {
@@ -1576,14 +1578,24 @@ export class JustDoChatElement extends LitElement {
 
   protected shouldUpdate(changedProperties: Map<string | number | symbol, unknown>): boolean {
     if (!this.isConnected) return false;
+    const controller = this._controller;
+    const scope = [
+      controller, this.productSessionId, controller?.state.sessionKey,
+      controller?.state.currentSessionId ?? controller?.state.transcript.sessionId,
+    ] as const;
     if (this.chatScrollController.isDraggingScrollbar) {
-      this.scrollbarRenderDeferred = true;
-      for (const [key, value] of changedProperties) {
-        if (!this.scrollbarDeferredProperties.has(key))
-          this.scrollbarDeferredProperties.set(key, value);
+      if (scope.every((value, index) => value === this.renderedScrollScope?.[index])) {
+        this.scrollbarRenderDeferred = true;
+        for (const [key, value] of changedProperties) {
+          if (!this.scrollbarDeferredProperties.has(key))
+            this.scrollbarDeferredProperties.set(key, value);
+        }
+        return false;
       }
-      return false;
+      // The old transcript's drag cannot defer the new transcript's first paint.
+      this.chatScrollController.reset();
     }
+    this.renderedScrollScope = scope;
     for (const [key, value] of this.scrollbarDeferredProperties) {
       if (!changedProperties.has(key)) changedProperties.set(key, value);
     }

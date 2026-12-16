@@ -741,6 +741,34 @@ test('retries an assistant-only subagent tail until the originating task is pres
   expect(controller.state.chatMessages).toEqual(completeHistory);
 });
 
+test('admits the first durable task only from the selected native conversation', async () => {
+  const sessionKey = 'agent:main:subagent:child-1';
+  const controller = new ChatController({ expectInitialHistory: true, expectInitialUserMessage: true });
+  controller.state.sessionKey = sessionKey;
+  controller.state.transcript.sessionKey = sessionKey;
+  const handle = (
+    controller as unknown as { handleEvent(event: { event: string; payload: unknown }): void }
+  ).handleEvent.bind(controller);
+  const append = (identity: object, content: string) => handle({
+    event: 'session.message',
+    payload: { ...identity, message: { role: 'user', content } },
+  });
+
+  append({ sessionId: 'other-session' }, 'Task from another conversation');
+  expect(controller.state.chatMessages).toEqual([]);
+  expect(controller.state.initialHistoryReady).toBe(false);
+
+  controller.state.currentSessionId = 'selected-session';
+  append({ sessionKey, sessionId: 'previous-incarnation' }, 'Task from an old incarnation');
+  expect(controller.state.chatMessages).toEqual([]);
+  expect(controller.state.initialHistoryReady).toBe(false);
+
+  append({ sessionKey, sessionId: 'selected-session' }, 'Selected task');
+  expect(controller.state.chatMessages).toEqual([expect.objectContaining({ content: 'Selected task' })]);
+  expect(controller.state.initialHistoryReady).toBe(true);
+  controller.disconnect();
+});
+
 test('catches up a missing subagent task during an active streamed turn', async () => {
   vi.useFakeTimers();
   const sessionKey = 'agent:main:subagent:child-1';

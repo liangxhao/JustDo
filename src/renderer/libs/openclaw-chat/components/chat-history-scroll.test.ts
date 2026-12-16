@@ -534,6 +534,49 @@ test.each([
   expect(controller.getLoadedMessages()).toHaveLength(500);
 });
 
+test('replaces the previous transcript on session switch even while its scrollbar is held', async () => {
+  const { controller, chat, request } = setup();
+  await controller.loadHistory();
+  Object.defineProperties(chat, {
+    clientWidth: { value: 400 }, clientHeight: { value: 300 },
+    offsetWidth: { value: 412 }, scrollHeight: { value: 1_200 },
+  });
+  vi.spyOn(chat, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 300));
+  document.body.append(chat);
+  await chat.updateComplete;
+  const root = chat.shadowRoot!;
+  const firstAnswer = () => root.querySelector('[data-entry-id="entry-999"]');
+  expect(firstAnswer()?.textContent).toContain('The actual final answer');
+
+  const render = vi.spyOn(chat, 'render');
+  chat.dispatchEvent(Object.assign(
+    new MouseEvent('pointerdown', { clientX: 406, clientY: 100 }), { pointerId: 1 },
+  ));
+  chat.assistantName = 'Updated assistant';
+  await chat.updateComplete;
+  expect(render).not.toHaveBeenCalled();
+
+  const read = request.getMockImplementation()!;
+  const nextPage = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+  request.mockImplementation((method, params) => method === 'chat.history' ? nextPage.promise : read(method, params));
+  const switching = controller.switchSession('agent:main:another-history');
+  await chat.updateComplete;
+  expect(firstAnswer()).toBeNull();
+
+  nextPage.resolve({
+    sessionId: 'other-native-session',
+    messages: [{ role: 'assistant', content: 'Answer from the second session', timestamp: 1,
+      __openclaw: { id: 'other-entry', seq: 1 } }],
+    hasMore: false,
+    nextOffset: 1,
+    sessionInfo: { sessionId: 'other-native-session', activeLeafEntryId: 'other-entry', hasActiveRun: false, activeRunIds: [] },
+  });
+  await switching;
+  await chat.updateComplete;
+  expect(root.querySelector('[data-entry-id="other-entry"]')?.textContent).toContain('Answer from the second session');
+  expect(firstAnswer()).toBeNull();
+});
+
 test('clears the older page indicator without an error when a newer history snapshot supersedes it', async () => {
   const { controller, chat, releaseOlderPage } = setup({ deferOlderPage: true });
   await controller.loadHistory();

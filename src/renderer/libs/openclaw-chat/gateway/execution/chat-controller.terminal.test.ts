@@ -791,7 +791,7 @@ test('reconciles a pending transcript invalidation after a renderable final mess
     controller as unknown as {
       handleEvent(event: { event: string; payload?: unknown }): void;
     }
-  ).handleEvent({ event: 'session.message', payload: {} });
+  ).handleEvent({ event: 'session.message', payload: { sessionKey: controller.state.sessionKey } });
   (
     controller as unknown as {
       handleEvent(event: { event: string; payload?: unknown }): void;
@@ -1049,7 +1049,7 @@ test('replays deferred session.message reload after silent final message', async
     controller as unknown as {
       handleEvent(event: { event: string; payload?: unknown }): void;
     }
-  ).handleEvent({ event: 'session.message', payload: {} });
+  ).handleEvent({ event: 'session.message', payload: { sessionKey: controller.state.sessionKey } });
   (
     controller as unknown as {
       handleEvent(event: { event: string; payload?: unknown }): void;

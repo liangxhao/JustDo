@@ -184,7 +184,7 @@ export interface ChatControllerRecoveryContext {
     sessionKey: string | null | undefined,
     sessionId?: string | null,
   ) => [string, SessionLiveState] | null;
-  readonly applyBackgroundAgentEvent: (event: NormalizedAgentEvent) => void;
+  readonly applyBackgroundAgentEvent: (event: NormalizedAgentEvent, session: [string, SessionLiveState]) => void;
   readonly applyNormalizedAgentEvent: (
     event: NormalizedAgentEvent,
     options?: { replaySnapshot?: boolean },
@@ -1093,22 +1093,29 @@ export function handleTimelineEvent(
       });
       return;
     }
-    const { stream, data } = normalized.event;
+    const { stream, data, sessionKey, sessionId, runId } = normalized.event;
     // A provider attempt can end while its native run continues with a retry.
     if (stream === 'lifecycle' && (data.phase === 'end' || data.phase === 'error') &&
         data.executionSettled !== true) return;
-    const cachedEventSession = this.findLiveSessionState(
-      normalized.event.sessionKey,
-      normalized.event.sessionId,
-    );
+    const selectedByKey = sessionKey !== null && this.isSelectedSession(sessionKey);
+    const cachedEventSession = !selectedByKey && (sessionKey || sessionId)
+      ? this.findLiveSessionState(sessionKey, sessionId)
+      : null;
     const eventTargetsBackgroundSession = this.state.localPlaceholder || (
-      normalized.event.sessionKey
-        ? !this.isSelectedSession(normalized.event.sessionKey)
+      sessionKey
+        ? !selectedByKey
         : cachedEventSession !== null && !this.isSelectedSession(cachedEventSession[0])
     );
-    const eventActiveTurn = eventTargetsBackgroundSession
-      ? (cachedEventSession?.[1].transcript.activeTurn ?? null)
-      : this.state.transcript.activeTurn;
+    const backgroundSession = eventTargetsBackgroundSession ? cachedEventSession : null;
+    if (eventTargetsBackgroundSession && !backgroundSession) return;
+    const target = backgroundSession?.[1] ?? this.state;
+    const eventActiveTurn = target.transcript.activeTurn;
+    const targetSessionId = target.currentSessionId ?? target.transcript.sessionId ?? eventActiveTurn?.sessionId;
+    // A broadcast without a session key can continue a known run, but it
+    // cannot claim the selected conversation just because its history is loading.
+    if (sessionId && targetSessionId && sessionId !== targetSessionId) return;
+    if (!sessionKey && (!sessionId || sessionId !== targetSessionId) &&
+        runId !== eventActiveTurn?.runId && runId !== target.chatRunId) return;
     if (
       isDormantAnnounceRun(normalized.event.runId, eventActiveTurn) &&
       readRunProgress(normalized.event.stream, normalized.event.data)
@@ -1116,8 +1123,8 @@ export function handleTimelineEvent(
       // Content-free observations cannot activate a possibly silent announcement.
       return;
     }
-    if (eventTargetsBackgroundSession) {
-      this.applyBackgroundAgentEvent(normalized.event);
+    if (backgroundSession) {
+      this.applyBackgroundAgentEvent(normalized.event, backgroundSession);
       return;
     }
     const normalizedAssistantText = assistantEventText(normalized.event.data);
@@ -1298,14 +1305,15 @@ export function handleTimelineEvent(
     ) {
       return;
     }
-    if (this.admitExpectedInitialHistoryMessage(payload?.message)) return;
     const sessionSnapshot = asRecord(payload?.session);
     const eventSessionId = normalizeSessionId(payload?.sessionId ?? sessionSnapshot?.sessionId);
     const activeTurn = this.state.transcript.activeTurn;
     const activeSessionId =
       this.state.currentSessionId ?? this.state.transcript.sessionId ?? activeTurn?.sessionId;
+    if (!eventSessionKey && (!eventSessionId || eventSessionId !== activeSessionId)) return;
     const sessionIdentityMatches =
       !eventSessionId || !activeSessionId || eventSessionId === activeSessionId;
+    if (sessionIdentityMatches && this.admitExpectedInitialHistoryMessage(payload?.message)) return;
     const loadedMessageSeq = readLatestOpenClawMessageSeq(this.state.chatMessages);
     const messageSeq =
       readPositiveSafeInteger(payload?.messageSeq) ?? readOpenClawMessageSeq(payload?.message);

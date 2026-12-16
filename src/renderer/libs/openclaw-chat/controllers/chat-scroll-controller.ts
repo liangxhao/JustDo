@@ -13,6 +13,10 @@ interface FollowMotion {
   historyAnswer?: HTMLElement;
 }
 
+function scrollBottom(host: HTMLElement): number {
+  return Math.max(0, host.scrollHeight - host.clientHeight);
+}
+
 export class ChatScrollController {
   private static readonly MIN_HISTORY_SHIFT_THRESHOLD_PX = 160;
   private static readonly HISTORY_SHIFT_THRESHOLD_VIEWPORTS = 2;
@@ -21,10 +25,12 @@ export class ChatScrollController {
   private static readonly SMOOTH_FOLLOW_RAMP_MS = 80;
   private static readonly FRAME_AT_60_HZ_MS = 1000 / 60;
   private static readonly FOLLOW_SETTLE_DISTANCE_PX = 2;
+  private static readonly BOTTOM_TOLERANCE_PX = 1;
   private host: HTMLElement | null = null;
   private mode: ChatScrollMode = 'follow';
   private hasContentBelow = false;
   private lastScrollTop = 0;
+  private lastScrollBottom = 0;
   private previousRevision = -1;
   private unseenRevisions = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -34,7 +40,6 @@ export class ChatScrollController {
   private anchorCaptureFrame: number | null = null;
   private anchorCaptureWindow: Window | null = null;
   private pendingOlderHistoryRequest: object | null = null;
-  private pendingNewerHistoryShift: object | null = null;
   private interactionAnchor: { element: HTMLElement; offset: number } | null = null;
   private navigationTargetTop: number | null = null;
   private scrollbarPointerId: number | null = null;
@@ -49,7 +54,6 @@ export class ChatScrollController {
   constructor(
     private readonly onStateChange: () => void,
     private readonly onNearTop?: () => boolean | void | Promise<boolean>,
-    private readonly onNearBottom?: () => boolean | Promise<boolean>,
     private readonly onScrollbarInteractionChange?: (dragging: boolean) => void,
   ) {}
 
@@ -90,10 +94,12 @@ export class ChatScrollController {
     return key && anchorKey ? { key, anchorKey } : undefined;
   }
 
-  private updateScrollAvailability(): void {
+  private updateScrollAvailability(bottom?: number): void {
     const host = this.host;
+    if (!host) return;
+    this.lastScrollBottom = bottom ?? scrollBottom(host);
     // Scroll offsets may be fractional while layout dimensions are rounded.
-    const next = !!host && host.scrollHeight - host.scrollTop - host.clientHeight > 1;
+    const next = this.lastScrollBottom - host.scrollTop > ChatScrollController.BOTTOM_TOLERANCE_PX;
     if (next === this.hasContentBelow) return;
     this.hasContentBelow = next;
     this.onStateChange();
@@ -106,7 +112,7 @@ export class ChatScrollController {
     this.mode = 'follow';
     this.anchorScrollRemainder = 0;
     this.lastScrollTop = host.scrollTop;
-    this.clearPendingHistoryShifts();
+    this.lastScrollBottom = scrollBottom(host);
     host.addEventListener('scroll', this.handleScroll, { passive: true });
     host.addEventListener('scrollend', this.handleScrollEnd, { passive: true });
     host.addEventListener('wheel', this.handleHistoryIntent, { passive: true });
@@ -126,10 +132,14 @@ export class ChatScrollController {
   beforeRender(captureLiveAnswer = false): void {
     const host = this.host;
     if (!host || this.isDraggingScrollbar) return;
-    this.reconcileFollowPosition(host);
+    this.reconcileScrollPosition(host);
     if (this.host !== host) return;
-    this.followCommitOwnsScroll = this.mode === 'follow' && host.scrollTop === this.lastScrollTop;
-    this.followAnswerAnchor = this.mode === 'follow' && (this.followMotion || captureLiveAnswer)
+    const position = host.scrollTop;
+    this.followCommitOwnsScroll = this.mode === 'follow' && position === this.lastScrollTop;
+    // At the bottom the tail owns the position. An answer whose start moves up
+    // during reflow must not pull the viewport away from its growing end.
+    this.followAnswerAnchor = this.mode === 'follow' && (this.followMotion || captureLiveAnswer) &&
+      scrollBottom(host) - position > ChatScrollController.BOTTOM_TOLERANCE_PX
       ? this.captureFollowingAnswer(host) : undefined;
     if (this.navigationTargetTop !== null) {
       this.pausedAnchors = [];
@@ -164,9 +174,11 @@ export class ChatScrollController {
           : undefined;
       }
       if (anchor) {
-        const offset = anchor.element.getBoundingClientRect().top - host.getBoundingClientRect().top;
-        if (Math.abs(offset - anchor.offset) > 0.5) {
-          this.setScrollTop(Math.max(0, host.scrollTop + offset - anchor.offset), true);
+        const delta = anchor.element.getBoundingClientRect().top - host.getBoundingClientRect().top - anchor.offset;
+        // Keep the visible answer steady across an exact history handoff.
+        // Reflow of the still-live answer must not rewind tail following.
+        if (delta > 0.5 || (delta < -0.5 && anchor.element.dataset.historyKey)) {
+          this.setScrollTop(Math.max(0, host.scrollTop + delta), true);
         }
       }
       this.followBottom(smoothGrowth);
@@ -203,12 +215,12 @@ export class ChatScrollController {
     this.mode = 'follow';
     this.retainedHistoryAnswer = null;
     this.unseenRevisions = 0;
-    this.clearPendingHistoryShifts();
+    this.cancelOlderHistoryWait();
     this.interactionAnchor = null;
     this.historyTouchY = null;
     this.cancelScrollbarInteraction();
     this.finishNavigation();
-    this.scrollToBottom();
+    if (this.host) this.setScrollTop(scrollBottom(this.host));
     this.onStateChange();
   }
 
@@ -291,6 +303,7 @@ export class ChatScrollController {
     this.finishNavigation();
     const modeChanged = this.mode !== 'paused';
     this.mode = 'paused';
+    this.lastScrollTop = this.host.scrollTop;
     this.interactionAnchor = {
       element,
       offset: element.getBoundingClientRect().top - this.host.getBoundingClientRect().top,
@@ -307,11 +320,14 @@ export class ChatScrollController {
     this.retainedHistoryAnswer = null;
     this.unseenRevisions = 0;
     this.previousRevision = -1;
-    this.clearPendingHistoryShifts();
+    this.cancelOlderHistoryWait();
+    this.cancelScheduledAnchorCapture();
     this.interactionAnchor = null;
     this.historyTouchY = null;
     this.cancelScrollbarInteraction();
     this.finishNavigation();
+    this.pausedAnchors = [];
+    if (this.host) this.lastScrollTop = this.host.scrollTop;
     this.onStateChange();
   }
 
@@ -335,7 +351,7 @@ export class ChatScrollController {
     this.cancelScheduledAnchorCapture();
     this.host = null;
     this.hasContentBelow = false;
-    this.clearPendingHistoryShifts();
+    this.cancelOlderHistoryWait();
     this.interactionAnchor = null;
     this.navigationTargetTop = null;
     this.historyTouchY = null;
@@ -403,22 +419,11 @@ export class ChatScrollController {
       ChatScrollController.MIN_HISTORY_SHIFT_THRESHOLD_PX,
       host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
     );
-    if (event.type === 'pointerup') {
-      if (direction < 0 && host.scrollTop <= threshold) {
-        this.requestOlderHistory();
-      } else if (
-        direction > 0 &&
-        host.scrollHeight - host.scrollTop - host.clientHeight <= threshold &&
-        !this.pendingNewerHistoryShift
-      ) {
-        this.requestNewerHistory();
-      }
+    if (event.type === 'pointerup' && direction < 0 && host.scrollTop <= threshold) {
+      this.requestOlderHistory();
     }
-    if (
-      event.type === 'pointerup' &&
-      host.scrollHeight - host.scrollTop - host.clientHeight <= 0.5 &&
-      this.pendingNewerHistoryShift === null
-    ) {
+    if (event.type === 'pointerup' &&
+        scrollBottom(host) - host.scrollTop <= ChatScrollController.BOTTOM_TOLERANCE_PX) {
       this.mode = 'follow';
       this.unseenRevisions = 0;
       this.onStateChange();
@@ -503,10 +508,17 @@ export class ChatScrollController {
       scrollIntent = true;
     }
     if (scrollIntent && this.nestedElementConsumesScroll(event, upward)) return;
+    const motionBeforeInput = this.followMotion;
+    if (scrollIntent && !upward) {
+      this.reconcileScrollPosition(host);
+      if (this.host !== host) return;
+      // Measure the limit for this input after acknowledging earlier movement.
+      this.lastScrollBottom = scrollBottom(host);
+    }
     const hadRetainedAnswer = this.retainedHistoryAnswer !== null;
     if (scrollIntent) this.retainedHistoryAnswer = null;
-    const interruptsFollow = scrollIntent && this.followMotion !== null &&
-      (upward || host.scrollHeight - host.clientHeight - host.scrollTop >
+    const interruptsFollow = scrollIntent && motionBeforeInput !== null && this.followMotion === motionBeforeInput &&
+      (upward || this.lastScrollBottom - host.scrollTop >
         ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX);
     if (interruptsFollow) this.cancelFollowMotion();
     if (scrollIntent && this.navigationTargetTop !== null) {
@@ -519,6 +531,7 @@ export class ChatScrollController {
       const modeChanged = this.mode !== 'paused';
       this.mode = 'paused';
       this.interactionAnchor = null;
+      this.lastScrollTop = host.scrollTop;
       this.pausedAnchors = this.captureVisibleAnchorsNow(host);
       if (modeChanged) this.onStateChange();
       const threshold = Math.max(
@@ -552,6 +565,7 @@ export class ChatScrollController {
   private readonly handleScroll = (): void => {
     const host = this.host;
     if (!host) return;
+    const previousBottom = this.lastScrollBottom;
     this.updateScrollAvailability();
     if (this.navigationTargetTop !== null) {
       if (!this.isNavigationAtTarget(host)) {
@@ -566,10 +580,11 @@ export class ChatScrollController {
     // Native scroll events arrive after the write, beyond its microtask. A
     // notification for an already-recorded position must not change user intent.
     if (scrollTop === this.lastScrollTop) return;
-    const maxScrollTop = Math.max(0, host.scrollHeight - host.clientHeight);
+    const maxScrollTop = this.lastScrollBottom;
     // Layout can clamp before ResizeObserver runs, possibly coalescing with
     // real user input. Only the movement beyond that clamp changes the anchor.
-    const scrollDelta = scrollTop - Math.min(this.lastScrollTop, maxScrollTop);
+    const previousPosition = this.lastScrollTop;
+    const scrollDelta = scrollTop - Math.min(previousPosition, maxScrollTop);
     this.lastScrollTop = scrollTop;
     if (scrollDelta === 0) return;
     this.cancelFollowMotion();
@@ -593,34 +608,28 @@ export class ChatScrollController {
         offset: this.interactionAnchor.offset - scrollDelta,
       };
     }
-    const distance = host.scrollHeight - host.scrollTop - host.clientHeight;
-    const historyShiftThreshold = Math.max(
-      ChatScrollController.MIN_HISTORY_SHIFT_THRESHOLD_PX,
-      host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
-    );
-    if (
-      scrollDelta > 0 &&
-      distance <= historyShiftThreshold &&
-      this.pendingNewerHistoryShift === null &&
-      this.requestNewerHistory()
-    ) {
-      this.mode = 'paused';
-      this.pausedAnchors = this.captureVisibleAnchorsNow(host);
-      return;
-    }
+    const tolerance = ChatScrollController.BOTTOM_TOLERANCE_PX;
+    const distance = maxScrollTop - scrollTop;
+    // Content may grow after the wheel reaches the bottom but before its
+    // native scroll event. Accept the observed landing at that previous limit.
+    const reachedPreviousBottom = distance > tolerance && previousBottom - previousPosition > tolerance &&
+      Math.abs(scrollTop - previousBottom) <= tolerance;
     const nextMode: ChatScrollMode =
-      scrollDelta > 0 &&
-      distance <= 0.5 &&
-      this.pendingNewerHistoryShift === null
-        ? 'follow'
-        : 'paused';
+      scrollDelta > 0 && (distance <= tolerance || reachedPreviousBottom) ? 'follow' : 'paused';
     if (nextMode !== this.mode) {
       this.mode = nextMode;
-      if (nextMode === 'follow') this.unseenRevisions = 0;
+      if (nextMode === 'follow') {
+        this.unseenRevisions = 0;
+        this.cancelScheduledAnchorCapture();
+      }
       this.onStateChange();
     }
+    if (nextMode === 'follow' && reachedPreviousBottom) this.followBottom(true);
     if (this.mode === 'paused') this.scheduleVisibleAnchorCapture(host);
-    if (scrollDelta < 0 && host.scrollTop <= historyShiftThreshold) {
+    if (scrollDelta < 0 && host.scrollTop <= Math.max(
+      ChatScrollController.MIN_HISTORY_SHIFT_THRESHOLD_PX,
+      host.clientHeight * ChatScrollController.HISTORY_SHIFT_THRESHOLD_VIEWPORTS,
+    )) {
       this.requestOlderHistory();
     }
   };
@@ -634,9 +643,16 @@ export class ChatScrollController {
   private handleResize(): void {
     const host = this.host;
     if (!host) return;
-    this.updateScrollAvailability();
-    if (this.navigationTargetTop !== null || this.isDraggingScrollbar) return;
+    if (this.navigationTargetTop !== null || this.isDraggingScrollbar) {
+      this.updateScrollAvailability();
+      return;
+    }
+    // Native scrolling can move the viewport before its event is delivered.
+    // Anchor restoration must use that position before making another write.
+    this.reconcileScrollPosition(host);
+    if (this.host !== host) return;
     if (this.mode === 'follow') {
+      this.updateScrollAvailability();
       this.followBottom();
       return;
     }
@@ -720,8 +736,7 @@ export class ChatScrollController {
 
   private isNavigationAtTarget(host: HTMLElement): boolean {
     if (this.navigationTargetTop === null) return false;
-    const maxScrollTop = Math.max(0, host.scrollHeight - host.clientHeight);
-    return Math.abs(host.scrollTop - Math.min(this.navigationTargetTop, maxScrollTop)) <= 0.5;
+    return Math.abs(host.scrollTop - Math.min(this.navigationTargetTop, scrollBottom(host))) <= 0.5;
   }
 
   private observeContent(): void {
@@ -732,16 +747,10 @@ export class ChatScrollController {
     this.observedContent = content;
   }
 
-  private scrollToBottom(): void {
-    const host = this.host;
-    if (!host) return;
-    this.setScrollTop(host.scrollHeight);
-  }
-
-  private reconcileFollowPosition(host: HTMLElement): void {
+  private reconcileScrollPosition(host: HTMLElement): void {
     // User input can move the native scroll position before its event is
     // delivered. Let that movement take ownership before another write.
-    if (this.mode === 'follow' && host.scrollTop !== this.lastScrollTop) this.handleScroll();
+    if (host.scrollTop !== this.lastScrollTop) this.handleScroll();
   }
 
   cancelFollowMotion(): void {
@@ -783,10 +792,10 @@ export class ChatScrollController {
   private followBottom(smoothGrowth = false): void {
     const host = this.host;
     if (!host) return;
-    this.reconcileFollowPosition(host);
+    this.reconcileScrollPosition(host);
     if (this.host !== host || this.mode !== 'follow') return;
     const ownerWindow = host.ownerDocument.defaultView;
-    const bottom = Math.max(0, host.scrollHeight - host.clientHeight);
+    const bottom = scrollBottom(host);
     const distance = bottom - host.scrollTop;
     if (this.followMotion) {
       if (distance <= ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX) {
@@ -795,9 +804,13 @@ export class ChatScrollController {
       }
       return;
     }
+    if (distance >= 0 && distance <= ChatScrollController.BOTTOM_TOLERANCE_PX) {
+      this.updateScrollAvailability(bottom);
+      return;
+    }
     if (!smoothGrowth || distance < ChatScrollController.SMOOTH_FOLLOW_THRESHOLD_PX ||
         !ownerWindow?.requestAnimationFrame) {
-      this.scrollToBottom();
+      this.setScrollTop(bottom);
       return;
     }
     const motion: FollowMotion = { window: ownerWindow, frameId: 0 };
@@ -806,9 +819,9 @@ export class ChatScrollController {
     let motionTime = 0;
     const step = (time: number) => {
       if (this.followMotion !== motion) return;
-      this.reconcileFollowPosition(host);
+      this.reconcileScrollPosition(host);
       if (this.followMotion !== motion) return;
-      const bottom = Math.max(0, host.scrollHeight - host.clientHeight);
+      const bottom = scrollBottom(host);
       const position = host.scrollTop;
       const remaining = bottom - position;
       if (remaining <= ChatScrollController.FOLLOW_SETTLE_DISTANCE_PX) {
@@ -884,43 +897,12 @@ export class ChatScrollController {
     }
   }
 
-  private requestNewerHistory(): boolean {
-    const request = this.onNearBottom;
-    if (!request) return false;
-    const token = {};
-    this.pendingNewerHistoryShift = token;
-    try {
-      const shifted = request();
-      if (!shifted) {
-        this.releaseNewerHistoryShift(token);
-        return false;
-      }
-      void Promise.resolve(shifted).then(
-        () => this.releaseNewerHistoryShift(token),
-        () => this.releaseNewerHistoryShift(token),
-      );
-      return true;
-    } catch (error) {
-      this.releaseNewerHistoryShift(token);
-      throw error;
-    }
-  }
-
   private releaseOlderHistoryRequest(token: object): void {
     if (this.pendingOlderHistoryRequest === token) this.pendingOlderHistoryRequest = null;
   }
 
   cancelOlderHistoryWait(): void {
     this.pendingOlderHistoryRequest = null;
-  }
-
-  private releaseNewerHistoryShift(token: object): void {
-    if (this.pendingNewerHistoryShift === token) this.pendingNewerHistoryShift = null;
-  }
-
-  private clearPendingHistoryShifts(): void {
-    this.cancelOlderHistoryWait();
-    this.pendingNewerHistoryShift = null;
   }
 
   private captureVisibleAnchorsNow(

@@ -2070,8 +2070,8 @@ test('coalesces idle session.message events before refreshing history', async ()
       handleEvent(event: { event: string; payload: unknown }): void;
     }
   ).handleEvent.bind(controller);
-  handleEvent({ event: 'session.message', payload: {} });
-  handleEvent({ event: 'session.message', payload: {} });
+  handleEvent({ event: 'session.message', payload: { sessionKey: controller.state.sessionKey } });
+  handleEvent({ event: 'session.message', payload: { sessionKey: controller.state.sessionKey } });
 
   expect(request).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1300);

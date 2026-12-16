@@ -33,6 +33,40 @@ afterEach(() => {
   for (const controller of controllers.splice(0)) controller.disconnect();
 });
 
+test.each([{}, { sessionId: 'unrecognized-native-session' }])(
+  'does not show an unbound run while the selected session is loading (%j)',
+  async foreignIdentity => {
+    const { controller, emit } = setup();
+    const targetKey = 'agent:main:another-history';
+    controller.state.currentSessionId = 'physical-a';
+    emit('agent', 1, 'assistant', { itemId: 'answer', text: 'Answer from A' });
+    await controller.switchSession(targetKey);
+    const handle = (
+      controller as unknown as { handleEvent(event: { event: string; payload: unknown }): void }
+    ).handleEvent.bind(controller);
+    const assistant = (identity: object, runId: string, seq: number, text: string) => handle({
+      event: 'agent',
+      payload: { ...identity, runId, seq, stream: 'assistant', data: { itemId: 'answer', text } },
+    });
+
+    assistant(foreignIdentity, 'unbound-run', 1, 'Text from another conversation');
+    expect(controller.state.transcript.activeTurn).toBeNull();
+
+    assistant({ sessionKey: targetKey, sessionId: 'physical-b' }, 'run-b', 1, 'Answer from B');
+    assistant({}, 'run-b', 2, 'Answer from B continues');
+    assistant({ sessionKey: targetKey, sessionId: 'physical-a' }, 'run-b', 3, 'Conflicting native session');
+    assistant({ sessionId: 'physical-a' }, runId, 2, 'Answer from A continues in background');
+    expect(controller.state.transcript.activeTurn?.items).toEqual([
+      expect.objectContaining({ text: 'Answer from B continues' }),
+    ]);
+
+    await controller.switchSession(sessionKey);
+    expect(controller.state.transcript.activeTurn?.items).toEqual([
+      expect.objectContaining({ text: 'Answer from A continues in background' }),
+    ]);
+  },
+);
+
 test.each([false, true])(
   'keeps one native assistant owner across thinking updates (background: %s)',
   async background => {

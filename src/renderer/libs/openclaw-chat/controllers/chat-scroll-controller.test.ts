@@ -155,6 +155,96 @@ describe('ChatScrollController', () => {
     },
   );
 
+  test.each(['render', 'resize', 'scroll event'] as const)(
+    'follows after the wheel reaches the previous bottom while a %s races the scroll', timing => {
+      let resize = () => {};
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { resize = callback; }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      });
+      const target = host() as ReturnType<typeof host> & {
+        shadowRoot: { querySelector: () => object; querySelectorAll: () => object[] };
+      };
+      const anchor = {
+        isConnected: true,
+        getBoundingClientRect: () => ({ top: 520 - target.scrollTop, bottom: 760 - target.scrollTop }),
+      };
+      target.shadowRoot = { querySelector: () => ({}), querySelectorAll: () => [anchor] };
+      const controller = new ChatScrollController(vi.fn());
+      controller.connect(target as unknown as HTMLElement);
+      target.scrollTop = 500;
+      target.emitScroll();
+      controller.beforeRender();
+      controller.afterRender(1);
+
+      target.emit('wheel', new WheelEvent('wheel', { deltaY: 240 }));
+      target.scrollTop = 700;
+      if (timing === 'render') controller.beforeRender();
+      target.scrollHeight = 1_050;
+      if (timing === 'render') controller.afterRender(2, undefined, true);
+      if (timing === 'resize') resize();
+      expect(target.scrollTop).toBeGreaterThanOrEqual(700);
+      target.emitScroll();
+      expect(controller.state.mode).toBe('follow');
+      expect(target.scrollTop).toBe(750);
+      controller.disconnect();
+    },
+  );
+
+  test('does not resume follow if the content grew before the wheel input', () => {
+    const target = host();
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+    target.scrollTop = 500;
+    target.emitScroll();
+
+    target.scrollHeight = 1_200;
+    target.emit('wheel', new WheelEvent('wheel', { deltaY: 200 }));
+    target.scrollTop = 700;
+    target.emitScroll();
+
+    expect(controller.state.mode).toBe('paused');
+    expect(target.scrollTop).toBe(700);
+    controller.disconnect();
+  });
+
+  test.each(['settled', 'growing', 'another wheel'] as const)('does not move up during tail reflow (%s)', timing => {
+    const frames = animationFrames();
+    const { target, controller } = scrollbarHost();
+    const answer = document.createElement('div');
+    answer.className = 'chat-group--assistant chat-group--content';
+    answer.dataset.groupKey = 'live-answer';
+    let answerTop = 790;
+    answer.getBoundingClientRect = () => new DOMRect(0, answerTop - target.scrollTop, 500, 240);
+    const content = document.createElement('div');
+    content.className = 'chat-container';
+    content.append(answer);
+    target.attachShadow({ mode: 'open' }).append(content);
+    document.body.append(target);
+    target.scrollTop = 500;
+    target.dispatchEvent(new Event('scroll'));
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: 240 }));
+    target.scrollTop = 700;
+    if (timing === 'settled') target.dispatchEvent(new Event('scroll'));
+    else Object.defineProperty(target, 'scrollHeight', { value: 1_200 });
+    if (timing === 'another wheel') target.dispatchEvent(new WheelEvent('wheel', { deltaY: 240 }));
+
+    controller.beforeRender(true);
+    answerTop = 700;
+    Object.defineProperty(target, 'scrollHeight', { value: 1_260 });
+    controller.afterRender(1, undefined, true);
+
+    expect(target.scrollTop).toBeGreaterThanOrEqual(700);
+    target.dispatchEvent(new Event('scroll'));
+    for (let count = 0; count < 30 && frames.pending; count += 1) frames.tick();
+    expect(target.scrollTop).toBe(960);
+    expect(controller.state.mode).toBe('follow');
+    controller.disconnect();
+    target.remove();
+  });
+
   test('keeps layout-owned scroll through a commit that retires follow motion', () => {
     const frames = animationFrames();
     const target = host();
@@ -179,7 +269,6 @@ describe('ChatScrollController', () => {
 
   function scrollbarHost(
     onNearTop?: () => boolean | void,
-    onNearBottom?: () => boolean,
     scrollTop = 700,
   ) {
     const target = document.createElement('div');
@@ -193,7 +282,7 @@ describe('ChatScrollController', () => {
       ({ left: 20, right: 520, top: 30, bottom: 330 }) as DOMRect;
     target.scrollTop = scrollTop;
     target.scrollTo = vi.fn();
-    const controller = new ChatScrollController(vi.fn(), onNearTop, onNearBottom);
+    const controller = new ChatScrollController(vi.fn(), onNearTop);
     controller.connect(target);
     const press = (options: PointerEventInit = {}) =>
       target.dispatchEvent(
@@ -264,7 +353,7 @@ describe('ChatScrollController', () => {
 
   test.each(['exact', 'ambiguous', 'other scope', 'unapproved row'] as const)(
     'preserves a paused answer across history replacement only for an %s identity', match => {
-      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const { target, controller } = scrollbarHost(undefined, 400);
       const content = document.createElement('div');
       content.className = 'chat-container';
       target.attachShadow({ mode: 'open' }).append(content);
@@ -304,7 +393,7 @@ describe('ChatScrollController', () => {
   ])(
     'anchors exact history across subsequent batches (approved: $approved, already moving: $alreadyMoving)',
     ({ approved, alreadyMoving }) => {
-      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const { target, controller } = scrollbarHost(undefined, 400);
       const content = document.createElement('div');
       content.className = 'chat-container';
       target.attachShadow({ mode: 'open' }).append(content);
@@ -342,7 +431,7 @@ describe('ChatScrollController', () => {
 
   test.each([['groupKey', true], ['historyKey', true], ['historyKey', false]] as const)(
     'rebinds a remounted %s only for the same row identity (same identity=%s)', (identity, same) => {
-      const { target, controller } = scrollbarHost(undefined, undefined, 400);
+      const { target, controller } = scrollbarHost(undefined, 400);
       const content = document.createElement('div');
       content.className = 'chat-container';
       target.attachShadow({ mode: 'open' }).append(content);
@@ -369,7 +458,7 @@ describe('ChatScrollController', () => {
   );
 
   test('keeps the restored answer ahead of newly visible rows until the user scrolls', () => {
-    const { target, controller } = scrollbarHost(undefined, undefined, 400);
+    const { target, controller } = scrollbarHost(undefined, 400);
     Object.defineProperty(target, 'scrollHeight', { value: 1800 });
     const content = document.createElement('div');
     content.className = 'chat-container';
@@ -432,25 +521,37 @@ describe('ChatScrollController', () => {
     controller.disconnect();
   });
 
-  test.each(['older', 'newer'] as const)(
-    'waits for thumb release before shifting %s history',
-    direction => {
-      const older = vi.fn(() => false);
-      const newer = vi.fn(() => true);
-      const { target, controller, press } = scrollbarHost(older, newer, 300);
-      press();
-      target.scrollTop = direction === 'older' ? 100 : 500;
-      target.dispatchEvent(new Event('scroll'));
-      expect(older).not.toHaveBeenCalled();
-      expect(newer).not.toHaveBeenCalled();
+  test('discards queued thumb movement when the transcript changes', () => {
+    const loadOlder = vi.fn();
+    const { target, controller, press } = scrollbarHost(loadOlder);
+    press();
+    target.scrollTop = 100;
 
-      document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    controller.reset();
+    controller.beforeRender();
+    Object.defineProperty(target, 'scrollHeight', { value: 1_200 });
+    controller.afterRender(1);
+    target.dispatchEvent(new Event('scroll'));
 
-      expect(direction === 'older' ? older : newer).toHaveBeenCalledOnce();
-      expect(direction === 'older' ? newer : older).not.toHaveBeenCalled();
-      controller.disconnect();
-    },
-  );
+    expect(controller.state.mode).toBe('follow');
+    expect(target.scrollTop).toBe(900);
+    expect(loadOlder).not.toHaveBeenCalled();
+    controller.disconnect();
+  });
+
+  test('waits for thumb release before loading older history', () => {
+    const loadOlder = vi.fn(() => false);
+    const { target, controller, press } = scrollbarHost(loadOlder, 300);
+    press();
+    target.scrollTop = 100;
+    target.dispatchEvent(new Event('scroll'));
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+
+    expect(loadOlder).toHaveBeenCalledOnce();
+    controller.disconnect();
+  });
 
   test.each([{ clientX: 250 }, { button: 2 }])(
     'does not pause follow for a content click or secondary scrollbar click: %o',
@@ -794,7 +895,21 @@ describe('ChatScrollController', () => {
     controller.jumpToLatest();
 
     expect(controller.state).toEqual({ mode: 'follow', unseenRevisions: 0 });
-    expect(target.scrollTop).toBe(1000);
+    expect(target.scrollTop).toBe(700);
+  });
+
+  test.each([700, 699.5])('does not rewrite the native bottom at %s px on update', position => {
+    const target = host();
+    const writeScrollTop = vi.fn();
+    Object.defineProperty(target, 'scrollTop', { get: () => position, set: writeScrollTop });
+    const controller = new ChatScrollController(vi.fn());
+    controller.connect(target as unknown as HTMLElement);
+
+    controller.beforeRender();
+    controller.afterRender(1, undefined, true);
+
+    expect(writeScrollTop).not.toHaveBeenCalled();
+    controller.disconnect();
   });
 
   test('does not restore stale anchors while smooth minimap navigation is in flight', async () => {
@@ -1128,23 +1243,22 @@ describe('ChatScrollController', () => {
     expect(loadOlder).toHaveBeenCalledTimes(2);
   });
 
-  test('prefetches history before the edge and only in the active scroll direction', () => {
+  test('prefetches older history before the edge only when scrolling up', async () => {
     const target = host();
     const loadOlder = vi.fn();
-    const showNewer = vi.fn().mockReturnValue(true);
-    const controller = new ChatScrollController(vi.fn(), loadOlder, showNewer);
+    const controller = new ChatScrollController(vi.fn(), loadOlder);
     controller.connect(target as unknown as HTMLElement);
 
     target.scrollTop = 500;
     target.emitScroll();
 
     expect(loadOlder).toHaveBeenCalledOnce();
-    expect(showNewer).not.toHaveBeenCalled();
+    await Promise.resolve();
 
     target.scrollTop = 540;
     target.emitScroll();
 
-    expect(showNewer).toHaveBeenCalledOnce();
+    expect(loadOlder).toHaveBeenCalledOnce();
   });
 
   test.each([true, false])(
@@ -1185,68 +1299,16 @@ describe('ChatScrollController', () => {
     expect(loadOlder).toHaveBeenCalledTimes(2);
   });
 
-  test('rearms a short newer history shift after the render microtask', async () => {
-    const target = host();
-    target.scrollTop = 300;
-    const showNewer = vi.fn().mockReturnValue(true);
-    const controller = new ChatScrollController(vi.fn(), undefined, showNewer);
-    controller.connect(target as unknown as HTMLElement);
-
-    target.scrollTop = 350;
-    target.emitScroll();
-    target.scrollTop = 400;
-    target.emitScroll();
-
-    expect(showNewer).toHaveBeenCalledOnce();
-
-    await Promise.resolve();
-    target.scrollTop = 450;
-    target.emitScroll();
-
-    expect(showNewer).toHaveBeenCalledTimes(2);
-  });
-
-  test('waits for all progressive commits before accepting another newer shift', async () => {
-    const target = host();
-    target.scrollTop = 300;
-    let finish!: (shifted: boolean) => void;
-    const showNewer = vi.fn(
-      () =>
-        new Promise<boolean>(resolve => {
-          finish = resolve;
-        }),
-    );
-    const controller = new ChatScrollController(vi.fn(), undefined, showNewer);
-    controller.connect(target as unknown as HTMLElement);
-    for (let frame = 0; frame < 8; frame += 1) {
-      target.scrollTop += 20;
-      target.emitScroll();
-      await Promise.resolve();
-    }
-    expect(showNewer).toHaveBeenCalledOnce();
-    target.scrollTop = target.scrollHeight - target.clientHeight;
-    target.emitScroll();
-    expect(controller.state.mode).toBe('paused');
-    finish(true);
-    await Promise.resolve();
-    target.scrollTop += 20;
-    target.emitScroll();
-    expect(showNewer).toHaveBeenCalledTimes(2);
-    controller.disconnect();
-  });
-
   test('does not treat completed auto navigation as user history traversal', () => {
     const target = host();
     const loadOlder = vi.fn();
-    const showNewer = vi.fn().mockReturnValue(true);
-    const controller = new ChatScrollController(vi.fn(), loadOlder, showNewer);
+    const controller = new ChatScrollController(vi.fn(), loadOlder);
     controller.connect(target as unknown as HTMLElement);
 
     controller.navigateTo(120, 'auto');
     target.emitScroll();
 
     expect(loadOlder).not.toHaveBeenCalled();
-    expect(showNewer).not.toHaveBeenCalled();
 
     target.scrollTop = 100;
     target.emitScroll();
@@ -1290,21 +1352,6 @@ describe('ChatScrollController', () => {
     runScheduledCapture?.(0);
     expect(target.shadowRoot.querySelectorAll).toHaveBeenCalledOnce();
     expect(rect.mock.calls.length).toBeLessThan(20);
-  });
-
-  test('keeps paused mode while a logical newer window replaces the rendered bottom', () => {
-    const target = host();
-    const showNewer = vi.fn().mockReturnValue(true);
-    const controller = new ChatScrollController(vi.fn(), undefined, showNewer);
-    controller.connect(target as unknown as HTMLElement);
-
-    target.scrollTop = 500;
-    target.emitScroll();
-    target.scrollTop = 700;
-    target.emitScroll();
-
-    expect(showNewer).toHaveBeenCalled();
-    expect(controller.state.mode).toBe('paused');
   });
 
   test('preserves a paused anchor across asynchronous content height changes', () => {

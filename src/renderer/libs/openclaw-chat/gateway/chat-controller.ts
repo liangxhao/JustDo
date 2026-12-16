@@ -1774,10 +1774,7 @@ export class ChatController {
     }
   }
 
-  private applyBackgroundAgentEvent(event: NormalizedAgentEvent): void {
-    const cachedEntry = this.findLiveSessionState(event.sessionKey, event.sessionId);
-    if (!cachedEntry) return;
-    const [sessionKey, cached] = cachedEntry;
+  private applyBackgroundAgentEvent(event: NormalizedAgentEvent, [sessionKey, cached]: [string, SessionLiveState]): void {
     const previousTurn = cached.transcript.activeTurn;
     const previousRunId = previousTurn?.runId;
     const liveStart = event.stream === 'lifecycle' && event.data.phase === 'start';
