@@ -4,13 +4,12 @@ import path from 'node:path';
 
 import { RepairFindingCode } from '../../shared/app/repairMode';
 import { assertCanonicalDirectory } from '../storage/relocationState';
-import type { ConfigurationRepairCandidate } from './repairConfiguration';
+import { isGatewayConfigRecoveryCode } from './gatewayConfigRecovery';
+import { type ConfigurationRepairCandidate, MAX_CONFIG_BYTES, resolveRepairConfigPath } from './repairConfiguration';
 import { publishRepairFile, readRepairFile, repairDigest, repairFileIdentity } from './repairFiles';
 import { hasInterruptedRepair, REPAIR_CONFIGURATION_RECORD } from './repairModePaths';
-import { loadRepairConfigLock } from './repairRuntimeConfigLock';
+import { loadRepairConfigLock, withRepairGatewayConfigOwner } from './repairRuntimeConfigLock';
 
-const CONFIG_PATH = ['openclaw', 'state', 'openclaw.json'] as const;
-const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/u;
 const backupIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
@@ -33,6 +32,7 @@ type ConfigurationRepairRecord = {
   original: string;
   replacement: string;
   backupId: string;
+  requiresGatewayOwner?: true;
 };
 
 function rootIdentity(dataRoot: string): string {
@@ -56,6 +56,7 @@ function readRecord(controlRoot: string): ConfigurationRepairRecord {
       typeof record.original !== 'string' || !digestPattern.test(record.original) ||
       typeof record.replacement !== 'string' || !digestPattern.test(record.replacement) ||
       record.original === record.replacement ||
+      (record.requiresGatewayOwner !== undefined && record.requiresGatewayOwner !== true) ||
       typeof record.backupId !== 'string' || !backupIdPattern.test(record.backupId)) {
     throw new Error('The repair record is invalid.');
   }
@@ -91,7 +92,7 @@ async function underConfigurationLock<T>(
   context: ConfigurationRepairContext,
   operation: (filename: string) => T,
 ): Promise<T> {
-  const file = path.join(context.dataRoot, ...CONFIG_PATH);
+  const file = resolveRepairConfigPath(context.dataRoot);
   assertCanonicalDirectory(path.dirname(file));
   const lock = await loadRepairConfigLock(context.runtimeRoot);
   if (!context.canWrite()) throw new Error('Permission to repair this profile has changed.');
@@ -104,7 +105,23 @@ async function underConfigurationLock<T>(
 
 export async function recoverInterruptedConfiguration(context: ConfigurationRepairContext): Promise<boolean> {
   try {
-    await underConfigurationLock(context, filename => rollBack(context, filename, readRecord(context.controlRoot)));
+    const record = readRecord(context.controlRoot);
+    const restore = (authority: ConfigurationRepairContext) => underConfigurationLock(authority, filename => {
+      const current = readRecord(context.controlRoot);
+      if (current.backupId !== record.backupId || current.requiresGatewayOwner !== record.requiresGatewayOwner) {
+        throw new ConfigurationChanged();
+      }
+      rollBack(authority, filename, current);
+    });
+    if (record.requiresGatewayOwner) {
+      await withRepairGatewayConfigOwner(context.runtimeRoot, resolveRepairConfigPath(context.dataRoot), assertCurrent =>
+        restore({ ...context, canWrite: () => {
+          assertCurrent();
+          return context.canWrite();
+        } }));
+    } else {
+      await restore(context);
+    }
     return true;
   } catch {
     return false;
@@ -133,7 +150,10 @@ export async function applyRepairConfiguration(
         }
       };
       assertOriginal();
-      const record: ConfigurationRepairRecord = { version: 1, profile, original, replacement, backupId: randomUUID() };
+      const record: ConfigurationRepairRecord = {
+        version: 1, profile, original, replacement, backupId: randomUUID(),
+        ...(isGatewayConfigRecoveryCode(candidate.code) && { requiresGatewayOwner: true as const }),
+      };
       const backup = backupFile(context.controlRoot, record.backupId);
       publishRepairFile(backup, candidate.source);
       if (repairDigest(readRepairFile(backup, MAX_CONFIG_BYTES)) !== original) {

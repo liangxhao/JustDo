@@ -7,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RepairFindingCode } from '../../shared/app/repairMode';
 import { applyRepairConfiguration, recoverInterruptedConfiguration } from './repairConfigurationTransaction';
 import { hasInterruptedRepair } from './repairModePaths';
+import { withRepairGatewayConfigOwner } from './repairRuntimeConfigLock';
 
 vi.mock('./repairRuntimeConfigLock', () => ({
   loadRepairConfigLock: async () => (_file: string, _options: unknown, operation: () => Promise<unknown>) => operation(),
+  withRepairGatewayConfigOwner: vi.fn((_root, _filename, operation) => operation(() => {})),
 }));
 
 let sandbox: string;
@@ -86,6 +88,24 @@ describe('configuration backup and exact recovery', () => {
 
     expect(result).toEqual({ applied: false, finding: RepairFindingCode.PlanChanged });
     expect(fs.readFileSync(filename)).toEqual(newer);
+    expect(hasInterruptedRepair(controlRoot)).toBe(false);
+  });
+
+  it('waits for exclusive native ownership before recovering an interrupted Gateway repair', async () => {
+    const { context, candidate } = fixture();
+    const newer = Buffer.from('{"gateway":{"port":17777}}');
+    const published = await applyRepairConfiguration(context, { ...candidate, code: RepairFindingCode.ConfigMcpIsolation },
+      vi.fn(), () => { fs.writeFileSync(filename, newer); });
+    expect(published.applied).toBe(false);
+    fs.writeFileSync(filename, replacement);
+    vi.mocked(withRepairGatewayConfigOwner).mockRejectedValueOnce(new Error('A different Gateway owns the profile.'));
+
+    expect(await recoverInterruptedConfiguration(context)).toBe(false);
+    expect(fs.readFileSync(filename)).toEqual(replacement);
+    expect(hasInterruptedRepair(controlRoot)).toBe(true);
+
+    expect(await recoverInterruptedConfiguration(context)).toBe(true);
+    expect(fs.readFileSync(filename)).toEqual(source);
     expect(hasInterruptedRepair(controlRoot)).toBe(false);
   });
 });

@@ -49,6 +49,7 @@ const register = (
   store: ReturnType<typeof createStore>,
   listExtensionServers = vi.fn(async () => []),
   discoverExternalServers = vi.fn(),
+  getNativeDisabledMcpServerNames?: () => ReadonlySet<string>,
 ) => {
   const installationService = new PluginInstallationService();
   registerMcpHandlers({
@@ -62,6 +63,7 @@ const register = (
     installationService,
     listExtensionServers,
     discoverExternalServers,
+    getNativeDisabledMcpServerNames,
   });
   return installationService;
 };
@@ -121,6 +123,15 @@ test('keeps stored MCP servers visible when external discovery fails', async () 
     '[OpenClawMcp] Failed to discover externally installed MCP servers:',
     'invalid native config',
   );
+});
+
+test('reports a list read error instead of showing stale enablement when native isolation is unreadable', async () => {
+  register(createStore(), undefined, undefined, () => { throw new Error('Native MCP configuration is unreadable'); });
+
+  await expect(handlers.get('mcp:list')?.()).resolves.toEqual({
+    success: false,
+    error: 'Native MCP configuration is unreadable',
+  });
 });
 
 test('lists extension-provided MCP servers through a separate handler', async () => {
@@ -272,7 +283,7 @@ test('does not report success when an MCP mutation target is missing', async () 
 
 const createMutationHarness = (
   runExclusive?: Parameters<typeof registerMcpHandlers>[0]['runConfigMutationExclusive'],
-  nativeNames: { extension?: readonly string[]; configured?: readonly string[] } = {},
+  nativeNames: { extension?: readonly string[]; configured?: readonly string[]; disabled?: readonly string[] } = {},
   getMainWindow?: Parameters<typeof registerMcpHandlers>[0]['getMainWindow'],
 ) => {
   const original: McpServerRecord = {
@@ -351,6 +362,7 @@ const createMutationHarness = (
       })),
     ),
     getNativeMcpServerNames: () => new Set(nativeNames.configured),
+    getNativeDisabledMcpServerNames: () => new Set(nativeNames.disabled),
     discoverExternalServers,
     onMarketplacePluginDeleted,
   });
@@ -704,6 +716,28 @@ test.each(['create', 'update', 'delete', 'setEnabled'])(
     expect(harness.onMarketplacePluginDeleted).not.toHaveBeenCalled();
   },
 );
+
+test('projects a native isolation during listing and replaces it only for the explicit ordinary MCP', async () => {
+  const harness = createMutationHarness(undefined, { configured: ['Docs', 'Extension'], disabled: ['Docs', 'Extension'] });
+  await expect(handlers.get('mcp:list')?.()).resolves.toMatchObject({
+    success: true, servers: [{ id: 'server', enabled: false }],
+  });
+  expect(harness.records.get('server')?.enabled).toBe(true);
+
+  await expect(handlers.get('mcp:setEnabled')!(undefined, { id: 'server', enabled: true })).resolves.toMatchObject({ success: true });
+  expect(harness.syncConfig).toHaveBeenLastCalledWith([], undefined, ['Extension'], expect.objectContaining({ kind: 'replace', name: 'Docs' }));
+
+  await expect(handlers.get('mcp:delete')!(undefined, 'server')).resolves.toMatchObject({ success: true });
+  await expect(handlers.get('mcp:create')!(undefined, { name: 'Docs', transportType: 'stdio', command: 'node' })).resolves.toMatchObject({ success: true });
+  expect(harness.syncConfig).toHaveBeenLastCalledWith([], undefined, ['Extension'], expect.objectContaining({ kind: 'replace', name: 'Docs' }));
+});
+
+test('protects an extension MCP disable marker even when a legacy ordinary record has the same name', async () => {
+  const harness = createMutationHarness(undefined, { configured: ['Docs'], disabled: ['Docs'], extension: ['Docs'] });
+  await expect(handlers.get('mcp:setEnabled')!(undefined, { id: 'server', enabled: true })).resolves.toMatchObject({ success: false });
+  expect(harness.store.setEnabled).not.toHaveBeenCalled();
+  expect(harness.syncConfig).not.toHaveBeenCalled();
+});
 
 test('restores MCP state when the sync throws and reports an incomplete recovery', async () => {
   const harness = createMutationHarness();

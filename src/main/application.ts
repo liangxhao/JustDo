@@ -346,6 +346,7 @@ import {
   PluginInstallationService,
   PluginManager,
   readBundledNativePluginPolicies,
+  readNativeDisabledMcpServerNames,
   readNativeMcpServerNames,
   syncMcpConfigAfterMutation,
 } from './plugins';
@@ -2166,9 +2167,9 @@ if (agentBridgeArgv) {
       getCoworkEngineService().requestGateway<T>(method, params),
     runConfigMutationExclusive: operation =>
       getOpenClawConfigSyncService().runConfigMutationExclusive(({ syncConfig }) =>
-        operation((retiredMcpServerNames, context, preservedMcpServerNames) =>
+        operation((retiredMcpServerNames, context, preservedMcpServerNames, mcpDisabledMarkerChange) =>
           syncMcpConfigAfterMutation(
-            options => syncConfig({ ...options, retiredMcpServerNames, preservedMcpServerNames }),
+            options => syncConfig({ ...options, retiredMcpServerNames, preservedMcpServerNames, mcpDisabledMarkerChange }),
             () => getMcpStore().getEnabledServers().length,
             context,
           ),
@@ -2180,6 +2181,7 @@ if (agentBridgeArgv) {
     readExtensionDefinition: id => getMcpServices().readExtensionDefinition(id),
     getNativeMcpServerNames: strict =>
       readNativeMcpServerNames(getOpenClawEngineManager().getConfigPath(), strict),
+    getNativeDisabledMcpServerNames: () => readNativeDisabledMcpServerNames(getOpenClawEngineManager().getConfigPath()),
     discoverExternalServers: async () => {
       const manager = getOpenClawEngineManager();
       const configPath = manager.getConfigPath();
@@ -2524,6 +2526,7 @@ if (agentBridgeArgv) {
   });
   let mainWindowCreationReady = false;
   let repairApplicationUrl: string | undefined;
+  let initializationWindow: InitializationWindow | undefined;
   let repairDiagnosticsPending = false;
   const presentRequestedRepairDiagnostics = () => {
     const url = getRepairApplicationUrl();
@@ -2535,7 +2538,9 @@ if (agentBridgeArgv) {
   };
   const getRepairApplicationUrl = () => isDev
     ? getDevServerUrlFromCommandLine([DEV_SERVER_URL_SWITCH + '=' + devServerUrl]) ?? undefined
-    : repairApplicationUrl;
+    : initializationWindow && initializationWindow.window === mainWindow
+      ? initializationWindow.getApplicationUrl()
+      : repairApplicationUrl;
   const getTrayWindow = () => {
     if (appShutdown.isQuitting() || !mainWindow || startupWindowHandoff.requestShow(mainWindow)) return null;
     return mainWindow;
@@ -2801,6 +2806,11 @@ if (agentBridgeArgv) {
     getTrustedUrl: getRepairApplicationUrl,
     getGatewayPid: () => openClawEngineManager?.getGatewayProcessId(),
     getGatewayFailed: () => openClawEngineManager?.getStatus().phase === EnginePhase.Error,
+    gatewayConfigRecoveryAvailable: () => {
+      const manager = openClawEngineManager;
+      const phase = manager?.getStatus().phase;
+      return !manager?.getGatewayProcessId() && phase !== EnginePhase.Running && phase !== EnginePhase.Starting;
+    },
   });
   let storageRelocation: StorageRelocationController | undefined;
   registerStorageRelocationHandlers({
@@ -3013,7 +3023,6 @@ if (agentBridgeArgv) {
     });
   };
 
-  let initializationWindow: InitializationWindow | undefined;
   const createStartupWindow = (): InitializationWindow => {
     const startup = createInitializationWindow({
       appName: APP_NAME,

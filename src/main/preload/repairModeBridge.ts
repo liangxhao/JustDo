@@ -42,6 +42,10 @@ export function createApplicationRepairMode(): ApplicationRepairModeApi {
   });
   return {
     ...sharedRepairMode,
+    inspectGatewayConfig: () => ipcRenderer.invoke(RepairModeIpc.InspectGatewayConfig),
+    selectGatewayConfig: () => ipcRenderer.invoke(RepairModeIpc.SelectGatewayConfig),
+    applyGatewayConfig: planId => ipcRenderer.invoke(RepairModeIpc.ApplyGatewayConfig, planId),
+    openGatewayConfig: () => ipcRenderer.invoke(RepairModeIpc.OpenGatewayConfig),
     onOpenDiagnostics: callback => {
       callbacks.add(callback);
       if (pendingOpen) {

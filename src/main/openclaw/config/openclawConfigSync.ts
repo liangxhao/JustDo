@@ -133,7 +133,11 @@ import {
   buildOpenClawHookConfig,
   buildOpenClawMcpServers,
 } from './plugins/mcpProjection';
-import { mergeNativeMcpOverrides } from './plugins/nativeMcpOverrides';
+import {
+  type McpDisabledMarkerChange,
+  mergeNativeMcpOverrides,
+  nativeDisabledMcpServerNames,
+} from './plugins/nativeMcpOverrides';
 import {
   applyDefaultOpenClawPluginEntries,
   buildDefaultOpenClawPluginEntries,
@@ -451,6 +455,7 @@ export class OpenClawConfigSync {
       workspaceInventory?: WorkspaceExtensionInventory;
       allowExpiredBuiltinSnapshot?: true;
       coldStorageDefaultSource?: NativeConfigSourceRevision;
+      mcpDisabledMarkerChange?: McpDisabledMarkerChange;
     },
   ): OpenClawConfigSyncResult {
     if (reason === BuiltinModelSyncReason.AuthLogout) return this.syncLoggedOutConfig(context);
@@ -493,9 +498,12 @@ export class OpenClawConfigSync {
       this.decisionSelection = selection;
       const result = this.syncConfiguration(
         reason, extensionMcpNames, retiredMcpNames, context?.workspaceInventory, context?.retiredLanguageProviderIds,
-        context?.coldStorageDefaultSource,
+        context?.coldStorageDefaultSource, context?.mcpDisabledMarkerChange,
       );
       if (!result.ok) return result;
+      if (context?.mcpDisabledMarkerChange?.kind === 'replace' && result.publication) {
+        context.mcpDisabledMarkerChange.recordPublication(result.publication.isCurrent);
+      }
       if (!selection) this.restoreUnmanagedDecision = undefined;
       this.decisionSelectionToRelease = undefined;
       if (videoSelection === undefined) this.restoreUnmanagedVideo = undefined;
@@ -1026,6 +1034,7 @@ export class OpenClawConfigSync {
     workspaceInventory: WorkspaceExtensionInventory | undefined,
     retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
     coldStorageDefaultSource?: NativeConfigSourceRevision,
+    mcpDisabledMarkerChange?: McpDisabledMarkerChange,
   ): OpenClawConfigSyncResult {
     const configPath = this.engineManager.getConfigPath();
     const isAuthLogin = reason === BuiltinModelSyncReason.AuthLogin;
@@ -1037,6 +1046,27 @@ export class OpenClawConfigSync {
       // Malformed source is handled by the existing projection recovery.
     }
     const existingConfig = isRecord(parsedConfig) ? migrateLegacyPluginPromptPermissions(parsedConfig) : null;
+    const disabledMcpNames = nativeDisabledMcpServerNames(existingConfig);
+    if (mcpDisabledMarkerChange) {
+      const { name } = mcpDisabledMarkerChange;
+      if (
+        (mcpDisabledMarkerChange.kind === 'replace' && !disabledMcpNames.has(name)) ||
+        (mcpDisabledMarkerChange.kind === 'restore' && !mcpDisabledMarkerChange.isCurrent())
+      ) {
+        return {
+          ok: false, changed: false, configChanged: false, configPath,
+          error: 'The native MCP configuration changed before publication.',
+        };
+      }
+      if (mcpDisabledMarkerChange.kind === 'replace') disabledMcpNames.delete(name);
+      else disabledMcpNames.add(name);
+    }
+    const storedMcpServers = this.getMcpServers?.() ?? [];
+    const mcpServerRecords = disabledMcpNames.size
+      ? storedMcpServers.filter(server => !disabledMcpNames.has(server.name))
+      : storedMcpServers;
+    const restoredDisabledMarkerName = mcpDisabledMarkerChange?.kind === 'restore' ? mcpDisabledMarkerChange.name : undefined;
+    const trackMcpPublication = mcpDisabledMarkerChange?.kind === 'replace';
     const existingPlugins = configRecord(existingConfig?.plugins);
     const existingSkills = configRecord(existingConfig?.skills);
     const coworkConfig = this.getCoworkConfig();
@@ -1072,7 +1102,7 @@ export class OpenClawConfigSync {
       return this.writeMinimalConfig(
         configPath, currentContent, existingConfig, reason,
         extensionMcpNames, retiredMcpNames, workspaceInventory, memoryEmbedding, retiredLanguageProviderIds,
-        coldStorageDefaultSource,
+        coldStorageDefaultSource, mcpServerRecords, restoredDisabledMarkerName, trackMcpPublication,
       );
     }
 
@@ -1208,7 +1238,6 @@ export class OpenClawConfigSync {
     );
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
     const externalAgentSettings = this.getExternalAgentSettings();
-    const mcpServerRecords = this.getMcpServers?.() ?? [];
     const localTtsConfig = this.getLocalTtsConfig();
     const managedTtsConfig = resolveManagedOpenClawTtsConfig(
       existingConfig,
@@ -1234,6 +1263,7 @@ export class OpenClawConfigSync {
       buildOpenClawMcpServers(mcpServerRecords, agentRuntimeSettings.mcp.requestTimeoutSeconds),
       extensionMcpNames,
       retiredMcpNames,
+      restoredDisabledMarkerName,
     );
     const availableExtensionIds = listAvailableOpenClawExtensionIds(
       this.engineManager.getStateDir(),
@@ -1470,7 +1500,7 @@ export class OpenClawConfigSync {
       agentRuntimeSettings, existingConfig);
     const workshopConfig = projectManagedSkillWorkshopConfig(configToPersist, isBundledAvailable);
     const verified = this.publishProjectedConfig(configPath, currentContent, existingConfig, workshopConfig,
-      undefined, builtinCredentialSessionId !== undefined, coldStorageDefaultSource);
+      undefined, builtinCredentialSessionId !== undefined || trackMcpPublication, coldStorageDefaultSource);
     if (!verified.ok) return verified;
 
     return {
@@ -1669,6 +1699,9 @@ export class OpenClawConfigSync {
     },
     retiredLanguageProviderIds: ReadonlySet<string> = new Set(),
     coldStorageDefaultSource?: NativeConfigSourceRevision,
+    mcpServerRecords: McpServerRecord[] = this.getMcpServers?.() ?? [],
+    restoredDisabledMarkerName?: string,
+    trackMcpPublication = false,
   ): OpenClawConfigSyncResult {
     const coworkConfig = this.getCoworkConfig();
     const existingForProjection = previousConfig
@@ -1687,7 +1720,6 @@ export class OpenClawConfigSync {
     const agentRuntimeSettings = this.getAgentRuntimeSettings();
     const browserMode = normalizeBrowserMode(this.getBrowserMode?.());
     const externalAgentSettings = this.getExternalAgentSettings();
-    const mcpServerRecords = this.getMcpServers?.() ?? [];
     const hookConfig = buildOpenClawHookConfig(this.getHooks?.() ?? []);
     const connectivityConfig = buildManagedOpenClawConnectivityConfig(
       browserMode,
@@ -1812,7 +1844,7 @@ export class OpenClawConfigSync {
       };
       minimalConfig.mcp = buildManagedMcpConfig(
         previousConfig.mcp,
-        mergeNativeMcpOverrides(previousConfig, mcpServers, extensionMcpNames, retiredMcpNames),
+        mergeNativeMcpOverrides(previousConfig, mcpServers, extensionMcpNames, retiredMcpNames, restoredDisabledMarkerName),
         agentRuntimeSettings.mcp,
       );
       for (const key of ['worktreeRoot', 'worktreeAcceleration']) {
@@ -1880,7 +1912,7 @@ export class OpenClawConfigSync {
       );
       const result = this.publishProjectedConfig(
         configPath, currentContent, previousConfig, projected,
-        undefined, credential.builtinCredentialSessionId !== undefined, coldStorageDefaultSource,
+        undefined, credential.builtinCredentialSessionId !== undefined || trackMcpPublication, coldStorageDefaultSource,
       );
       if (!result.ok) return result;
       const secretsChanged = memory.secretsChanged || credential.secretsChanged;
@@ -2037,7 +2069,7 @@ export class OpenClawConfigSync {
                 session: buildManagedOpenClawSessionConfig(canonicalExisting.session, ownsConfigInclude(canonicalExisting)),
                 mcp: buildManagedMcpConfig(
                   canonicalExisting.mcp,
-                  mergeNativeMcpOverrides(canonicalExisting, mcpServers, extensionMcpNames, retiredMcpNames),
+                  mergeNativeMcpOverrides(canonicalExisting, mcpServers, extensionMcpNames, retiredMcpNames, restoredDisabledMarkerName),
                   agentRuntimeSettings.mcp,
                 ),
                 update: connectivityConfig.update,

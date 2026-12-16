@@ -3,6 +3,7 @@ export {
   discoverExtensionMcpOverrideNamesForConfigSync,
   discoverExtensionMcpServers,
   discoverNativeMcpDataBindings,
+  readNativeDisabledMcpServerNames,
   readNativeMcpServerNames,
 } from './extensionMcpDiscovery';
 export { syncMcpConfigAfterMutation } from './mcpConfigSyncService';

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { GatewayConfigRecoveryKind, RepairFindingCode } from '@shared/app/repairMode';
 import type {
   EngineDiagnosticReport,
   EngineDiagnosticResult,
@@ -43,6 +44,10 @@ describe('engine diagnostics modal', () => {
   const collect = vi.fn();
   const cancel = vi.fn();
   const clipboard = vi.fn();
+  const inspectGatewayConfig = vi.fn();
+  const selectGatewayConfig = vi.fn();
+  const applyGatewayConfig = vi.fn();
+  const openGatewayConfig = vi.fn();
   const props = {
     status: { ...report.context.status, diagnosticId: report.context.id },
     commandError: null,
@@ -64,6 +69,18 @@ describe('engine diagnostics modal', () => {
     });
   });
   afterEach(() => cleanup());
+
+  function enableConfigRecovery() {
+    const repairMode = {
+      inspectGatewayConfig,
+      selectGatewayConfig,
+      applyGatewayConfig,
+      openGatewayConfig,
+      scan: vi.fn(),
+    };
+    Object.assign(window.electron, { repairMode });
+    return repairMode;
+  }
 
   it('automatically collects on open and copies the displayed evidence and gaps', async () => {
     render(
@@ -174,5 +191,71 @@ describe('engine diagnostics modal', () => {
     expect(await screen.findByText('engineDiagnosticsCopyFailed')).toBeTruthy();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
+  it('previews the damaged MCP and starts maintenance only after confirmation', async () => {
+    const repairMode = enableConfigRecovery();
+    inspectGatewayConfig.mockResolvedValue({
+      canOpenConfig: true,
+      option: {
+        planId: 'mcp-recovery',
+        kind: GatewayConfigRecoveryKind.IsolateMcp,
+        serverName: 'local-tools',
+        field: 'mcp.servers.local-tools.args',
+      },
+    });
+    applyGatewayConfig.mockResolvedValue(true);
+    render(<EngineDiagnosticsModal {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'engineConfigRecoveryCheck' }));
+    expect(await screen.findByText('mcp.servers.local-tools.args')).toBeTruthy();
+    expect(applyGatewayConfig).not.toHaveBeenCalled();
+    expect(repairMode.scan).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'engineConfigRecoveryConfirm' }));
+    expect(await screen.findByText('engineConfigRecoveryHandoff')).toBeTruthy();
+    expect(applyGatewayConfig).toHaveBeenCalledExactlyOnceWith('mcp-recovery');
+    expect(props.onStart).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: 'engineStart' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('offers the active configuration file when there is no verified repair', async () => {
+    enableConfigRecovery();
+    inspectGatewayConfig.mockResolvedValue({
+      finding: RepairFindingCode.ConfigInvalid,
+      canOpenConfig: true,
+    });
+    openGatewayConfig.mockResolvedValue(true);
+    render(<EngineDiagnosticsModal {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'engineConfigRecoveryCheck' }));
+    const open = await screen.findByRole('button', { name: 'engineConfigRecoveryOpen' });
+    expect(screen.queryByRole('button', { name: 'engineConfigRecoveryConfirm' })).toBeNull();
+    fireEvent.click(open);
+
+    expect(openGatewayConfig).toHaveBeenCalledExactlyOnceWith();
+    expect(applyGatewayConfig).not.toHaveBeenCalled();
+  });
+
+  it('shows a preview for a chosen file and clears a stale plan after a refused handoff', async () => {
+    enableConfigRecovery();
+    selectGatewayConfig.mockResolvedValue({
+      canOpenConfig: true,
+      option: { planId: 'verified-file', kind: GatewayConfigRecoveryKind.ReplaceFromFile },
+    });
+    applyGatewayConfig.mockResolvedValue(false);
+    render(<EngineDiagnosticsModal {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'engineConfigRecoverySelect' }));
+    expect(await screen.findByText('engineConfigRecoverySelectedPreview')).toBeTruthy();
+    expect(applyGatewayConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'engineConfigRecoveryConfirm' }));
+
+    expect(await screen.findByText('engineConfigRecoveryApplyFailed')).toBeTruthy();
+    expect(applyGatewayConfig).toHaveBeenCalledExactlyOnceWith('verified-file');
+    expect(screen.queryByRole('button', { name: 'engineConfigRecoveryConfirm' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'windowClose' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

@@ -28,6 +28,10 @@ export type RepairScanStep = (typeof RepairScanStep)[keyof typeof RepairScanStep
 export const RepairFindingCode = {
   ConfigLegacyBinding: 'configLegacyBinding',
   ConfigRecoverablePrefix: 'configRecoverablePrefix',
+  ConfigMcpIsolation: 'configMcpIsolation',
+  ConfigRestoreBackup: 'configRestoreBackup',
+  ConfigReplaceFromFile: 'configReplaceFromFile',
+  ConfigCandidateInvalid: 'configCandidateInvalid',
   ConfigInvalid: 'configInvalid',
   ConfigUnreadable: 'configUnreadable',
   ProductIndexes: 'productIndexes',
@@ -44,6 +48,25 @@ export const RepairFindingCode = {
   CheckUnavailable: 'checkUnavailable',
 } as const;
 export type RepairFindingCode = (typeof RepairFindingCode)[keyof typeof RepairFindingCode];
+
+export const GatewayConfigRecoveryKind = {
+  IsolateMcp: 'isolateMcp',
+  RestoreBackup: 'restoreBackup',
+  ReplaceFromFile: 'replaceFromFile',
+} as const;
+export type GatewayConfigRecoveryKind = (typeof GatewayConfigRecoveryKind)[keyof typeof GatewayConfigRecoveryKind];
+
+export type GatewayConfigRecoveryInspection = {
+  finding?: RepairFindingCode;
+  canOpenConfig: boolean;
+  option?: {
+    planId: string;
+    kind: GatewayConfigRecoveryKind;
+    serverName?: string;
+    field?: string;
+    backupAt?: number;
+  };
+};
 
 export type RepairFinding = {
   code: RepairFindingCode;
@@ -77,6 +100,10 @@ export const RepairModeIpc = {
   OpenDiagnostics: 'repair-mode:open-diagnostics',
   ReadStartupVerification: 'repair-mode:read-startup-verification',
   StartupVerificationReady: 'repair-mode:startup-verification-ready',
+  InspectGatewayConfig: 'repair-mode:inspect-gateway-config',
+  SelectGatewayConfig: 'repair-mode:select-gateway-config',
+  ApplyGatewayConfig: 'repair-mode:apply-gateway-config',
+  OpenGatewayConfig: 'repair-mode:open-gateway-config',
 } as const;
 
 export interface RepairModeApi {
@@ -87,6 +114,10 @@ export interface RepairModeApi {
 }
 
 export interface ApplicationRepairModeApi extends RepairModeApi {
+  inspectGatewayConfig(): Promise<GatewayConfigRecoveryInspection>;
+  selectGatewayConfig(): Promise<GatewayConfigRecoveryInspection | null>;
+  applyGatewayConfig(planId: string): Promise<boolean>;
+  openGatewayConfig(): Promise<boolean>;
   onOpenDiagnostics(listener: () => void): () => void;
   onStartupVerification(listener: (outcome: RepairStartupVerificationOutcome) => void): () => void;
 }

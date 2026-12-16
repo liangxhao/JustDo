@@ -10,6 +10,7 @@ import {
   type RepairStatus,
 } from '../../shared/app/repairMode';
 import { resolvePreparedWindowsGatewayLauncher } from '../openclaw/runtime/launch/preparedGatewayRuntime';
+import { type GatewayConfigRecoveryCode, readApprovedGatewayConfig } from './gatewayConfigRecovery';
 import { type ConfigurationRepairCandidate, inspectRepairConfiguration } from './repairConfiguration';
 import {
   applyRepairConfiguration,
@@ -18,7 +19,7 @@ import {
 import { repairFileStat } from './repairFiles';
 import { hasInterruptedRepair } from './repairModePaths';
 import { runRepairProductIndexes, scanRepairProductDatabase } from './repairProductWorkerClient';
-import { canLockRepairConfiguration } from './repairRuntimeConfigLock';
+import { canLockRepairConfiguration, withRepairGatewayConfigOwner } from './repairRuntimeConfigLock';
 
 type RepairTarget = {
   kind: 'configuration' | 'productIndexes';
@@ -28,6 +29,7 @@ type RepairTarget = {
 export type RepairHandoffPlan = {
   id: string;
   targets: readonly RepairTarget[];
+  gatewayConfigCode?: GatewayConfigRecoveryCode;
 };
 
 type PreparedPlan = {
@@ -124,9 +126,22 @@ export class RepairService {
 
   resume(approved: RepairHandoffPlan): Promise<RepairStatus> {
     if (this.options.mode !== RepairMode.Maintenance) return Promise.resolve(this.status);
-    return this.run(async () => this.authorized()
-      ? this.performScan(approved)
-      : this.block(RepairFindingCode.RetirementUnconfirmed));
+    return this.run(async () => {
+      if (!this.authorized()) return this.block(RepairFindingCode.RetirementUnconfirmed);
+      return approved.gatewayConfigCode ? this.resumeGatewayConfig(approved) : this.performScan(approved);
+    });
+  }
+
+  private async resumeGatewayConfig(approved: RepairHandoffPlan): Promise<RepairStatus> {
+    const context = this.configurationContext();
+    if (!context) return this.block(RepairFindingCode.ProfileUnavailable);
+    if (hasInterruptedRepair(context.controlRoot)) return this.block(RepairFindingCode.RepairInterrupted);
+    this.publish(RepairPhase.Scanning, [], { step: RepairScanStep.Configuration });
+    const configuration = await readApprovedGatewayConfig(
+      context.dataRoot, context.controlRoot, context.runtimeRoot, approved,
+    );
+    if (!configuration) return this.block(RepairFindingCode.PlanChanged);
+    return this.applyPreparedPlan({ receipt: approved, configuration }, [finding(configuration.code, true)]);
   }
 
   private run(operation: () => Promise<RepairStatus>): Promise<RepairStatus> {
@@ -232,7 +247,14 @@ export class RepairService {
     if (configuration) {
       const context = this.configurationContext();
       if (!context) return this.block(RepairFindingCode.ProfileUnavailable);
-      const result = await applyRepairConfiguration(context, configuration, onRepairing, onRechecking);
+      const result = plan.receipt.gatewayConfigCode
+        ? await withRepairGatewayConfigOwner(context.runtimeRoot, configuration.filename, assertCurrent =>
+            applyRepairConfiguration({ ...context, canWrite: () => {
+              assertCurrent();
+              return context.canWrite();
+            } }, configuration, onRepairing, onRechecking),
+          ).catch(() => ({ applied: false as const, finding: RepairFindingCode.RetirementUnconfirmed }))
+        : await applyRepairConfiguration(context, configuration, onRepairing, onRechecking);
       if (result.applied === true) {
         repaired.push(configuration.code);
       } else {

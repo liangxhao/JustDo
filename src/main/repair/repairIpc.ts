@@ -1,8 +1,22 @@
 import { type BrowserWindow, clipboard, ipcMain, type IpcMainInvokeEvent } from 'electron';
 
-import { RepairModeIpc, type RepairStartupVerificationOutcome, type RepairStatus } from '../../shared/app/repairMode';
+import {
+  type ApplicationRepairModeApi,
+  RepairModeIpc,
+  type RepairStartupVerificationOutcome,
+  type RepairStatus,
+} from '../../shared/app/repairMode';
 import { isRepairRequestId } from './repairHandoff';
 import type { RepairService } from './repairService';
+
+type GatewayConfigRecoveryApi = Pick<ApplicationRepairModeApi,
+  'inspectGatewayConfig' | 'selectGatewayConfig' | 'applyGatewayConfig' | 'openGatewayConfig'>;
+
+const gatewayConfigReadChannels = [
+  [RepairModeIpc.InspectGatewayConfig, 'inspectGatewayConfig'],
+  [RepairModeIpc.SelectGatewayConfig, 'selectGatewayConfig'],
+  [RepairModeIpc.OpenGatewayConfig, 'openGatewayConfig'],
+] as const;
 
 export function registerRepairModeIpc(deps: {
   getWindow: () => BrowserWindow | null;
@@ -12,6 +26,7 @@ export function registerRepairModeIpc(deps: {
   runWork?: (operation: () => Promise<RepairStatus>) => Promise<RepairStatus>;
   startApplication?: () => boolean | Promise<boolean>;
   takeStartupVerification?: () => RepairStartupVerificationOutcome | null;
+  gatewayConfigRecovery?: GatewayConfigRecoveryApi;
 }): () => void {
   function assertCaller(event: IpcMainInvokeEvent): void {
     const window = deps.getWindow();
@@ -75,6 +90,22 @@ export function registerRepairModeIpc(deps: {
       return takeStartupVerification();
     });
   }
+  const recovery = deps.gatewayConfigRecovery;
+  if (recovery) {
+    for (const [channel, method] of gatewayConfigReadChannels) {
+      ipcMain.handle(channel, (event, ...args: unknown[]) => {
+        if (args.length) throw new Error('Invalid configuration recovery request.');
+        assertCaller(event);
+        return recovery[method]();
+      });
+    }
+    ipcMain.handle(RepairModeIpc.ApplyGatewayConfig, (event, ...args: unknown[]) => {
+      const [planId] = args;
+      if (args.length !== 1 || !isRepairRequestId(planId)) throw new Error('Invalid configuration recovery plan.');
+      assertCaller(event);
+      return recovery.applyGatewayConfig(planId);
+    });
+  }
   return () => {
     ipcMain.removeHandler(RepairModeIpc.Scan);
     ipcMain.removeHandler(RepairModeIpc.Apply);
@@ -84,5 +115,9 @@ export function registerRepairModeIpc(deps: {
       ipcMain.removeHandler(RepairModeIpc.StartApplication);
     }
     if (deps.takeStartupVerification) ipcMain.removeHandler(RepairModeIpc.ReadStartupVerification);
+    if (recovery) {
+      for (const [channel] of gatewayConfigReadChannels) ipcMain.removeHandler(channel);
+      ipcMain.removeHandler(RepairModeIpc.ApplyGatewayConfig);
+    }
   };
 }

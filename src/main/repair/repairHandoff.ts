@@ -7,6 +7,7 @@ import { StartupStage } from '../../shared/app/startup/routing';
 import { restrictCredentialDirectory } from '../openclaw/config/models/providerSecretFile';
 import { readStartupJournal, STARTUP_STATE_FILE } from '../startup/routing/startupState';
 import { assertCanonicalDirectory, readStorageDirectoryIdentity } from '../storage/relocationState';
+import { discardStagedGatewayConfig, isGatewayConfigRecoveryCode } from './gatewayConfigRecovery';
 import { REPAIR_CONTROL_DIRECTORY } from './repairModePaths';
 import type { RepairHandoffPlan } from './repairService';
 
@@ -70,7 +71,9 @@ function isPlan(value: unknown): value is RepairHandoffPlan {
     value.targets.every(target => isRecord(target) &&
       (target.kind === 'configuration' || target.kind === 'productIndexes') &&
       typeof target.fingerprint === 'string' && /^[a-f0-9]{64}$/u.test(target.fingerprint)) &&
-    new Set(value.targets.map(target => target.kind)).size === value.targets.length;
+    new Set(value.targets.map(target => target.kind)).size === value.targets.length &&
+    (value.gatewayConfigCode === undefined || (isGatewayConfigRecoveryCode(value.gatewayConfigCode) &&
+      value.targets.length === 1 && value.targets[0].kind === 'configuration'));
 }
 
 function isBaseRecord(value: unknown): value is Record<string, unknown> {
@@ -215,6 +218,7 @@ export function consumeRepairHandoffPlan(controlRoot: string, expected: string):
 export function retireRepairHandoff(controlRoot: string, expected: string): void {
   const request = readRepairHandoff(controlRoot);
   if (!request || request.id !== expected) throw new Error('Repair handoff changed.');
+  if (request.plan?.gatewayConfigCode) discardStagedGatewayConfig(controlRoot, request.plan.id);
   fs.unlinkSync(path.join(controlRoot, HANDOFF_FILE));
 }
 

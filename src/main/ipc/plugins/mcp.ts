@@ -16,6 +16,7 @@ import {
   PluginOperationStage,
   toPluginOperationStage,
 } from '../../../shared/plugins/pluginOperation';
+import type { McpDisabledMarkerChange } from '../../openclaw/config/plugins/nativeMcpOverrides';
 import { listManagedOpenClawPluginIds } from '../../openclaw/config/plugins/pluginProjection';
 import type { PluginInstallationService } from '../../plugins/installation';
 import { PluginInstallOrigin } from '../../plugins/installation';
@@ -36,6 +37,7 @@ type SyncMcpConfig = (
   retiredMcpServerNames?: readonly string[],
   context?: PluginOperationContext,
   preservedMcpServerNames?: readonly string[],
+  mcpDisabledMarkerChange?: McpDisabledMarkerChange,
 ) => Promise<{ tools: number; error?: string }>;
 
 interface McpHandlerDependencies {
@@ -50,6 +52,7 @@ interface McpHandlerDependencies {
   listExtensionServers: () => Promise<ExtensionProvidedMcpServer[]>;
   readExtensionDefinition: (id: string) => Promise<Record<string, unknown> | null>;
   getNativeMcpServerNames?: (strict?: boolean) => ReadonlySet<string>;
+  getNativeDisabledMcpServerNames?: () => ReadonlySet<string>;
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>;
   getManagedPluginIds?: () => string[];
   discoverExternalServers: () => void | Promise<void>;
@@ -76,6 +79,7 @@ export const registerMcpHandlers = ({
   listExtensionServers,
   readExtensionDefinition,
   getNativeMcpServerNames = () => new Set(),
+  getNativeDisabledMcpServerNames = () => new Set(),
   requestGateway,
   getManagedPluginIds = listManagedOpenClawPluginIds,
   discoverExternalServers,
@@ -86,12 +90,13 @@ export const registerMcpHandlers = ({
   ): Promise<T> =>
     runConfigMutationExclusive(syncConfig => {
       const projectionNames = new Set(getStore().listServers().map(server => server.name));
-      return operation((_retiredNames, context) => {
+      return operation((_retiredNames, context, _preservedNames, disabledMarkerChange) => {
         const currentNames = new Set(getStore().listServers().map(server => server.name));
         // A rollback must also retire names projected by the failed attempt.
         for (const name of currentNames) projectionNames.add(name);
         const retiredNames = [...projectionNames].filter(name => !currentNames.has(name));
         const nativeNames = [...getNativeMcpServerNames()].filter(name => !projectionNames.has(name));
+        if (disabledMarkerChange) return syncConfig(retiredNames, context, nativeNames, disabledMarkerChange);
         if (nativeNames.length) return syncConfig(retiredNames, context, nativeNames);
         return context ? syncConfig(retiredNames, context) : syncConfig(retiredNames);
       });
@@ -101,10 +106,18 @@ export const registerMcpHandlers = ({
     rollback: () => void,
     report?: (stage: PluginOperationStage) => void,
     context?: PluginOperationContext,
+    disabledMarkerName?: string,
   ): Promise<void> => {
-    const synchronize = () => (context ? syncConfig(undefined, context) : syncConfig());
+    let ownsPublication: (() => boolean) | undefined;
+    const synchronize = (markerChange?: McpDisabledMarkerChange) => {
+      if (markerChange) return syncConfig(undefined, context, undefined, markerChange);
+      return context ? syncConfig(undefined, context) : syncConfig();
+    };
     try {
-      const result = await synchronize();
+      const result = await synchronize(disabledMarkerName === undefined ? undefined : {
+        kind: 'replace', name: disabledMarkerName,
+        recordPublication: isCurrent => { ownsPublication = isCurrent; },
+      });
       if (result.error) throw new Error(result.error);
     } catch (error) {
       report?.(PluginOperationStage.ROLLING_BACK);
@@ -120,9 +133,16 @@ export const registerMcpHandlers = ({
         );
       }
       try {
-        const result = await synchronize();
-        if (result.error) throw new Error(result.error);
-        configurationRestored = true;
+        if (disabledMarkerName !== undefined && !ownsPublication) {
+          configurationRestored = getNativeDisabledMcpServerNames().has(disabledMarkerName);
+          if (!configurationRestored) throw new Error('The native MCP configuration changed before recovery.');
+        } else {
+          const result = await synchronize(ownsPublication && disabledMarkerName !== undefined ? {
+            kind: 'restore', name: disabledMarkerName, isCurrent: ownsPublication,
+          } : undefined);
+          if (result.error) throw new Error(result.error);
+          configurationRestored = true;
+        }
       } catch (rollbackError) {
         rollbackErrors.push(
           rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
@@ -161,18 +181,28 @@ export const registerMcpHandlers = ({
     progress.report(PluginOperationStage.QUEUED);
     return runMcpMutationExclusive(syncConfig => {
       progress.report(PluginOperationStage.VALIDATING);
-      return operation(async retiredNames => {
+      return operation(async (retiredNames, _context, _preservedNames, disabledMarkerChange) => {
         if (!rollingBack) progress.report(PluginOperationStage.APPLYING_CONFIGURATION);
+        if (disabledMarkerChange) return syncConfig(retiredNames, context, undefined, disabledMarkerChange);
         return context ? syncConfig(retiredNames, context) : syncConfig(retiredNames);
       }, report);
     })
       .then(progress.result)
       .finally(progress.finish);
   };
-  const listServers = () =>
-    getStore()
-      .listServers()
-      .map(server => ({ ...server, ...getUserMcpManagement() }));
+  const listServers = () => {
+    const servers = getStore().listServers();
+    if (!servers.length) return [];
+    const disabledNames = getNativeDisabledMcpServerNames();
+    return servers.map(server => ({
+      ...server, enabled: server.enabled && !disabledNames.has(server.name), ...getUserMcpManagement(),
+    }));
+  };
+  const editableDisabledMarker = async (name: string): Promise<string | undefined> => {
+    if (!getNativeDisabledMcpServerNames().has(name)) return undefined;
+    if ((await listExtensionServers()).some(server => server.name === name)) throw new Error(MCP_NAME_CONFLICT_ERROR);
+    return name;
+  };
   const refreshServersAfterMutation = () => {
     try {
       return { servers: listServers() };
@@ -329,9 +359,12 @@ export const registerMcpHandlers = ({
           if (!previousState)
             return { success: false, error: 'Installed MCP server was not found' };
           const nextName = request.payload.config.name?.trim();
+          const disabledMarker = request.origin === PluginInstallOrigin.CUSTOM
+            ? await editableDisabledMarker(nextName || previousState.name) : undefined;
           if (
             nextName &&
             nextName !== previousState.name &&
+            !disabledMarker &&
             (await conflictsWithNativeName(nextName))
           ) {
             return { success: false, error: MCP_NAME_CONFLICT_ERROR };
@@ -351,6 +384,7 @@ export const registerMcpHandlers = ({
             () => store.restoreServer(previousState),
             report,
             request.operationContext,
+            disabledMarker,
           );
           return { success: true, pluginId: updated.id };
         }
@@ -362,7 +396,9 @@ export const registerMcpHandlers = ({
         if (!config.transportType) {
           return { success: false, error: 'MCP transport type is required' };
         }
-        if (await conflictsWithNativeName(config.name.trim())) {
+        const disabledMarker = request.origin === PluginInstallOrigin.CUSTOM
+          ? await editableDisabledMarker(config.name.trim()) : undefined;
+        if (!disabledMarker && await conflictsWithNativeName(config.name.trim())) {
           return { success: false, error: MCP_NAME_CONFLICT_ERROR };
         }
         if (
@@ -389,6 +425,7 @@ export const registerMcpHandlers = ({
           },
           report,
           request.operationContext,
+          disabledMarker,
         );
         return { success: true, pluginId: created.id };
       })
@@ -581,12 +618,14 @@ export const registerMcpHandlers = ({
               return { success: false, error: 'MCP server id and enabled state are required' };
             }
             const store = getStore();
-            report(PluginOperationStage.SAVING_CONFIGURATION);
             const previousState = store.getServer(options.id.trim());
-            if (!previousState || !store.setEnabled(options.id.trim(), options.enabled)) {
+            if (!previousState) return { success: false, error: 'MCP server was not found' };
+            const disabledMarker = options.enabled ? await editableDisabledMarker(previousState.name) : undefined;
+            report(PluginOperationStage.SAVING_CONFIGURATION);
+            if (!store.setEnabled(options.id.trim(), options.enabled)) {
               return { success: false, error: 'MCP server was not found' };
             }
-            await syncMcpMutation(syncConfig, () => store.restoreServer(previousState), report);
+            await syncMcpMutation(syncConfig, () => store.restoreServer(previousState), report, undefined, disabledMarker);
             report(PluginOperationStage.REFRESHING_INVENTORY);
             return { success: true, ...refreshServersAfterMutation() };
           } catch (error) {

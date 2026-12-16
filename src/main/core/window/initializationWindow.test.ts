@@ -8,6 +8,7 @@ import {
   INITIALIZATION_WINDOW_ARGUMENT,
 } from '../../../shared/app/initialization';
 import { StartupFailureSource } from '../../../shared/app/startupFailure';
+import { REPAIR_MODE_AVAILABLE_ARGUMENT } from '../../preload/repairModeArguments';
 
 const electronMocks = vi.hoisted(() => ({
   app: { getAppPath: () => '/packaged' }, createWindow: vi.fn(), reportFailure: vi.fn(),
@@ -178,6 +179,19 @@ test('keeps an ordinary startup failure in ordinary mode even in a transient win
   expect(electronMocks.createWindow.mock.calls[0][0].webPreferences.additionalArguments).toEqual([
     INITIALIZATION_WINDOW_ARGUMENT,
   ]);
+});
+
+test('exposes configuration recovery to the current transient renderer host', () => {
+  const startup = createInitializationWindow({ ...options, enterRepairMode: () => true });
+  const publishUrl = vi.mocked(loadPackagedRenderer).mock.calls[0][3];
+  const applicationUrl = 'http://127.0.0.1:45001/index.html';
+
+  publishUrl(applicationUrl);
+  expect(startup.getApplicationUrl()).toBe(applicationUrl);
+  expect(electronMocks.createWindow.mock.calls[0][0].webPreferences.additionalArguments).toContain(REPAIR_MODE_AVAILABLE_ARGUMENT);
+
+  publishUrl(undefined);
+  expect(startup.getApplicationUrl()).toBeUndefined();
 });
 
 test('admits only its own packaged page and revokes admission when the host closes', async () => {

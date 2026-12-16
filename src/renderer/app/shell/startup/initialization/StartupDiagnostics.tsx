@@ -26,11 +26,19 @@ const EngineDiagnostics = lazy(() =>
 
 type Props = { engine: ReturnType<typeof useStartupEngine> };
 
+export function canViewStartupEngineReason(engine: Props['engine']): boolean {
+  const { status, commandError } = engine;
+  return Boolean(status && (
+    status.phase === EnginePhase.Error || commandError ||
+    (status.phase === EnginePhase.Starting && status.restarting && status.diagnosticId)
+  ));
+}
+
 export function StartupEngineNotice({ engine }: Props) {
   if (!engine.status) return null;
   const failed = engine.status.phase === EnginePhase.Error || Boolean(engine.commandError);
   const recovering = engine.status.phase === EnginePhase.Starting && engine.status.restarting;
-  const canViewReason = failed || Boolean(recovering && engine.status.diagnosticId);
+  const canViewReason = canViewStartupEngineReason(engine);
   const memoryFailure = engine.status.failureReason === EngineFailureReason.MemoryAllocation;
   if (!canViewReason && !memoryFailure) return null;
   const heading = i18nService.t(memoryFailure

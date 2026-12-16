@@ -29,5 +29,5 @@ test('retains native extension overrides and disable markers without resurrectin
   expect(native).toEqual(before);
   expect(
     mergeNativeMcpOverrides(native, {}, new Set(['extension', 'disabled']), new Set(['extension', 'disabled'])),
-  ).toEqual({});
+  ).toEqual({ disabled: { enabled: false } });
 });

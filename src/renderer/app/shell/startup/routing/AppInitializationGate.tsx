@@ -4,6 +4,9 @@ import '../initialization/StartupDiagnostics.css';
 import {
   AppInitializationPhase,
   type AppInitializationState,
+  AppInitializationStep,
+  AppInitializationTask,
+  AppInitializationTaskStatus,
 } from '@shared/app/initialization';
 import { StartupRoute } from '@shared/app/startup/routing';
 import {
@@ -23,9 +26,13 @@ import React, {
 
 import { i18nService } from '@/services/i18n';
 
+import GatewayConfigRecovery from '../../repair/GatewayConfigRecovery';
 import WindowHeader from '../../window/WindowHeader';
 import FirstLaunchGuide from '../initialization/FirstLaunchGuide';
-import StartupDiagnostics, { StartupEngineNotice } from '../initialization/StartupDiagnostics';
+import StartupDiagnostics, {
+  canViewStartupEngineReason,
+  StartupEngineNotice,
+} from '../initialization/StartupDiagnostics';
 import StartupErrorBoundary from '../initialization/StartupErrorBoundary';
 import StartupFailureDetails from '../initialization/StartupFailureDetails';
 import StartupFrame from '../initialization/StartupFrame';
@@ -204,12 +211,19 @@ export default function AppInitializationGate({ children }: { children: React.Re
       : undefined;
   const activity = mainReady && !readError ? rendererActivity : undefined;
   const context = useMemo(() => ({ active: loading, controller }), [controller, loading]);
+  const configurationFailed = state?.tasks?.[AppInitializationTask.Configuration] === AppInitializationTaskStatus.Failed ||
+    (state?.phase === AppInitializationPhase.Failed && state.step === AppInitializationStep.Configuration);
+  const engineFailed = Boolean(state?.enginePreparationFailure) ||
+    (state?.phase === AppInitializationPhase.Failed && state.step === AppInitializationStep.Engine);
   const diagnostics = (
     <>
       {state?.failure && <StartupFailureDetails failure={state.failure} />}
       {rendererError && <StartupFailureDetails failure={rendererError} />}
       {readError && <StartupFailureDetails failure={readError} />}
       <StartupEngineNotice engine={engine} />
+      {(configurationFailed || engineFailed) && !canViewStartupEngineReason(engine) && (
+        <GatewayConfigRecovery />
+      )}
     </>
   );
   return (

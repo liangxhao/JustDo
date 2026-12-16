@@ -15,6 +15,7 @@ import {
   engineLogCoverageText,
 } from './engineDiagnosticsPresentation';
 import { engineMemoryAdvice } from './engineMemoryAdvice';
+import GatewayConfigRecovery from './repair/GatewayConfigRecovery';
 import { openRepairDiagnostics } from './repair/repairModeNavigation';
 
 interface Props {
@@ -35,10 +36,11 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
   const [notice, setNotice] = useState<string>();
   const [copying, setCopying] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [configHandoff, setConfigHandoff] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
+  const close = useRef<() => void>();
+  close.current = configHandoff ? undefined : onClose;
   const titleId = useId();
   const t = (key: string) => i18nService.t(key);
 
@@ -81,7 +83,7 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        close.current();
+        close.current?.();
       }
       if (event.key !== 'Tab') return;
       const buttons = dialog.current?.querySelectorAll<HTMLElement>(
@@ -122,6 +124,7 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
   return (
     <Modal
       onClose={onClose}
+      closeOnBackdrop={!configHandoff}
       overlayClassName="non-draggable fixed inset-0 z-[70] flex items-center justify-center bg-black/50"
       className="mx-4 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-surface text-foreground shadow-xl"
     >
@@ -136,7 +139,7 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
           <h2 id={titleId} className="text-base font-semibold">
             {t('engineDiagnosticsTitle')}
           </h2>
-          <button ref={closeButton} className={button} onClick={onClose}>
+          <button ref={closeButton} className={button} disabled={configHandoff} onClick={onClose}>
             {t('windowClose')}
           </button>
         </header>
@@ -155,6 +158,7 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
               {commandError || status.message || report?.context.status.message || t('engineReasonUnavailable')}
             </p>
           )}
+          <GatewayConfigRecovery key={status.diagnosticId} onHandoffChange={setConfigHandoff} />
           {loading && (
             <p role="status" className="text-secondary">
               {t('engineDiagnosticsCollecting')}
@@ -260,6 +264,7 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
           {window.electron?.repairMode && (
             <button
               className={button}
+              disabled={configHandoff}
               onClick={() => {
                 onClose();
                 openRepairDiagnostics();
@@ -272,7 +277,8 @@ export default function EngineDiagnosticsModal({ status, commandError, onClose, 
             <button
               type="button"
               onClick={onStart}
-              className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              disabled={configHandoff}
+              className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
             >
               {t('engineStart')}
             </button>

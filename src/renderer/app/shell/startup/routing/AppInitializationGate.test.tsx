@@ -134,6 +134,24 @@ function observedModes(container: HTMLElement) {
   return { modes, collect, stop: () => observer.disconnect() };
 }
 
+test('offers configuration recovery when startup fails before an engine diagnostic is available', async () => {
+  bridge(false, Promise.resolve({
+    ...snapshot(false),
+    phase: AppInitializationPhase.Failed,
+    step: AppInitializationStep.Configuration,
+    error: 'OpenClaw configuration is invalid',
+  }));
+  const inspectGatewayConfig = vi.fn().mockResolvedValue({ canOpenConfig: true });
+  Object.assign(window.electron, { repairMode: { inspectGatewayConfig } });
+
+  render(<AppInitializationGate><div>application</div></AppInitializationGate>);
+  fireEvent.click(await screen.findByRole('button', { name: 'engineConfigRecoveryCheck' }));
+
+  expect(await screen.findByRole('button', { name: 'engineConfigRecoveryOpen' })).toBeTruthy();
+  expect(inspectGatewayConfig).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 test.each([true, false])(
   'keeps one presentation from pending snapshot through lazy App and workspace readiness (firstLaunch=%s)',
   async firstLaunch => {

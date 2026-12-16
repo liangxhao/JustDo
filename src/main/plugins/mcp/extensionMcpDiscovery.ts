@@ -4,6 +4,7 @@ import path from 'path';
 
 import { getExtensionManagement, PluginHubScope } from '../../../shared/plugins/management';
 import type { ExtensionProvidedMcpServer } from '../../../shared/plugins/mcp';
+import { nativeDisabledMcpServerNames } from '../../openclaw/config/plugins/nativeMcpOverrides';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import type { NativeMcpDataBinding, NativeMcpDataDeclaration, PackageStdioMcpServer } from '../data/nativeMcpData';
 import { type ExtensionMcpCommandRunner, runExtensionMcpOperation } from './extensionMcpRuntime';
@@ -163,16 +164,15 @@ export const discoverPackageStdioMcpServers = (
 ): Promise<PackageStdioMcpServer[]> =>
   runExtensionMcpOperation(manager, 'package-stdio', JSON.stringify(target));
 
-export const readNativeMcpServerNames = (configPath: string, strict = false): ReadonlySet<string> => {
-  if (!strict && !fs.existsSync(configPath)) return new Set();
+const readNativeMcpConfig = (configPath: string, strict: boolean): unknown => {
   let config: unknown;
   try {
     const content = fs.readFileSync(configPath, 'utf8');
     config = JSON5.parse(content);
   } catch (error) {
-    if (strict && (error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     // Preserve the existing configuration recovery path for syntactically damaged files.
-    if (!strict && error instanceof SyntaxError) return new Set();
+    if (!strict && error instanceof SyntaxError) return undefined;
     throw new Error('Native MCP configuration could not be read for ownership discovery');
   }
   if (strict && (!isRecord(config) ||
@@ -180,12 +180,20 @@ export const readNativeMcpServerNames = (configPath: string, strict = false): Re
       (config.mcp.servers !== undefined && !isRecord(config.mcp.servers)))))) {
     throw new Error('Native MCP configuration could not be read for ownership discovery');
   }
+  return config;
+};
+
+export const readNativeMcpServerNames = (configPath: string, strict = false): ReadonlySet<string> => {
+  const config = readNativeMcpConfig(configPath, strict);
   const servers =
     isRecord(config) && isRecord(config.mcp) && isRecord(config.mcp.servers)
       ? config.mcp.servers
       : {};
   return new Set(Object.keys(servers));
 };
+
+export const readNativeDisabledMcpServerNames = (configPath: string): ReadonlySet<string> =>
+  nativeDisabledMcpServerNames(readNativeMcpConfig(configPath, true));
 
 /** Only resolve extension ownership when native configuration has non-product entries to preserve. */
 export const discoverExtensionMcpOverrideNames = async (

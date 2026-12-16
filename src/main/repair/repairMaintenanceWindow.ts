@@ -18,6 +18,7 @@ import {
 } from '../core/window/renderer/applicationRendererHost';
 import { assertStorageProcessesRetired } from '../storage/relocationProcessRetirement';
 import { readStorageDirectoryIdentity } from '../storage/relocationState';
+import { discardStagedGatewayConfig, isGatewayConfigRecoveryCode } from './gatewayConfigRecovery';
 import { relaunchRepairApplication, type RepairEnvironment } from './repairEnvironment';
 import {
   canRepairProfile,
@@ -169,7 +170,7 @@ export async function runRepairMaintenanceWindow(options: {
       dataRoot,
       appVersion: app.getVersion(),
       verifyGateway: status.repaired.some(code => code === RepairFindingCode.ConfigLegacyBinding ||
-        code === RepairFindingCode.ConfigRecoverablePrefix),
+        code === RepairFindingCode.ConfigRecoverablePrefix || isGatewayConfigRecoveryCode(code)),
       verifyProductDatabase: status.repaired.includes(RepairFindingCode.ProductIndexes),
     });
   };
@@ -255,6 +256,12 @@ export async function runRepairMaintenanceWindow(options: {
         ? getAuthorizedRepairPlan(request, app.getVersion(), profileIdentity)
         : undefined;
       if (plan && request) {
+        if (plan.gatewayConfigCode) {
+          const status = await service.resume(plan);
+          discardStagedGatewayConfig(controlRoot, plan.id);
+          consumeRepairHandoffPlan(controlRoot, request.id);
+          return status;
+        }
         consumeRepairHandoffPlan(controlRoot, request.id);
         return service.resume(plan);
       }

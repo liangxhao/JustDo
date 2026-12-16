@@ -53,6 +53,7 @@ import {
 import { isModelDefaultsSyncReason } from './models/modelDefaultConfigChange';
 import { maintainStartupAuthProfiles } from './models/startupAuthProfileMaintenance';
 import { OpenClawConfigSync } from './openclawConfigSync';
+import type { McpDisabledMarkerChange } from './plugins/nativeMcpOverrides';
 import {
   OPENCLAW_FALLBACK_EXEC_MODE,
   OPENCLAW_FALLBACK_FS_WORKSPACE_ONLY,
@@ -99,6 +100,7 @@ export type SyncOpenClawConfigOptions = {
   discoverExternalMcpServers?: boolean;
   retiredMcpServerNames?: readonly string[];
   preservedMcpServerNames?: readonly string[];
+  mcpDisabledMarkerChange?: McpDisabledMarkerChange;
   retiredProviderIds?: readonly string[];
   modelCatalogAdditions?: readonly LanguageModelCatalogAddition[];
   restoreDecisionModelSnapshot?: boolean;
@@ -860,7 +862,7 @@ export class OpenClawConfigSyncService {
     const status = manager.getStatus();
     if (this.pendingCredentialReload || this.pendingRetiredProviderIds.size > 0 ||
         options.retiredProviderIds?.length || options.retiredMcpServerNames?.length ||
-        options.preservedMcpServerNames?.length ||
+        options.preservedMcpServerNames?.length || options.mcpDisabledMarkerChange ||
         status.phase === EnginePhase.Starting) return completed(unconfirmed());
     const offline = (status.phase === EnginePhase.Ready || status.phase === EnginePhase.Error) &&
       manager.getGatewayProcessId() === null;
@@ -1110,6 +1112,7 @@ export class OpenClawConfigSyncService {
       }),
       workspaceInventory,
       coldStorageDefaultSource,
+      ...(options.mcpDisabledMarkerChange && { mcpDisabledMarkerChange: options.mcpDisabledMarkerChange }),
     });
     const currentAuthSessionId = () => this.deps.getModelAuthSessionId?.() ?? null;
     if (syncResult.ok && syncResult.builtinCredentialSessionId && currentAuthSessionId() === null &&

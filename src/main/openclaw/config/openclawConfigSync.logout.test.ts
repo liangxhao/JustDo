@@ -20,6 +20,7 @@ import { type ConfiguredProviderModel, OMIT_MODEL_THINKING } from '../../../shar
 import { type NativeMcpDataBinding,nativeMcpDataDirectory, prepareNativeMcpData } from '../../plugins/data/nativeMcpData';
 import { EXTENSION_SECRET_PROVIDER } from '../../plugins/extensions/extensionSecretFile';
 import { inspectBundledOpenClawExtensions, inspectLocalOpenClawExtensions } from '../../plugins/extensions/openclawLocalExtensions';
+import type { McpServerRecord } from '../../plugins/mcp';
 import {
   BUILTIN_TOKEN_MIN_REMAINING_SECONDS,
   clearActiveBuiltinModelCredential,
@@ -119,6 +120,7 @@ const createConfigurationFixture = (
   agents: Agent[] = [],
   externalSettings = createDefaultExternalAgentSettings(),
   getEmbeddingModelCategory?: () => unknown,
+  mcpServers: McpServerRecord[] = [],
 ) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-config-contract-'));
   temporaryDirectories.push(stateDir);
@@ -163,6 +165,7 @@ const createConfigurationFixture = (
     getAgents: () => agents,
     getExternalAgentSettings: () => externalSettings,
     getEmbeddingModelCategory,
+    getMcpServers: () => mcpServers,
     getNativeMcpData: () => ({ bindings }),
   } as never);
   return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
@@ -810,6 +813,40 @@ test.each(['full', 'minimal'])(
   // Six real filesystem projections need headroom under concurrent Windows test load.
   15_000,
 );
+
+test.each([true, false])('keeps an isolated MCP server out of startup and ACPX when models are configured=%s', configured => {
+  const settings = createDefaultExternalAgentSettings();
+  settings.shareConfiguredMcpServers = true;
+  const isolated = { enabled: false };
+  const record = (name: string): McpServerRecord => ({
+    id: name, name, enabled: true, transportType: 'stdio', command: 'node', args: [`${name}.mjs`],
+    createdAt: 1, updatedAt: 1,
+  });
+  const f = createConfigurationFixture(configured, 'local', {
+    mcp: { servers: { broken: isolated, extension: isolated } },
+  }, [], [], settings, undefined, [record('broken'), record('working')]);
+  const checkIsolation = () => {
+    const config = f.read();
+    expect(config.mcp.servers).toMatchObject({ broken: isolated, extension: isolated, working: { command: 'node' } });
+    expect(config.plugins.entries.acpx.config.mcpServers).toEqual({ working: { command: 'node', args: ['working.mjs'] } });
+  };
+
+  expect(f.sync.sync('startup').ok).toBe(true);
+  checkIsolation();
+
+  const published = vi.fn();
+  expect(f.sync.sync('mcp-server-changed', undefined, undefined, {
+    mcpDisabledMarkerChange: { kind: 'replace', name: 'broken', recordPublication: published },
+  }).ok).toBe(true);
+  expect(f.read().mcp.servers.broken).toMatchObject({ command: 'node', enabled: true });
+  expect(f.read().mcp.servers.extension).toEqual(isolated);
+  expect(published).toHaveBeenCalledOnce();
+
+  expect(f.sync.sync('mcp-server-changed', undefined, undefined, {
+    mcpDisabledMarkerChange: { kind: 'restore', name: 'broken', isCurrent: published.mock.calls[0][0] },
+  }).ok).toBe(true);
+  checkIsolation();
+});
 
 test('allows users to toggle agent-team independently of required extensions', () => {
   expect(listManagedOpenClawPluginIds()).not.toContain('agent-team');

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RepairFindingCode } from '../../shared/app/repairMode';
-import { inspectRepairConfiguration } from './repairConfiguration';
+import { inspectGatewayConfigRecovery, inspectRepairConfiguration } from './repairConfiguration';
 
 const validation = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async importOriginal => ({
@@ -34,6 +34,8 @@ beforeEach(async () => {
   await mkdir(path.dirname(configPath), { recursive: true });
   await writeFile(binary, '');
   await writeFile(path.join(runtimeRoot, 'openclaw.mjs'), '');
+  await mkdir(path.join(runtimeRoot, 'dist', 'plugin-sdk'), { recursive: true });
+  await writeFile(path.join(runtimeRoot, 'dist', 'plugin-sdk', 'health.js'), '');
   replacement = '';
   validation.mockReset();
   validation.mockImplementation((
@@ -160,6 +162,167 @@ describe('configuration repair candidates', () => {
 
     expect(await inspectRepairConfiguration(selected, runtimeRoot)).toEqual({
       finding: RepairFindingCode.ConfigUnreadable,
+    });
+    expect(validation).not.toHaveBeenCalled();
+  });
+});
+
+function validateByContent(issuesForSource: (text: string) => string[]): void {
+  validation.mockImplementation((
+    _executable: string,
+    _argv: string[],
+    { env }: { env: { OPENCLAW_CONFIG_PATH: string } },
+    callback: ValidationCallback,
+  ) => {
+    void readFile(env.OPENCLAW_CONFIG_PATH, 'utf8').then(text => {
+      const issues = issuesForSource(text).map(issuePath => ({ path: issuePath }));
+      callback(issues.length ? { code: 1 } : null, JSON.stringify({
+        valid: issues.length === 0,
+        path: env.OPENCLAW_CONFIG_PATH,
+        issues,
+      }));
+    });
+  });
+}
+
+describe('Gateway configuration recovery', () => {
+  it('isolates only the MCP definition that native validation found invalid', async () => {
+    const bad = '{ "transport": "broken", "env": { "LITERAL": "$${ESCAPED}" } }';
+    const text = `\uFEFF{\r\n  // User settings\r\n  "mcp": { "servers": { "ok": { "url": "\${CORP_MCP_URL}" }, "broken": ${bad} },\r\n    "apps": { "enabled": true } },\r\n}\r\n`;
+    await writeFile(configPath, text);
+    validateByContent(candidate => candidate.includes(bad) ? ['mcp.servers.broken.transport'] : []);
+
+    const result = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot);
+
+    expect(result).toMatchObject({
+      finding: RepairFindingCode.ConfigMcpIsolation,
+      mcpServerName: 'broken',
+      mcpField: 'transport',
+    });
+    expect(result.candidate?.source.toString('utf8')).toBe(text);
+    expect(result.candidate?.replacement.toString('utf8')).toBe(text.replace(bad, '{"enabled":false}'));
+    expect(await readFile(configPath, 'utf8')).toBe(text);
+    expect(validation).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the read-only startup snapshot for an explicit replacement with an exec SecretRef', async () => {
+    await writeFile(configPath, '{broken');
+    const replacementFile = path.join(fixtureRoot, 'replacement.json');
+    const text = JSON.stringify({
+      gateway: { mode: 'local', auth: { mode: 'token', token: { source: 'exec', provider: 'fixture', id: 'token' } } },
+      secrets: { providers: { fixture: { source: 'exec', command: path.join(fixtureRoot, 'missing.exe'), jsonOnly: true } } },
+    });
+    await writeFile(replacementFile, text);
+
+    const result = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot, { replacementFile });
+
+    expect(result.finding).toBe(RepairFindingCode.ConfigReplaceFromFile);
+    expect(replacement).toBe(text);
+    const [, args, { env }] = validation.mock.calls[0];
+    expect(args).toEqual([
+      '--permission', `--allow-fs-read=${runtimeRoot}`, `--allow-fs-read=${path.dirname(env.OPENCLAW_CONFIG_PATH)}`,
+      '--input-type=module', '--eval', expect.stringContaining('readConfigFileSnapshot'), '--',
+      path.join(runtimeRoot, 'dist', 'plugin-sdk', 'health.js'),
+    ]);
+    expect(env.OPENCLAW_CONFIG_READONLY).toBe('1');
+  });
+
+  it.each([
+    { name: 'an environment-dependent URL', server: { url: '${CORP_MCP_URL}' }, issue: 'mcp.servers.remote.url' },
+    {
+      name: 'an environment-dependent URL with a fallback',
+      server: { url: '${CORP_MCP_URL:-https://fallback.example.invalid}' },
+      issue: 'mcp.servers.remote.url',
+    },
+  ])('does not isolate an MCP definition with $name', async ({ server, issue }) => {
+    const text = JSON.stringify({ mcp: { servers: { remote: server } } });
+    await writeFile(configPath, text);
+    validateByContent(() => [issue]);
+
+    expect(await inspectGatewayConfigRecovery(dataRoot, runtimeRoot)).toEqual({
+      finding: RepairFindingCode.ConfigInvalid,
+    });
+    expect(validation).toHaveBeenCalledTimes(1);
+    expect(await readFile(configPath, 'utf8')).toBe(text);
+  });
+
+  it.each([
+    {
+      text: '{"mcp":{"servers":{"broken":{"transport":false}}}}',
+      issues: ['mcp.servers.broken.transport', 'models.providers.demo'],
+    },
+    {
+      text: '{"mcp":{"servers":{"broken":{"transport":false},"broken.transport":{}}}}',
+      issues: ['mcp.servers.broken.transport'],
+    },
+    {
+      text: '{"mcp":{"servers":{"broken":{"command":"node"},"broken":{"transport":false}}}}',
+      issues: ['mcp.servers.broken.transport'],
+    },
+  ])('preserves definitions when native errors cannot be isolated to one source key', async ({ text, issues }) => {
+    await writeFile(configPath, text);
+    validateByContent(() => issues);
+
+    expect(await inspectGatewayConfigRecovery(dataRoot, runtimeRoot)).toEqual({
+      finding: RepairFindingCode.ConfigInvalid,
+    });
+    expect(await readFile(configPath, 'utf8')).toBe(text);
+    expect(validation).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards isolation when the entire replacement still fails native validation', async () => {
+    const text = '{"mcp":{"servers":{"broken":{"transport":false}}}}';
+    await writeFile(configPath, text);
+    validateByContent(candidate => candidate === text ? ['mcp.servers.broken.transport'] : ['gateway']);
+
+    expect(await inspectGatewayConfigRecovery(dataRoot, runtimeRoot)).toEqual({
+      finding: RepairFindingCode.ConfigInvalid,
+    });
+    expect(validation).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the native backup after validating it when the source cannot be parsed', async () => {
+    await writeFile(configPath, '{"broken":');
+    const backup = `${configPath}.last-good`;
+    const text = '{ "gateway": { "bind": "loopback" } }';
+    await writeFile(backup, text);
+    const result = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot);
+    const isolationOnly = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot, { isolateOnly: true });
+
+    expect(result.finding).toBe(RepairFindingCode.ConfigRestoreBackup);
+    expect(result.candidate?.replacement.toString('utf8')).toBe(text);
+    expect(result.backupAt).toEqual(expect.any(Number));
+    expect(isolationOnly).toEqual({ finding: RepairFindingCode.ConfigInvalid });
+    expect(await readFile(configPath, 'utf8')).toBe('{"broken":');
+    expect(validation).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates an explicit replacement and reproduces its authorized backup handoff fingerprint', async () => {
+    await writeFile(configPath, '{broken');
+    const replacementFile = `${configPath}.last-good`;
+    await writeFile(replacementFile, '{ "gateway": { "bind": "loopback" } }');
+    const result = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot, { replacementFile });
+    const handoff = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot, {
+      replacementFile,
+      replacementCode: RepairFindingCode.ConfigRestoreBackup,
+    });
+    const verified = await inspectGatewayConfigRecovery(dataRoot, runtimeRoot);
+
+    expect(result.finding).toBe(RepairFindingCode.ConfigReplaceFromFile);
+    expect(handoff.candidate?.fingerprint).toBe(verified.candidate?.fingerprint);
+    expect(handoff.candidate?.fingerprint).not.toBe(result.candidate?.fingerprint);
+  });
+
+  it.each([
+    '{ "$include": "other.json" }',
+    '{ "mcp": { "servers": { "remote": { "headers": { "Authorization": "Bearer __OPENCLAW_REDACTED__" } } } } }',
+  ])('rejects an external replacement with include references or redacted placeholders', async text => {
+    await writeFile(configPath, '{broken');
+    const replacementFile = path.join(fixtureRoot, 'replacement.json');
+    await writeFile(replacementFile, text);
+
+    expect(await inspectGatewayConfigRecovery(dataRoot, runtimeRoot, { replacementFile })).toEqual({
+      finding: RepairFindingCode.ConfigCandidateInvalid,
     });
     expect(validation).not.toHaveBeenCalled();
   });

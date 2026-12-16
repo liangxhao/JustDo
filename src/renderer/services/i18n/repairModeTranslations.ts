@@ -65,6 +65,18 @@ const en = {
   repairFinding_configInvalid_title: 'AI settings could not be validated',
   repairFinding_configInvalid_description:
     'The engine may be unable to start. The diagnostic report can help support find the cause.',
+  repairFinding_configMcpIsolation_title: 'Isolate the damaged MCP entry',
+  repairFinding_configMcpIsolation_description:
+    'The damaged connection settings are kept in a private backup. Other entries remain available.',
+  repairFinding_configRestoreBackup_title: 'Restore the verified engine configuration backup',
+  repairFinding_configRestoreBackup_description:
+    'The current engine configuration is backed up before the verified backup is restored.',
+  repairFinding_configReplaceFromFile_title: 'Use the verified configuration file you selected',
+  repairFinding_configReplaceFromFile_description:
+    'The current engine configuration is backed up before the selected file is applied.',
+  repairFinding_configCandidateInvalid_title: 'The selected configuration could not be validated',
+  repairFinding_configCandidateInvalid_description:
+    'Choose a different configuration file or open the current file to inspect it.',
   repairFinding_configUnreadable_title: 'AI settings could not be read',
   repairFinding_configUnreadable_description:
     'Use the diagnostic report to help support check access to the app data folder.',
@@ -169,6 +181,14 @@ const zh: Record<keyof typeof en, string> = {
   repairFinding_configRecoverablePrefix_description: '设置文件开头已损坏，可以从文件中恢复完整设置。',
   repairFinding_configInvalid_title: 'AI 设置未通过校验',
   repairFinding_configInvalid_description: 'AI 引擎可能无法启动。诊断报告可帮助技术支持定位原因。',
+  repairFinding_configMcpIsolation_title: '隔离异常 MCP 条目',
+  repairFinding_configMcpIsolation_description: '本地私有备份将保留异常连接的配置，其他条目可继续使用。',
+  repairFinding_configRestoreBackup_title: '恢复已验证的引擎配置备份',
+  repairFinding_configRestoreBackup_description: '恢复已验证备份前会先备份当前引擎配置。',
+  repairFinding_configReplaceFromFile_title: '使用你选择的已验证配置文件',
+  repairFinding_configReplaceFromFile_description: '应用选定文件前会先备份当前引擎配置。',
+  repairFinding_configCandidateInvalid_title: '选定的配置文件未通过校验',
+  repairFinding_configCandidateInvalid_description: '请选择其他配置文件，或打开当前文件检查。',
   repairFinding_configUnreadable_title: '暂时无法读取 AI 设置',
   repairFinding_configUnreadable_description: '可以复制诊断报告，请技术支持检查数据目录的访问权限。',
   repairFinding_productIndexes_title: '应用数据索引损坏',

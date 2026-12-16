@@ -1,19 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RepairFindingCode, RepairMode, RepairPhase, RepairScanStep } from '../../shared/app/repairMode';
+import { readApprovedGatewayConfig } from './gatewayConfigRecovery';
 import { inspectRepairConfiguration } from './repairConfiguration';
 import { applyRepairConfiguration } from './repairConfigurationTransaction';
 import { runRepairProductIndexes, scanRepairProductDatabase } from './repairProductWorkerClient';
 import { canLockRepairConfiguration } from './repairRuntimeConfigLock';
 import { RepairService } from './repairService';
 
+vi.mock('./gatewayConfigRecovery', () => ({ readApprovedGatewayConfig: vi.fn() }));
 vi.mock('./repairConfiguration', () => ({ inspectRepairConfiguration: vi.fn() }));
 vi.mock('./repairConfigurationTransaction', () => ({
   applyRepairConfiguration: vi.fn(),
   recoverInterruptedConfiguration: vi.fn(),
 }));
 vi.mock('./repairModePaths', () => ({ hasInterruptedRepair: () => false }));
-vi.mock('./repairRuntimeConfigLock', () => ({ canLockRepairConfiguration: vi.fn() }));
+vi.mock('./repairRuntimeConfigLock', () => ({
+  canLockRepairConfiguration: vi.fn(),
+  withRepairGatewayConfigOwner: vi.fn((_root, _filename, operation) => operation(() => {})),
+}));
 vi.mock('./repairProductWorkerClient', () => ({
   runRepairProductIndexes: vi.fn(),
   scanRepairProductDatabase: vi.fn(),
@@ -126,6 +131,25 @@ describe('repair approval and verification', () => {
     });
     expect(applyRepairConfiguration).not.toHaveBeenCalled();
     expect(runRepairProductIndexes).not.toHaveBeenCalled();
+  });
+
+  it('applies an approved Gateway-only candidate without scanning the product database', async () => {
+    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, canWrite: () => true });
+    const recovery = { ...candidate, code: RepairFindingCode.ConfigMcpIsolation };
+    vi.mocked(readApprovedGatewayConfig).mockResolvedValue(recovery);
+    vi.mocked(applyRepairConfiguration).mockResolvedValue({ applied: true });
+    const approval = {
+      id: '8eaf9f92-281c-4ff1-8b17-4c2b4305e639',
+      gatewayConfigCode: recovery.code,
+      targets: [{ kind: 'configuration' as const, fingerprint: recovery.fingerprint }],
+    };
+
+    const result = await service.resume(approval);
+
+    expect(result).toMatchObject({ phase: RepairPhase.Complete, repaired: [recovery.code] });
+    expect(readApprovedGatewayConfig).toHaveBeenCalledWith('profile', 'control', 'runtime', approval);
+    expect(scanRepairProductDatabase).not.toHaveBeenCalled();
+    expect(applyRepairConfiguration).toHaveBeenCalledWith(expect.anything(), recovery, expect.any(Function), expect.any(Function));
   });
 
   it('shows a single item when more than one diagnostic cannot complete', async () => {

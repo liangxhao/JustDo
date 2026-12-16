@@ -3,6 +3,7 @@ import path from 'path';
 
 import { initializationWindowArguments } from '../../../shared/app/initialization';
 import { StartupFailureSource } from '../../../shared/app/startupFailure';
+import { REPAIR_MODE_AVAILABLE_ARGUMENT } from '../../preload/repairModeArguments';
 import { registerAppWindowDiagnostics } from './appWindowFailure';
 import { isAllowedMainWindowNavigation } from './browserPanelSecurity';
 import { registerContentSecurityPolicy } from './contentSecurityPolicy';
@@ -14,6 +15,7 @@ import { registerStartupWindowPresentation } from './startupWindowPresentation';
 export type InitializationWindow = {
   window: BrowserWindow;
   loaded: Promise<boolean>;
+  getApplicationUrl: () => string | undefined;
   reportWindowFailure: ReturnType<typeof registerAppWindowDiagnostics>;
 };
 
@@ -41,7 +43,10 @@ export function createInitializationWindow(options: {
     backgroundColor: '#F8F9FB',
     webPreferences: {
       partition: 'justdo-initialization',
-      additionalArguments: initializationWindowArguments(options.firstLaunch, true, options.startupPresentation),
+      additionalArguments: [
+        ...initializationWindowArguments(options.firstLaunch, true, options.startupPresentation),
+        ...(options.enterRepairMode ? [REPAIR_MODE_AVAILABLE_ARGUMENT] : []),
+      ],
       preload: options.preloadPath,
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
@@ -86,6 +91,7 @@ export function createInitializationWindow(options: {
       });
   return {
     window,
+    getApplicationUrl: () => navigation.applicationUrl,
     reportWindowFailure,
     loaded: loading.then(success => {
       if (!success || preloadFailed) return false;
