@@ -132,6 +132,7 @@ export interface SessionView {
   apps?: PanelApp[];
   sessionId: string;
   status: RunStatus;
+  startupFailed?: true;
   permissionMode?: PermissionMode;
   registeredTools?: string[];
   discoveredSkills?: DiscoveredSkill[];

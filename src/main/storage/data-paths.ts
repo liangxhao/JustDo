@@ -8,6 +8,7 @@ export interface DataPaths {
   readonly browser: string;
   readonly desktop: string;
   readonly plugins: string;
+  readonly logs: string;
   readonly worktrees: string;
 }
 
@@ -20,6 +21,7 @@ export function dataPaths(path: string): DataPaths {
     browser: join(root, 'browser'),
     desktop: join(root, 'desktop'),
     plugins: join(root, 'plugins'),
+    logs: join(root, 'logs'),
     worktrees: join(root, 'worktrees'),
   };
 }

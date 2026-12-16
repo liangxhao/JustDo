@@ -71,6 +71,7 @@ const labels = {
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
+    startupFailed: '会话引擎未能就绪。请重启应用，或查看数据目录中的 logs。',
     sourceAttachments: '无法读取原消息附件。请检查原消息中的文件能否打开。',
     reattach: '请重新添加原消息附件：',
     drawing: '打开画布', diagrams: '对话中的图表', diagram: '图表',
@@ -97,6 +98,7 @@ const labels = {
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
+    startupFailed: 'The conversation engine is unavailable. Restart the app or check the logs in the data directory.',
     sourceAttachments: 'Could not read the original attachments. Check whether they open in the source message.',
     reattach: 'Reattach the original files: ',
     drawing: 'Open diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
@@ -347,7 +349,7 @@ export function Desktop() {
   const workspacePath = model.workspace;
   const workspaceName = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) || workspacePath;
   const folderAction = workspacePath ? t.changeFolder : t.selectFolder;
-  const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? t.failed :
+  const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? (state.startupFailed ? t.startupFailed : t.failed) :
     state.failure ? t.failure[state.failure] : state.outcome === 'blocked' ? t.blocked : '';
   const diagrams = model.drawEnabled ? messages.filter(row => row.role === 'tool' && !row.isError && row.diagramXml) : [];
 

@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { type Command, type Reply, type SessionView, Status } from '../../shared/protocol.js';
+import { mainLog } from '../core/logging/logger.js';
 
 export class SideChat {
   private owner?: string;
@@ -45,7 +46,7 @@ export class SideChat {
       }
       // Only remove the directory created above, after the child released its JSONL handles.
       void rm(path, { recursive: true, force: true, maxRetries: 3 })
-        .catch(() => console.warn('[SideChat] Temporary directory cleanup failed'))
+        .catch(() => mainLog.warn('SideChat', 'Temporary directory cleanup failed'))
         .then(() => previous).then(done);
     }));
     return true;

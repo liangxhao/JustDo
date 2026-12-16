@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 
+import { mainLog } from '../../core/logging/logger.js';
 import { writeDocument } from '../../storage/replace-file.js';
 
 const limit = 8;
@@ -20,7 +21,7 @@ export async function loadWorkspaceHistory(root: string, defaultWorkspace?: stri
   function save(next: string[]) {
     paths = next;
     // Recent selections are advisory. A persistence failure cannot undo a folder switch.
-    void writeDocument(filename, JSON.stringify(next)).catch(() => console.warn('[Workspace] Could not save recent folders'));
+    void writeDocument(filename, JSON.stringify(next)).catch(() => mainLog.warn('Workspace', 'Could not save recent folders'));
   }
 
   return {

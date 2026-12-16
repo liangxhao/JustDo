@@ -17,7 +17,7 @@ flowchart LR
 - `scripts/start.mjs` 使用当前 Node 启动 Electron。构建由 `scripts/build.mjs` 和绘图插件准备脚本完成。Renderer 的代码、样式、图标和字体都在本地。
 - `src/main/application.ts` 负责单实例窗口、子进程、配置和 IPC。只接受当前主窗口本地入口发出的调用。窗口启用沙箱和上下文隔离，禁止任意导航和新窗口。Renderer 通过 `src/main/preload/index.ts` 暴露的有限接口工作。
 - Windows 窗口标题栏沿用应用主题。拖动区域由 Electron 处理，最小化、最大化、还原和关闭由 Main 执行。设置窗口覆盖主界面时，使用同样的标题栏控件。
-- `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。
+- `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。主 Host 在读入会话并初始化调度后确认启动完成。主进程给整个启动过程预留 60 秒，并记录最后到达的阶段。
 - Windows 由 Main 解析内置 Python 的绝对路径。主 Host 的工作目录工具和本地终端优先在该目录中查找 `python`。stdio MCP 使用 `python` 时，由 Host 直接启动 Main 指定的解释器。
 - Main 保存已确认的离线插件目录快照、技能资料和 MCP 连接。手动填写的 HTTP 凭据和 stdio 环境变量经系统安全存储加密并绑定连接身份。主 Host 启动时通过一次性标准输入管道接收已启用连接的这些凭据，只向匹配服务使用。侧边聊天不会收到 MCP 凭据，界面只读取非敏感配置。[插件接入](../plugins/README.md)说明本地代码的权限和安装限制。
 - 主 Host 在打开会话时使用 DSH 官方技能组件刷新本机技能目录。插件页使用 Host 发布的技能名称与说明，助手通过同一个目录按需读取正文。[本机技能来源](../plugins/README.md#桌面端管理)
@@ -64,10 +64,13 @@ Windows 产品数据根目录为 `%APPDATA%/<productName>/`。产品名称由根
 | `desktop/` | 桌面界面的 Local Storage、界面状态、最近文件、文档预览分区及 Chromium 缓存。用作 Electron 的 `userData` 和 `sessionData` |
 | `settings/` | 模型和助手、界面偏好、运行参数、语音、沙盒、电脑操控、代理、出站请求头和最近使用的工作目录。凭据通过系统安全存储加密 |
 | `plugins/` | 扩展、技能和 MCP 目录 `extensions.json`、已安装扩展文件夹、扩展中的 `outbound-header-policy.json` 和加密的 MCP OAuth 凭据 |
+| `logs/` | Main 与 Harness 运行诊断。按 UTC 日期写入 `main-YYYY-MM-DD.log` |
 | `user_info.json` | 部署方可选的[扩展出站字段](../features/outbound-headers.md#扩展声明)，由应用读取 |
 | `worktrees/` | 用户创建的 [Git 工作树](../features/worktrees.md)默认位置。实际工作项目仍位于用户选择的路径 |
 
 启动时 Main 创建所需目录，在产品根目录取得单实例锁，再将 Electron 的界面存储指向 `desktop/`。`worktrees/` 在第一次创建工作树时使用，已登记的工作树按 Git 记录的路径访问。
+
+日志记录窗口启动、会话引擎启动阶段、耗时、进程退出及 Main 模块警告。每条事件占一行，字段以紧凑 JSON 保存，换行转义。日志只写入诊断字段，凭据、提示词、会话正文和 Host 的原始标准错误流不写入文件。可用 `rg -F '[Harness]'` 查找引擎事件。当天文件达到 80 MiB 时保留一个轮转备份，写入失败时尝试同目录编号文件。首次写入当天日志后清理超过七天的受管日志。目录不可用时在控制台输出诊断。
 
 分区取决于服务基址、模型 ID、密钥、所选工作目录和助手身份。自定义助手的稳定 ID 作为独立对象加入分区输入，默认助手不追加此项。切换工具权限保留会话分区。环境变量配置只供本次启动使用。设置页只获取是否保存了密钥。会话正文、指令、附件、工具参数和输出可能含敏感信息，保存在本机文件中，密钥的加密保护不覆盖这些文件。详见[模型配置与附件](../features/models-and-attachments.md)。
 

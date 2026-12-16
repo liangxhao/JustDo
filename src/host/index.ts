@@ -10,6 +10,7 @@ import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
 
+import { HostStartupPhase, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
@@ -41,12 +42,16 @@ import type {} from '@deepseek-ai/dsh-tool-todo';
 // commands. Deliver those commands exactly once after opening the session.
 type HostCommand = Command & { requestId?: number };
 let startupCommands: HostCommand[] | undefined = [];
+const reportStartup = (message: HostStartupMessage) => {
+  if (process.env.HARNESS_EXTENSIONS && process.connected) process.send?.(message);
+};
 process.on('message', (command: HostCommand | import('../node/network/proxy.js').ProxyRoute | import('../shared/plugins/oauth.js').OAuthReply) => {
   if ('proxyRoute' in command) return;
   if ('mcpTokenReply' in command) return answerOAuth(command);
   if (startupCommands) startupCommands.push(command);
   else dispatch(command);
 });
+reportStartup({ startupPhase: HostStartupPhase.Proxy });
 await configureProxy();
 const cursorPath = 'active.json';
 interface Entry {
@@ -202,6 +207,7 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
   }
 }
 
+reportStartup({ startupPhase: HostStartupPhase.Runtime });
 const {
   ctx, agentOptions, contextModel, workspace, desktop, presets, computerUseUnavailable, executeComputerUse,
   extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect,
@@ -279,6 +285,7 @@ function publish(update: Partial<SessionView>) {
     state = { ...state, taskProgress: undefined, subtasks: undefined };
   }
   state = { ...state, ...update };
+  if (update.status && update.status !== Status.Error) state.startupFailed = undefined;
   if (state.status !== Status.Ready) state.settledRunId = undefined;
   state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined && !activeTurn.autonomous &&
     activeTurn.signal?.aborted === false && !state.question && !state.approval || undefined;
@@ -287,7 +294,7 @@ function publish(update: Partial<SessionView>) {
   if (update.sessions) {
     state.draftSessionIds = entries.filter(row => !hasListedMessages(row)).map(row => row.id);
   }
-  if (process.connected) process.send?.(state);
+  if (process.connected && (!startupCommands || state.status === Status.Starting)) process.send?.(state);
 }
 
 function readProjection(id: string, events: readonly SessionEvent[]) {
@@ -933,16 +940,19 @@ function failed() {
   publish({
     messages, sessions: sessionList(),
     registeredTools: undefined, status: state.runId ? Status.Unknown : Status.Error, runId: undefined, failure: 'unknown',
+    startupFailed: startupCommands ? true : undefined,
     question: undefined,
   });
 }
 
+reportStartup({ startupPhase: HostStartupPhase.Session });
 try {
   const active = await readDirectory();
   for (const id of removals) await finishRemoval(id);
   directoryReady = true;
   await open(active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active);
   if (desktop) {
+    reportStartup({ startupPhase: HostStartupPhase.Schedules });
     schedules = await mountSchedules(ctx, {
       resolve: async id => (await scheduleAgent(id)).agent,
       create: async (id, folder, preset) => {
@@ -973,8 +983,11 @@ onMcpDisconnect(() => publish({
   registeredTools: handle ? ctx.tools.getAll(handle.agent).map(tool => tool.name) : undefined,
 }));
 process.on('disconnect', () => void close());
-for (const command of startupCommands) dispatch(command);
+const commands = startupCommands;
 startupCommands = undefined;
+reportStartup({ startupPhase: HostStartupPhase.Complete, initialStatus: state.status });
+publish({});
+for (const command of commands) dispatch(command);
 
 function dispatch(command: HostCommand) {
   if (closing) return;

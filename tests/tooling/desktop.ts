@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -9,6 +10,7 @@ import { type BrowserWindow, dialog, shell } from 'electron';
 
 import { type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
+import { mainLog } from '../../src/main/core/logging/logger.js';
 import { verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
 import { diagramTools, reviseDiagram, verifyDrawing } from '../plugins/drawio/drawio.js';
@@ -367,7 +369,7 @@ async function provider(win: BrowserWindow) {
 export async function verifyDesktop(win: BrowserWindow, capture: (name: string) => Promise<void>, directory: string,
   live: boolean, restart: () => Promise<void>) {
   const model = live ? undefined : await provider(win);
-  const { harness } = dataPaths(directory);
+  const { harness, logs } = dataPaths(directory);
   const profiles = resolve(harness, 'profiles');
   const openDirectory = dialog.showOpenDialog;
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(directory, 'workspace')] });
@@ -528,6 +530,13 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
     const startup = await state();
+    const marker = randomUUID();
+    mainLog.warn('LogVerify', 'First line\r\nSecond line', { authorization: marker });
+    const records = readdirSync(logs).flatMap(name => readFileSync(resolve(logs, name), 'utf8').trimEnd().split('\n'));
+    assert.ok(records.every(line => /^\[\d{4}-\d\d-\d\dT[^\]]+\] \[(info|warn|error)\] \[\w+\]/.test(line)));
+    assert.ok(records.some(line => line.includes('[Harness] Startup completed {"status":"ready",')));
+    assert.ok(records.some(line => line.includes('[LogVerify] First line\\r\\nSecond line {"authorization":"[REDACTED]"}')));
+    assert.ok(records.every(line => !line.includes(marker)));
     assert.equal(startup.messages.length, 0);
     assert.deepEqual(startup.sessions, []);
     assert.equal(await run("document.querySelectorAll('[data-session-id]').length"), 0);

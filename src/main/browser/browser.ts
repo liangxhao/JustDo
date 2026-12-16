@@ -15,6 +15,7 @@ import { browserAnnotation } from './browser-annotation.js';
 import { connectBrowserOptions } from './browser-options.js';
 import { connectBrowserImport } from './data/browser-import.js';
 import { browserPopup } from '../core/window/browser-popup.js';
+import { mainLog } from '../core/logging/logger.js';
 import { browserDownloads } from './downloads/browser-downloads.js';
 import { browserDownloadLocation } from './downloads/browser-download-location.js';
 import { browserDemonstration } from './recording/browser-demonstration.js';
@@ -386,7 +387,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       const icon = faviconUrl ?? existing?.faviconUrl;
       const entry = { ...current, pinned: existing?.pinned ?? false, lastVisitAt, ...(icon ? { faviconUrl: icon } : {}) };
       return [entry, ...items.filter(item => item.url !== current.url)];
-    }).catch(() => console.warn('[Browser] Could not save recent visit'));
+    }).catch(() => mainLog.warn('Browser', 'Could not save recent visit'));
   }
   function proxyCredentials(info: Electron.AuthInfo) {
     const config = proxyLogin;
@@ -399,7 +400,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       const entry = items.find(item => item.url === url);
       if (!entry || entry.faviconUrl === faviconUrl || (onlyMissing && entry.faviconUrl) || !recent.includes(entry)) return;
       return items.map(item => item === entry ? { ...item, faviconUrl } : item);
-    }).catch(() => console.warn('[Browser] Could not save site icon'));
+    }).catch(() => mainLog.warn('Browser', 'Could not save site icon'));
   }
   function applyNavigationAddress(tab: Tab, address: string) {
     if (tab.faviconUrl && new URL(tab.url).origin !== new URL(address).origin) tab.faviconUrl = undefined;

@@ -8,6 +8,7 @@ import { chromeExtensionOrigin, createChromeConnector } from '../../chrome/chrom
 import { launchChrome } from '../../chrome/chrome-launch.js';
 import { createDailyChromeBrowser } from '../../chrome/dailyChromeBrowser.js';
 import { chromeNativeMessaging } from '../../chrome/native-messaging.js';
+import { mainLog } from '../../core/logging/logger.js';
 import { writeDocument } from '../../storage/replace-file.js';
 import type { connectBrowser } from '../browser.js';
 import { browserRouter } from './browser-router.js';
@@ -52,7 +53,7 @@ export function connectChromeControl(options: {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       allowEmbedded = false;
-      console.warn('[BrowserControl] Could not read browser control preferences');
+      mainLog.warn('BrowserControl', 'Could not read browser control preferences');
     }
   }
 
@@ -105,7 +106,7 @@ export function connectChromeControl(options: {
 
   if (preferAutoPair && native.supported) {
     settings = native.enable().then(() => { autoPair = true; changed(); }).catch(() => {
-      console.warn('[BrowserControl] Could not start automatic Chrome pairing');
+      mainLog.warn('BrowserControl', 'Could not start automatic Chrome pairing');
     });
   }
 

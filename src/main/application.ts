@@ -11,6 +11,7 @@ import { ExtensionStore } from './plugins/extensions/extensions.js';
 import { CommandMode, CommandSandboxChannel, isCommandMode } from '../shared/security/command-sandbox.js';
 import { loadCommandSandbox } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
+import { HostStartupPhase, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
 import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection, type SessionView, Status, SteerReceipt } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
@@ -35,6 +36,7 @@ import { chromeDevToolsPackageEntry } from './chrome/dailyChromeBrowser.js';
 import { openChromeBrowserLink, openSystemBrowserLink } from './ipc/app/browser-link.js';
 import { connectTerminal } from './ipc/app/terminal.js';
 import { pythonRuntime } from './core/runtime/python-runtime.js';
+import { initLogger, mainLog } from './core/logging/logger.js';
 import { connectFiles } from './ipc/app/files.js';
 import { registerFilePreviewScheme } from './ipc/app/file-preview-assets.js';
 import { connectWorktrees } from './ipc/cowork/worktrees.js';
@@ -69,6 +71,7 @@ registerFilePreviewScheme();
 const page = resolve(__dirname, 'renderer/index.html');
 const pageURL = pathToFileURL(page).href;
 const appRoot = resolve(app.commandLine.getSwitchValue('user-data-dir') || app.getPath('appData'), PRODUCT_NAME);
+const hostStartupTimeoutMs = 60_000;
 let layout: DataPaths;
 let testing = false;
 let computerEnabled: boolean | undefined;
@@ -112,7 +115,7 @@ function modelInfo() {
 }
 
 function offline(): Snapshot {
-  return withBrand({ sessionId: '', status: Status.Error, messages: [] });
+  return withBrand({ sessionId: '', status: Status.Error, startupFailed: true, messages: [] });
 }
 
 const pendingExports = new Set<{ sessionId: string; targetId: string; title?: string; allowRunning?: true }>();
@@ -235,15 +238,38 @@ function launch() {
   if (closing || host) return;
   const selected = models.launch(layout.harness);
   if (!selected) return;
+  const launchedAt = performance.now();
+  const elapsed = () => Math.round(performance.now() - launchedAt);
+  mainLog.info('Harness', 'Startup requested', { timeoutMs: hostStartupTimeoutMs });
   const child = spawnHost(selected, selected.directory, false);
   host = child;
+  let starting = true;
   let started = false;
+  let phase: typeof HostStartupPhase.Modules | HostStartupMessage['startupPhase'] = HostStartupPhase.Modules;
   // A local module can hang even its own event loop. Keep the settings UI available for removal.
   const startup = setTimeout(() => {
-    if (host === child && !started) child.kill();
-  }, 25000);
-  child.on('message', (state: SessionView | Reply | DeviceJob | import('../shared/plugins/oauth.js').OAuthRequest) => {
+    if (host !== child || !starting) return;
+    mainLog.error('Harness', 'Startup timed out', { phase, elapsedMs: elapsed() });
+    child.kill();
+  }, hostStartupTimeoutMs);
+  child.on('message', (state: SessionView | Reply | DeviceJob | HostStartupMessage | import('../shared/plugins/oauth.js').OAuthRequest) => {
     if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
+    if ('startupPhase' in state) {
+      if (!starting || !Object.values(HostStartupPhase).includes(state.startupPhase)) return;
+      if (state.startupPhase !== HostStartupPhase.Complete) {
+        phase = state.startupPhase;
+        mainLog.info('Harness', 'Startup phase', { phase, elapsedMs: elapsed() });
+        return;
+      }
+      const status = state.initialStatus;
+      if (!Object.values(Status).includes(status)) return;
+      starting = false;
+      started = status === Status.Ready || status === Status.Running || status === Status.Stopping;
+      clearTimeout(startup);
+      const log = status === Status.Error ? mainLog.error : mainLog.info;
+      log('Harness', 'Startup completed', { status, phase, elapsedMs: elapsed() });
+      return;
+    }
     if ('mcpTokenRequest' in state) {
       const current = () => host === child && !closing && !switching;
       const send = (access?: import('../shared/plugins/oauth.js').OAuthAccess) => {
@@ -260,21 +286,24 @@ function launch() {
       return;
     }
     jobs.sync(child, state);
-    clearTimeout(startup);
-    if (state.status === Status.Ready) started = true;
+    if (!starting && state.status === Status.Ready) started = true;
     forward(withBrand(state));
   });
   child.once('disconnect', () => {
     if (host === child) jobs.sync();
   });
-  child.once('error', () => {
+  child.once('error', (error: NodeJS.ErrnoException) => {
     if (host === child) {
+      mainLog.error('Harness', 'Process error', { phase, errno: error.errno, uptimeMs: elapsed() });
       jobs.sync();
       forward(offline());
     }
   });
-  child.once('close', () => {
+  child.once('close', (code, signal) => {
     clearTimeout(startup);
+    const expected = host !== child || closing;
+    const log = expected ? mainLog.info : mainLog.warn;
+    log('Harness', 'Process exited', { code, signal, phase, uptimeMs: elapsed(), expected });
     if (host !== child) return;
     jobs.sync();
     terminal?.close();
@@ -494,7 +523,15 @@ async function connectRenderer() {
     for (const draftId of state.draftSessionIds ?? []) ids.add(draftId);
     return sessionGroups(directory, value, ids);
   });
-  listen(Channel.Read, () => host?.connected ? request(host, { type: 'read' }) : offline());
+  listen(Channel.Read, async () => {
+    const child = host;
+    if (!child?.connected) return offline();
+    try { return await request(child, { type: 'read' }); }
+    catch (error) {
+      if (!child.connected || child !== host) return offline();
+      throw error;
+    }
+  });
   listen(PresetChannel, async (input, sessionId) => {
     if (!host?.connected || switching || closing || typeof sessionId !== 'string') throw new Error('Preset unavailable');
     if (isPresetId(input)) {
@@ -850,7 +887,7 @@ function prepareDefaultWorkspace(home: string): string | undefined {
     }
     return directory;
   } catch {
-    console.warn('[Workspace] Default project directory unavailable');
+    mainLog.warn('Workspace', 'Default project directory unavailable');
   }
 }
 
@@ -877,6 +914,8 @@ async function start(test?: DesktopTest) {
   app.commandLine.appendSwitch('disable-background-networking');
   app.setPath('userData', layout.root);
   if (!app.requestSingleInstanceLock()) return app.exit(0);
+  initLogger(layout.logs);
+  mainLog.info('Desktop', 'Starting', { platform: process.platform, arch: process.arch, electron: process.versions.electron });
   app.setPath('userData', layout.desktop);
   app.setPath('sessionData', layout.desktop);
   app.on('second-instance', () => {
@@ -971,6 +1010,7 @@ async function start(test?: DesktopTest) {
   await connectRenderer();
   launch();
   await win.loadFile(page);
+  mainLog.info('Desktop', 'Main window loaded');
   if (!test) {
     win.show();
     return;
@@ -989,6 +1029,8 @@ async function start(test?: DesktopTest) {
 
 export function runDesktop(test?: DesktopTest) {
   void start(test).catch(error => {
+    mainLog.error('Desktop', test ? 'Verification failed' : 'Startup failed', { reason: error instanceof DataLayoutError ? 'data-layout' :
+      error instanceof OutboundHeaderLoadError ? 'outbound-headers' : error instanceof ProxyLoadError ? 'proxy' : 'initialization' });
     if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
     else if (error instanceof DataLayoutError) dialog.showErrorBox(PRODUCT_NAME,
       '无法准备数据目录。请检查目录和写入权限。\n' +

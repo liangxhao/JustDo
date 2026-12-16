@@ -13,6 +13,7 @@ import { writeDocument } from '../../storage/replace-file.js';
 import type { OAuthRequest } from '../../../shared/plugins/oauth.js';
 import { McpTokens } from '../mcp/mcp-tokens.js';
 import { readInstalledOutboundHeaderManifest } from '../../core/network/outbound-header-policy.js';
+import { mainLog } from '../../core/logging/logger.js';
 
 const bundledFolders = new Map<string, string>([
   [BundledExtensionFolder.AskUserQuestion, resolve(__dirname, '../node_modules/@deepseek-ai/dsh-tool-ask-user')],
@@ -239,7 +240,7 @@ export class ExtensionStore {
       throw error;
     }
     if (previous && previousGrant && !items.some(entry => entry.grant === previousGrant))
-      await this.tokens.erase(previous).catch(() => console.warn('[Extensions] Could not remove retired OAuth credential'));
+      await this.tokens.erase(previous).catch(() => mainLog.warn('Extensions', 'Could not remove retired OAuth credential'));
     if (previous?.bundle && !items.some(item => item.bundle === previous.bundle)) this.retired.add(previous.bundle);
     return true;
   }

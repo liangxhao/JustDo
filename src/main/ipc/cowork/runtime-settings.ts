@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { runtimeSettingsDefaults, validateRuntimeSettings, type RuntimeSettings } from '../../../shared/agents/runtime-settings.js';
+import { mainLog } from '../../core/logging/logger.js';
 import { writeDocument } from '../../storage/replace-file.js';
 
 export async function loadRuntimeSettings(root: string) {
@@ -10,7 +11,7 @@ export async function loadRuntimeSettings(root: string) {
   try {
     settings = validateRuntimeSettings(JSON.parse(await readFile(filename, 'utf8')));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[RuntimeSettings] Could not read saved settings');
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') mainLog.warn('RuntimeSettings', 'Could not read saved settings');
   }
   return {
     current: () => settings,

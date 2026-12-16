@@ -8,6 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { app, BaseWindow, BrowserWindow, dialog, nativeImage, session, shell, WebContentsView } from 'electron';
 
+import { acquireBrowserDebugger } from '../../src/main/browser/agent/browser-debugger.js';
+import { clickBrowserCoordinates } from '../../src/main/browser/agent/browser-pointer.js';
 import type { BrowserState } from '../../src/shared/browser/browser.js';
 import { BrowserRecordingGuestChannel, type BrowserRecordingGuestReady } from '../../src/shared/browser/browser-recording-guest.js';
 import type { ScheduleDocument, ScheduleDraft } from '../../src/shared/cowork/schedules.js';
@@ -462,17 +464,12 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     }
     await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
     assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
-    page.focus();
-    await waitFor('recording input has focus in the native guest', () => owner.isFocused() && page.isFocused());
+    const recordingPage = { page, current: () => view.getVisible() };
     assert.equal(await page.executeJavaScript("document.elementFromPoint(12, 12)?.id"), 'recording-sample');
-    const pressed = once(page, 'before-mouse-event', { signal: AbortSignal.timeout(5000) });
-    page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 12, y: 12 });
-    assert.equal((await pressed)[1].type, 'mouseDown');
-    const released = once(page, 'before-mouse-event', { signal: AbortSignal.timeout(5000) });
-    page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 12, y: 12 });
-    assert.equal((await released)[1].type, 'mouseUp');
-    await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
+    // Target the guest renderer directly and still require a trusted DOM click.
+    await clickBrowserCoordinates(recordingPage, { x: 12, y: 12 });
     assert.equal(await page.executeJavaScript("document.getElementById('recording-sample').dataset.trustedClick"), 'true');
+    await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
     await page.executeJavaScript(`(() => {
       const fields = document.createElement('div');
       fields.id = 'recording-fields';
@@ -483,11 +480,14 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       document.body.append(fields);
       document.querySelector('#script-only').click();
     })()`);
-    for (const [y, value] of [[62, 'office paper'], [90, 'fixture-private']] as const) {
-      page.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 20, y });
-      page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 20, y });
-      for (const keyCode of value) page.sendInputEvent({ type: 'char', keyCode });
-      await delay(60);
+    const keyboard = acquireBrowserDebugger(page);
+    try {
+      for (const [y, text] of [[62, 'office paper'], [90, 'fixture-private']] as const) {
+        await clickBrowserCoordinates(recordingPage, { x: 20, y });
+        await keyboard.session.sendCommand('Input.insertText', { text });
+      }
+    } finally {
+      keyboard.release();
     }
     assert.equal(await page.executeJavaScript("document.getElementById('ordinary-note').value"), 'office paper');
     await click('#browser-demo-button');
