@@ -51,6 +51,7 @@ function isGroupHeader(target: EventTarget | null) {
 type Rows = NonNullable<Snapshot['sessions']>;
 type MenuTarget = { id: string; owner: string; anchor: { x: number; y: number; trigger: HTMLElement } };
 interface SidebarProps {
+  workspacePending: boolean;
   scheduleBadge: ComponentProps<typeof Rail>['scheduleBadge'];
   folder?: string;
   draftIds?: string[];
@@ -100,7 +101,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
     }} />;
 }
 
-export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge,
+export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
   onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, onNotice }: SidebarProps) {
   const home = page === 'chat';
   const { shortcuts, showArchivedSessions } = usePreferences();
@@ -174,11 +175,11 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
     setGroupDrop(undefined);
     setLoaded('');
     setGroups([]);
-    if (active) void window.harness.groups(sessionId).then(list => {
+    if (active && !workspacePending) void window.harness.groups(sessionId).then(list => {
       if (!stale) { setGroups(list); setLoaded(sessionId); }
     }).catch(() => { if (!stale) setError(true); });
     return () => { stale = true; };
-  }, [sessionId, active]);
+  }, [sessionId, active, workspacePending]);
   const term = finding && active && home && !collapsed ? query.trim() : '';
   useEffect(() => {
     if (finding && (!active || !search.current?.open)) closeSearch();

@@ -49,6 +49,7 @@ const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
   wrapCode: flag,
   preventSleep: flag,
   showArchivedSessions: flag,
+  showWorktreeCheckbox: flag,
   shortcuts: validShortcuts,
 };
 

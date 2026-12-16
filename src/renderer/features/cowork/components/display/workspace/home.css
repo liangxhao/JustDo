@@ -49,8 +49,8 @@
   background: var(--surface-raised);
   box-shadow: 0 1px 3px rgb(0 0 0 / 5%), 0 4px 24px var(--home-light);
 }
-.project-tools { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
-#home-project {
+.project-tools { display: flex; min-width: 0; padding: 6px 8px; }
+#home-project, .home-worktree-chip {
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -64,9 +64,34 @@
 }
 #home-project:disabled { opacity: .65; }
 #home-project:hover:enabled { color: var(--foreground); background: var(--background); }
-#home-project svg { flex: none; width: 16px; height: 16px; }
+#home-project svg, .home-worktree-chip > svg { flex: none; width: 16px; height: 16px; }
 #home-project svg:last-child { width: 12px; height: 12px; }
 #home-project #workspace-badge { max-width: 150px; }
+.home-worktree-toggle, #home-worktree-selection { margin-inline-start: auto; }
+.home-worktree-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 8px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+#home-new-worktree { flex: none; width: 14px; height: 14px; cursor: inherit; }
+.home-worktree-toggle:has(:enabled) { cursor: pointer; }
+.home-worktree-toggle:has(:disabled) { opacity: .65; }
+#home-worktree-selection {
+  max-width: 100%;
+  margin-inline-end: 8px;
+  padding-block: 4px;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+#home-worktree-selection > bdi { min-width: 0; max-width: 12rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#home-clear-worktree { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; }
+#home-clear-worktree:hover:enabled { background: var(--surface); }
+#home-clear-worktree svg { width: 12px; height: 12px; }
 .home-column .input-box {
   min-height: 80px;
   padding: 0;

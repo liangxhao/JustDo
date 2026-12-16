@@ -27,6 +27,7 @@ export interface Preferences extends Appearance {
   language: Language | 'system';
   preventSleep: boolean;
   showArchivedSessions: boolean;
+  showWorktreeCheckbox: boolean;
   shortcuts: Shortcuts;
 }
 
@@ -46,5 +47,5 @@ export const preferenceDefaults: Preferences = {
   browserSearchTemplate: null,
   browserWebLinkTarget: BrowserLinkTarget.Embedded,
   browserHtmlLinkTarget: BrowserLinkTarget.Embedded,
-  ...appearanceDefaults, language: 'system', preventSleep: false, showArchivedSessions: false, shortcuts: {},
+  ...appearanceDefaults, language: 'system', preventSleep: false, showArchivedSessions: false, showWorktreeCheckbox: false, shortcuts: {},
 };

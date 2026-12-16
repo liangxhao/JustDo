@@ -327,7 +327,7 @@ export type Command =
   | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
   | { type: 'read' }
-  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
+  | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string; expectedWorkspace?: string }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
   | { type: 'recordingReference'; sessionId: string; messageId: string; reference: string }
@@ -336,7 +336,7 @@ export type Command =
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
   | { type: 'select'; sessionId: string; targetId: string }
   | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] | null }
-  | { type: 'new'; sessionId: string }
+  | { type: 'new'; sessionId: string; waitForReady?: true }
   | { type: 'close' };
 
 export interface Reply {

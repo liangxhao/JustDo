@@ -12,6 +12,7 @@ import { type BrowserOpenTarget, type RecordingOpenedRevision, webAddress } from
 import { localHtmlAddress } from '@shared/browser/local-html.js';
 import { browserRecordingReference } from '@shared/browser/recording-reference.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
+import type { WorktreeAction, WorktreeState } from '@shared/cowork/worktrees.js';
 import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
@@ -34,7 +35,8 @@ import { Conversation } from '@/features/cowork/components/chat/conversation';
 import { FileScope } from '@/features/cowork/components/chat/file-links';
 import { CopyButton, WebLinkScope } from '@/features/cowork/components/chat/markdown';
 import { Dictation } from '@/features/speech/speech';
-import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker } from '@/features/cowork/components/display/workspace/home';
+import { worktreeMessages } from '@/features/cowork/worktree-messages';
+import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker, WorktreeChoice } from '@/features/cowork/components/display/workspace/home';
 import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
@@ -66,6 +68,11 @@ const labels = {
     newChat: '新对话', workspace: '工作区', plugins: '插件',
     selectFolder: '选择工作目录', changeFolder: '更改工作目录', openFolder: '打开文件夹', openFolderFailed: '打开文件夹失败。',
     missingFolder: '该文件夹已不可用，工作目录未切换。',
+    worktreeStarting: '正在准备工作树…',
+    worktreeNotSent: '首条消息未发送，草稿已保留。',
+    worktreeDraftLocation: '切回先前的工作目录即可继续编辑草稿。',
+    worktreeUnknown: '无法确认首条消息是否已发送，请先检查目标工作树里的会话。',
+    retainedWorktree: '原消息文字已保留，可复制取回。',
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
@@ -95,6 +102,11 @@ const labels = {
     selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
     openFolder: 'Open folder', openFolderFailed: 'Failed to open folder.',
     missingFolder: 'This folder is no longer available. The working directory did not change.',
+    worktreeStarting: 'Preparing worktree…',
+    worktreeNotSent: 'Your first message is still a draft.',
+    worktreeDraftLocation: 'Return to the previous working directory to continue editing the draft.',
+    worktreeUnknown: 'Could not confirm delivery of the first message. Check the conversation in the destination worktree before sending again.',
+    retainedWorktree: 'Your original message is available to copy.',
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
@@ -127,7 +139,7 @@ function greetingIndex() {
 type ComposerDraft = { text: string; command?: '/goal' };
 
 export function Desktop() {
-  const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget } = usePreferences();
+  const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget, showWorktreeCheckbox } = usePreferences();
   const externalHtmlAction = browserHtmlLinkTarget === BrowserLinkTarget.Chrome ? 'chrome'
     : browserHtmlLinkTarget === BrowserLinkTarget.System ? 'default' : undefined;
   const api = window.harness;
@@ -154,7 +166,7 @@ export function Desktop() {
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
   const [composerFeedback, setComposerFeedback] = useState<{ sessionId: string; text: string }>();
-  const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string }>();
+  const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string; worktree?: true }>();
   const [waiting, setWaiting] = useState(false);
   const [browserOwner, keepBrowser] = useState('');
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
@@ -168,6 +180,10 @@ export function Desktop() {
   const workspaceToggle = useRef<HTMLButtonElement>(null);
   const [workspaceAnchor, anchorWorkspace] = useState<HTMLButtonElement>();
   const dismissWorkspace = useCallback(() => anchorWorkspace(undefined), []);
+  const [worktreeInfo, setWorktreeInfo] = useState<{ workspace: string; snapshot?: WorktreeState; revision: number }>();
+  const [worktreeSelection, setWorktreeSelection] = useState<{ sessionId: string; action: WorktreeAction }>();
+  const [startingWorktree, setStartingWorktree] = useState(false);
+  const [worktreeInspection, refreshWorktrees] = useState(0);
   const fileDirty = useRef(false);
   const leaveFile = useRef<() => boolean>();
   const setFileDirty = useCallback((value: boolean) => { fileDirty.current = value; }, []);
@@ -282,6 +298,27 @@ export function Desktop() {
   }, [settings, showingChat, ready, state?.sessionId]);
 
   const draftId = state?.sessionId;
+  const newConversation = !!draftId && !!state && !state.messages.length && !state.sessions?.some(row => row.id === draftId);
+  const selectingWorktree = showWorktreeCheckbox || workspaceAnchor ||
+    (worktreeSelection?.sessionId === draftId && worktreeSelection?.action.type === 'switch');
+  const worktreeWorkspace = newConversation && composerVisible && selectingWorktree ? model?.workspace : undefined;
+  useEffect(() => {
+    if (!worktreeWorkspace) {
+      setWorktreeInfo(undefined);
+      return;
+    }
+    let current = true;
+    const receive = (snapshot?: WorktreeState) => {
+      if (current) setWorktreeInfo({ workspace: worktreeWorkspace, snapshot, revision: worktreeInspection });
+    };
+    void api.worktrees.inspect().then(info => receive(info.workspace === worktreeWorkspace ? info : undefined), () => receive());
+    return () => { current = false; };
+  }, [api, worktreeWorkspace, draftId, worktreeInspection]);
+  useEffect(() => {
+    if (!showWorktreeCheckbox) {
+      setWorktreeSelection(current => current?.action.type === 'create' ? undefined : current);
+    }
+  }, [showWorktreeCheckbox]);
   const composerDraft = draftId ? drafts[draftId] : undefined;
   const goalCommand = composerDraft?.command;
   const promptLabel = goalCommand ? t.goalDraft : planning ? t.planDraft : t.draft;
@@ -299,7 +336,7 @@ export function Desktop() {
     prompt.current?.focus();
   }, [draftId]);
 
-  const scheduleSessionId = state?.sessionId ?? '';
+  const scheduleSessionId = startingWorktree ? '' : state?.sessionId ?? '';
   const canRunSchedule = !!scheduleSessionId && ready && !settings && !plugins && !drawing.open && !queued;
   const scheduleController = useSchedules({ sessionId: scheduleSessionId, revision: state?.scheduleRevision });
   const [extensions, setExtensions] = useState<Awaited<ReturnType<typeof api.extensions>>>([]);
@@ -387,6 +424,16 @@ export function Desktop() {
   const canQueue = !goalCommand && status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const workspacePicker = workspaceAnchor && !locked && !settings;
   const workspacePath = model.workspace;
+  const worktreeInspectionResult = worktreeInfo?.workspace === worktreeWorkspace ? worktreeInfo : undefined;
+  const worktrees = worktreeInspectionResult?.snapshot;
+  const worktreeAction = newConversation && worktreeSelection?.sessionId === sessionId &&
+    worktreeSelection.action.workspace === workspacePath && (showWorktreeCheckbox || worktreeSelection.action.type === 'switch')
+    ? worktreeSelection.action : undefined;
+  function chooseWorktree(action?: WorktreeAction) {
+    if (pending.current || !newConversation || (action && action.workspace !== workspacePath)) return;
+    setNotice('');
+    setWorktreeSelection(action ? { sessionId, action } : undefined);
+  }
   const workspaceName = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) || workspacePath;
   const folderAction = workspacePath ? t.changeFolder : t.selectFolder;
   const error = !configured ? '' : status === Status.Unknown ? t.unknown : status === Status.Error ? (state.startupFailed ? t.startupFailed : t.failed) :
@@ -462,17 +509,45 @@ export function Desktop() {
 
   function submit() {
     if (!canSubmit) return;
+    const text = goalLine ?? draft.trim();
+    const command = state?.preset && !files.length && isPresetCommand(text);
+    if (worktreeAction && !command && !canLeave()) return;
     void perform(async () => {
-      const text = goalLine ?? draft.trim();
-      if (state.preset && !files.length && isPresetCommand(text)) {
+      if (command) {
         if (!await runComposerCommand(text)) return;
+      } else if (worktreeAction) {
+        setStartingWorktree(true);
+        try {
+          const tokens = files.map(file => file.token);
+          const result = await api.worktrees.start({ action: worktreeAction, sessionId, text, tokens }).catch(() => undefined);
+          const nextModel = result?.model ?? await api.modelInfo().catch(() => undefined);
+          if (nextModel) {
+            if (nextModel.workspace !== workspacePath) drawing.close(currentDrawings);
+            setModel(nextModel);
+          }
+          if (result?.status === 'notSent' || result?.status === 'invalidAttachments') {
+            if (result.status === 'notSent') refreshWorktrees(count => count + 1);
+            const message = result.status === 'invalidAttachments' ? attachmentError() :
+              t.worktreeNotSent + ' ' + worktreeMessages[language][result.problem ?? 'unavailable'];
+            setNotice(result.model.workspace === workspacePath ? message : message + ' ' + t.worktreeDraftLocation);
+            return;
+          }
+          setWorktreeSelection(current => current?.sessionId === sessionId ? undefined : current);
+          if (!result || result.status === 'unknown') {
+            if (draft.trim()) setFailedEdit({ sessionId: result?.sessionId || sessionId, text: draft, worktree: true });
+            setNotice(t.worktreeUnknown);
+            if (!result) void Promise.allSettled(tokens.map(token => api.detach(token)));
+          }
+        } finally {
+          setStartingWorktree(false);
+        }
       } else if (await api.send(text, sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
         setNotice(attachmentError());
         return;
       }
       if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
       setDrafts(current => current[sessionId] === composerDraft ? { ...current, [sessionId]: { text: '' } } : current);
-    });
+    }, worktreeAction && !command ? t.worktreeUnknown : undefined);
   }
 
   const currentDrawings = { sessionIds: [sessionId] };
@@ -529,7 +604,10 @@ export function Desktop() {
     const previous = model?.workspace;
     void perform(async () => {
       const next = await api.workspace(selection);
-      if (next.workspace !== previous) drawing.close(currentDrawings);
+      if (next.workspace !== previous) {
+        drawing.close(currentDrawings);
+        setWorktreeSelection(undefined);
+      }
       setModel(next);
       if (typeof selection === 'object' && next.workspace !== selection.recent)
         setNotice(t.missingFolder);
@@ -537,6 +615,7 @@ export function Desktop() {
   }
   function selectWorkspace(anchor: HTMLButtonElement) {
     if (locked || pending.current) return;
+    if (newConversation && anchor !== workspaceAnchor) refreshWorktrees(count => count + 1);
     anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
 
@@ -666,7 +745,7 @@ export function Desktop() {
 
   return <div className="desktop">
     <AppPermissionDialog />
-    <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy}
+    <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
       navigationLocked={locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting)}
       folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
@@ -724,6 +803,8 @@ export function Desktop() {
         }
       }} />}
     {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={model}
+      worktrees={worktreeInspectionResult?.revision === worktreeInspection ? worktrees : undefined}
+      worktreeAction={worktreeAction} onWorktree={newConversation ? chooseWorktree : undefined}
       onDismiss={dismissWorkspace} onSelect={changeWorkspace} />}
     <MessageAppProvider editors={drawing} liveSessions={status === Status.Ready && state.sessions
       ? [sessionId, ...state.sessions.map(item => item.id), ...(state.draftSessionIds ?? [])] : undefined}>
@@ -777,7 +858,7 @@ export function Desktop() {
           </WorkspaceFileApps.Provider></WebLinkScope.Provider></FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
             {failedEdit?.sessionId === sessionId && <div className="message-edit-recovery" role="status">
-              <span>{t.retainedEdit}</span>
+              <span>{failedEdit.worktree ? t.retainedWorktree : t.retainedEdit}</span>
               <CopyButton text={failedEdit.text} />
               <button type="button" onClick={() => setFailedEdit(undefined)}>{t.dismiss}</button>
             </div>}
@@ -800,6 +881,10 @@ export function Desktop() {
                   if (!open) prompt.current?.focus({ preventScroll: true });
                 }}
                 select={id => api.preset(sessionId, id)} run={line => api.preset(sessionId, line)} />}
+              {newConversation && (showWorktreeCheckbox || worktreeAction?.type === 'switch') &&
+                <WorktreeChoice workspace={workspacePath} worktrees={worktrees} action={worktreeAction}
+                  problem={worktreeInspectionResult && !worktrees ? 'unavailable' : worktrees?.problem}
+                  disabled={locked || drawing.open} onChange={chooseWorktree} />}
             </div>
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
@@ -872,7 +957,7 @@ export function Desktop() {
                     disabled={!composerVisible || waiting || (!ready && status !== Status.Running)}
                     exit={() => void perform(async () => { await runComposerCommand('/plan off'); })} />}
                   {ready && composerVisible && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
-                  {status === Status.Starting && <span>{t.starting}</span>}
+                  {startingWorktree ? <span role="status">{t.worktreeStarting}</span> : status === Status.Starting && <span>{t.starting}</span>}
                   {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                   {status === Status.Stopping && <span>{t.stopping}</span>}
                 </div>
@@ -942,15 +1027,6 @@ export function Desktop() {
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
     {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} browserControl={browserControl}
-      onWorktree={async request => {
-        if (pending.current || !canLeave()) return;
-        const next = await api.worktrees.apply(request);
-        if (next.workspace === model.workspace) return;
-        drawing.close(currentDrawings);
-        setModel(next);
-        showSettings(false);
-        setPage('chat');
-      }}
       onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
       onOpenHistory={openEmbeddedPage}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}

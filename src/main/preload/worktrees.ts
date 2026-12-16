@@ -4,5 +4,5 @@ import { WorktreeChannel, type WorktreeBridge } from '../../shared/cowork/worktr
 export const worktrees: WorktreeBridge = {
   inspect: () => ipcRenderer.invoke(WorktreeChannel.Inspect),
   root: custom => ipcRenderer.invoke(WorktreeChannel.Root, custom),
-  apply: request => ipcRenderer.invoke(WorktreeChannel.Apply, request),
+  start: request => ipcRenderer.invoke(WorktreeChannel.Start, request),
 };

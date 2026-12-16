@@ -1,7 +1,7 @@
 import type { ModelInfo } from '../protocol.js';
 
 export const WorktreeChannel = {
-  Inspect: 'worktrees:inspect', Root: 'worktrees:root', Apply: 'worktrees:apply',
+  Inspect: 'worktrees:inspect', Root: 'worktrees:root', Start: 'worktrees:start',
 } as const;
 
 export interface Worktree {
@@ -11,26 +11,39 @@ export interface Worktree {
   unavailable: boolean;
 }
 
+export type WorktreeProblem =
+  | 'noFolder' | 'noRepository' | 'noCommit' | 'noGit' | 'unavailable'
+  | 'changed' | 'storage' | 'checkout' | 'runtimeUnavailable';
+
 export interface WorktreeState {
   workspace?: string;
   root: string;
   custom: boolean;
-  problem?: 'noFolder' | 'noRepository' | 'noGit' | 'unavailable';
+  problem?: WorktreeProblem;
   rows: Worktree[];
 }
 
 export type WorktreeAction = { workspace: string; commit: string } & (
-  | { type: 'create'; name: string; root: string }
+  | { type: 'create'; root: string }
   | { type: 'switch'; path: string }
 );
+
+export interface WorktreeStartRequest {
+  sessionId: string;
+  action: WorktreeAction;
+  text: string;
+  tokens: string[];
+}
+
+export interface WorktreeStartResult {
+  model: ModelInfo;
+  status: 'accepted' | 'notSent' | 'unknown' | 'invalidAttachments';
+  problem?: WorktreeProblem;
+  sessionId?: string;
+}
 
 export interface WorktreeBridge {
   inspect(): Promise<WorktreeState>;
   root(custom: boolean): Promise<WorktreeState>;
-  apply(request: WorktreeAction): Promise<ModelInfo>;
-}
-
-export function validTreeName(input: unknown): input is string {
-  return typeof input === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,47}$/u.test(input) &&
-    !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i.test(input);
+  start(request: WorktreeStartRequest): Promise<WorktreeStartResult>;
 }

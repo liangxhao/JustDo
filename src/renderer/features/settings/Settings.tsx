@@ -40,7 +40,7 @@ const pages = [
   ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
   ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 工具 MCP 代码工作视图 会话预设 PTC stream idle timeout output parallel tools coding view session presets'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
-  ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 Git branch checkout folder storage'],
+  ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 新建工作树 复选框 显示 Git branch checkout folder storage checkbox show'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 Chrome 扩展 配对 目标 history recent pin tab limit proxy network search engine provider downloads extension pairing target'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
@@ -72,8 +72,7 @@ const copy = {
     modelCategories: 'Model categories', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
-export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, onWorktree, browserControl, onOpenHistory }: {
-  onWorktree(request: import('@shared/cowork/worktrees.js').WorktreeAction): Promise<void>;
+export function Settings({ initial, model, state, onSave, onClose, busy, plugins, onPlugins, browserControl, onOpenHistory }: {
   initial: SettingsTarget; model: ModelInfo; state: Snapshot; busy: boolean; plugins: boolean;
   onSave(change: ModelChange): Promise<void>; onClose(): void; onPlugins(): void;
   browserControl: BrowserControl; onOpenHistory(url: string): void;
@@ -150,9 +149,6 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const confirmAppearance = () => !editingAppearance || window.confirm(t.discardAppearance);
   async function saveModel(change: ModelChange) {
     if (confirmAppearance()) await onSave(change);
-  }
-  async function applyWorktree(request: import('@shared/cowork/worktrees.js').WorktreeAction) {
-    if (confirmAppearance()) await onWorktree(request);
   }
   useEffect(() => {
     const node = dialog.current!;
@@ -272,8 +268,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {page === 'browser' && browserView === 'downloads' && <BrowserDownloadsPage onBack={backToBrowser} />}
           {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} lock={lock}
             unavailable={state.computerUseUnavailable} />}
-          {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving}
-            lock={lock} apply={applyWorktree} />}
+          {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving} lock={lock} />}
           {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
             <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
           {page === 'usage' && <UsageSettings key={state.sessionId} state={state} />}

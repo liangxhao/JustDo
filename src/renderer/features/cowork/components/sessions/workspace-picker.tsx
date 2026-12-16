@@ -2,8 +2,10 @@ import { ClockIcon, FolderIcon, FolderPlusIcon, NoSymbolIcon } from '@heroicons/
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import type { WorktreeAction, WorktreeState } from '@shared/cowork/worktrees.js';
 import type { ModelInfo, WorkspaceSelection } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
+import { GitBranchIcon } from '@/shared/components/icons/git-branch-icon';
 import './workspace-picker.css';
 
 const labels = {
@@ -12,12 +14,14 @@ const labels = {
     browse: '选择工作空间', browseHint: '从电脑中选择一个文件夹',
     defaultFolder: '默认工作目录', none: '不使用工作目录', noneHint: '停用文件和命令工具',
     recent: '最近使用', empty: '暂无最近文件夹', emptyHint: '选择工作空间后，它会出现在这里。', current: '当前',
+    worktrees: '同仓库工作树', chosen: '待使用',
   },
   en: {
     title: 'Set Working Directory', summary: 'Files and task outputs use this directory. Commands start here. Read and search results may be sent to the model.',
     browse: 'Choose workspace', browseHint: 'Choose a folder from your computer',
     defaultFolder: 'Default working directory', none: 'Do not use a working directory', noneHint: 'Disable file and command tools',
     recent: 'Recent', empty: 'No recent folders', emptyHint: 'Workspaces you select will appear here.', current: 'Current',
+    worktrees: 'Repository worktrees', chosen: 'Selected',
   },
 };
 
@@ -25,16 +29,23 @@ function folderName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 }
 
-export function WorkspacePicker({ anchor, model, onDismiss, onSelect }: {
+export function WorkspacePicker({ anchor, model, onDismiss, onSelect, worktrees, worktreeAction, onWorktree }: {
   anchor: HTMLButtonElement;
   model: ModelInfo;
   onDismiss(): void;
   onSelect(selection: WorkspaceSelection): void;
+  worktrees?: WorktreeState;
+  worktreeAction?: WorktreeAction;
+  onWorktree?(action: WorktreeAction): void;
 }) {
   const t = labels[useLanguage()];
   const popup = useRef<HTMLElement>(null);
   const browse = useRef<HTMLButtonElement>(null);
-  const folders = model.recentWorkspaces ?? [];
+  const source = worktrees?.workspace;
+  const siblings = onWorktree && worktrees && source && source === model.workspace
+    ? worktrees.rows.filter(row => row.path !== source && !!row.commit && !row.unavailable) : [];
+  const siblingPaths = new Set(siblings.map(row => row.path));
+  const folders = (model.recentWorkspaces ?? []).filter(path => !siblingPaths.has(path));
   useLayoutEffect(() => {
     const panel = popup.current!;
     const place = () => {
@@ -116,8 +127,26 @@ export function WorkspacePicker({ anchor, model, onDismiss, onSelect }: {
       {row('disconnect-workspace', t.none, t.noneHint, <NoSymbolIcon aria-hidden="true" />, !model.workspace, false)}
     </div>
     <div className="workspace-recents">
-      <h3><ClockIcon aria-hidden="true" />{t.recent}{folders.length > 0 && <span>{folders.length}</span>}</h3>
       <div className="workspace-recent-list">
+        {siblings.length > 0 && <div className="workspace-worktree-list">
+          <h3><GitBranchIcon />{t.worktrees}</h3>
+          {siblings.map(({ path, branch, commit }) => {
+            const selected = worktreeAction?.type === 'switch' && worktreeAction.workspace === source &&
+              worktreeAction.path === path && worktreeAction.commit === commit;
+            return <button type="button" key={path} className="workspace-option" data-worktree-choice={path}
+              title={path} aria-pressed={selected} onClick={() => {
+                close();
+                if (source && !selected) onWorktree?.({ type: 'switch', workspace: source, path, commit });
+              }}>
+              <span className="workspace-option-icon"><GitBranchIcon /></span>
+              <span className="workspace-option-text">
+                <bdi>{branch || folderName(path)}</bdi><small dir="ltr">{path}</small>
+              </span>
+              {selected && <span className="workspace-current">{t.chosen}</span>}
+            </button>;
+          })}
+        </div>}
+        <h3><ClockIcon aria-hidden="true" />{t.recent}{folders.length > 0 && <span>{folders.length}</span>}</h3>
         {folders.map(path => row(undefined, folderName(path), path, <FolderIcon aria-hidden="true" />,
           path === model.workspace, { recent: path }, path))}
         {!folders.length && <div className="workspace-recent-empty">

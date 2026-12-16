@@ -22,6 +22,7 @@ import { isLoopback, ModelProfile } from './providers/profile.js';
 import { loadWorkspaceHistory } from './cowork/sessions/workspace-history.js';
 import { BackgroundChannel } from '../shared/cowork/background.js';
 import { isPresetCommand, isPresetId, PresetChannel } from '../shared/cowork/presets.js';
+import { WorktreeChannel, type WorktreeProblem, type WorktreeStartRequest, type WorktreeStartResult } from '../shared/cowork/worktrees.js';
 import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
 import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
   type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
@@ -44,7 +45,7 @@ import { pythonRuntime } from './core/runtime/python-runtime.js';
 import { initLogger, mainLog } from './core/logging/logger.js';
 import { connectFiles } from './ipc/app/files.js';
 import { registerFilePreviewScheme } from './ipc/app/file-preview-assets.js';
-import { connectWorktrees } from './ipc/cowork/worktrees.js';
+import { connectWorktrees, WorktreeError, worktreeProblem } from './ipc/cowork/worktrees.js';
 import { SideChat } from './cowork/side-chat.js';
 import { deviceJobs } from './engine/cowork/device-jobs.js';
 import { connectMcpUi } from './plugins/mcp/mcp-ui.js';
@@ -180,12 +181,14 @@ let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
 type HostReply = Reply | AgentTerminalReply | ScheduleResultReply | Pick<Reply, 'requestId' | 'accepted'>;
-function requestReply(child: ChildProcess, command: Command): Promise<HostReply> {
+function requestReply(child: ChildProcess, command: Command, signal?: AbortSignal): Promise<HostReply> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
     function finish(reply?: HostReply) {
       child.off('close', exited);
       child.off('message', receive);
+      signal?.removeEventListener('abort', exited);
       if (reply?.accepted && (child === host || side.owns(child))) accept(reply);
       else if (child === host && reply && 'state' in reply &&
           (command.type === 'send' || command.type === 'steer') && reply.attachmentRejected) reject(attachmentRejected);
@@ -199,13 +202,14 @@ function requestReply(child: ChildProcess, command: Command): Promise<HostReply>
     const exited = () => finish();
     child.once('close', exited);
     child.on('message', receive);
+    signal?.addEventListener('abort', exited, { once: true });
     child.send({ ...command, requestId }, error => { if (error) finish(); });
   });
 }
 
-async function request(child: ChildProcess, command: Command): Promise<Snapshot & Pick<Reply,
+async function request(child: ChildProcess, command: Command, signal?: AbortSignal): Promise<Snapshot & Pick<Reply,
   'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
-  const reply = await requestReply(child, command);
+  const reply = await requestReply(child, command, signal);
   if (!('state' in reply)) throw new Error('The Host reply did not contain a session state');
   return {
     ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
@@ -359,6 +363,7 @@ function launch() {
     forward(offline());
     if (started && !closing) launch();
   });
+  return child;
 }
 
 async function shutdown() {
@@ -957,9 +962,99 @@ async function connectRenderer() {
     return request(host, { type: 'approve', runId, id, allow }).then(() => true, () => false);
   });
   listen(Channel.Configure, input => reconfigure(() => models.save(input as ModelChange)));
-  connectWorktrees(win, listen, layout, testing, {
-    workspace: () => models.workspace, language: () => preferences.language(),
-    reconfigure, select: selectFolder,
+  const materializeWorktree = connectWorktrees(win, listen, layout, testing, { workspace: () => models.workspace });
+  listen(WorktreeChannel.Start, async input => {
+    const { sessionId, action, text, tokens } = (input ?? {}) as Partial<WorktreeStartRequest>;
+    const notSent = (problem: WorktreeProblem): WorktreeStartResult => ({ model: modelInfo(), status: 'notSent', problem });
+    if (typeof sessionId !== 'string' || typeof text !== 'string' || !action || closing || switching)
+      return notSent('runtimeUnavailable');
+    const sourceWorkspace = models.workspace;
+    const sourceHost = host;
+    if (!sourceWorkspace) return notSent('noFolder');
+    if (action.workspace !== sourceWorkspace) return notSent('changed');
+    if (!sourceHost?.connected) return notSent('runtimeUnavailable');
+    const uploads = Array.isArray(tokens) && attachments.resolve(owner(sessionId), tokens);
+    if (!uploads) return { model: modelInfo(), status: 'invalidAttachments' } satisfies WorktreeStartResult;
+    if (!text.trim() && !uploads.length) return notSent('runtimeUnavailable');
+    let target: Awaited<ReturnType<typeof materializeWorktree>> | undefined;
+    let source: Snapshot | undefined;
+    const result: Omit<WorktreeStartResult, 'model'> = { status: 'notSent' };
+    const info = await reconfigure(async () => {
+      source = await request(sourceHost, { type: 'read' }, AbortSignal.timeout(hostStartupTimeoutMs));
+      if (host !== sourceHost || closing || source.sessionId !== sessionId || source.status !== Status.Ready ||
+          source.messages.length || source.sessions?.some(row => row.id === sessionId)) throw new WorktreeError('runtimeUnavailable');
+      target = await materializeWorktree(action).catch(error => {
+        throw new WorktreeError(worktreeProblem(error));
+      });
+      if (host !== sourceHost || models.workspace !== sourceWorkspace || !selectFolder(target.path))
+        throw new WorktreeError('changed');
+      return true;
+    }, async child => {
+      let dispatched = false;
+      try {
+        if (!child?.connected || child !== host || !source || !target) throw new Error('Worktree runtime unavailable');
+        const deadline = AbortSignal.timeout(hostStartupTimeoutMs);
+        let next = await request(child, { type: 'read' }, deadline);
+        if (!next.sessionId || (next.status !== Status.Ready &&
+            (action.type !== 'switch' || next.status !== Status.Unknown))) throw new Error('Worktree conversation unavailable');
+        if (action.type === 'switch') {
+          next = await request(child, { type: 'new', sessionId: next.sessionId, waitForReady: true }, deadline);
+        }
+        const destination = next.sessionId;
+        if (source.preset && source.preset.id !== next.preset?.id) {
+          next = await request(child, { type: 'selectPreset', sessionId: destination, preset: source.preset.id }, deadline);
+        }
+        if (!!source.preset?.plan?.active !== !!next.preset?.plan?.active) {
+          next = await request(child, { type: 'presetCommand', sessionId: destination, line: source.preset?.plan?.active ? '/plan' : '/plan off' }, deadline);
+        }
+        if (source.permissionMode && source.permissionMode !== next.permissionMode) {
+          next = await request(child, { type: 'permissionMode', sessionId: destination, mode: source.permissionMode }, deadline);
+        }
+        await target.verify().catch(error => {
+          throw new WorktreeError(worktreeProblem(error, 'changed'));
+        });
+        deadline.throwIfAborted();
+        if (closing || child !== host || !child.connected || models.workspace !== target.path || !destination ||
+            next.sessionId !== destination || next.status !== Status.Ready || next.messages.length ||
+            next.sessions?.some(row => row.id === destination)) throw new Error('Worktree conversation expired');
+        result.sessionId = destination;
+        dispatched = true;
+        await request(child, { type: 'send', sessionId: destination, text: text.trim(), uploads, expectedWorkspace: target.path }, deadline);
+        result.status = 'accepted';
+      } catch (error) {
+        if (dispatched && error !== attachmentRejected) {
+          result.status = 'unknown';
+          return;
+        }
+        if (error === attachmentRejected) result.status = 'invalidAttachments';
+        else result.problem = worktreeProblem(error, 'runtimeUnavailable');
+        if (closing || models.workspace !== target?.path) return;
+        // The destination may already own scheduled or autonomous work. Restoring
+        // the original workspace must use the same idle barrier as a manual switch.
+        const current = host;
+        const rollbackDeadline = AbortSignal.timeout(hostStartupTimeoutMs);
+        const locked = !current || (current.connected && await request(current,
+          { type: 'configurationBarrier', locked: true }, rollbackDeadline).then(() => true, () => false));
+        if (!locked || current !== host) return;
+        try {
+          if (selectFolder(sourceWorkspace)) await restartWorkspaceHost();
+        } finally {
+          if (current?.connected && current === host)
+            await request(current, { type: 'configurationBarrier', locked: false }, rollbackDeadline).catch(() => {});
+        }
+      }
+    }).catch(async error => {
+      if (result.status === 'notSent') {
+        result.problem ??= worktreeProblem(error, 'runtimeUnavailable');
+        if (!closing && target && models.workspace === target.path)
+          await reconfigure(() => selectFolder(sourceWorkspace)).catch(() => {});
+      }
+      return modelInfo();
+    });
+    if (result.status === 'accepted' || result.status === 'unknown') {
+      for (const token of tokens ?? []) attachments.discard(token);
+    }
+    return { ...result, model: info } satisfies WorktreeStartResult;
   });
   listen(Channel.Workspace, selection => reconfigure(async () => {
     const model = models.info();
@@ -988,20 +1083,24 @@ async function connectRenderer() {
     workspaceHistory.remember(folder);
     return true;
   }
-  async function reconfigure(change: () => boolean | Promise<boolean>) {
+  async function restartWorkspaceHost() {
+    await shutdown();
+    extensions.cleanup();
+    refreshOutboundHeaderPolicy();
+    await files.sync();
+    if (closing) throw new Error('Closing');
+    forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
+    return launch();
+  }
+  async function reconfigure(change: () => boolean | Promise<boolean>, afterLaunch?: (child?: ChildProcess) => Promise<void>) {
     if (switching || closing) throw new Error('Cannot configure the model');
     switching = true;
     const previous = host;
     try {
       if (previous?.connected) await request(previous, { type: 'configurationBarrier', locked: true });
       if (!await change()) return modelInfo();
-      await shutdown();
-      extensions.cleanup();
-      refreshOutboundHeaderPolicy();
-      await files.sync();
-      if (closing) throw new Error('Closing');
-      forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
-      launch();
+      const child = await restartWorkspaceHost();
+      if (afterLaunch) await afterLaunch(child);
       return modelInfo();
     } finally {
       if (previous?.connected && previous === host) {

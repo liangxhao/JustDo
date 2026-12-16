@@ -1386,6 +1386,7 @@ function dispatch(command: HostCommand) {
     case 'send': {
       if (configuring || command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle || handle.agent.status !== 'idle' ||
           entries.some(entry => entry.id === command.sessionId && entry.archived) ||
+          (command.expectedWorkspace !== undefined && command.expectedWorkspace !== workspaceFolder) ||
           (command.afterRunId !== undefined && command.afterRunId !== state.settledRunId)) {
         accepted = false;
         break;
@@ -1394,7 +1395,8 @@ function dispatch(command: HostCommand) {
       if (command.uploads?.length) {
         publish({ status: Status.Starting });
         pending = admit(ctx.attachments, command.text, command.uploads).then(content => {
-          if (closing) return reply(false);
+          if (closing || (command.expectedWorkspace !== undefined &&
+              (configuring || handle !== active || command.sessionId !== state.sessionId))) return reply(false);
           const turn = beginRun(active, content);
           reply(!!state.runId);
           return turn;
@@ -1525,7 +1527,17 @@ function dispatch(command: HostCommand) {
         state.status !== Status.Starting && (command.type === 'new' || (!!target && !target.archived &&
           !autonomous.has(target.id) && !scheduled.has(target.id)));
       if (accepted && state.runId) accepted = (target?.id !== state.sessionId) && detachRun();
-      if (accepted) pending = open(target).catch(failed);
+      if (accepted) {
+        const opening = open(target);
+        if (command.type === 'new' && command.waitForReady) {
+          pending = opening.then(() => reply(state.status === Status.Ready && state.sessionId !== command.sessionId), () => {
+            failed();
+            reply(false);
+          });
+          return;
+        }
+        pending = opening.catch(failed);
+      }
       break;
     }
     case 'close': void close(); break;

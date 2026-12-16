@@ -1635,6 +1635,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#panel-close');
       assert.equal(model.requests, requestsWithSummary, 'Reopening history must not repeat child execution or file delivery');
       await verifyWorktrees({ run, click, check, capture, directory });
+      const requestsBeforeRestoringWorkspace = model.requests;
       await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");
       await click('#chat-workspace');
       await check('restore the default working folder', "q('#workspace-picker #use-default-workspace:enabled')");
@@ -1695,7 +1696,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.deepEqual(disconnected.messages, original.messages);
       assert.equal(disconnected.permissionMode, PermissionMode.Workspace);
       assert.deepEqual(disconnected.registeredTools?.toSorted(), [...diagramTools, ...standardTools].toSorted());
-      assert.equal(model.requests, requestsWithSummary, 'Restoring a working folder must not replay actions');
+      assert.equal(model.requests, requestsBeforeRestoringWorkspace, 'Restoring a working folder must not replay actions');
       await send('断开工作目录后继续');
       assert.equal(await reply(11), report);
       assert.deepEqual(model.tools.toSorted(), [...diagramTools, ...standardTools].toSorted());

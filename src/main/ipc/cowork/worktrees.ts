@@ -1,24 +1,50 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { accessSync, type BigIntStats, constants, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 import { type BrowserWindow, dialog } from 'electron';
 
-import type { ModelInfo } from '../../../shared/protocol.js';
 import { withJsonFile } from '../../storage/replace-file.js';
 import type { DataPaths } from '../../storage/data-paths.js';
-import { type Worktree, type WorktreeAction, WorktreeChannel, type WorktreeState, validTreeName } from '../../../shared/cowork/worktrees.js';
+import { type Worktree, type WorktreeAction, WorktreeChannel, type WorktreeProblem, type WorktreeState } from '../../../shared/cowork/worktrees.js';
 
 type Listen = (channel: string, handler: (input: unknown) => unknown) => void;
 interface Services {
   workspace(): string | undefined;
-  language(): string;
-  select(folder: string): boolean;
-  reconfigure(change: () => Promise<boolean>): Promise<ModelInfo>;
+}
+
+export class WorktreeError extends Error {
+  constructor(readonly problem: WorktreeProblem) { super(problem); }
+}
+
+export function worktreeProblem(error: unknown, fallback: WorktreeProblem = 'unavailable'): WorktreeProblem {
+  return error instanceof WorktreeError ? error.problem : fallback;
 }
 
 const execute = promisify(execFile);
+const commitId = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+
+let gitLocation: { searchPath: string; executable: string } | undefined;
+
+function gitExecutable(searchPath: string) {
+  if (gitLocation?.searchPath === searchPath) return gitLocation.executable;
+  const filename = process.platform === 'win32' ? 'git.exe' : 'git';
+  // Ignore the launch directory and relative PATH entries when locating Git.
+  for (const entry of searchPath.split(delimiter)) {
+    const directory = entry.trim().replace(/^"|"$/gu, '');
+    if (!isAbsolute(directory)) continue;
+    const executable = resolve(directory, filename);
+    try {
+      if (!statSync(executable).isFile()) continue;
+      if (process.platform !== 'win32') accessSync(executable, constants.X_OK);
+    } catch { continue; }
+    gitLocation = { searchPath, executable };
+    return executable;
+  }
+  throw new WorktreeError('noGit');
+}
 
 async function git(cwd: string, ...args: string[]) {
   const env: NodeJS.ProcessEnv = {
@@ -28,13 +54,21 @@ async function git(cwd: string, ...args: string[]) {
   for (const key of ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG']) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  // Resolve Git outside the repository. A project may itself contain a git.exe.
-  const { stdout } = await execute('git', [
-    '--no-pager', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
-    '-c', 'submodule.recurse=false', '-c', 'worktree.guessRemote=false',
-    '-C', cwd, ...args,
-  ], { env, encoding: 'utf8', windowsHide: true, maxBuffer: 2 ** 20, timeout: args[1] === 'add' ? 120000 : 12000 });
-  return stdout;
+  const executable = gitExecutable(env.PATH ?? '');
+  try {
+    const { stdout } = await execute(executable, [
+      '--no-pager', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+      '-c', 'submodule.recurse=false', '-c', 'worktree.guessRemote=false',
+      '-C', cwd, ...args,
+    ], { env, encoding: 'utf8', windowsHide: true, maxBuffer: 2 ** 20, timeout: args[1] === 'add' ? 120000 : 12000 });
+    return stdout;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (gitLocation?.executable === executable) gitLocation = undefined;
+      throw new WorktreeError('noGit');
+    }
+    throw error;
+  }
 }
 
 function local(path: string) {
@@ -42,8 +76,14 @@ function local(path: string) {
 }
 
 function checkDirectory(path: string) {
-  if (!local(path) || !lstatSync(path).isDirectory() || relative(path, realpathSync.native(path)))
-    throw new Error('Directory changed');
+  if (!local(path)) throw new Error('Directory changed');
+  const info = lstatSync(path, { bigint: true });
+  if (!info.isDirectory() || relative(path, realpathSync.native(path))) throw new Error('Directory changed');
+  return info;
+}
+
+function sameDirectory(a: BigIntStats, b: BigIntStats) {
+  return a.dev === b.dev && a.ino === b.ino;
 }
 
 function inside(parent: string, path: string) {
@@ -52,11 +92,13 @@ function inside(parent: string, path: string) {
 }
 
 function separate(root: string, rows: Worktree[]) {
-  if (rows.some(row => inside(row.path, root))) throw new Error('Choose a folder outside the repository');
+  if (rows.some(row => inside(row.path, root))) throw new WorktreeError('storage');
 }
 
 async function list(folder: string): Promise<Worktree[]> {
   checkDirectory(folder);
+  const marker = lstatSync(resolve(folder, '.git'), { throwIfNoEntry: false });
+  if (!marker || !(marker.isDirectory() || marker.isFile())) throw new WorktreeError('noRepository');
   const source = await git(folder, 'worktree', 'list', '--porcelain', '-z');
   const rows: Worktree[] = [];
   for (const block of source.split('\0\0')) {
@@ -66,23 +108,43 @@ async function list(folder: string): Promise<Worktree[]> {
     const raw = get('worktree');
     if (!raw || !local(raw)) throw new Error('Unsupported worktree path');
     const path = relative(folder, raw) ? resolve(raw) : folder;
-    let unavailable = fields.includes('bare') || !!get('prunable');
-    try { checkDirectory(path); } catch { unavailable = true; }
     const branch = get('branch')?.replace(/^refs\/heads\//, '');
     const hash = get('HEAD') ?? '';
-    const commit = /^[a-f0-9]{40,64}$/.test(hash) && !/^0+$/.test(hash) ? hash : '';
+    const validHash = commitId.test(hash);
+    let unavailable = fields.includes('bare') || !!get('prunable') || !validHash;
+    if (!unavailable && path !== folder) {
+      try { checkDirectory(path); } catch { unavailable = true; }
+    }
+    const commit = validHash && !/^0+$/.test(hash) ? hash : '';
     rows.push({ path, branch, commit, unavailable });
   }
   if (!rows.some(row => !relative(folder, row.path) && !row.unavailable)) throw new Error('Not a worktree root');
   return rows;
 }
 
-async function repository(folder: string) {
-  checkDirectory(folder);
-  const output = await git(folder, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir');
-  const [top, common] = output.trimEnd().split(/\r?\n/);
-  if (!top || !common || !local(top) || !local(common) || relative(folder, top)) throw new Error('Repository changed');
-  return realpathSync.native(common);
+async function repository(folder: string, requireCommit = true) {
+  const directory = checkDirectory(folder);
+  const output = await git(folder, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir',
+    ...(requireCommit ? ['--verify', 'HEAD^{commit}'] : []));
+  const [top, common, commit] = output.trimEnd().split(/\r?\n/);
+  if (!top || !common || !local(top) || !local(common) || relative(folder, top) || (requireCommit && !commitId.test(commit)) ||
+      !sameDirectory(directory, checkDirectory(folder))) throw new Error('Repository changed');
+  const commonPath = realpathSync.native(common);
+  return { directory, commonPath, common: checkDirectory(commonPath), commit };
+}
+
+function sameRepository(a: Awaited<ReturnType<typeof repository>>, b: Awaited<ReturnType<typeof repository>>) {
+  return !relative(a.commonPath, b.commonPath) && sameDirectory(a.common, b.common);
+}
+
+function actionFrom(input: unknown): WorktreeAction {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid worktree request');
+  const { workspace, commit, type, root, path } = input as Record<string, unknown>;
+  if (typeof workspace === 'string' && local(workspace) && typeof commit === 'string' && commitId.test(commit)) {
+    if (type === 'create' && typeof root === 'string' && local(root)) return { type, workspace, commit, root };
+    if (type === 'switch' && typeof path === 'string' && local(path)) return { type, workspace, commit, path };
+  }
+  throw new Error('Invalid worktree request');
 }
 
 export function connectWorktrees(win: BrowserWindow, listen: Listen, layout: DataPaths, testing: boolean, services: Services) {
@@ -98,13 +160,12 @@ export function connectWorktrees(win: BrowserWindow, listen: Listen, layout: Dat
     const workspace = services.workspace();
     const state = { workspace, root, custom: root !== standard, rows: [] };
     if (!workspace) return { ...state, problem: 'noFolder' };
-    const marker = lstatSync(resolve(workspace, '.git'), { throwIfNoEntry: false });
-    if (!marker || !(marker.isDirectory() || marker.isFile())) return { ...state, problem: 'noRepository' };
     try {
       const rows = await list(workspace);
-      return { ...state, rows };
+      const problem = rows.find(row => row.path === workspace)?.commit ? undefined : 'noCommit';
+      return { ...state, rows, problem };
     } catch (error) {
-      return { ...state, problem: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'noGit' : 'unavailable' };
+      return { ...state, problem: worktreeProblem(error) };
     }
   }
   listen(WorktreeChannel.Inspect, inspect);
@@ -114,77 +175,80 @@ export function connectWorktrees(win: BrowserWindow, listen: Listen, layout: Dat
     const selected = !custom ? standard : testing ? resolve(layout.root, 'worktree tests') :
       (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0];
     if (!selected) return inspect();
-    const next = custom ? realpathSync.native(selected) : standard;
-    if (custom) checkDirectory(next);
-    return withJsonFile(file, async save => {
-      const state = await inspect();
-      separate(next, state.rows);
-      if (next !== root) {
-        await save({ root: next });
-        root = next;
-      }
-      return { ...state, root, custom: root !== standard };
-    });
+    try {
+      const next = custom ? realpathSync.native(selected) : standard;
+      if (custom) checkDirectory(next);
+      return await withJsonFile(file, async save => {
+        const state = await inspect();
+        separate(next, state.rows);
+        if (next !== root) {
+          await save({ root: next });
+          root = next;
+        }
+        return { ...state, root, custom: root !== standard };
+      });
+    } catch {
+      throw new WorktreeError('storage');
+    }
   });
 
-  async function plan(request: WorktreeAction) {
-    const { rows, workspace } = await inspect();
-    if (!workspace || workspace !== request.workspace || !rows.length || !request.commit)
-      throw new Error('Workspace changed');
-    const common = await repository(workspace);
+  return async function materialize(input: unknown): Promise<{ path: string; verify(): Promise<void> }> {
+    const request = actionFrom(input);
+    const { workspace, commit } = request;
+    const current = () => !win.isDestroyed() && services.workspace() === workspace &&
+      (request.type !== 'create' || request.root === root);
+    if (!current()) throw new WorktreeError('changed');
+    const rows = await list(workspace);
+    const creating = request.type === 'create';
+    if (creating && !rows.find(row => row.path === workspace)?.commit) throw new WorktreeError('noCommit');
+    const source = await repository(workspace, creating);
+    if (!current()) throw new WorktreeError('changed');
+    let path: string;
+    let branch: string | undefined;
+    let destinationRoot: BigIntStats | undefined;
     if (request.type === 'switch') {
-      const other = rows.find(row => row.path === request.path && !row.unavailable && row.commit === request.commit);
-      if (!other || !relative(workspace, other.path) || await repository(other.path) !== common)
-        throw new Error('Worktree changed');
-      return { workspace, common, path: other.path, branch: other.branch };
-    }
-    if (request.type !== 'create' || !validTreeName(request.name) || request.root !== root ||
-        rows.find(row => !relative(workspace, row.path))?.commit !== request.commit)
-      throw new Error('Invalid worktree request');
-    separate(root, rows);
-    if (root !== standard || lstatSync(root, { throwIfNoEntry: false })) checkDirectory(root);
-    const branch = 'worktree/' + request.name;
-    const path = resolve(root, request.name);
-    if (rows.some(row => row.branch === branch || !relative(row.path, path)) ||
-        lstatSync(path, { throwIfNoEntry: false })) throw new Error('Target exists');
-    return { workspace, common, path, branch };
-  }
-
-  listen(WorktreeChannel.Apply, input => services.reconfigure(async () => {
-    if (!input || typeof input !== 'object') throw new Error('Invalid worktree request');
-    const request = input as WorktreeAction;
-    const { workspace, common, path, branch } = await plan(request);
-    const create = request.type === 'create';
-    if (!testing) {
-      const zh = services.language() === 'zh';
-      const action = create ? (zh ? '创建并切换' : 'Create and switch') : (zh ? '切换工作目录' : 'Switch folder');
-      const detail = [
-        workspace, '→ ' + path, [branch, request.commit].filter(Boolean).join(' · '),
-        ...(create ? [zh ? '仅检出本地提交，不复制未提交的修改。Git 可能执行仓库设置的过滤器，请仅操作可信仓库。' :
-          'Only the local commit is checked out. Uncommitted changes stay behind. Git may run configured filters. Use trusted repositories only.'] : []),
-        zh ? '当前终端和侧聊将关闭。文件工具将使用新目录，对话按目录隔离。' :
-          'The terminal and side chat will close. File tools will use the selected folder with its own chat history.',
-      ].join('\n\n');
-      const answer = await dialog.showMessageBox(win, { type: 'warning', message: action + (zh ? '？' : '?'), detail,
-        buttons: [zh ? '取消' : 'Cancel', action], defaultId: 0, cancelId: 0 });
-      if (answer.response !== 1 || win.isDestroyed()) return false;
-      const checked = await plan(request);
-      if (common !== checked.common || path !== checked.path || branch !== checked.branch) throw new Error('Worktree changed');
-    }
-    if (create) {
-      if (root === standard && !lstatSync(root, { throwIfNoEntry: false })) mkdirSync(root);
-      checkDirectory(root);
+      const target = rows.find(row => row.path === request.path && !row.unavailable && row.commit === commit);
+      if (!target || !relative(workspace, target.path)) throw new WorktreeError('changed');
+      path = target.path;
+      branch = target.branch;
+    } else {
+      const selectedRoot = request.root;
+      if (source.commit !== commit) throw new WorktreeError('changed');
+      if (inside(source.commonPath, selectedRoot)) throw new WorktreeError('storage');
+      separate(selectedRoot, rows);
       try {
-        await git(workspace, 'worktree', 'add', '--no-track', '-b', branch!, '--', path, request.commit);
+        if (selectedRoot === standard && !lstatSync(selectedRoot, { throwIfNoEntry: false })) mkdirSync(selectedRoot);
+        destinationRoot = checkDirectory(selectedRoot);
       } catch {
-        // Git may have created a branch or checkout already. Never retry, reset or remove either.
-        throw new Error('Worktree creation did not complete');
+        throw new WorktreeError('storage');
+      }
+      const name = 'session-' + randomUUID();
+      path = resolve(selectedRoot, name);
+      branch = 'worktree/' + name;
+      if (rows.some(row => row.branch === branch || !relative(row.path, path)) ||
+          lstatSync(path, { throwIfNoEntry: false })) throw new Error('Target exists');
+      try {
+        await git(workspace, 'worktree', 'add', '--no-track', '-b', branch, '--', path, commit);
+      } catch (error) {
+        // Git may have created a branch or checkout already. Retain it for inspection.
+        throw new WorktreeError(worktreeProblem(error, 'checkout'));
       }
     }
-    const checkedOut = (await list(path)).find(row => row.path === path && !row.unavailable);
-    if (win.isDestroyed() || services.workspace() !== workspace || checkedOut?.commit !== request.commit ||
-        checkedOut.branch !== branch || await repository(path) !== common)
-      throw new Error('Worktree unavailable');
-    return services.select(path);
-  }));
+    const directory = checkDirectory(path);
+    async function verify() {
+      const checkedOut = (await list(path)).find(row => !relative(row.path, path) && !row.unavailable);
+      const target = await repository(path);
+      if (win.isDestroyed() || checkedOut?.commit !== commit || checkedOut.branch !== branch || target.commit !== commit ||
+          !sameRepository(source, target) || !sameDirectory(directory, target.directory) ||
+          !sameDirectory(directory, checkDirectory(path)) ||
+          (request.type === 'create' && destinationRoot && !sameDirectory(destinationRoot, checkDirectory(request.root))))
+        throw new WorktreeError('changed');
+    }
+    const latestSource = await repository(workspace, creating);
+    if (!sameRepository(source, latestSource) || !sameDirectory(source.directory, latestSource.directory) ||
+        (creating && latestSource.commit !== commit)) throw new WorktreeError('changed');
+    await verify();
+    if (!current()) throw new WorktreeError('changed');
+    return { path, verify };
+  };
 }
