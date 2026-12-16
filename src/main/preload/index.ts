@@ -817,7 +817,7 @@ contextBridge.exposeInMainWorld('electron', {
         ipcRenderer.invoke(SystemPromptReplacementIpc.GetRules),
       setSystemPromptReplacementRules: (rules: SystemPromptReplacementRule[]) =>
         ipcRenderer.invoke(SystemPromptReplacementIpc.SetRules, rules),
-      openTerminal: (cwd?: string) => ipcRenderer.invoke('openclaw:engine:openTerminal', cwd),
+      openTerminal: (cwd?: string) => ipcRenderer.invoke(EngineIpc.OpenTerminal, cwd),
       onProgress: (callback: (status: unknown) => void) => {
         const handler = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status);
         ipcRenderer.on('openclaw:engine:onProgress', handler);

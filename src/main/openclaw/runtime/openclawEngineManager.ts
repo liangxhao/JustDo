@@ -124,6 +124,7 @@ export type OpenClawCliNetworkMode =
 
 export type OpenClawCliEnvironmentOptions = {
   networkMode?: OpenClawCliNetworkMode;
+  forSystemTerminal?: boolean;
 };
 
 export const applyOpenClawCliNetworkMode = (
@@ -767,9 +768,12 @@ export class OpenClawEngineManager extends EventEmitter {
   async buildCliEnvironment(
     options: OpenClawCliEnvironmentOptions = {},
   ): Promise<OpenClawCliEnvironment> {
-    const ensured = await this.ensureReady();
-    if (ensured.phase === 'error') {
-      throw new Error(ensured.message || 'OpenClaw runtime is not ready');
+    const { forSystemTerminal = false } = options;
+    if (!forSystemTerminal) {
+      const ensured = await this.ensureReady();
+      if (ensured.phase === 'error') {
+        throw new Error(ensured.message || 'OpenClaw runtime is not ready');
+      }
     }
 
     const runtime = this.resolveRuntimeMetadata();
@@ -780,25 +784,29 @@ export class OpenClawEngineManager extends EventEmitter {
       throw new Error(`OpenClaw runtime version metadata is missing or invalid: ${runtime.root}`);
     }
 
-    this.ensureBareEntryFiles(runtime.root);
+    // Packaged Windows already ships the bare CLI. Its Gateway launcher is
+    // required for Gateway startup, independently of the system terminal.
+    if (!forSystemTerminal || !app.isPackaged || process.platform !== 'win32') {
+      this.ensureBareEntryFiles(runtime.root);
+    }
     const runtimeCleanupPreload = this.prepareRuntimeCleanup(runtime.root);
     const openclawEntry = resolveOpenClawCliEntry(runtime.root);
     if (!openclawEntry) {
       throw new Error(`OpenClaw CLI entry file is missing in runtime: ${runtime.root}.`);
     }
 
-    const token = this.ensureGatewayToken();
+    const token = forSystemTerminal ? (this.readGatewayToken() ?? '') : this.ensureGatewayToken();
     const port =
-      this.status.phase === 'starting' || this.status.phase === 'running'
-        ? (this.gatewayPort ?? this.readGatewayPort() ?? DEFAULT_OPENCLAW_GATEWAY_PORT)
+      forSystemTerminal || this.status.phase === 'starting' || this.status.phase === 'running'
+        ? this.getGatewayPort()
         : await this.resolveGatewayPort();
-    this.gatewayPort = port;
-    this.writeGatewayPort(port);
-    // Update the parent proxy environment before copying it into the Gateway
-    // environment below. Updating it only after the Gateway becomes healthy is
-    // too late: the already-spawned process keeps its original NO_PROXY value.
-    this.gatewayPortListener?.(port);
-    this.ensureConfigFile();
+    if (!forSystemTerminal) {
+      this.gatewayPort = port;
+      this.writeGatewayPort(port);
+      // Publish before copying the proxy environment for the Gateway process.
+      this.gatewayPortListener?.(port);
+      this.ensureConfigFile();
+    }
 
     const compileCacheDir = path.join(this.stateDir, '.compile-cache');
     let electronNodeRuntimePath: string;
@@ -810,6 +818,9 @@ export class OpenClawEngineManager extends EventEmitter {
       throw new Error(t('runtimeNodeUnavailable'), { cause: error });
     }
     const cliShimDir = this.ensureBundledCliShims();
+    if (forSystemTerminal && !cliShimDir) {
+      throw new Error('Unable to prepare the bundled OpenClaw command for the system terminal.');
+    }
     const runtimeResourcePaths = resolveOpenClawRuntimeResourcePaths(
       runtime.root,
       this.stateDir,
@@ -821,7 +832,7 @@ export class OpenClawEngineManager extends EventEmitter {
       OPENCLAW_BUNDLED_HOOKS_DIR: runtimeResourcePaths.bundledHooksDir,
       OPENCLAW_STATE_DIR: this.stateDir,
       OPENCLAW_CONFIG_PATH: this.configPath,
-      OPENCLAW_GATEWAY_TOKEN: token,
+      OPENCLAW_GATEWAY_TOKEN: token || undefined,
       OPENCLAW_GATEWAY_PORT: String(port),
       OPENCLAW_NO_AUTO_UPDATE: '1',
       OPENCLAW_BUNDLED_PLUGINS_DIR: runtimeResourcePaths.bundledPluginsDir,

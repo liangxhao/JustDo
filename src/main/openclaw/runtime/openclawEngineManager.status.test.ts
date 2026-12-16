@@ -230,6 +230,41 @@ describe('Gateway lifecycle during runtime environment reads', () => {
     },
   );
 
+  it('prepares the bundled CLI for maintenance after recovery is exhausted without changing Gateway files or status', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-terminal-'));
+    try {
+      const { manager, harness, statuses } = createCliManager(directory);
+      const gatewayTokenPath = path.join(directory, 'gateway-token');
+      Object.assign(manager, { gatewayRecoveryExhausted: true, gatewayTokenPath });
+      harness.status = { phase: 'error', version: 'test', message: 'Invalid config', canRetry: true };
+      Reflect.deleteProperty(manager, 'ensureBundledCliShims');
+      const oldConfig = '{"gateway":{"bind":"localhost"}}\n';
+      fs.writeFileSync(harness.configPath, oldConfig);
+      const before = manager.getStatus();
+
+      const { env } = await manager.buildCliEnvironment({ forSystemTerminal: true });
+
+      expect(env).toMatchObject({
+        OPENCLAW_CONFIG_PATH: harness.configPath,
+        OPENCLAW_STATE_DIR: directory,
+        OPENCLAW_GATEWAY_PORT: '14041',
+        OPENCLAW_GATEWAY_TOKEN: undefined,
+        JUSTDO_OPENCLAW_ENTRY: path.join(directory, 'openclaw.mjs').replace(/\\/g, '/'),
+      });
+      const shimDir = path.join(directory, 'bin');
+      const shim = process.platform === 'win32' ? 'openclaw.cmd' : 'openclaw';
+      expect(env.PATH?.split(path.delimiter)).toContain(shimDir);
+      expect(fs.existsSync(path.join(shimDir, shim))).toBe(true);
+      expect(manager.getStatus()).toEqual(before);
+      expect(statuses).toEqual([]);
+      expect(harness.writeGatewayPort).not.toHaveBeenCalled();
+      expect(fs.readFileSync(harness.configPath, 'utf8')).toBe(oldConfig);
+      expect(fs.existsSync(gatewayTokenPath)).toBe(false);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === 'win32').each(['missing', 'malformed', 'valid'] as const)(
     'projects usable certificate trust into the launch environment when the inherited PEM is %s',
     async kind => {

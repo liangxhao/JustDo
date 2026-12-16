@@ -27,7 +27,6 @@ import FolderIcon from '@/shared/components/icons/FolderIcon';
 import logoUrl from '../../../../../../resources/icons/logo.png';
 import {
   fileDisplayTabId,
-  MAX_TERMINAL_TABS,
   WORKSPACE_FILES_DISPLAY_TAB_ID,
 } from '../display/tabs/displayTabIds';
 import type {
@@ -88,10 +87,10 @@ interface CoworkHomeWorkspaceProps {
   isWorkspaceFilesOpen: boolean;
   browserTabs: BrowserPanelTab[];
   handleCreateBrowserTab: (url?: string) => void;
-  handleCreateTerminalTab: () => void;
+  handleOpenTerminal: () => void;
+  terminalDisabled: boolean;
   homeWorkspaceFolderPath: string;
   handleOpenWorkspaceFiles: () => void;
-  terminalWorkingDirectory: string;
   activeFilePreview: FilePreview | undefined;
   activeUnsupportedFilePath: string | undefined;
   retainedRuntimePanels: React.JSX.Element[];
@@ -135,10 +134,10 @@ export function renderCoworkHomeWorkspace({
   isWorkspaceFilesOpen,
   browserTabs,
   handleCreateBrowserTab,
-  handleCreateTerminalTab,
+  handleOpenTerminal,
+  terminalDisabled,
   homeWorkspaceFolderPath,
   handleOpenWorkspaceFiles,
-  terminalWorkingDirectory,
   activeFilePreview,
   activeUnsupportedFilePath,
   retainedRuntimePanels,
@@ -249,11 +248,9 @@ export function renderCoworkHomeWorkspace({
                   appItems={mcpAppMenu?.items}
                   visible={isDisplayPanelOpen || isWorkspaceDetached}
                   onCreateBrowser={handleCreateBrowserTab}
-                  onCreateTerminal={handleCreateTerminalTab}
+                  onCreateTerminal={handleOpenTerminal}
                   onOpenFiles={homeWorkspaceFolderPath ? handleOpenWorkspaceFiles : undefined}
-                  terminalDisabled={
-                    !terminalWorkingDirectory || terminalTabs.length >= MAX_TERMINAL_TABS
-                  }
+                  terminalDisabled={terminalDisabled}
                 />
               )
             }

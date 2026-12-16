@@ -892,31 +892,21 @@ export const registerOpenClawEngineHandlers = ({
     }
   });
 
-  ipcMain.handle('openclaw:engine:openTerminal', async (_event, requestedCwd?: unknown) => {
+  ipcMain.handle(EngineIpc.OpenTerminal, async (_event, requestedCwd?: unknown) => {
     try {
-      const manager = getManager();
-      const status = manager.getStatus();
-      if (status.phase !== 'running') {
-        const started = await manager.startGateway();
-        if (started.phase !== 'running') {
-          return {
-            success: false,
-            error: started.message || 'OpenClaw gateway is not running',
-            status: started,
-          };
-        }
-      }
-
-      const cliEnvironment = await manager.buildCliEnvironment();
-      return launchTerminal({
+      const cliEnvironment = await getManager().buildCliEnvironment({ forSystemTerminal: true });
+      return await launchTerminal({
         env: cliEnvironment.env,
         cwd: resolveExternalTerminalCwd(requestedCwd, cliEnvironment.runtimeRoot),
       });
     } catch (error) {
-      console.error('[OpenClawEngine] Failed to open terminal:', error);
+      const message = redactLogText(
+        error instanceof Error ? error.message : 'Failed to open OpenClaw terminal',
+      );
+      console.error(`[OpenClawEngine] Failed to open terminal: ${message}`);
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Failed to open OpenClaw terminal',
+        error: message,
       };
     }
   });

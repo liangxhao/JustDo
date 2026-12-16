@@ -938,7 +938,6 @@ interface IElectronAPI {
       openTerminal: (cwd?: string) => Promise<{
         success: boolean;
         error?: string;
-        status?: OpenClawEngineStatus;
       }>;
       onProgress: (callback: (status: OpenClawEngineStatus) => void) => () => void;
     };

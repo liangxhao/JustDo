@@ -9,7 +9,15 @@ import type { OpenClawAssistantMediaRequest } from '../../../shared/openclaw/ass
 import { EngineIpc } from '../../../shared/openclaw/engineStatus';
 import { WorktreeIpc } from '../../../shared/openclaw/worktrees';
 
-const { ipcHandle } = vi.hoisted(() => ({ ipcHandle: vi.fn() }));
+const { ipcHandle, terminalSpawn } = vi.hoisted(() => ({
+  ipcHandle: vi.fn(),
+  terminalSpawn: vi.fn(),
+}));
+
+vi.mock('child_process', async importOriginal => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  spawn: terminalSpawn,
+}));
 
 vi.mock('electron', () => ({
   ipcMain: { handle: ipcHandle },
@@ -511,6 +519,50 @@ describe('OpenClaw terminal environment', () => {
 });
 
 describe('external terminal startup', () => {
+  test.runIf(process.platform === 'win32')('opens a system terminal with the bundled CLI while Gateway is down', async () => {
+    const env = { OPENCLAW_CONFIG_PATH: path.resolve('fixture-state', 'openclaw.json') };
+    const runtimeRoot = path.resolve('fixture-runtime');
+    const child = new EventEmitter();
+    terminalSpawn.mockImplementationOnce(() => {
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    });
+    const manager = {
+      getStatus: () => ({ phase: 'error' }),
+      startGateway: vi.fn(async () => ({ phase: 'error' })),
+      buildCliEnvironment: vi.fn(async () => ({ env, runtimeRoot })),
+    };
+    const ensureEngineRunning = vi.fn();
+    registerOpenClawEngineHandlers({
+      getManager: () => manager as unknown as OpenClawEngineManager,
+      ensureEngineRunning,
+      getCoworkStore: vi.fn(),
+      requestGateway: vi.fn(),
+      reconnectGatewayClient: vi.fn(),
+      runConfigMutationExclusive: operation => operation(),
+    });
+    const open = ipcHandle.mock.calls.find(([name]) => name === EngineIpc.OpenTerminal)![1];
+
+    await expect(open(null)).resolves.toEqual({ success: true });
+
+    expect(manager.buildCliEnvironment).toHaveBeenCalledWith({ forSystemTerminal: true });
+    expect(manager.startGateway).not.toHaveBeenCalled();
+    expect(ensureEngineRunning).not.toHaveBeenCalled();
+    expect(terminalSpawn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining(['start']),
+      expect.objectContaining({ env, cwd: runtimeRoot, detached: true }),
+    );
+
+    terminalSpawn.mockImplementationOnce(() => {
+      throw new Error('System terminal launch failed');
+    });
+    await expect(open(null)).resolves.toEqual({
+      success: false,
+      error: 'System terminal launch failed',
+    });
+  });
+
   test('prefers PowerShell 7 when pwsh.exe is available on PATH', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'powershell-path-'));
     const executable = path.join(directory, 'pwsh.exe');

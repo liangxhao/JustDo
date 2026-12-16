@@ -34,4 +34,5 @@ export interface EngineCommandResult {
 
 export const EngineIpc = {
   StartGateway: 'openclaw:engine:startGateway',
+  OpenTerminal: 'openclaw:engine:openTerminal',
 } as const;

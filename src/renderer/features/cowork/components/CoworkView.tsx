@@ -2055,8 +2055,29 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       });
   };
 
-  const handleCreateTerminalTab = useCallback(() => {
-    if (isOpenClawEngine && !getEngineReadinessSnapshot().ready) return;
+  const handleOpenSystemTerminal = useCallback(async (cwd?: string) => {
+    try {
+      const result = await window.electron.openclaw.engine.openTerminal(cwd);
+      if (result.success) return;
+      console.warn('[CoworkView] Failed to open system terminal:', result.error);
+    } catch (error) {
+      console.error('[CoworkView] Failed to open system terminal:', error);
+    }
+    window.dispatchEvent(
+      new CustomEvent('app:showToast', {
+        detail: i18nService.t('coworkOpenSystemTerminalFailed'),
+      }),
+    );
+  }, []);
+
+  const terminalDisabled =
+    isEngineReady &&
+    (!terminalWorkingDirectory || terminalTabs.length >= MAX_TERMINAL_TABS);
+  const handleOpenTerminal = useCallback(() => {
+    if (isOpenClawEngine && !getEngineReadinessSnapshot().ready) {
+      void handleOpenSystemTerminal();
+      return;
+    }
     if (terminalTabs.length >= MAX_TERMINAL_TABS) return;
     if (!terminalWorkingDirectory) {
       window.dispatchEvent(
@@ -2091,6 +2112,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     terminalWorkingDirectory,
     currentSession?.id,
     isOpenClawEngine,
+    handleOpenSystemTerminal,
   ]);
 
   const {
@@ -2177,7 +2199,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
 
   const runWorkspaceShortcut = useCallback((action: WorkspaceShortcutAction) => {
     const handlers = {
-      terminal: handleCreateTerminalTab,
+      terminal: handleOpenTerminal,
       browser: () => handleCreateBrowserTab(),
       sideChat: handleCreateSideChat,
       files: handleOpenWorkspaceFiles,
@@ -2186,7 +2208,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     handlers[action]();
     if (isWorkspaceDetached) window.electron.workspaceWindow?.focus();
   }, [
-    handleCreateBrowserTab, handleCreateSideChat, handleCreateTerminalTab,
+    handleCreateBrowserTab, handleCreateSideChat, handleOpenTerminal,
     handleOpenWorkspaceFiles, isWorkspaceDetached, openReview,
   ]);
 
@@ -2215,21 +2237,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     },
     [selectAdjacentDisplayTabAfterClose, setTerminalTabs],
   );
-
-  const handleOpenSystemTerminal = useCallback(async (cwd: string) => {
-    try {
-      const result = await window.electron.openclaw.engine.openTerminal(cwd);
-      if (result.success) return;
-      console.warn('[CoworkView] Failed to open system terminal:', result.error);
-    } catch (error) {
-      console.error('[CoworkView] Failed to open system terminal:', error);
-    }
-    window.dispatchEvent(
-      new CustomEvent('app:showToast', {
-        detail: i18nService.t('coworkOpenSystemTerminalFailed'),
-      }),
-    );
-  }, []);
 
   const handleOpenCurrentSessionFolder = useCallback(async () => {
     if (!currentSessionFolderPath) return;
@@ -2364,7 +2371,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         filesDisabled={!workspaceFilesRootPath || Boolean(currentSessionId?.startsWith('temp-'))}
         onCreateBrowser={handleCreateBrowserTab}
         onCreateSideChat={currentSession ? replaceStartPage(handleCreateSideChat) : undefined}
-        onCreateTerminal={replaceStartPage(handleCreateTerminalTab)}
+        onCreateTerminal={replaceStartPage(handleOpenTerminal)}
         onOpenFiles={
           currentSession || workspaceFilesRootPath
             ? replaceStartPage(() => {
@@ -2382,9 +2389,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
             : undefined
         }
         sideChatDisabled={Boolean(currentSessionId?.startsWith('temp-')) || !isOpenClawEngine}
-        terminalDisabled={
-          !isEngineReady || !terminalWorkingDirectory || terminalTabs.length >= MAX_TERMINAL_TABS
-        }
+        terminalDisabled={terminalDisabled}
       />
     );
   };
@@ -4307,10 +4312,10 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       isWorkspaceFilesOpen,
       browserTabs,
       handleCreateBrowserTab,
-      handleCreateTerminalTab,
+      handleOpenTerminal,
+      terminalDisabled,
       homeWorkspaceFolderPath,
       handleOpenWorkspaceFiles,
-      terminalWorkingDirectory,
       activeFilePreview,
       activeUnsupportedFilePath,
       retainedRuntimePanels,
