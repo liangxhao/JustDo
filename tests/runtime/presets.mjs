@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { Context } from '@deepseek-ai/cordis';
 import AgentRegistry from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
+import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local';
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import SessionData from '@deepseek-ai/dsh-session-data-persisted';
@@ -27,7 +28,8 @@ import { build } from 'esbuild';
 
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';export * from './src/shared/agents/runtime-settings.ts';",
+    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';export * from './src/shared/agents/runtime-settings.ts';" +
+      "export * from './src/host/session/attachment-access.ts';export * from './src/host/session/attachments.ts';export * from './src/node/attachments/local-file.ts';",
     resolveDir: resolve(import.meta.dirname, '../..'),
   },
   bundle: true, packages: 'external', write: false, format: 'esm', platform: 'node',
@@ -38,7 +40,8 @@ const hook = registerHooks({
     return id === url ? { source: bundle.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { HostSubprocess, installSubtaskTool, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, runtimeSettingsDefaults,
+const { admit, authorizeMessageAttachments, enableAttachmentReader, HostSubprocess, identifyLocalFile, installSubtaskTool,
+  messageWithAttachments, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, runtimeSettingsDefaults,
   trackSubtasks, validateRuntimeSettings, workspaceCommandTool } = await import(url);
 hook.deregister();
 
@@ -111,6 +114,77 @@ test('official presets restrict Chat tools and retain the selected preset on reo
   const reopened = await resume();
   assert.equal(presets.view(reopened.agent).id, 'chat');
   assert.deepEqual(ctx.tools.getAll(reopened.agent), []);
+});
+
+test('only the conversation with a selected file receives its reader in each preset', async t => {
+  const { ctx, presets, open, directory, agentOptions } = await fixture(t);
+  await ctx.plugin(LocalAttachmentStore, { dshHome: directory });
+  const path = join(directory, 'selected.txt');
+  await writeFile(path, 'original contents');
+  const file = await identifyLocalFile(path);
+  const requests = [];
+  ctx.llm.registerAdapter(['test'], new class extends TextModel {
+    async* stream(options) {
+      requests.push(options);
+      yield* super.stream();
+    }
+  }());
+  const unrelated = await open();
+  for (const agentPreset of ['standard', 'chat', 'minimal', 'ptc']) {
+    const sessionId = SessionId(randomUUID());
+    const active = await ctx.agents.create({
+      sessionId, setup: presets.setup, agentOptions, meta: { agentPreset },
+    });
+    const { agent } = active;
+    const prepared = await admit(ctx.attachments, 'Read my file.', [file]);
+    ctx.on('session/event', (session, event) => {
+      if (session === agent.session) authorizeMessageAttachments(agent, event);
+    });
+    assert.ok(!presets.toolNames(agent).includes('read_attachment'));
+    enableAttachmentReader(agent);
+    agent.followup(messageWithAttachments(prepared));
+    await agent.whenIdle();
+    const request = requests.at(-1);
+    assert.ok(request);
+    const args = { attachment_id: prepared.references[0].id };
+    const signal = globalThis.AbortSignal.timeout(10_000);
+    const invokeReader = owner => ctx.tools.execute({
+      agent: owner, signal, calls: [{ type: 'tool-call', name: 'read_attachment', id: randomUUID(),
+        arguments: JSON.stringify(args) }],
+    });
+    if (agentPreset === 'ptc') {
+      assert.ok(request.tools.some(tool => tool.name === 'run_code'));
+      const instructions = request.messages.filter(message => message.role === 'system')
+        .flatMap(message => message.content.map(block => block.text)).join('\n');
+      assert.match(instructions, /read_attachment/);
+      const { results } = await ctx.tools.execute({
+        agent, signal,
+        calls: [{ type: 'tool-call', name: 'run_code', id: randomUUID(), arguments: JSON.stringify({
+          code: 'console.log(await tools.read_attachment(' + JSON.stringify(args) + '));',
+          description: 'Read the selected file',
+        }) }],
+      });
+      assert.match(JSON.stringify(results[0].result), /original contents/);
+    } else {
+      assert.ok(request.tools.some(tool => tool.name === 'read_attachment'), agentPreset);
+      if (agentPreset === 'standard') {
+        await presets.runCommand(agent, '/plan', signal);
+        assert.equal(presets.view(agent).plan.active, true);
+      }
+      const { results } = await invokeReader(agent);
+      assert.match(JSON.stringify(results[0].result), /original contents/);
+    }
+    if (agentPreset === 'chat') {
+      assert.equal(await ctx.sessions.flush(agent.session), true);
+      await active.dispose();
+      const reopened = await ctx.agents.resume({ resumeSessionId: sessionId, setup: presets.setup, agentOptions });
+      assert.ok(!presets.toolNames(reopened.agent).includes('read_attachment'));
+      for (const event of await reopened.agent.session.readEvents()) authorizeMessageAttachments(reopened.agent, event);
+      const { results } = await invokeReader(reopened.agent);
+      assert.match(JSON.stringify(results[0].result), /original contents/);
+    }
+    assert.ok(!presets.toolNames(unrelated.agent).includes('read_attachment'));
+  }
 });
 
 test('turning off coding tools resets the default without changing the stored preset vocabulary', () => {

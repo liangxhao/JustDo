@@ -28,7 +28,7 @@
 .language-model-modal button:disabled { opacity: .5; cursor: not-allowed; }
 .language-model-modal header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .language-model-modal h2 { font-size: 14px; font-weight: 600; line-height: 20px; }
-.language-model-modal input {
+.language-model-modal input:not([type=checkbox]) {
   width: 100%;
   min-width: 0;
   padding: 8px 12px;
@@ -66,6 +66,11 @@
 .language-model-editor-modal header, .language-model-editor-modal [role=alert] { margin-bottom: 12px; }
 .language-model-editor-modal label { display: block; margin-bottom: 4px; color: var(--text-secondary); font-weight: 500; }
 .language-model-editor-modal label:not(:first-of-type) { margin-top: 12px; }
+.language-model-editor-modal label.language-model-image-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .language-model-delete-modal { width: min(384px, calc(100vw - 32px)); background: var(--surface); }
 .language-model-delete-modal p { font-size: 14px; line-height: 20px; }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Phase, type Attachment, type SessionView, type Upload } from '../../shared/protocol.js';
+import { Phase, type Attachment, type InlineAttachment, type SessionView } from '../../shared/protocol.js';
 import {
   sessionExportDiagramLimit, sessionExportDiagramOpening, type SessionExportDiagram, type SessionExportDocument, SessionExportFormat,
 } from '../../shared/cowork/session-export.js';
@@ -14,7 +14,7 @@ type Row = SessionView['messages'][number];
 type Rows = readonly Row[];
 type Language = 'zh' | 'en';
 
-export type ExportAttachmentResolver = (messageId: string | number, index: number) => Promise<Upload | undefined>;
+export type ExportAttachmentResolver = (messageId: string | number, index: number) => Promise<InlineAttachment | undefined>;
 
 interface ExportConversationOptions {
   attachments?: ExportAttachmentResolver;

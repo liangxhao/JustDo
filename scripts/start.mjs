@@ -18,7 +18,7 @@ const assets = ['renderer/index.html', 'renderer/session-diagram.html', 'main.cj
   'browser-script-worker.mjs', BROWSER_AUTHENTICATION_BUILD_FILE, 'drawio/public.pack', 'drawio/integrity.json', 'chrome-extension/manifest.json'];
 if (process.platform === 'win32') assets.push('chrome-native/BrowserControlHost.exe');
 const buildEnv = { ...env };
-for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL']) delete buildEnv[key];
+for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL', 'HARNESS_IMAGE_INPUT']) delete buildEnv[key];
 if (!assets.every(asset => existsSync(resolve('dist', asset)))) {
   const result = spawnSync(process.execPath, [process.env.npm_execpath, 'run', 'build'], {
     env: buildEnv, stdio: 'inherit', windowsHide: true,
@@ -30,7 +30,7 @@ if (!assets.every(asset => existsSync(resolve('dist', asset)))) {
 if (testing) {
   const { build } = await import('esbuild');
   await build({
-    entryPoints: ['tests/tooling/run.ts'], platform: 'node', bundle: true, external: ['electron'],
+    entryPoints: ['tests/tooling/run.ts'], platform: 'node', bundle: true, external: ['electron', '@deepseek-ai/*'],
     outfile: 'dist/verify.cjs',
   });
 }

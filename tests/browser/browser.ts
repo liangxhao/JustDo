@@ -1293,6 +1293,12 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       await click('[data-browser-screenshot] [data-preview="0"]');
       await check('the actual browser screenshot is previewable', 'q(\'.attachment-preview[open] img\')?.src.startsWith("data:image/png;base64,")');
       await click('.attachment-preview[open] button');
+      await click('#chat-summary-toggle');
+      await click('#chat-summary [aria-labelledby=chat-summary-deliverables] .session-summary-files li:first-child button');
+      await check('the delivered screenshot also opens from the summary outputs',
+        "q('#chat-summary .attachment-preview[open] img')?.src.startsWith('data:image/png;base64,')");
+      await click('.attachment-preview[open] button');
+      await click('#chat-summary button[aria-label=关闭摘要]');
     } finally { if (!wasVisible) owner.hide(); }
     await page.executeJavaScript("console.log('tool console fixture'); console.error('tool error fixture');" +
       "fetch('/tool-diagnostic?secret=fixture-private').then(response => response.text())");

@@ -1,35 +1,31 @@
 import './attachments.css';
 
-import { DocumentTextIcon, PhotoIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { DocumentTextIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 
-import { type Attachment, type SelectedAttachment, type Upload } from '@shared/protocol.js';
+import { LOCAL_FILE_ATTACHMENT, type Attachment, type AttachmentPreview, type InlineAttachment, type SelectedAttachment } from '@shared/protocol.js';
 import { i18nService, useLanguage } from '@/services/i18n';
+import { WorkspaceFileIcon } from '../../shared/file-type-icon';
+import { MessageFileCard } from '../../shared/message-file-card';
 
 const copy = {
   zh: {
-    limits: '每条最多 4 份，PNG、JPEG、WebP 每张 4 MiB，UTF-8 文本每份 64 KiB。',
-    remove: '移除', close: '关闭预览', preview: '预览', failed: '无法打开附件。', sending: '发送后，附件内容将提供给当前模型。',
-    invalid: '无法添加附件，请检查文件格式、大小或移除其他草稿中的附件。',
+    remove: '移除', close: '关闭预览', preview: '预览', failed: '无法打开附件。',
+    imageUnavailable: '当前模型仅接收文本。粘贴且没有原路径的图片会保留在对话里。',
+    invalid: '无法添加附件，请确认文件可访问后重试。',
   },
   en: {
-    limits: 'Up to 4 files. PNG, JPEG or WebP up to 4 MiB each. UTF-8 text up to 64 KiB each.',
     remove: 'Remove', close: 'Close preview', preview: 'Preview', failed: 'Cannot preview this attachment.',
-    sending: 'Attachments will be shared with the current model when you send.',
-    invalid: 'Cannot attach files. Check their format and size or remove files from other drafts.',
+    imageUnavailable: 'The current model accepts text only. Pasted images without an original path are kept in the conversation.',
+    invalid: 'Could not attach the files. Check that they are accessible and try again.',
   },
 };
 
 export function attachmentError() {
-  const t = copy[i18nService.getLanguage()];
-  return t.invalid + ' ' + t.limits;
+  return copy[i18nService.getLanguage()].invalid;
 }
 
-export function attachmentLimits() {
-  return copy[i18nService.getLanguage()].limits;
-}
-
-function Preview({ file, close }: { file: Upload; close(): void }) {
+function Preview({ file, close }: { file: InlineAttachment; close(): void }) {
   const t = copy[useLanguage()];
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -48,9 +44,34 @@ function Preview({ file, close }: { file: Upload; close(): void }) {
   </dialog>;
 }
 
+export function useAttachmentPreview() {
+  const t = copy[useLanguage()];
+  const [preview, show] = useState<InlineAttachment>();
+  const [failed, fail] = useState(false);
+  const [loading, wait] = useState(false);
+  async function open(load: () => AttachmentPreview | Promise<AttachmentPreview>) {
+    fail(false);
+    wait(true);
+    try {
+      const result = await load();
+      if (!('opened' in result)) show(result);
+    } catch {
+      fail(true);
+    } finally {
+      wait(false);
+    }
+  }
+  return { open, loading, feedback: <>
+    {failed && <p role="alert">{t.failed}</p>}
+    {preview && <Preview file={preview} close={() => show(undefined)} />}
+  </> };
+}
+
 type Source = {
   files: SelectedAttachment[];
+  sessionId: string;
   disabled: boolean;
+  imageInput: boolean;
   remove(token: string): void;
 } | {
   files: Attachment[];
@@ -60,40 +81,38 @@ type Source = {
 
 export function AttachmentList(props: Source) {
   const t = copy[useLanguage()];
-  const [preview, show] = useState<Upload>();
-  const [failed, fail] = useState(false);
-  const [loading, wait] = useState(false);
-  const draft = 'remove' in props;
-  async function open(index: number) {
-    fail(false);
-    wait(true);
-    try {
-      show('remove' in props ? props.files[index] :
-        await window.harness.preview(props.sessionId, props.messageId, index));
-    } catch {
-      fail(true);
-    } finally {
-      wait(false);
-    }
-  }
+  const { open, loading, feedback } = useAttachmentPreview();
+  if ('messageId' in props) return <>
+    <div className="chat-file-cards chat-message-files" data-attachments="history">
+      {props.files.map((file, index) => (
+        <MessageFileCard key={index} name={file.name} data-preview={index} disabled={loading}
+          title={file.mediaType === LOCAL_FILE_ATTACHMENT ? file.path : file.name}
+          aria-label={t.preview + ' · ' + file.name}
+          onClick={() => void open(() => window.harness.preview(props.sessionId, props.messageId, index))} />
+      ))}
+    </div>
+    {feedback}
+  </>;
   return <>
-    <div className="attachment-list" data-attachments={draft ? 'draft' : 'history'}>
-      {props.files.map(({ name, mediaType }, index) => {
-        const selected = draft && props.files[index];
-        return <div key={selected ? selected.token : index}>
-          <button type="button" data-preview={index} disabled={loading} title={t.preview + ' ' + name}
-            onClick={() => void open(index)}>
-            {mediaType === 'text/plain' ? <DocumentTextIcon /> : selected ?
-              <img src={'data:' + mediaType + ';base64,' + selected.data} alt="" /> : <PhotoIcon />}
+    <div className="attachment-list" data-attachments="draft">
+      {props.files.map((file, index) => {
+        const { name, mediaType, token } = file;
+        const reference = mediaType === LOCAL_FILE_ATTACHMENT;
+        return <div key={token}>
+          <button type="button" data-preview={index} disabled={loading}
+            title={reference ? file.path : t.preview + ' ' + name}
+            onClick={() => void open(() => reference ? window.harness.previewAttachmentDraft(props.sessionId, token) : file)}>
+            {reference ? <WorkspaceFileIcon name={name} /> : mediaType === 'text/plain' ? <DocumentTextIcon /> :
+              <img src={'data:' + mediaType + ';base64,' + file.data} alt="" />}
             <span>{name}</span>
           </button>
-          {selected && <button type="button" data-remove={index} title={t.remove + ' ' + name} disabled={props.disabled}
-            aria-label={t.remove + ' ' + name} onClick={() => props.remove(selected.token)}><XMarkIcon /></button>}
+          <button type="button" data-remove={index} title={t.remove + ' ' + name} disabled={props.disabled}
+            aria-label={t.remove + ' ' + name} onClick={() => props.remove(token)}><XMarkIcon /></button>
         </div>;
       })}
     </div>
-    {draft && <p className="attachment-note">{t.sending}</p>}
-    {failed && <p role="alert">{t.failed}</p>}
-    {preview && <Preview file={preview} close={() => show(undefined)} />}
+    {!props.imageInput && props.files.some(file => file.mediaType.startsWith('image/')) &&
+      <p className="attachment-note">{t.imageUnavailable}</p>}
+    {feedback}
   </>;
 }

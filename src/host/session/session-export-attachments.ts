@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 
-import { browserScreenshot, preview, previewImage } from './attachments.js';
+import { attachmentReferences, browserScreenshot, preview, previewImage } from './attachments.js';
 import type { ExportAttachmentResolver } from './session-export.js';
 
 async function readAttachmentEvents(ctx: Context, sessionId: string) {
@@ -36,7 +36,9 @@ export function sessionExportAttachments(ctx: Context, sessionId: string, curren
     if (!source || !current()) return;
     if (typeof messageId === 'string') {
       const message = source.users.get(messageId);
-      return message && preview(ctx.attachments, message.data.content, index);
+      if (!message) return;
+      const result = await preview(ctx.attachments, message.data.content, index, attachmentReferences(message.data.source));
+      return 'preview' in result ? result.preview : undefined;
     }
     const result = source.eventsBySeq.get(messageId);
     if (index !== 0 || result?.type !== 'tool/result' || result.surfaceOp !== 'append') return;

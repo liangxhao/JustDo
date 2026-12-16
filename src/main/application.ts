@@ -27,7 +27,7 @@ import { WorktreeChannel, type WorktreeProblem, type WorktreeStartRequest, type 
 import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
 import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
   type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
-import { Attachments } from './cowork/attachments.js';
+import { Attachments, previewLocalFile } from './cowork/attachments.js';
 import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork/sessionExport/session-export.js';
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './storage/replace-file.js';
@@ -85,6 +85,7 @@ let computerEnabled: boolean | undefined;
 let win: BrowserWindow;
 let host: ChildProcess | undefined;
 let terminal: ReturnType<typeof connectTerminal> | undefined;
+let detachAttachments: Promise<void> | undefined;
 const side = new SideChat();
 let jobs: ReturnType<typeof deviceJobs>;
 let syncBrowser: (sessionId: string) => void;
@@ -209,11 +210,11 @@ function requestReply(child: ChildProcess, command: Command, signal?: AbortSigna
 }
 
 async function request(child: ChildProcess, command: Command, signal?: AbortSignal): Promise<Snapshot & Pick<Reply,
-  'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
+  'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'schedule' | 'jobOutput' | 'commandFeedback'>> {
   const reply = await requestReply(child, command, signal);
   if (!('state' in reply)) throw new Error('The Host reply did not contain a session state');
   return {
-    ...withBrand(reply.state), preview: reply.preview, matches: reply.matches, document: reply.document,
+    ...withBrand(reply.state), preview: reply.preview, attachmentFile: reply.attachmentFile, matches: reply.matches, document: reply.document,
     appResult: reply.appResult, mcpProbe: reply.mcpProbe, mcpProbeResource: reply.mcpProbeResource,
     diagnostics: reply.diagnostics, usageSummary: reply.usageSummary,
     schedule: reply.schedule, jobOutput: reply.jobOutput, commandFeedback: reply.commandFeedback,
@@ -475,7 +476,7 @@ async function connectRenderer() {
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
       const entries = current() && collect();
-      return entries ? attachments.admit(key, entries) : undefined;
+      return entries ? attachments.admitBytes(key, entries, current) : undefined;
     }, () => control.embeddedChanged(), {
       started: details => control.backgroundNetwork.started(details),
       finished: details => control.backgroundNetwork.finished(details),
@@ -615,7 +616,10 @@ async function connectRenderer() {
           (switching && !detaching)) throw new Error('Agent terminal scope changed');
       return reply.agentTerminal;
     });
+  const attachments = new Attachments(resolve(layout.harness, 'attachment-imports'));
   function detachRenderer() {
+    const pending = attachments.clear();
+    detachAttachments = Promise.all([detachAttachments, pending]).then(() => {});
     closeSubtaskView();
     jobs.sync();
     void side.close();
@@ -640,14 +644,14 @@ async function connectRenderer() {
     if (typeof value !== 'string' || !value.trim() || (action !== 'send' && action !== 'stop')) return false;
     return side.dispatch(id, action, value, request);
   });
-  const attachments = new Attachments();
-  win.webContents.on('did-finish-load', () => attachments.clear());
   const owner = (id: string) => models.partition() + ':' + id;
   async function attachmentDraft(sessionId: unknown) {
     const child = host;
     if (switching || closing || !child?.connected || typeof sessionId !== 'string') throw new Error('Not connected');
     const key = owner(sessionId);
-    const current = () => !switching && !closing && child === host && child.connected && owner(sessionId) === key;
+    const generation = workspaceGeneration;
+    const current = attachments.track(() => !switching && !closing && child === host && child.connected &&
+      workspaceGeneration === generation && workspaceSession === sessionId && owner(sessionId) === key);
     const active = await request(child, { type: 'read' });
     if (!current() || active.sessionId !== sessionId ||
         (active.status !== Status.Ready && active.status !== Status.Running)) throw new Error('No active draft');
@@ -726,25 +730,47 @@ async function connectRenderer() {
   });
   listen(Channel.Attach, async sessionId => {
     const { key, current } = await attachmentDraft(sessionId);
-    return attachments.pick(win, key, current, testing ? resolve(layout.root, 'attachments') : undefined);
+    return attachments.pick(win, key, models.info().execution?.imageInput === true, current,
+      testing ? resolve(layout.root, 'attachments') : undefined);
   });
   listen(Channel.ImportAttachments, async (sessionId, files) => {
     const { key, current } = await attachmentDraft(sessionId);
-    if (!current()) throw new Error('Attachment session changed');
-    return attachments.admit(key, files);
+    return attachments.admit(key, files, models.info().execution?.imageInput === true, current);
+  });
+  listen(Channel.CaptureAttachment, async value => {
+    const action = value as import('../shared/protocol.js').AttachmentCapture | undefined;
+    if (action?.type === 'begin') {
+      const { key, current } = await attachmentDraft(action.sessionId);
+      return attachments.captured.begin(key, action.name, action.size, current);
+    }
+    if (!action || !('id' in action) || typeof action.id !== 'string') throw new Error('Invalid attachment capture');
+    if (action.type === 'chunk') return attachments.captured.append(action.id, action.bytes);
+    if (action.type === 'finish') return attachments.finishCapture(action.id);
+    if (action.type === 'cancel') return attachments.captured.cancel(action.id);
+    throw new Error('Invalid attachment capture');
   });
   listen(Channel.Detach, token => {
     if (typeof token !== 'string') throw new Error('Invalid attachment');
     attachments.discard(token);
   });
+  listen(Channel.PreviewAttachmentDraft, async (sessionId, token) => {
+    if (typeof token !== 'string') throw new Error('Invalid attachment');
+    const { key, current } = await attachmentDraft(sessionId);
+    return attachments.previewDraft(key, token, current);
+  });
   listen(Channel.Preview, async payload => {
     const child = host;
+    const generation = workspaceGeneration;
     const { sessionId, messageId, index } = (payload ?? {}) as Extract<Command, { type: 'preview' }>;
     if (switching || !child?.connected || typeof sessionId !== 'string' ||
         (typeof messageId !== 'string' && (typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId < 0)) ||
         !Number.isSafeInteger(index) || index < 0) throw new Error('Invalid preview');
     const result = await request(child, { type: 'preview', sessionId, messageId, index });
-    if (!result.preview || child !== host || switching || workspaceSession !== sessionId) throw new Error('Preview unavailable');
+    const current = () => child === host && child.connected && !switching && !closing &&
+      workspaceGeneration === generation && workspaceSession === sessionId;
+    if (!current()) throw new Error('Preview unavailable');
+    if (result.attachmentFile) return previewLocalFile(result.attachmentFile, current);
+    if (!result.preview) throw new Error('Preview unavailable');
     return result.preview;
   });
   listen(Channel.Send, async (value, sessionId) => {
@@ -752,13 +778,20 @@ async function connectRenderer() {
     if (switching || closing || !host?.connected || typeof text !== 'string' ||
         (afterRunId !== undefined && (typeof afterRunId !== 'string' || !afterRunId)) ||
         typeof sessionId !== 'string') throw new Error('Cannot send input');
-    const uploads = attachments.resolve(owner(sessionId), tokens);
+    const uploads = attachments.resolve(owner(sessionId), tokens, models.info().execution?.imageInput === true);
     if (!uploads || (!text.trim() && !uploads.length)) return false;
+    const settle = attachments.hold(tokens);
+    let retain = true;
     try {
       await request(host, { type: 'send', text: text.trim(), sessionId, uploads, afterRunId });
     } catch (error) {
-      if (error === attachmentRejected) return SendReceipt.InvalidAttachments;
+      if (error === attachmentRejected) {
+        retain = false;
+        return SendReceipt.InvalidAttachments;
+      }
       throw error;
+    } finally {
+      settle(retain);
     }
     for (const token of tokens) attachments.discard(token);
     return SendReceipt.Accepted;
@@ -767,14 +800,19 @@ async function connectRenderer() {
     const { text, tokens, runId } = (value ?? {}) as { text: unknown; tokens: string[]; runId: unknown };
     if (switching || closing || !host?.connected) return SteerReceipt.Unavailable;
     if (typeof text !== 'string' || typeof runId !== 'string' || !runId || typeof sessionId !== 'string') throw new Error('Invalid steering input');
-    const uploads = attachments.resolve(owner(sessionId), tokens);
+    const uploads = attachments.resolve(owner(sessionId), tokens, models.info().execution?.imageInput === true);
     if (!uploads || (!text.trim() && !uploads.length)) return SteerReceipt.InvalidAttachments;
+    const settle = attachments.hold(tokens);
+    let retain = true;
     try {
       await request(host, { type: 'steer', text: text.trim(), uploads, runId, sessionId });
     } catch (error) {
+      retain = error !== attachmentRejected && error !== steerUnavailable;
       if (error === attachmentRejected) return SteerReceipt.InvalidAttachments;
       if (error === steerUnavailable) return SteerReceipt.Unavailable;
       throw error;
+    } finally {
+      settle(retain);
     }
     for (const token of tokens) attachments.discard(token);
     return SteerReceipt.Accepted;
@@ -983,12 +1021,14 @@ async function connectRenderer() {
     if (!sourceWorkspace) return notSent('noFolder');
     if (action.workspace !== sourceWorkspace) return notSent('changed');
     if (!sourceHost?.connected) return notSent('runtimeUnavailable');
-    const uploads = Array.isArray(tokens) && attachments.resolve(owner(sessionId), tokens);
+    if (!Array.isArray(tokens)) return { model: modelInfo(), status: 'invalidAttachments' } satisfies WorktreeStartResult;
+    const uploads = attachments.resolve(owner(sessionId), tokens, models.info().execution?.imageInput === true);
     if (!uploads) return { model: modelInfo(), status: 'invalidAttachments' } satisfies WorktreeStartResult;
     if (!text.trim() && !uploads.length) return notSent('runtimeUnavailable');
     let target: Awaited<ReturnType<typeof materializeWorktree>> | undefined;
     let source: Snapshot | undefined;
     const result: Omit<WorktreeStartResult, 'model'> = { status: 'notSent' };
+    const settle = attachments.hold(tokens);
     const info = await reconfigure(async () => {
       source = await request(sourceHost, { type: 'read' }, AbortSignal.timeout(hostStartupTimeoutMs));
       if (host !== sourceHost || closing || source.sessionId !== sessionId || source.status !== Status.Ready ||
@@ -1060,9 +1100,9 @@ async function connectRenderer() {
           await reconfigure(() => selectFolder(sourceWorkspace)).catch(() => {});
       }
       return modelInfo();
-    });
+    }).finally(() => settle(result.status === 'accepted' || result.status === 'unknown'));
     if (result.status === 'accepted' || result.status === 'unknown') {
-      for (const token of tokens ?? []) attachments.discard(token);
+      for (const token of tokens) attachments.discard(token);
     }
     return { ...result, model: info } satisfies WorktreeStartResult;
   });
@@ -1139,7 +1179,7 @@ async function quit(code: number) {
   editor?.close();
   try {
     await Promise.all([
-      shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(),
+      shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(), detachAttachments,
     ]);
   } finally {
     app.exit(code);
@@ -1180,7 +1220,7 @@ async function start(test?: DesktopTest) {
   if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
   testing = !!test;
   const config: NodeJS.ProcessEnv = {};
-  for (const key of ['HARNESS_BASE_URL', 'HARNESS_MODEL', 'HARNESS_API_KEY']) {
+  for (const key of ['HARNESS_BASE_URL', 'HARNESS_MODEL', 'HARNESS_API_KEY', 'HARNESS_IMAGE_INPUT']) {
     if (!test && process.env[key] !== undefined) config[key] = process.env[key];
     delete process.env[key];
   }

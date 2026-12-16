@@ -9,6 +9,7 @@ export type ProbeResult = { models: string[] } | { error: 'invalid' | 'auth' | '
 
 export interface ExecutionOptions {
   contextWindow?: number;
+  imageInput?: boolean;
   timeoutSeconds?: number;
   instructions?: string;
   workspaceAccess?: 'read' | 'edit' | 'command';

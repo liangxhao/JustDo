@@ -43,7 +43,7 @@ Windows 安装版内置 Python。源码版需要使用内置 Python 时，按[�
 
 左下角齿轮或默认快捷键 Ctrl+, 打开[设置中心](docs/features/settings.md)。在搜索框输入“字号”“上下文”或“MCP”可快速定位。通用和快捷键选项自动保存在本机。外观更改可即时预览，点击「保存」后保留。模型和运行设置共用一份草稿，点击「保存」一起生效。助手管理可以创建独立的角色和会话列表。
 
-可以通过进程环境指定 `HARNESS_BASE_URL`、`HARNESS_MODEL` 以及需要时的 `HARNESS_API_KEY`。配置环境变量后启动的窗口使用只读连接配置。请勿将密钥写入脚本、源码或测试数据。
+可以通过进程环境指定 `HARNESS_BASE_URL`、`HARNESS_MODEL` 以及需要时的 `HARNESS_API_KEY`。配置环境变量后启动的窗口使用只读连接配置。对于明确支持图片输入的环境模型，可同时设置 `HARNESS_IMAGE_INPUT=1`。请勿将密钥写入脚本、源码或测试数据。
 
 在对话内按 Ctrl+F 可[查找消息、思考和工具结果](docs/features/chat.md)。可复制思考片段、展开全部过程、引用消息到草稿。在[语音设置](docs/features/speech.md)配置服务后，还可录音转写和朗读助手回复。
 

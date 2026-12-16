@@ -96,7 +96,9 @@
   background: var(--primary-muted);
 }
 
-.chat-group--user .attachment-list { justify-content: end; }
+.chat-message-files { margin-block: 5px; }
+.chat-group--user .chat-message-files { display: grid; justify-items: start; margin: 0; }
+.chat-group--user .chat-message-bubble:has(.chat-message-text) .chat-message-files { margin-block-start: 8px; }
 
 .chat-message-bubble {
   position: relative;

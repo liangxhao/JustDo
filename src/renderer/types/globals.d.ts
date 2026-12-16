@@ -59,9 +59,11 @@ interface Window {
     state(): Promise<Snapshot>;
     subscribe(listener: (snapshot: Snapshot) => void): () => void;
     attach(sessionId: string): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
-    importAttachments(sessionId: string, files: import('@shared/protocol.js').AttachmentInput[]): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
+    importAttachmentFiles(sessionId: string, files: File[]): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
+    importAttachments(sessionId: string, files: Array<{ name: string; bytes: ArrayBuffer }>): Promise<import('@shared/protocol.js').SelectedAttachment[]>;
     detach(token: string): Promise<void>;
-    preview(sessionId: string, messageId: string | number, index: number): Promise<import('@shared/protocol.js').Upload>;
+    previewAttachmentDraft(sessionId: string, token: string): Promise<import('@shared/protocol.js').AttachmentPreview>;
+    preview(sessionId: string, messageId: string | number, index: number): Promise<import('@shared/protocol.js').AttachmentPreview>;
     send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('@shared/protocol.js').SendReceipt>;
     steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('@shared/protocol.js').SteerReceipt>;
     stop(runId: string): Promise<void>;

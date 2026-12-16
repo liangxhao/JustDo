@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
-import { createUserMessage, type ContentBlock, HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
+import { HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type Session, type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence';
 import { foldSessionTitle, truncateTitleUtf8 } from '@deepseek-ai/dsh-session-title';
@@ -24,7 +24,8 @@ import { computerUseTool } from './execution/computer-use.js';
 import { configureProxy } from './providers/proxy.js';
 import { answerDevice, operate } from './execution/device.js';
 import { answerOAuth } from './plugins/mcp-access.js';
-import { admit, browserScreenshot, preview, previewImage, userContent } from './session/attachments.js';
+import { admit, attachmentReferences, browserScreenshot, messageWithAttachments, preview, previewImage, type PreparedInput, userContent } from './session/attachments.js';
+import { authorizeMessageAttachments, enableAttachmentReader } from './session/attachment-access.js';
 import { accountedGuidance } from './session/guidance.js';
 import { readSessionDiagnostics } from './session/session-diagnostics.js';
 import { readSubtaskStatuses, trackSubtasks } from './session/subtask-status.js';
@@ -548,7 +549,10 @@ async function scheduleAgent(id: string, create = false) {
     try {
       if (permissionModeOf(entry) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
-      if (!entry) persist({ id, updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
+      if (entry) {
+        for (const event of await next.agent.session.readEvents()) authorizeMessageAttachments(next.agent, event);
+      } else persist({ id, updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
+
       resident.set(id, next);
       return next;
     } catch (error) {
@@ -737,6 +741,7 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
   const id = session.id;
   if (!await ctx.sessions.flush(session)) throw new HarnessError('Persistence unavailable', HostStartupReason.PersistenceUnavailable);
   const events = await session.readEvents();
+  for (const event of events) authorizeMessageAttachments(active.agent, event);
   const messages = readProjection(id, events);
   const permissionMode = permissionModeOf(entry);
   const discoveredSkills = await listDiscoveredSkills?.().catch(() => {
@@ -877,6 +882,7 @@ ctx.on('session/event', (session, event) => {
   let availabilityChanged = false;
   let listChanged = false;
   if (current?.agent.session === session) {
+    authorizeMessageAttachments(current.agent, event);
     if (event.type === 'user/message' && event.data.id === current.runId) {
       const entry = entries.find(row => row.id === session.id && row.pending === current.runId);
       if (entry && !hasListedMessages(entry)) {
@@ -1061,11 +1067,12 @@ function validAnswers(batch: QuestionBatch, answers: AnswerItem[]) {
   });
 }
 
-async function run({ agent }: AgentHandle, content: readonly ContentBlock[], preserveListPosition: boolean) {
+async function run({ agent }: AgentHandle, prepared: PreparedInput, preserveListPosition: boolean) {
   const { session } = agent;
   const offset = session.seq;
-  const message = createUserMessage({ content, source: { kind: 'user' } });
-  const input = userContent(content);
+  if (prepared.references?.length) enableAttachmentReader(agent);
+  const message = messageWithAttachments(prepared);
+  const input = userContent(prepared.content, prepared.references);
   const runId = message.id;
   const previous = entries.find(row => row.id === session.id);
   const permissionMode = permissionModeOf(previous);
@@ -1085,7 +1092,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], pre
   agent.followup(message);
   publish({
     sessions: sessionList(), status: Status.Running, runId, outcome: undefined, failure: undefined,
-    messages,
+    messages, ...(prepared.references?.length ? { registeredTools: registeredToolsFor(agent) } : {}),
   });
   await agent.whenIdle();
   presets?.settlePlanExit(agent);
@@ -1120,7 +1127,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], pre
   });
 }
 
-function beginRun(session: AgentHandle, content: readonly ContentBlock[], preserveListPosition = false) {
+function beginRun(session: AgentHandle, content: PreparedInput, preserveListPosition = false) {
   const id = session.agent.session.id;
   const work = run(session, content, preserveListPosition).catch(() => {
     if (activeTurn?.agent === session.agent || handle === session) failed();
@@ -1251,7 +1258,7 @@ if (!startupFailure && state.sessions?.some(row => row.title === undefined)) voi
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -1474,8 +1481,8 @@ function dispatch(command: HostCommand) {
         }
         const event = events.find(row => row.type === 'user/message' && row.data.id === command.messageId);
         if (event?.type !== 'user/message') return reply(false);
-        const file = await preview(ctx.attachments, event.data.content, command.index);
-        reply(handle?.agent.session === session, { preview: file });
+        const result = await preview(ctx.attachments, event.data.content, command.index, attachmentReferences(event.data.source));
+        reply(handle?.agent.session === session, result);
       }).catch(() => reply(false));
       return;
     }
@@ -1511,8 +1518,7 @@ function dispatch(command: HostCommand) {
       if (command.uploads?.length) {
         publish({ status: Status.Starting });
         pending = admit(ctx.attachments, command.text, command.uploads).then(content => {
-          if (closing || (command.expectedWorkspace !== undefined &&
-              (configuring || handle !== active || command.sessionId !== state.sessionId))) return reply(false);
+          if (closing || configuring || handle !== active || command.sessionId !== state.sessionId) return reply(false);
           const turn = beginRun(active, content);
           reply(!!state.runId);
           return turn;
@@ -1522,7 +1528,7 @@ function dispatch(command: HostCommand) {
         });
         return;
       }
-      pending = beginRun(active, [{ type: 'text', text: command.text }]);
+      pending = beginRun(active, { content: [{ type: 'text', text: command.text }] });
       accepted = !!state.runId;
       break;
     }
@@ -1532,13 +1538,14 @@ function dispatch(command: HostCommand) {
         command.sessionId === state.sessionId && command.runId === state.runId && turn.runId === command.runId &&
         state.steerAvailable && turn.step !== undefined && turn.signal?.aborted === false && turn.agent.status === 'running';
       if (!turn || !current()) return reply(false, { steerUnavailable: true });
-      const deliver = (content: readonly ContentBlock[]) => {
+      const deliver = (prepared: PreparedInput) => {
         // Never call steer after an attachment await unless the original
         // turn still owns an open model step. An idle native steer starts a turn.
         if (!current()) return reply(false, { steerUnavailable: true });
         const entry = entries.find(row => row.id === command.sessionId && row.pending === command.runId);
         if (!entry) return reply(false, { steerUnavailable: true });
-        const message = createUserMessage({ content, source: { kind: 'user' } });
+        if (prepared.references?.length) enableAttachmentReader(turn.agent);
+        const message = messageWithAttachments(prepared);
         const guidance = [...turn.guidance, message.id];
         try {
           persist({ ...entry, guidance });
@@ -1548,13 +1555,14 @@ function dispatch(command: HostCommand) {
         turn.guidance = guidance;
         try {
           turn.agent.steer(message);
+          if (prepared.references?.length) publish({ registeredTools: registeredToolsFor(turn.agent) });
           reply(true);
         } catch {
           // A native error may follow a durable enqueue. Do not retry it.
           reply(false);
         }
       };
-      if (!command.uploads?.length) return deliver([{ type: 'text', text: command.text }]);
+      if (!command.uploads?.length) return deliver({ content: [{ type: 'text', text: command.text }] });
       void admit(ctx.attachments, command.text, command.uploads).then(deliver, () => reply(false, { attachmentRejected: true }));
       return;
     }

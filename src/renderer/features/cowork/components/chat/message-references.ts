@@ -1,10 +1,15 @@
 import type MarkdownIt from 'markdown-it';
+import type Token from 'markdown-it/lib/token.mjs';
 
 import { parseReference, type Reference } from '../composer/references';
 import { relativeFile } from './file-links';
 import { markdownLinkContent } from './markdown-file-links';
 
 type MessageReference = { reference: Reference } | { path: string };
+
+export function messageReferencePath(token: Token): string | undefined {
+  return token.type === 'message_reference' ? token.meta.path : undefined;
+}
 
 export function installMessageReferences(md: MarkdownIt) {
   md.inline.ruler.before('text', 'message_reference', (state, silent) => {

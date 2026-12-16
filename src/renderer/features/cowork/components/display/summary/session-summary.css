@@ -56,10 +56,10 @@
   font-size: 13px;
 }
 .room > header .session-summary-row:hover, .session-summary-detail .session-summary-row:hover { background: var(--surface-raised); }
-.session-summary-row > small, .session-summary-row > svg { color: var(--text-secondary); }
+.session-summary-row > svg { color: var(--text-secondary); }
 .session-summary .workspace-file-icon, .session-summary-detail .workspace-file-icon { flex: none; }
 .session-summary-file { flex: 1; min-width: 0; line-height: 18px; }
-.session-summary-file > *, .session-summary-prompt {
+.session-summary-file > span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;

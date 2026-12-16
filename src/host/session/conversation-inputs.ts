@@ -1,7 +1,7 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 
-import { userContent } from './attachments.js';
+import { attachmentReferences, userContent } from './attachments.js';
 
 const automaticSources = new Set<string>(['goal', 'schedule']);
 
@@ -17,7 +17,7 @@ export function isConversationInput(event: SessionEvent<'user/message'>, pending
 }
 
 export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[]) {
-  const input = userContent(original ?? event.data.content);
+  const input = userContent(original ?? event.data.content, attachmentReferences(event.data.source));
   if (String(event.data.source.kind) !== 'schedule' || !input.text) return input;
   const prompts: string[] = [];
   for (const [, value] of input.text.matchAll(/^reminder_prompt_json: (".*")$/gmu)) {

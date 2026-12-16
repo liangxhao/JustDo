@@ -3,14 +3,13 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { Context } from '@deepseek-ai/cordis';
 import { applyGoalProjection, goalProjectionDefinition } from '@deepseek-ai/dsh-goal';
-import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import { checkSessionLog, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session';
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 
 import { replaceFile } from '../../node/storage/replacement.js';
 import type { MessageHistoryAction } from '../../shared/protocol.js';
-import { attachmentCount } from './attachments.js';
+import { attachmentCount, attachmentReferences, type PreparedInput } from './attachments.js';
 import { historyPoints } from './history-points.js';
 
 export const sessionStorageRoot = resolve('sessions');
@@ -28,12 +27,13 @@ export async function prepareMessageRewind(ctx: Context, id: SessionId, action: 
   if (point?.messageId !== action.messageId)
     throw new Error('Only the last settled user message can be changed');
   const lastUser = point.input;
-  let replacement: ContentBlock[] | undefined;
+  let replacement: PreparedInput | undefined;
   if (action.type === 'edit') {
     const [first, ...files] = lastUser.data.content;
-    if (first?.type !== 'text' || (!action.text.trim() && !attachmentCount(lastUser.data.content)))
+    const references = attachmentReferences(lastUser.data.source);
+    if (first?.type !== 'text' || (!action.text.trim() && !attachmentCount(lastUser.data.content, references)))
       throw new Error('Invalid edited message');
-    replacement = [{ ...first, text: action.text.trim() }, ...files];
+    replacement = { content: [{ ...first, text: action.text.trim() }, ...files], references };
   }
   const prefix = events.slice(0, point.at === undefined ? 0 : point.at + 1);
   const title = events.findLast(event => event.type === 'session/title');

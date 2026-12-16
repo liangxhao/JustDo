@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type { ReportedUsage, UsageDay, UsageDays, UsageSummary } from '../../shared/app/application-settings.js';
 import type { ContextUsage } from '../../shared/protocol.js';
-import { attachmentCount } from './attachments.js';
+import { attachmentCount, attachmentReferences } from './attachments.js';
 
 interface ContextModel {
   provider: string;
@@ -126,7 +126,7 @@ export async function readUsage(ctx: Context, entries: readonly { id: string; up
             case 'user/message':
               if (event.data.source.kind !== 'user') continue;
               row.prompts++;
-              row.attachments += attachmentCount(event.data.content);
+              row.attachments += attachmentCount(event.data.content, attachmentReferences(event.data.source));
               break;
             case 'assistant/message': {
               const value = addUsage(row, event.data.usage);

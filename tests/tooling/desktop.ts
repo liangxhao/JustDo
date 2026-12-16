@@ -1570,8 +1570,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const mediaCard = deliveryCard(delivered[0]);
       await check('explicit delivery uses a single open action and the matching file icon', `
         q(${JSON.stringify(mediaCard)})?.querySelector('[data-file-icon-kind=markdown]') &&
-        q(${JSON.stringify(mediaCard)})?.querySelector('.chat-delivery-open') &&
-        q(${JSON.stringify(mediaCard)})?.querySelector('.chat-delivery-name')?.textContent === ${JSON.stringify(delivered[0])} &&
+        q(${JSON.stringify(mediaCard)})?.querySelector('.chat-file-open') &&
+        q(${JSON.stringify(mediaCard)})?.querySelector('.chat-file-name')?.textContent === ${JSON.stringify(delivered[0])} &&
         Array.from(document.querySelectorAll('.chat-delivery-cards .chat-delivery-file'))
           .every(card => card.matches('button[draggable=true]') && !card.querySelector('button'))
       `);

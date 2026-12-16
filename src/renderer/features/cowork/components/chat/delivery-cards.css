@@ -1,24 +1,4 @@
 .chat-delivery { display: grid; gap: 8px; min-width: 0; margin-block: 10px; }
-.chat-delivery-cards { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.chat-delivery-card {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  max-width: min(360px, 100%);
-  min-height: 42px;
-  gap: 10px;
-  padding: 6px 8px;
-  color: var(--foreground);
-  text-align: start;
-  background: color-mix(in srgb, var(--foreground) 4%, var(--background));
-  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
-  border-radius: 10px;
-  transition: border-color 150ms ease, background-color 150ms ease;
-}
-.chat-delivery-card:is(:hover, :focus-within) {
-  background: color-mix(in srgb, var(--foreground) 7%, var(--background));
-  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
-}
 .chat-delivery-path {
   display: flex;
   flex: 1;
@@ -30,27 +10,6 @@
   border-radius: 9px;
   text-align: start;
 }
-.chat-delivery-card .workspace-file-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  border-radius: 7px;
-}
-.chat-delivery-card .workspace-file-icon > :is(svg, .workspace-app-icon) { width: 16px; height: 16px; }
-.chat-delivery-name {
-  overflow: hidden;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-delivery-open { flex: none; width: 16px; height: 16px; color: var(--text-secondary); opacity: .65; }
-.chat-delivery-card:is(:hover, :focus-visible) .chat-delivery-open { color: var(--primary); opacity: 1; }
 .chat-delivery-changes svg { flex: none; width: 15px; height: 15px; }
 .chat-delivery [role=alert] { color: var(--destructive); }
 .chat-delivery-changes {

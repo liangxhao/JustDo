@@ -17,6 +17,7 @@ import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools';
 
 import { Preset, isPresetCommand, isPresetId, maxPlanReviewCharacters, type PresetCommandResult, type PresetId, type PresetSessionView } from '../../shared/cowork/presets.js';
 import { HostStartupReason } from '../../shared/agents/host-startup.js';
+import { ATTACHMENT_READER } from '../execution/attachment-reader.js';
 import { mountCreatorInspection } from './creator.js';
 import { mountPtcRuntime, ptcRegistryPlugin } from './ptc.js';
 
@@ -28,7 +29,7 @@ const planSection = [
 ].join('\n');
 
 const planningTools = new Set([
-  'read', 'read_image', 'glob', 'grep', 'skill', 'read_skill_file', 'ask_user_question', 'get_goal', 'exit_plan_mode',
+  'read', 'read_image', ATTACHMENT_READER, 'glob', 'grep', 'skill', 'read_skill_file', 'ask_user_question', 'get_goal', 'exit_plan_mode',
   'cordis_inspect', 'read_dsh_doc_file',
 ]);
 const isWindows = process.platform === 'win32';

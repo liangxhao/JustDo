@@ -40,13 +40,25 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('streaming draft', "q('#queue-next') && root?.textContent.includes('排队响应中')");
   const { runId } = await state();
   assert.ok(runId);
-  await run("input('#prompt', '验证后续轮')");
+  const followupText = '验证后续轮 @项目记录.txt @项目记录.txt `@not-a-source.txt`';
+  await run("input('#prompt', " + JSON.stringify(followupText) + ")");
   await drop('queue.txt', '排队附件正文', 'text/plain');
   await check('pending turn can attach', "q('[data-attachments=draft]')?.textContent.includes('queue.txt') && q('#queue-next:enabled')");
+  await drop('appendix.txt', '已发送的附录', 'text/plain');
+  await check('second attachment appears in the draft', "q('[data-attachments=draft]')?.textContent.includes('appendix.txt')");
+  await drop('notes.md', '发送的笔记', 'text/markdown');
+  await check('third attachment appears in the draft', "q('[data-attachments=draft]')?.textContent.includes('notes.md')");
   await click('#queue-next');
   await check('queued once', "q('#queued-input')?.textContent.includes('queue.txt') && !q('#queue-next') && !q('#prompt').value && !q('[data-attachments=draft]')");
+  await click('#chat-summary-toggle');
+  await check('summary omits unsent inputs and prompt text', `
+    q('#chat-summary-deliverables')?.textContent === '输出内容暂无' &&
+    !q('#chat-summary-sources, #chat-outline') && !q('#chat-summary')?.textContent.includes('排队测试')
+  `);
+  await click('#chat-summary button[aria-label=关闭摘要]');
   await click('#withdraw-queued');
-  await check('withdraw to draft', "q('#queue-next:enabled') && q('#prompt').value === '验证后续轮' && q('[data-attachments=draft]')?.textContent.includes('queue.txt')");
+  await check('withdraw to draft', "q('#queue-next:enabled') && q('#prompt').value === " + JSON.stringify(followupText) +
+    " && q('[data-attachments=draft]')?.textContent.includes('queue.txt')");
   await click('#queue-next');
   await run("input('#prompt', '保留新草稿')");
   await capture('desktop-queue.png');
@@ -56,21 +68,40 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     message.attachments?.some(attachment => attachment.name === 'queue.txt')));
   assert.equal(await run("q('#prompt').value"), '保留新草稿');
   assert.notEqual((await state()).settledRunId, runId);
-  await check('summary replaces the separate conversation outline entry', "q('#chat-actions #chat-summary-toggle') && !q('#chat-actions button[aria-label=会话大纲]')");
   await click('#chat-summary-toggle');
-  await check('summary outline includes previous prompts and omits empty sections', `
-    q('#chat-summary[role=dialog] #chat-outline')?.textContent.includes('排队测试') &&
-    q('#chat-outline li:nth-child(2)') && !q('#chat-summary-subtasks, #chat-summary-progress, #chat-summary-deliverables')
+  const sourceSection = '#chat-summary [aria-labelledby=chat-summary-sources]';
+  await check('summary shows three submitted inputs and no prompt outline', `
+    q('#chat-summary-sources')?.textContent === '来源' &&
+    Array.from(document.querySelectorAll('${sourceSection} li button'), item => item.title).join() === 'queue.txt,appendix.txt,notes.md' &&
+    !q('#chat-summary-subtasks, #chat-summary-progress, #chat-outline') &&
+    !q('#chat-summary').textContent.includes('验证后续轮')
   `);
   await capture('desktop-chat-summary.png');
-  await click('#chat-outline li:first-child button');
-  await check('outline jumps without changing conversation', "!q('#chat-summary') && chat('.chat-scroll-down')");
+  await click(sourceSection + ' button[title="queue.txt"]');
+  await check('summary attachment opens the original submitted content',
+    "q('.attachment-preview[open] pre')?.textContent === '排队附件正文'");
+  await click('.attachment-preview[open] button');
+  await click(sourceSection + ' > .session-summary-view-all');
+  await check('full sources tab includes the deduplicated workspace reference', `
+    !q('#chat-summary') && q('[data-panel-tab=sources][aria-selected=true]') &&
+    Array.from(document.querySelectorAll('[data-tool=sources] li button'), item => item.title).join() ===
+      'queue.txt,appendix.txt,notes.md,项目记录.txt'
+  `);
+  await click('[data-tool=sources] button[title="项目记录.txt"]');
+  await check('a source file opens its workspace preview',
+    "q('[data-file-tab=\"项目记录.txt\"][data-selected=true]') && q('.file-content:not([hidden]) #file-editor')");
+  await click('#panel-close');
+  await check('closing file preview restores the sources tab', "q('[data-panel-tab=sources][aria-selected=true]')");
+  await click('#panel-close');
+  await check('sources tab closes', "!q('[data-panel-tab=sources]')");
+  if (await run<boolean>("!!q('[data-testid=right-workspace]')")) await click('#panel-hide');
+  await check('workspace is hidden before minimap navigation', "!q('[data-testid=right-workspace]')");
   assert.equal((await state()).sessionId, sessionId);
-  await click('.chat-scroll-down');
+  await run("new Promise(resolve => requestAnimationFrame(() => { chat('.chat-scroll-down')?.click(); resolve(); }))");
   const firstMarker = '.chat-minimap__item:first-child';
   await check('minimap highlights the last prompt at the bottom',
     "chat('.chat-minimap__item:last-child')?.getAttribute('aria-current') === 'true'");
-  await run(`chat(${JSON.stringify(firstMarker)}).focus()`);
+  await run(`chat(${JSON.stringify(firstMarker)}).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
   await check('minimap previews the prompt and reply',
     "chat('.chat-minimap__preview-user')?.textContent && chat('.chat-minimap__preview-assistant')?.textContent");
   await click(firstMarker);
@@ -97,8 +128,8 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('conversation search controls the viewport', "!chat('.chat-minimap')");
   assert.equal((await state()).sessionId, sessionId);
   await click('#chat-find');
-  await check('workspace link', "chat('.chat-markdown [data-file-path=\"项目记录.txt\"]') && !chat('[data-file-path*=outside]')");
-  await click('.chat-markdown [data-file-path="项目记录.txt"]');
+  await check('workspace link', "chat('.chat-group--assistant .chat-markdown [data-file-path=\"项目记录.txt\"]') && !chat('[data-file-path*=outside]')");
+  await click('.chat-group--assistant .chat-markdown [data-file-path="项目记录.txt"]');
   await check('preview linked file', "q('#file-editor .view-lines')?.textContent.includes('四件') && q('#file-editor').checkVisibility()");
   await click('#panel-close');
   await run("(() => { q('#prompt').focus(); input('#prompt', '@项目'); })()");
@@ -132,7 +163,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
     await check('remove restored file', "!q('[data-attachments=draft] [data-remove=\"" + index + "\"]')");
   }
   await run("input('#prompt', '')");
-  const beforeRejected = (await state()).messages.filter(message => message.role === 'user').length;
+  const beforeFallback = (await state()).messages.filter(message => message.role === 'user').length;
   await send('拒绝排队附件测试');
   await check('running before broken attachment', "q('#queue-next') && root?.textContent.includes('等待附件排队')");
   await drop('broken.png', [137, 80, 78, 71, 13, 10, 26, 10], 'image/png');
@@ -142,12 +173,11 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('broken attachment queued', "q('#queued-input')?.textContent.includes('broken.png')");
   await run("input('#prompt', '后写的草稿')");
   resumeBad();
-  await check('definite attachment rejection restores both drafts',
-    `q('#prompt:enabled')?.value === ${JSON.stringify('附件待修复\n\n后写的草稿')} &&
-      q('[data-attachments=draft]')?.textContent.includes('broken.png') && q('.notice')`);
-  assert.equal((await state()).messages.filter(message => message.role === 'user').length, beforeRejected + 1);
-  await click('[data-attachments=draft] [data-remove="0"]');
-  await check('remove invalid attachment', "!q('[data-attachments=draft]')");
+  await check('invalid image bytes fall back to a file reference without losing the later draft',
+    `q('#prompt:enabled')?.value === '后写的草稿' && !q('[data-attachments=draft]') &&
+      (await window.harness.state()).messages.some(message => message.attachments?.some(file =>
+        file.name === 'broken.png' && file.path))`);
+  assert.equal((await state()).messages.filter(message => message.role === 'user').length, beforeFallback + 2);
   await run("input('#prompt', '')");
 
   const beforeGuidance = (await state()).messages.filter(message => message.role === 'user').length;

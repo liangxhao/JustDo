@@ -86,14 +86,25 @@ export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string
 export const MAX_ATTACHMENTS = 4;
 export const ATTACHMENT_IMAGE_BYTES = 4 * 1024 * 1024;
 export const ATTACHMENT_TEXT_BYTES = 64 * 1024;
-export interface AttachmentInput { name: string; bytes: ArrayBuffer }
+export const ATTACHMENT_CHUNK_BYTES = 1024 * 1024;
+export const LOCAL_FILE_ATTACHMENT = 'application/x-local-file-reference';
+export type AttachmentCapture =
+  | { type: 'begin'; sessionId: string; name: string; size: number }
+  | { type: 'chunk'; id: string; bytes: ArrayBuffer }
+  | { type: 'finish' | 'cancel'; id: string };
 export const SendReceipt = { Accepted: 'accepted', InvalidAttachments: 'invalid-attachments' } as const;
 export type SendReceipt = typeof SendReceipt[keyof typeof SendReceipt];
 export const SteerReceipt = { ...SendReceipt, Unavailable: 'unavailable' } as const;
 export type SteerReceipt = typeof SteerReceipt[keyof typeof SteerReceipt];
-export type Attachment = { name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' };
-export type Upload = Attachment & { data: string };
-export type SelectedAttachment = Upload & { token: string };
+export type InlineAttachment = {
+  name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp'; data: string;
+};
+export type FileAttachment = { name: string; mediaType: typeof LOCAL_FILE_ATTACHMENT; path: string };
+export type LocalFileUpload = FileAttachment & { identity: { device: string; inode: string; birth: string } };
+export type Attachment = Omit<InlineAttachment, 'data'> | FileAttachment;
+export type Upload = (InlineAttachment & { fallback?: LocalFileUpload }) | LocalFileUpload;
+export type SelectedAttachment = (InlineAttachment | FileAttachment) & { token: string };
+export type AttachmentPreview = InlineAttachment | { opened: true };
 
 export interface ContextUsage {
   contextWindow?: number;
@@ -395,7 +406,8 @@ export interface Reply {
   appResult?: unknown;
   mcpProbe?: McpProbe;
   mcpProbeResource?: McpProbeResourceResult;
-  preview?: Upload;
+  preview?: InlineAttachment;
+  attachmentFile?: LocalFileUpload;
   matches?: SessionMatch[];
   diagnostics?: SessionDiagnostics;
   usageSummary?: import('./app/application-settings.js').UsageSummary;
@@ -466,6 +478,8 @@ export const Channel = {
   ModelInfo: 'harness:model-info',
   Attach: 'harness:attach',
   ImportAttachments: 'harness:import-attachments',
+  CaptureAttachment: 'harness:capture-attachment',
+  PreviewAttachmentDraft: 'harness:preview-attachment-draft',
   Detach: 'harness:detach',
   Preview: 'harness:preview',
   Configure: 'harness:configure',

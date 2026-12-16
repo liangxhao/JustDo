@@ -119,7 +119,7 @@ export async function installModel(ctx: Context, options: import('../../shared/p
         apiKeyEnv: 'HARNESS_API_KEY',
         baseURL: url.href,
         headers,
-        models: [{ id: model, input: ['text', 'image'], contextWindow: options.contextWindow }],
+        models: [{ id: model, input: options.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: options.contextWindow }],
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
         streamIdleTimeoutMs: runtime.streamIdleSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },

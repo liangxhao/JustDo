@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -30,6 +30,10 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
     const text = JSON.stringify(last?.content);
     const submitted = JSON.stringify(request.messages);
     const referenced = submitted.includes('Reference context evidence') && submitted.includes('Use @Source');
+    const attached = /"scheduled-input\.txt"[^\n]*attachment_id "([\da-f-]{36})"/iu.exec(
+      request.messages.flatMap(message => typeof message.content === 'string'
+        ? [message.content] : (message.content ?? []).map(part => part.text ?? '')).join('\n'),
+    );
     if (text?.includes('Keep this reply in progress')) {
       if (responseGate) await responseGate.promise;
       else await delay(900);
@@ -57,6 +61,14 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
       send({ tool_calls: [{ index: 0, id: 'test-deliverable', type: 'function',
         function: { name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'Report' }] }) } }] });
       send({}, 'tool_calls');
+    } else if (last.role === 'user' && text?.includes('Read the original scheduled attachment') && attached?.[1] &&
+        request.tools?.some(tool => tool.function.name === 'read_attachment')) {
+      send({ tool_calls: [{ index: 0, id: 'read-scheduled-attachment', type: 'function',
+        function: { name: 'read_attachment', arguments: JSON.stringify({ attachment_id: attached[1] }) } }] });
+      send({}, 'tool_calls');
+    } else if (last.role === 'tool' && last.tool_call_id === 'read-scheduled-attachment') {
+      send({ content: text?.includes('Scheduled attachment evidence') ? 'Native schedule read the attachment' : 'Missing attachment evidence' });
+      send({}, 'stop');
     } else if (text?.includes('Read the later unrelated reply')) {
       send({ content: 'An unrelated follow-up' });
       send({}, 'stop');
@@ -125,7 +137,7 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
     child.on('message', receive);
     child.send({ ...command, sessionId, requestId });
   });
-  await exercise({ start, stop, crash, wait, request, workspace, releaseReply: () => responseGate?.resolve() });
+  await exercise({ start, stop, crash, wait, request, workspace, folder, releaseReply: () => responseGate?.resolve() });
 }
 
 test('only a new conversation can change its preset, even after deleting the first turn', async t => {
@@ -193,15 +205,26 @@ test('plan mode can be left while a response is in progress', async t => {
 });
 
 test('native schedules deliver to a background conversation and recover its reply and receipt after restart', async t => {
-  await hostTest(t, async ({ start, stop, wait, request }) => {
+  await hostTest(t, async ({ start, stop, wait, request, folder }) => {
     const original = await start();
+    const name = 'scheduled-input.txt';
+    await writeFile(join(folder, name), 'Scheduled attachment evidence');
+    const path = await realpath(join(folder, name));
+    const info = await stat(path, { bigint: true });
+    await request({ type: 'send', text: 'Keep this attachment for the next scheduled message', uploads: [{
+      name, path, mediaType: 'application/x-local-file-reference',
+      identity: { device: String(info.dev), inode: String(info.ino), birth: String(info.birthtimeNs) },
+    }] });
+    await wait(view => view.status === 'ready' && view.outcome === 'completed');
     const scheduled = await request({ type: 'schedule', action: { type: 'save', draft: {
-      name: 'Native schedule', text: 'Reply to this scheduled prompt', at: Date.now() + 60000,
+      name: 'Native schedule', text: 'Read the original scheduled attachment', at: Date.now() + 60000,
       rule: { kind: 'once' }, target: 'session', sessionId: original.sessionId,
     } } });
     const id = scheduled.schedule.tasks[0].id;
     await request({ type: 'new' });
     const foreground = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    await stop();
+    assert.equal((await start()).sessionId, foreground.sessionId);
     const delivery = await request({ type: 'schedule', action: { type: 'run', id } });
     const [receipt] = delivery.schedule.results;
     assert.equal(receipt.sessionId, original.sessionId);
@@ -209,23 +232,23 @@ test('native schedules deliver to a background conversation and recover its repl
     await wait(view => view.sessionId === foreground.sessionId && view.sessions.some(row => row.id === original.sessionId && row.unread && !row.running));
     const details = { type: 'scheduleResult', taskId: id, resultId: receipt.id };
     const result = await request(details);
-    assert.equal(result.scheduleResult, 'Native schedule response');
+    assert.equal(result.scheduleResult, 'Native schedule read the attachment');
     assert.equal(Object.hasOwn(result, 'state'), false);
     assert.equal((await request({ ...details, resultId: receipt.id + ':invalid' })).scheduleResult, undefined);
     await request({ type: 'select', targetId: original.sessionId });
     const visible = await wait(view => view.sessionId === original.sessionId && view.status === 'ready');
-    assert.ok(visible.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule response'));
+    assert.ok(visible.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule read the attachment'));
     await request({ type: 'send', text: 'Read the later unrelated reply' });
     await wait(view => view.status === 'ready' && view.messages.at(-1)?.text === 'An unrelated follow-up');
     await request({ type: 'schedule', action: { type: 'remove', id } });
     await stop();
     const recovered = await start();
     assert.equal(recovered.sessionId, original.sessionId);
-    assert.ok(recovered.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule response'));
+    assert.ok(recovered.messages.some(row => row.role === 'assistant' && row.text === 'Native schedule read the attachment'));
     const saved = await request({ type: 'schedule', action: { type: 'read' } });
     assert.equal(saved.schedule.results[0].sessionId, original.sessionId);
     assert.equal(saved.schedule.results[0].trigger, 'manual');
-    assert.equal((await request(details)).scheduleResult, 'Native schedule response');
+    assert.equal((await request(details)).scheduleResult, 'Native schedule read the attachment');
   });
 });
 

@@ -16,6 +16,7 @@ import { mcpUi } from './mcp-ui.js';
 import { application } from './application-settings.js';
 import { worktrees } from './worktrees.js';
 import { windowControls } from './window-controls.js';
+import { importAttachmentFiles, importAttachments } from './attachments.js';
 
 const api: Window['harness'] = {
   speech: {
@@ -98,8 +99,10 @@ const api: Window['harness'] = {
     return () => { ipcRenderer.removeListener(Channel.Update, update); };
   },
   attach: sessionId => ipcRenderer.invoke(Channel.Attach, sessionId),
-  importAttachments: (sessionId, files) => ipcRenderer.invoke(Channel.ImportAttachments, sessionId, files),
+  importAttachmentFiles,
+  importAttachments,
   detach: token => ipcRenderer.invoke(Channel.Detach, token),
+  previewAttachmentDraft: (sessionId, token) => ipcRenderer.invoke(Channel.PreviewAttachmentDraft, sessionId, token),
   preview: (sessionId, messageId, index) => ipcRenderer.invoke(Channel.Preview, { sessionId, messageId, index }),
   send: async (text, sessionId, tokens = [], afterRunId) => {
     const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);

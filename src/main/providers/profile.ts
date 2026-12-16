@@ -71,13 +71,14 @@ function validateSettings({ execution, askEnabled, drawEnabled, todoEnabled }: M
   if (execution === undefined)
     return { askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, todoEnabled: todoEnabled === true };
   if (!execution || typeof execution !== 'object' || Array.isArray(execution)) throw new Error('Invalid execution settings');
-  const { contextWindow, timeoutSeconds, instructions, workspaceAccess } = execution;
+  const { contextWindow, imageInput, timeoutSeconds, instructions, workspaceAccess } = execution;
   if ((contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1024 || contextWindow > 10000000)) ||
+      (imageInput !== undefined && typeof imageInput !== 'boolean') ||
       (timeoutSeconds !== undefined && (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 3600)) ||
       (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > 4000 || instructions.includes('\0'))) ||
       (workspaceAccess !== undefined && !['read', 'edit', 'command'].includes(workspaceAccess)))
     throw new Error('Invalid execution settings');
-  return { execution: { contextWindow, timeoutSeconds, instructions: instructions?.trim() || undefined, workspaceAccess },
+  return { execution: { contextWindow, imageInput, timeoutSeconds, instructions: instructions?.trim() || undefined, workspaceAccess },
     askEnabled: askEnabled !== false, drawEnabled: drawEnabled !== false, todoEnabled: todoEnabled === true };
 }
 
@@ -154,7 +155,7 @@ function checkedId(value: string) {
   return normalizedText(value, 128);
 }
 
-function validateEntry(row: LanguageModelEntry): LanguageModelEntry {
+function validateEntry(row: LanguageModelEntry): Omit<LanguageModelEntry, 'execution'> {
   if (typeof row?.enabled !== 'boolean') throw new Error('Invalid model entry');
   return { id: checkedId(row.id), name: normalizedText(row.name, MAX_LANGUAGE_MODEL_NAME),
     model: normalizedText(row.model, MAX_LANGUAGE_MODEL_ID), enabled: row.enabled };
@@ -216,7 +217,8 @@ function readLegacyProviders(rows: LegacyProfile[], assistants: Assistant[]) {
 
 function publicModel(model: StoredModel): LanguageModelEntry {
   const { id, name, model: route, enabled } = model;
-  return { id, name, model: route, enabled };
+  const imageInput = model.execution?.imageInput;
+  return { id, name, model: route, enabled, ...(imageInput === undefined ? {} : { execution: { imageInput } }) };
 }
 
 function publicProvider(provider: StoredProvider): LanguageProvider {
@@ -237,10 +239,14 @@ export class ModelProfile {
   constructor(root: string, env: NodeJS.ProcessEnv, private readonly defaultWorkspace?: string) {
     this.filename = resolve(root, 'model.json');
     this.folder = defaultWorkspace;
-    this.fromEnv = Object.keys(env).length > 0;
+    const { HARNESS_BASE_URL, HARNESS_MODEL, HARNESS_API_KEY, HARNESS_IMAGE_INPUT } = env;
+    this.fromEnv = [HARNESS_BASE_URL, HARNESS_MODEL, HARNESS_API_KEY].some(value => value !== undefined);
     if (this.fromEnv) {
       this.browserEnabled = env.HARNESS_BROWSER === '1';
-      this.value = parseConnection({ baseURL: env.HARNESS_BASE_URL ?? '', model: env.HARNESS_MODEL ?? '', apiKey: env.HARNESS_API_KEY });
+      this.value = parseConnection({
+        baseURL: HARNESS_BASE_URL ?? '', model: HARNESS_MODEL ?? '', apiKey: HARNESS_API_KEY,
+        execution: HARNESS_IMAGE_INPUT === '1' ? { imageInput: true } : undefined,
+      });
     } else if (existsSync(this.filename)) {
       const saved = JSON.parse(readFileSync(this.filename, 'utf8'));
       this.assistants = readAssistants(saved.assistants);
@@ -324,8 +330,11 @@ export class ModelProfile {
       const models = row.models.map(entry => {
         const model = validateEntry(entry);
         const old = previous?.models.find(item => item.id === model.id);
-        const assistantId = matched && old?.model === model.model ? old.assistantId : undefined;
-        const policy = validateSettings(old ?? {});
+        const sameRoute = !!matched && old?.model === model.model;
+        const assistantId = sameRoute ? old.assistantId : undefined;
+        const imageInput = validateSettings(entry).execution?.imageInput ?? (sameRoute ? old.execution?.imageInput : undefined);
+        const execution = old?.execution || imageInput !== undefined ? { ...old?.execution, imageInput } : undefined;
+        const policy = validateSettings({ ...old, execution });
         return { ...model, ...policy, todoEnabled: !!old?.todoEnabled, assistantId };
       });
       return { ...provider, encryptedKey, encryptedHeaders, headerNames, models };
@@ -368,14 +377,18 @@ export class ModelProfile {
     const baseURL = normalizeURL(input.baseURL);
     const model = normalizedText(input.model, MAX_LANGUAGE_MODEL_ID);
     const sameURL = current?.provider.baseURL === baseURL;
+    const sameRoute = sameURL && current.model.model === model;
     const key = normalizeKey(input.apiKey);
     const encryptedKey = input.apiKey === undefined && sameURL ? current.provider.encryptedKey : key && seal(key);
     const id = current?.model.id ?? randomUUID();
+    const previousExecution = current?.model.execution;
     const entry = {
       id, model, name: current?.model.model === model ? current.model.name : model, enabled: true,
       ...validateSettings({ ...input, todoEnabled: input.todoEnabled ?? current?.model.todoEnabled,
-        execution: input.execution ?? current?.model.execution }),
-      assistantId: sameURL && current.model.model === model ? current.model.assistantId : undefined,
+        execution: input.execution ?? (previousExecution && {
+          ...previousExecution, imageInput: sameRoute ? previousExecution.imageInput : undefined,
+        }) }),
+      assistantId: sameRoute ? current.model.assistantId : undefined,
     };
     const provider: StoredProvider = {
       id: current?.provider.id ?? id, name: current?.provider.name ?? model.slice(0, MAX_LANGUAGE_PROVIDER_NAME),

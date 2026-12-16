@@ -140,11 +140,13 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                   try { return await onHistory({ type: 'edit', messageId: user.id, text }); }
                   finally { setCommitting(false); }
                 }} /> : <>
-                {user.text && <div className="chat-plain chat-message-bubble">
-                  <Markdown className="chat-message-text" text={user.text} userMessage onReference={onReference} />
-                  <CopyButton text={user.text} floating />
+                {(user.text || !!user.attachments?.length) && <div className="chat-plain chat-message-bubble">
+                  {user.text && <>
+                    <Markdown className="chat-message-text" text={user.text} userMessage onReference={onReference} />
+                    <CopyButton text={user.text} floating />
+                  </>}
+                  {!!user.attachments?.length && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
                 </div>}
-                {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
                 <Attribution user delegated={delegated} row={user} userActions={canChangeUser &&
                   <UserMessageActions edit={() => setEditing(true)} remove={() => setConfirmDelete(true)} />} />
               </>}
@@ -260,12 +262,8 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
           navigating.current = true;
           follow.current = false;
         }} />}
-      {main && !searching && onSummary && <SessionSummary target={chatActions} view={view} state={state}
-        workspace={workspace} turns={turns} onOpenTab={onSummary.openTab} onOpenFile={onSummary.openFile}
-        onNavigate={() => {
-          navigating.current = true;
-          follow.current = false;
-        }} />}
+      {main && !searching && onSummary && <SessionSummary target={chatActions} state={state}
+        workspace={workspace} onOpenTab={onSummary.openTab} onOpenFile={onSummary.openFile} />}
       {main && <ChatActions view={view} jump={jump} expanded={expanded} toggle={() => expand(!expanded)}
         query={query} hasProcess={hasProcess} change={text => {
           const el = view.current!;

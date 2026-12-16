@@ -384,7 +384,7 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
           const model = value.model.trim();
           if (!model) { setEditorError(t.required); return; }
           if (provider.models.some(row => row.id !== id && row.model === model)) { setEditorError(t.duplicate); return; }
-          const entry = { model, name: value.name.trim() || model };
+          const entry = { model, name: value.name.trim() || model, execution: value.execution };
           if (id) updateModels(rows => rows.map(row => row.id === id ? { ...row, ...entry } : row));
           else {
             const added = { ...entry, id: crypto.randomUUID(), enabled: true };

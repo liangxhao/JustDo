@@ -1,6 +1,6 @@
 import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
-  FolderOpenIcon, GlobeAltIcon, QueueListIcon, Square2StackIcon, VideoCameraIcon,
+  FolderOpenIcon, GlobeAltIcon, PaperClipIcon, QueueListIcon, Square2StackIcon, VideoCameraIcon,
 } from '@heroicons/react/24/outline';
 import { type MouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
@@ -38,7 +38,7 @@ const labels = {
     count: (n: number) => n + ' 个工具',
     launch: '打开应用界面', back: '返回工具列表', appFromMessage: '来自消息，关闭标签可移回消息', returnApp: '移回消息',
     home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端', recording: '操作演示',
-    files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用', subtasks: '子任务', deliverables: '交付文件',
+    files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用', subtasks: '子任务', deliverables: '输出内容', sources: '来源',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。', use: '请调用工具',
   },
@@ -49,14 +49,14 @@ const labels = {
     count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
     launch: 'Open app view', back: 'Back to tools', appFromMessage: 'From a message. Closing returns the app to the message', returnApp: 'Return to message',
     home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal', recording: 'Browser demonstration',
-    files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps', subtasks: 'Subtasks', deliverables: 'Delivered files',
+    files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps', subtasks: 'Subtasks', deliverables: 'Outputs', sources: 'Sources',
     resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send.', use: 'Use tool',
   },
 };
 
 const tools = { review: Square2StackIcon, terminal: CommandLineIcon, files: FolderIcon, chat: ChatBubbleLeftEllipsisIcon };
-const summaryTools = { subtasks: QueueListIcon, deliverables: FolderOpenIcon };
+const summaryTools = { subtasks: QueueListIcon, deliverables: FolderOpenIcon, sources: PaperClipIcon };
 const noSubtasks: readonly SessionSubtask[] = [];
 type ToolTab = keyof typeof tools | SummaryTab;
 const toolIcons = { ...tools, ...summaryTools };
@@ -736,8 +736,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} agentTerminals={state.agentTerminals} /> :
             tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} onOpenUrl={navigate} /> :
             tab === 'subtasks' ? <SubtaskList tasks={state.subtasks ?? noSubtasks} open={openSubtask} /> :
-            tab === 'deliverables' ? (page === tab &&
-              <SummaryFiles state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
+            tab === 'sources' || tab === 'deliverables' ? (page === tab &&
+              <SummaryFiles tab={tab} state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
             app && view && isApp(tab) && openers.some(item => item.name === view) ? <>
               {openers.length > 1 && <button id={page === tab ? 'back-to-app' : undefined}
                 onClick={() => selectAppView(tab)}>‹ {t.back}</button>}

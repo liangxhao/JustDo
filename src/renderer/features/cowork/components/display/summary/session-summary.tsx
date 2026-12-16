@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AdjustmentsHorizontalIcon, CheckCircleIcon, ClockIcon, LinkIcon, MinusCircleIcon, XMarkIcon,
@@ -6,55 +6,67 @@ import {
 
 import { useLanguage } from '@/services/i18n';
 import { type SessionView, SessionSubtaskStatus } from '@shared/protocol.js';
-import { presentedFiles } from '../../chat/delivery-cards';
+import { useAttachmentPreview } from '../../composer/attachments/attachments';
 import { WorkspaceFileIcon } from '../../shared/file-type-icon';
 import SubagentIcon from '../../subagents/SubagentIcon';
+import { summaryFiles, type SummaryFile, type SummaryFileTab } from './session-summary-resources';
 import './session-summary.css';
 
-export type SummaryTab = 'subtasks' | 'deliverables';
-type Message = SessionView['messages'][number];
-type File = ReturnType<typeof presentedFiles>[number];
+export type SummaryTab = 'subtasks' | SummaryFileTab;
 
 const labels = {
   zh: {
-    summary: '摘要', progress: '任务进度', outline: '会话大纲', deliverables: '交付文件', subtasks: '子任务', all: '查看全部',
-    close: '关闭摘要', message: '消息', emptyFiles: '暂无交付文件', total: (count: number) => `共 ${count} 个`,
+    summary: '摘要', progress: '任务进度', deliverables: '输出内容', sources: '来源', subtasks: '子任务', all: '查看全部',
+    close: '关闭摘要', empty: '暂无', emptyDeliverables: '暂无输出内容', emptySources: '暂无来源',
+    total: (count: number) => `共 ${count} 个`,
     pending: '待处理', in_progress: '进行中', completed: '已完成', failed: '已失败',
   },
   en: {
-    summary: 'Summary', progress: 'Task progress', outline: 'Conversation outline', deliverables: 'Delivered files', subtasks: 'Subtasks', all: 'View all',
-    close: 'Close summary', message: 'Message', emptyFiles: 'No delivered files', total: (count: number) => `${count} total`,
+    summary: 'Summary', progress: 'Task progress', deliverables: 'Outputs', sources: 'Sources', subtasks: 'Subtasks', all: 'View all',
+    close: 'Close summary', empty: 'None', emptyDeliverables: 'No outputs', emptySources: 'No sources',
+    total: (count: number) => `${count} total`,
     pending: 'Pending', in_progress: 'In progress', completed: 'Completed', failed: 'Failed',
   },
 };
 
-function FileRows({ files, onOpen }: { files: readonly File[]; onOpen(path: string): void }) {
-  return <ul className="session-summary-files">{files.map(file => {
-    const name = file.path.split('/').at(-1) || file.path;
-    return <li key={file.path}><button type="button" className="session-summary-row" title={file.path} onClick={() => onOpen(file.path)}>
-      <WorkspaceFileIcon name={name} />
-      <span className="session-summary-file"><span title={file.label ? file.path + ' · ' + file.label : undefined}>{name}</span></span>
-    </button></li>;
-  })}</ul>;
+function FileRows({ files, sessionId, onOpen }: {
+  files: readonly SummaryFile[]; sessionId: string; onOpen(path: string): void;
+}) {
+  const { open, loading, feedback } = useAttachmentPreview();
+  return <>
+    <ul className="session-summary-files">{files.map(file => {
+      const path = 'path' in file ? file.path : undefined;
+      const key = 'path' in file ? 'path:' + file.path : JSON.stringify([file.messageId, file.index]);
+      return <li key={key}><button type="button" className="session-summary-row" title={path ?? file.name}
+        disabled={!path && loading} onClick={() => {
+          if ('path' in file) onOpen(file.path);
+          else void open(() => window.harness.preview(sessionId, file.messageId, file.index));
+        }}>
+        <WorkspaceFileIcon name={file.name} />
+        <span className="session-summary-file"><span title={'path' in file && file.label ? file.path + ' · ' + file.label : undefined}>
+          {file.name}
+        </span></span>
+      </button></li>;
+    })}</ul>
+    {feedback}
+  </>;
 }
 
-export function SummaryFiles({ state, workspace, onOpenFile }: {
-  state: SessionView; workspace?: string; onOpenFile(path: string): void;
+export function SummaryFiles({ tab, state, workspace, onOpenFile }: {
+  tab: SummaryFileTab; state: SessionView; workspace?: string; onOpenFile(path: string): void;
 }) {
   const t = labels[useLanguage()];
-  const files = presentedFiles(workspace, state.messages);
-  return <section className="session-summary-detail" aria-label={t.deliverables}>
-    {files.length ? <FileRows files={files} onOpen={onOpenFile} /> : <p>{t.emptyFiles}</p>}
+  const files = summaryFiles(tab, state.messages, workspace);
+  return <section className="session-summary-detail" aria-label={t[tab]}>
+    {files.length ? <FileRows files={files} sessionId={state.sessionId} onOpen={onOpenFile} /> :
+      <p>{tab === 'sources' ? t.emptySources : t.emptyDeliverables}</p>}
   </section>;
 }
 
-export function SessionSummary({ target, view, turns, state, workspace, onNavigate, onOpenTab, onOpenFile }: {
+export function SessionSummary({ target, state, workspace, onOpenTab, onOpenFile }: {
   target: HTMLElement | null;
-  view: RefObject<HTMLDivElement>;
-  turns: readonly { id: string; user?: Message }[];
   state: SessionView;
   workspace?: string;
-  onNavigate(): void;
   onOpenTab(tab: SummaryTab): void;
   onOpenFile(path: string): void;
 }) {
@@ -89,10 +101,7 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
 
   const tasks = state.subtasks ?? [];
   const progress = state.taskProgress ?? [];
-  if (!target || (!tasks.length && !progress.length && !turns.some(turn => turn.user) &&
-      !state.messages.some(message => message.delivery?.files.some(file => file.kind === 'file')))) return null;
-  const prompts = visible ? turns.filter(turn => turn.user) : [];
-  const files = visible ? presentedFiles(workspace, state.messages) : [];
+  if (!target) return null;
   const complete = progress.filter(task => task.status === 'completed').length;
   let completed = 0;
   let failed = 0;
@@ -103,6 +112,20 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
   function openTab(tab: SummaryTab) {
     close();
     onOpenTab(tab);
+  }
+  function fileSection(tab: SummaryFileTab) {
+    const files = summaryFiles(tab, state.messages, workspace);
+    if (tab === 'sources' && !files.length) return null;
+    const id = 'chat-summary-' + tab;
+    return <section aria-labelledby={id}>
+      <h3 id={id}>{t[tab]}{!files.length && <small>{t.empty}</small>}</h3>
+      {files.length > 0 && <FileRows files={files.slice(0, 3)} sessionId={state.sessionId}
+        onOpen={path => { close(true); onOpenFile(path); }} />}
+      {files.length > 3 && <button type="button" className="session-summary-row session-summary-view-all"
+        onClick={() => openTab(tab)}>
+        <LinkIcon aria-hidden="true" />{t.all}
+      </button>}
+    </section>;
   }
   return createPortal(<div className="session-summary-anchor" ref={container}>
     <button ref={trigger} id="chat-summary-toggle" type="button" title={t.summary} aria-label={t.summary}
@@ -138,28 +161,8 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
             </span>
           </button>
         </section>}
-        {files.length > 0 && <section aria-labelledby="chat-summary-deliverables">
-          <h3 id="chat-summary-deliverables">{t.deliverables}</h3>
-          <FileRows files={files.slice(0, 3)} onOpen={path => { close(true); onOpenFile(path); }} />
-          {files.length > 3 && <button type="button" className="session-summary-row session-summary-view-all"
-            onClick={() => openTab('deliverables')}>
-            <LinkIcon aria-hidden="true" />{t.all}
-          </button>}
-        </section>}
-        {prompts.length > 0 && <section id="chat-outline" aria-labelledby="chat-summary-outline">
-          <h3 id="chat-summary-outline">{t.outline}</h3>
-          <ul>{prompts.map(({ id, user }, index) => {
-            const label = user?.text || user?.attachments?.map(file => file.name).join(' · ') || t.message;
-            return <li key={id}><button type="button" className="session-summary-row" title={label} onClick={() => {
-              const message = view.current?.querySelector<HTMLElement>('[data-message-id="' + CSS.escape(id) + '"]');
-              if (message) {
-                onNavigate();
-                message.scrollIntoView({ block: 'center', behavior: 'instant' });
-              }
-              close(true);
-            }}><small aria-hidden="true">{index + 1}</small><span className="session-summary-prompt">{label}</span></button></li>;
-          })}</ul>
-        </section>}
+        {fileSection('deliverables')}
+        {fileSection('sources')}
       </div>
     </aside>}
   </div>, target);

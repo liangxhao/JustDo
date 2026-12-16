@@ -5,6 +5,7 @@ import {
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
 import {
+  type LanguageModelEntry,
   MAX_LANGUAGE_HEADERS, MAX_LANGUAGE_HEADER_VALUE, MAX_LANGUAGE_MODEL_ID, MAX_LANGUAGE_MODEL_NAME,
   normalizeLanguageHeaderName, normalizeLanguageHeaderValue,
 } from '@shared/providers/language-models.js';
@@ -13,7 +14,7 @@ import './language-model-dialogs.css';
 const labels = {
   zh: {
     close: '关闭', cancel: '取消', save: '保存', addModel: '添加新模型', editModel: '编辑模型',
-    modelName: '模型名称', modelId: '模型ID', modelRequired: '请输入模型 ID。',
+    modelName: '模型名称', modelId: '模型ID', modelRequired: '请输入模型 ID。', imageInput: '支持图片输入',
     headersTitle: '自定义请求头', showValues: '显示值', hideValues: '隐藏值',
     headersEmpty: '尚未配置自定义请求头', headerAdd: '添加请求头', headerDelete: '删除请求头',
     headerName: '请求头名称', headerValue: '请求头值', headerNamePlaceholder: '例如 X-Tenant-ID',
@@ -27,7 +28,7 @@ const labels = {
   },
   en: {
     close: 'Close', cancel: 'Cancel', save: 'Save', addModel: 'Add New Model', editModel: 'Edit Model',
-    modelName: 'Model Name', modelId: 'Model ID', modelRequired: 'Enter a model ID.',
+    modelName: 'Model Name', modelId: 'Model ID', modelRequired: 'Enter a model ID.', imageInput: 'Supports image input',
     headersTitle: 'Custom request headers', showValues: 'Show values', hideValues: 'Hide values',
     headersEmpty: 'No custom request headers configured', headerAdd: 'Add header', headerDelete: 'Delete header',
     headerName: 'Header name', headerValue: 'Header value', headerNamePlaceholder: 'For example, X-Tenant-ID',
@@ -65,7 +66,7 @@ export function LanguageModelDialog({ className, title, onClose, children }: {
   </dialog>;
 }
 
-type ModelFields = { name: string; model: string };
+type ModelFields = Pick<LanguageModelEntry, 'name' | 'model' | 'execution'>;
 
 export function ModelEditorDialog({ language, model, error, onClose, onSave }: {
   language: string; model?: ModelFields; error?: string; onClose(): void; onSave(fields: ModelFields): void;
@@ -74,12 +75,14 @@ export function ModelEditorDialog({ language, model, error, onClose, onSave }: {
   const title = model ? t.editModel : t.addModel;
   const [name, setName] = useState(model?.name ?? '');
   const [modelId, setModelId] = useState(model?.model ?? '');
+  const [selectedImageInput, setImageInput] = useState<boolean>();
+  const imageInput = selectedImageInput ?? (modelId.trim() === model?.model ? model?.execution?.imageInput : undefined);
   const [missing, setMissing] = useState(false);
   return <LanguageModelDialog className="language-model-editor-modal" title={title} onClose={onClose}>
     <form onSubmit={event => {
       event.preventDefault();
       const model = modelId.trim();
-      if (model) onSave({ name: name.trim() || model, model });
+      if (model) onSave({ name: name.trim() || model, model, execution: imageInput === undefined ? undefined : { imageInput } });
       else setMissing(true);
     }}>
       <header>
@@ -99,6 +102,11 @@ export function ModelEditorDialog({ language, model, error, onClose, onSave }: {
         setModelId(event.target.value);
         setMissing(false);
       }} placeholder="gpt-4" autoComplete="off" spellCheck={false} />
+      <label className="language-model-image-input">
+        <input id="model-image-input" type="checkbox" checked={imageInput === true}
+          onChange={event => setImageInput(event.target.checked)} />
+        {t.imageInput}
+      </label>
       <footer>
         <button type="button" onClick={onClose}>{t.cancel}</button>
         <button id="confirm-model-entry" className="language-model-modal-primary">{t.save}</button>

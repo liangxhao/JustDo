@@ -1,25 +1,88 @@
-import type { AttachmentStore, PromptContentPart } from '@deepseek-ai/dsh-attachment';
-import type { ContentBlock, ImageBlock } from '@deepseek-ai/dsh-llm';
+import { randomUUID } from 'node:crypto';
+
+import type { AttachmentStore } from '@deepseek-ai/dsh-attachment';
+import { createUserMessage, type ContentBlock, type ImageBlock, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
 import { browserToolName } from '../../../plugins/extensions/browser-control/browserToolContract.js';
 
-import type { Attachment, Upload } from '../../shared/protocol.js';
+import { type Attachment, type InlineAttachment, LOCAL_FILE_ATTACHMENT, type LocalFileUpload, type Upload } from '../../shared/protocol.js';
+import { ATTACHMENT_READER } from '../execution/attachment-reader.js';
 
-// Chat Completions cannot resolve local DSH file handles. Each UTF-8 file
-// therefore gets a separate, model-visible text block after the user's input.
+// Byte-only UTF-8 attachments retain their independent user text block.
 const textHeader = '\n\nAttached UTF-8 file: ';
 
-export function admit(store: AttachmentStore, text: string, uploads: Upload[]) {
-  const parts: PromptContentPart[] = [{ type: 'text', text }];
-  for (const { name, mediaType, data } of uploads) {
-    if (mediaType === 'text/plain') parts.push({ type: 'text', text: textHeader + name + '\n' + data });
-    else parts.push({ type: 'image', name, mediaType, data });
-  }
-  return store.admitPromptContent(parts);
+export type AttachmentReference = { id: string; block: number; file: LocalFileUpload };
+export type PreparedInput = { content: readonly ContentBlock[]; references?: readonly AttachmentReference[] };
+const noReferences: readonly AttachmentReference[] = [];
+const validId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+export function messageWithAttachments({ content, references }: PreparedInput) {
+  return createUserMessage({
+    content,
+    source: { kind: 'user', ...(references?.length ? { attachmentReferences: references } : {}) },
+  });
 }
 
-function describe(block: ContentBlock): Attachment | undefined {
+export function attachmentReferences(source: UserMessage['source'], content?: readonly ContentBlock[]): readonly AttachmentReference[] {
+  if (source.kind !== 'user' || !('attachmentReferences' in source) || !Array.isArray(source.attachmentReferences))
+    return noReferences;
+  return (source.attachmentReferences as AttachmentReference[]).filter(item => {
+    if (!item || typeof item.id !== 'string' || !validId.test(item.id) || !Number.isSafeInteger(item.block) ||
+        item.block < 1 || item.file?.mediaType !== LOCAL_FILE_ATTACHMENT ||
+        typeof item.file.name !== 'string' || typeof item.file.path !== 'string' ||
+        typeof item.file.identity?.device !== 'string' || typeof item.file.identity.inode !== 'string' ||
+        typeof item.file.identity.birth !== 'string') return false;
+    const block = content?.[item.block];
+    return !content || (block?.type === 'text' && block.text === referenceText(item));
+  });
+}
+
+function referenceText({ id, file }: AttachmentReference) {
+  return 'Attached local file ' + JSON.stringify(file.name) + ' at ' + JSON.stringify(file.path) +
+    '. Use ' + ATTACHMENT_READER + ' with attachment_id ' + JSON.stringify(id) + ' to read it on demand.';
+}
+
+export async function admit(store: AttachmentStore, text: string, uploads: Upload[]): Promise<PreparedInput> {
+  const content: ContentBlock[] = [{ type: 'text', text }];
+  const references: AttachmentReference[] = [];
+  const { maxImagesPerMessage, maxMessageImageBytes, maxImageBytes, mediaTypes } = store.imageLimits;
+  let images = 0;
+  let imageBytes = 0;
+  function addReference(file: LocalFileUpload) {
+    const reference = { id: randomUUID(), block: content.length, file };
+    references.push(reference);
+    content.push({ type: 'text', text: referenceText(reference) });
+  }
+  for (const file of uploads) {
+    if (file.mediaType === LOCAL_FILE_ATTACHMENT) {
+      addReference(file);
+    } else if (file.mediaType === 'text/plain') {
+      content.push({ type: 'text', text: textHeader + file.name + '\n' + file.data });
+    } else {
+      const size = Buffer.byteLength(file.data, 'base64');
+      try {
+        if (images >= maxImagesPerMessage || size > maxImageBytes || imageBytes + size > maxMessageImageBytes ||
+            !mediaTypes.includes(file.mediaType)) {
+          if (!file.fallback) throw new Error('Image exceeds inline limits');
+          addReference(file.fallback);
+          continue;
+        }
+        const [image] = await store.admitPromptContent([{ type: 'image', name: file.name, mediaType: file.mediaType, data: file.data }]);
+        if (image.type !== 'image') throw new Error('Invalid stored image');
+        content.push(image);
+        images++;
+        imageBytes += size;
+      } catch (error) {
+        if (!file.fallback) throw error;
+        addReference(file.fallback);
+      }
+    }
+  }
+  return references.length ? { content, references } : { content };
+}
+
+function describe(block: ContentBlock): Omit<InlineAttachment, 'data'> | undefined {
   if (block.type === 'image' && block.attachment.mediaType !== 'image/gif')
     return { name: block.attachment.name ?? 'image', mediaType: block.attachment.mediaType };
   if (block.type === 'text' && block.text.startsWith(textHeader)) {
@@ -28,32 +91,49 @@ function describe(block: ContentBlock): Attachment | undefined {
   }
 }
 
-export function attachmentCount(content: readonly ContentBlock[]) {
-  return content.slice(1).filter(describe).length;
+function referenceAt(block: ContentBlock, index: number, references: ReadonlyMap<number, AttachmentReference>) {
+  const item = references.get(index);
+  if (item && block.type === 'text' && block.text === referenceText(item)) return item.file;
 }
 
-export function userContent(content: readonly ContentBlock[]) {
+function attachedBlocks(content: readonly ContentBlock[], references: readonly AttachmentReference[]) {
+  const byBlock = new Map(references.map(item => [item.block, item]));
+  return content.slice(1).flatMap((block, index) => {
+    const file = referenceAt(block, index + 1, byBlock) ?? describe(block);
+    return file ? [{ block, file }] : [];
+  });
+}
+
+export function attachmentCount(content: readonly ContentBlock[], references = noReferences) {
+  return attachedBlocks(content, references).length;
+}
+
+export function userContent(content: readonly ContentBlock[], references = noReferences) {
   const attachments: Attachment[] = [];
+  const byBlock = new Map(references.map(item => [item.block, item]));
   let text = '';
   content.forEach((block, index) => {
+    const reference = index > 0 && referenceAt(block, index, byBlock);
     const attachment = index > 0 && describe(block);
-    if (attachment) attachments.push(attachment);
+    if (reference) attachments.push({ name: reference.name, mediaType: reference.mediaType, path: reference.path });
+    else if (attachment) attachments.push(attachment);
     else if (block.type === 'text') text += block.text;
   });
   return attachments.length ? { text, attachments } : { text };
 }
 
-export async function preview(store: AttachmentStore, content: readonly ContentBlock[], index: number): Promise<Upload> {
-  const block = content.slice(1).filter(describe)[index];
-  const file = block && describe(block);
-  if (file && block.type === 'image') {
-    return previewImage(store, block, file);
-  }
-  if (file && block.type === 'text') return { ...file, data: block.text.slice(textHeader.length + file.name.length + 1) };
+export async function preview(store: AttachmentStore, content: readonly ContentBlock[], index: number,
+  references = noReferences): Promise<{ preview: InlineAttachment } | { attachmentFile: LocalFileUpload }> {
+  const entry = attachedBlocks(content, references)[index];
+  if (!entry) throw new Error('Missing attachment');
+  const { block, file } = entry;
+  if (file.mediaType === LOCAL_FILE_ATTACHMENT) return { attachmentFile: file };
+  if (block.type === 'image') return { preview: await previewImage(store, block, file) };
+  if (block.type === 'text') return { preview: { ...file, data: block.text.slice(textHeader.length + file.name.length + 1) } };
   throw new Error('Missing attachment');
 }
 
-export async function previewImage(store: AttachmentStore, block: ImageBlock, file: Attachment): Promise<Upload> {
+export async function previewImage(store: AttachmentStore, block: ImageBlock, file: Omit<InlineAttachment, 'data'>): Promise<InlineAttachment> {
   const image = await store.readImage(block.attachment);
   return { ...file, data: Buffer.from(image.data).toString('base64') };
 }

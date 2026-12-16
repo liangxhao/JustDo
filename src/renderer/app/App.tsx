@@ -16,7 +16,7 @@ import type { WorktreeAction, WorktreeState } from '@shared/cowork/worktrees.js'
 import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
-  ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type MessageHistoryAction, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
+  type MessageHistoryAction, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
   Status, SteerReceipt, type WorkspaceSelection,
 } from '@shared/protocol.js';
 import { attachmentError, AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
@@ -415,7 +415,6 @@ export function Desktop() {
   const draft = composerDraft?.text ?? '';
   const files = fileDrafts[sessionId] ?? [];
   const queuedHere = queued?.sessionId === sessionId ? queued : undefined;
-  const attachmentCount = files.length + (queuedHere?.files.length ?? 0);
   const canAttach = !goalCommand && configured && !waiting && (ready || status === Status.Running);
   const goalLine = goalCommand && draft.trim() ? goalCommand + ' ' + draft.trim().replace(/\s+/gu, ' ') : undefined;
   const canSubmit = ready && (goalCommand ? !files.length && !!state.preset?.plan && isPresetCommand(goalLine)
@@ -475,11 +474,7 @@ export function Desktop() {
   function importAttachments(items: FileList) {
     if (!canAttach || pending.current) return;
     void perform(async () => {
-      const incoming = Array.from(items);
-      if (incoming.length + attachmentCount > MAX_ATTACHMENTS ||
-          incoming.some(file => !file.size || file.size > ATTACHMENT_IMAGE_BYTES)) throw new Error('Attachment limit');
-      const bytes = await Promise.all(incoming.map(async file => ({ name: file.name, bytes: await file.arrayBuffer() })));
-      appendAttachments(await api.importAttachments(sessionId, bytes));
+      appendAttachments(await api.importAttachmentFiles(sessionId, Array.from(items)));
     }, attachmentError());
   }
 
@@ -889,7 +884,7 @@ export function Desktop() {
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
-              event.dataTransfer.dropEffect = canAttach && attachmentCount < MAX_ATTACHMENTS ? 'copy' : 'none';
+              event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none';
             }} onDrop={event => {
               if (!event.dataTransfer.files.length) return;
               event.preventDefault();
@@ -903,7 +898,8 @@ export function Desktop() {
                   disabled={!state.steerAvailable || waiting} onClick={steerQueued}>{t.steer}</button>
                 <button id="withdraw-queued" type="button" onClick={withdraw}>{t.unqueue}</button>
               </div>}
-              {files.length > 0 && <AttachmentList files={files} disabled={waiting}
+              {files.length > 0 && <AttachmentList files={files} disabled={waiting} sessionId={sessionId}
+                imageInput={model.execution?.imageInput === true}
                 remove={token => void perform(async () => {
                   await api.detach(token);
                   setFileDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ?? []).filter(file => file.token !== token) }));
@@ -944,7 +940,7 @@ export function Desktop() {
               </div>
               <div className="controls">
                 <div className="composer-leading">
-                  <ComposerAddMenu key={'add:' + sessionId} canAttach={composerVisible && canAttach} attachmentCount={attachmentCount}
+                  <ComposerAddMenu key={'add:' + sessionId} canAttach={composerVisible && canAttach}
                     attach={() => void perform(async () => {
                       appendAttachments(await api.attach(sessionId));
                     }, attachmentError())}

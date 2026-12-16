@@ -13,9 +13,10 @@ function invalid(): never {
   throw new Error('Invalid language model catalog');
 }
 
-function record(value: unknown, required: readonly string[]): Record<string, unknown> {
+function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
-  if (Object.keys(value).length !== required.length || required.some(key => !Object.hasOwn(value, key))) invalid();
+  if (required.some(key => !Object.hasOwn(value, key)) ||
+      Object.keys(value).some(key => !required.includes(key) && !optional.includes(key))) invalid();
   return value as Record<string, unknown>;
 }
 
@@ -60,12 +61,14 @@ function validation(value: unknown): TransferProvider[] {
       baseURL: endpoint(provider.baseURL),
       enabled: flag(provider.enabled),
       models: list(provider.models, MAX_LANGUAGE_MODELS).map((value): LanguageModelEntry => {
-        const model = record(value, ['id', 'model', 'name', 'enabled']);
+        const model = record(value, ['id', 'model', 'name', 'enabled'], ['execution']);
+        const execution = model.execution === undefined ? undefined : record(model.execution, ['imageInput']);
         return {
           id: unique(modelIds, field(model.id, 128)),
           model: unique(modelNames, field(model.model, MAX_LANGUAGE_MODEL_ID)),
           name: field(model.name, MAX_LANGUAGE_MODEL_NAME),
           enabled: flag(model.enabled),
+          ...(execution && { execution: { imageInput: flag(execution.imageInput) } }),
         };
       }),
     };
@@ -83,7 +86,9 @@ export function serializeLanguageModelTransfer(providers: readonly TransferProvi
     format: FORMAT,
     version: VERSION,
     providers: providers.map(({ id, name, baseURL, enabled, models }) => ({
-      id, name, baseURL, enabled, models: models.map(({ id, model, name, enabled }) => ({ id, model, name, enabled })),
+      id, name, baseURL, enabled, models: models.map(({ id, model, name, enabled, execution }) => ({
+        id, model, name, enabled, ...(execution?.imageInput === undefined ? {} : { execution: { imageInput: execution.imageInput } }),
+      })),
     })),
   };
   return checkSize(`${JSON.stringify({ ...catalog, providers: validation(catalog) }, null, 2)}\n`);
