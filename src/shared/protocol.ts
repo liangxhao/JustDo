@@ -117,8 +117,20 @@ export interface SessionSubtask {
   id: string;
   label: string;
   status: SessionSubtaskStatus;
-  parentId?: string;
 }
+
+export type SubtaskConversation = Pick<SessionView, 'messages' | 'runId'>;
+
+export interface SubtaskViewUpdate {
+  subtaskWatchId: string;
+  parentId: string;
+  childId: string;
+  view?: SubtaskConversation;
+}
+
+export const SubtaskWatchAction = { Open: 'open', Close: 'close' } as const;
+export type SubtaskWatch = { sessionId: string; watchId: string } & (
+  { action: typeof SubtaskWatchAction.Open; childId: string } | { action: typeof SubtaskWatchAction.Close });
 
 export interface SessionView {
   taskProgress?: readonly TaskProgressItem[];
@@ -310,6 +322,7 @@ export type Command =
     lease: string; request: import('./plugins/mcp-ui.js').McpUiResourceRequest; resourceGrant?: string }
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
+  | ({ type: 'subtaskView' } & SubtaskWatch)
   | { type: 'usage'; sessionId: string; days: import('./app/application-settings.js').UsageDays }
   | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
@@ -392,6 +405,8 @@ export const Channel = {
   Select: 'harness:select',
   Manage: 'harness:manage',
   Search: 'harness:search',
+  SubtaskView: 'harness:subtask-view',
+  SubtaskUpdate: 'harness:subtask-update',
   Diagnostics: 'harness:session-diagnostics',
   Export: 'harness:export',
   Extensions: 'harness:extensions',

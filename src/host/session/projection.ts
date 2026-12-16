@@ -255,7 +255,7 @@ export class MessageProjection {
   private stream?: Attempt;
 
   constructor(private readonly sessionId: string, private readonly provider: string,
-    private readonly workspaceTools: readonly string[], history: Row[] = []) {
+    private readonly workspaceTools: readonly string[], history: Row[] = [], private readonly parentId?: string) {
     this.rows = history.slice();
   }
 
@@ -309,10 +309,13 @@ export class MessageProjection {
       const row = this.rows[index];
       this.rows[index] = { ...row, delivery: { files: [...row.delivery?.files ?? [], ...files] } };
     } else if (event.type === 'user/message') {
-      if (!isConversationInput(event, this.deliveries)) return false;
+      const source = event.data.source;
+      const delegated = this.parentId !== undefined && source.kind === 'agent-message' && source.form === 'relay' &&
+        source.senderSessionId === this.parentId;
+      if (!delegated && !isConversationInput(event, this.deliveries)) return false;
       // The official session-reference service replaces markup on the model
       // surface. The original inbox event is the source of the link in chat.
-      const input = conversationContent(event, this.citedInputs.get(event.data.id));
+      const input = conversationContent(event, delegated ? event.data.content.slice(1) : this.citedInputs.get(event.data.id));
       this.citedInputs.delete(event.data.id);
       if (input.text || input.attachments) this.rows.push({
         id: event.data.id, role: 'user', ...input, timestamp: event.time,

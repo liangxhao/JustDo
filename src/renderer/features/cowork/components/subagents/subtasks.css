@@ -1,0 +1,60 @@
+.subtask-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  color: var(--foreground);
+}
+.subtask-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-height: 48px;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.subtask-header h2, .subtask-label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+.subtask-groups { min-height: 0; overflow: auto; padding-bottom: 4px; }
+.subtask-groups > section { padding-block: 12px 8px; }
+.subtask-groups > section + section { border-top: 1px solid var(--border); }
+.subtask-groups h3 {
+  margin: 0 12px 6px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: .025em;
+}
+.subtask-group-toggle, .subtask-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  background: transparent;
+  text-align: start;
+}
+.subtask-group-toggle { justify-content: space-between; padding: 0; }
+.subtask-group-toggle svg { width: 14px; }
+.subtask-rows { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0 8px; }
+.subtask-row { gap: 10px; min-height: 40px; padding: 8px 10px; border-radius: 8px; }
+.subtask-row:hover, .subtask-row:focus-visible, .subtask-more:hover { background: var(--surface-raised); }
+.subtask-label { font-weight: 500; }
+.subtask-status { flex: none; color: var(--text-secondary); font-size: 12px; }
+.subtask-panel [data-status=running] .subtask-status { color: var(--primary); }
+.subtask-panel [data-status=failed] .subtask-status { color: var(--destructive); }
+.subtask-more { display: block; width: calc(100% - 16px); margin: 4px 8px 0; padding-block: 8px; color: var(--primary); font-size: 12px; }
+.subtask-placeholder { display: grid; min-height: 128px; place-content: center; justify-items: center; gap: 8px; margin: 0; padding: 12px; color: var(--text-secondary); font-size: 13px; }
+.subtask-placeholder > svg { width: 28px; }
+.subtask-placeholder p { margin: 0; }
+.subtask-messages { flex: 1; min-height: 0; }

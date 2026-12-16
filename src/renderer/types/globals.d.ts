@@ -41,6 +41,8 @@ interface Window {
     manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').MessageHistoryAction): Promise<string>;
     manage(sessionId: string, targetId: string, action: import('@shared/protocol.js').SessionAction): Promise<void>;
     search(sessionId: string, query: string): Promise<import('@shared/protocol.js').SessionMatch[]>;
+    subtaskView(input: import('@shared/protocol.js').SubtaskWatch): Promise<boolean>;
+    watchSubtask(listener: (update: import('@shared/protocol.js').SubtaskViewUpdate) => void): () => void;
     sessionDiagnostics(sessionId: string, targetId: string): Promise<import('@shared/protocol.js').SessionDiagnostics>;
     copySessionId(sessionId: string, targetId: string): Promise<void>;
     copySessionDiagnostics(sessionId: string, targetId: string): Promise<void>;

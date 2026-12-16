@@ -2,7 +2,7 @@ import './desktop.css';
 import '@/shared/components/dialogs.css';
 
 import { ArrowUpIcon, FolderIcon, XMarkIcon } from '@heroicons/react/24/outline';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import logo from '../../../resources/icons/logo.png';
 import { drawioAppId, drawioCreateTool, drawioUpdateTool } from '../../../plugins/extensions/drawio/contracts.js';
@@ -582,6 +582,23 @@ export function Desktop() {
     revealConversationFile({ path, review });
   }
 
+  function openTranscriptLink(event: MouseEvent<HTMLDivElement>) {
+    const action = (event.target as Element).closest<HTMLElement>('button[data-file-path], button[data-review-path], button[data-web-url]');
+    const web = browserLinkAddress(action?.dataset.webUrl);
+    if (web) {
+      if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
+      else {
+        const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
+        void external(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+      }
+      return;
+    }
+    const review = action?.dataset.reviewPath;
+    const path = review ?? action?.dataset.filePath;
+    const messageId = action?.closest<HTMLElement>('.chat-group--user[data-message-id]')?.dataset.messageId;
+    if (path) openConversationFile(path, review ? true : undefined, action?.dataset.fileSuffix, messageId);
+  }
+
   async function openDeliveryFile(path: string) {
     if (!workspacePath || !sessionId) return;
     const generation = ++deliveryOpenGeneration.current;
@@ -742,22 +759,7 @@ export function Desktop() {
             <img src={logo} alt={state.productName} />
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
-          </div> : <div className="messages" onClick={event => {
-            const action = (event.target as Element).closest<HTMLElement>('button[data-file-path], button[data-review-path], button[data-web-url]');
-            const web = browserLinkAddress(action?.dataset.webUrl);
-            if (web) {
-              if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
-              else {
-                const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
-                void external(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
-              }
-              return;
-            }
-            const review = action?.dataset.reviewPath;
-            const path = review ?? action?.dataset.filePath;
-            const messageId = action?.closest<HTMLElement>('.chat-group--user[data-message-id]')?.dataset.messageId;
-            if (path) openConversationFile(path, review ? true : undefined, action?.dataset.fileSuffix, messageId);
-          }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
+          </div> : <div className="messages" onClick={openTranscriptLink}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
             <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
@@ -905,6 +907,7 @@ export function Desktop() {
         summaryRequest={summaryRequest?.sessionId === sessionId ? summaryRequest.tab : undefined}
         onSummaryOpened={() => requestSummaryTab(undefined)}
         onOpenSummaryFile={openDeliveryFile}
+        onOpenTranscriptLink={openTranscriptLink}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
         onBrowserOpened={source => openBrowserPage(current => current === source ? undefined : current)}
         recordingRequest={recordingRequest?.workspace === workspacePath &&

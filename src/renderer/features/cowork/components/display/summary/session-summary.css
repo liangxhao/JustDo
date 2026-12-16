@@ -59,24 +59,25 @@
 .session-summary-row > small, .session-summary-row > svg { color: var(--text-secondary); }
 .session-summary .workspace-file-icon, .session-summary-detail .workspace-file-icon { flex: none; }
 .session-summary-file { flex: 1; min-width: 0; line-height: 18px; }
-.session-summary-file > *, .session-summary-prompt, .session-summary-task-name small {
+.session-summary-file > *, .session-summary-prompt {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.session-summary-task-name small { color: var(--text-secondary); font-size: 11px; }
-.session-summary-counts { display: flex; flex: 1; flex-wrap: wrap; gap: 5px 10px; font-size: 12px; }
+.session-summary-task-icons { display: flex; flex: none; gap: 4px; }
+.session-summary-counts { display: flex; flex: 1; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.session-summary-counts > span { white-space: nowrap; }
 .room > header .session-summary-view-all {
   margin-top: 4px;
   padding-block: 4px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.session-summary [data-status=running], .session-summary-progress [data-status=in_progress] > svg { color: var(--primary); }
-.session-summary [data-status=failed], .session-summary-task-list [data-status=failed] > .session-summary-status { color: var(--destructive); }
+.session-summary-progress [data-status=in_progress] > svg { color: var(--primary); }
+.session-summary [data-status=failed] { color: var(--destructive); }
 .session-summary-progress [data-status=completed] > svg { color: var(--primary); }
-.session-summary-progress li, .session-summary-task-list li {
+.session-summary-progress li {
   display: flex;
   align-items: start;
   gap: 8px;
@@ -86,8 +87,6 @@
 }
 .session-summary-progress li > svg { margin-top: 2px; color: var(--text-secondary); }
 .session-summary-status { margin-inline-start: auto; color: var(--text-secondary); flex: none; font-size: 11px; }
-.session-summary-task-name { min-width: 0; }
 .session-summary-detail { height: 100%; padding: 12px 14px; overflow: auto; }
 .session-summary-detail p { margin: 8px 6px; color: var(--text-secondary); }
 .session-summary-detail .session-summary-files li + li { border-top: 1px solid var(--border); }
-.session-summary-detail .session-summary-task-list li { padding-block: 10px; border-bottom: 1px solid var(--border); }

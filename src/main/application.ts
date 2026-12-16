@@ -13,7 +13,8 @@ import { loadCommandSandbox } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
-import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection, type SessionView, Status, SteerReceipt } from '../shared/protocol.js';
+import { type AnswerItem, Channel, type Command, isPermissionMode, type ModelChange, type Reply, SendReceipt, SessionInspection,
+  type SessionView, Status, SteerReceipt, type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/theme/presets/appearance-themes.js';
 import type { PreferenceState } from '../shared/app/preferences.js';
@@ -91,6 +92,7 @@ let uiOwner: string | undefined;
 let workspaceSession = '';
 let workspaceRun: string | undefined;
 let workspaceGeneration = 0;
+let subtaskOwner: { host: ChildProcess; sessionId: string; childId: string; watchId: string } | undefined;
 let workspaceAppAccess = false;
 let workspaceAppAccessVersion = 0;
 let workspaceMcpAccess: AbortController | undefined;
@@ -132,11 +134,19 @@ function workspaceIdentity() {
   return workspaceSession ? workspaceGeneration + ':' + workspaceSession : undefined;
 }
 
+function closeSubtaskView() {
+  const owner = subtaskOwner;
+  subtaskOwner = undefined;
+  if (owner?.host.connected) owner.host.send({ type: 'subtaskView', action: SubtaskWatchAction.Close,
+    sessionId: owner.sessionId, watchId: owner.watchId } satisfies Command, () => {});
+}
+
 function forward(state: Snapshot) {
   workspaceRun = state.runId;
   pendingExecution = !!(state.runId || state.hasRunningAgentTerminals || state.sessions?.some(row => row.running) ||
     state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
   if (state.sessionId !== workspaceSession) {
+    closeSubtaskView();
     workspaceSession = state.sessionId;
     workspaceGeneration++;
     ui?.reset();
@@ -169,7 +179,7 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-type HostReply = Reply | AgentTerminalReply | ScheduleResultReply;
+type HostReply = Reply | AgentTerminalReply | ScheduleResultReply | Pick<Reply, 'requestId' | 'accepted'>;
 function requestReply(child: ChildProcess, command: Command): Promise<HostReply> {
   const requestId = ++sequence;
   return new Promise((accept, reject) => {
@@ -280,8 +290,14 @@ function launch() {
     mainLog.error('Harness', 'Startup timed out', { phase, elapsedMs: elapsed() });
     child.kill();
   }, hostStartupTimeoutMs);
-  child.on('message', (state: SessionView | Reply | AgentTerminalReply | DeviceJob | HostStartupMessage | import('../shared/plugins/oauth.js').OAuthRequest) => {
+  child.on('message', (state: SessionView | Reply | AgentTerminalReply | DeviceJob | HostStartupMessage | SubtaskViewUpdate | import('../shared/plugins/oauth.js').OAuthRequest) => {
     if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
+    if ('subtaskWatchId' in state) {
+      if (!closing && subtaskOwner?.host === child && subtaskOwner.watchId === state.subtaskWatchId &&
+          subtaskOwner.sessionId === state.parentId && subtaskOwner.childId === state.childId && !win.isDestroyed())
+        win.webContents.send(Channel.SubtaskUpdate, state);
+      return;
+    }
     if ('startupPhase' in state) {
       if (!starting || !Object.values(HostStartupPhase).includes(state.startupPhase)) return;
       if (state.startupPhase !== HostStartupPhase.Complete) {
@@ -353,6 +369,7 @@ async function shutdown() {
   await side.close();
   const child = host;
   if (!child) return;
+  subtaskOwner = undefined;
   host = undefined;
   const done = new Promise<void>(accept => child.once('close', () => accept()));
   const timer = setTimeout(() => child.kill(), 5000);
@@ -592,6 +609,7 @@ async function connectRenderer() {
       return reply.agentTerminal;
     });
   function detachRenderer() {
+    closeSubtaskView();
     jobs.sync();
     void side.close();
   }
@@ -781,6 +799,27 @@ async function connectRenderer() {
       throw new Error('Invalid search');
     const result = await request(host, { type: 'search', sessionId, query });
     return result.matches ?? [];
+  });
+  listen(Channel.SubtaskView, async payload => {
+    const input = (payload ?? {}) as Partial<Extract<Command, { type: 'subtaskView' }>>;
+    const { sessionId, watchId, action } = input;
+    if (typeof sessionId !== 'string' || typeof watchId !== 'string' || !watchId) return false;
+    if (action === SubtaskWatchAction.Close) {
+      if (subtaskOwner?.sessionId === sessionId && subtaskOwner.watchId === watchId) closeSubtaskView();
+      return true;
+    }
+    const child = host;
+    if (!child?.connected || closing || sessionId !== workspaceSession ||
+        action !== SubtaskWatchAction.Open || typeof input.childId !== 'string') return false;
+    closeSubtaskView();
+    const owner = { host: child, sessionId, watchId, childId: input.childId };
+    subtaskOwner = owner;
+    try {
+      await requestReply(child, { type: 'subtaskView', sessionId, watchId, action, childId: owner.childId });
+      if (subtaskOwner === owner && child === host && !closing) return true;
+    } catch { /* Reclaim this watch if it no longer owns the current view. */ }
+    if (subtaskOwner === owner) closeSubtaskView();
+    return false;
   });
   listen(Channel.Diagnostics, async input => {
     const { sessionId, targetId, action } = (input ?? {}) as { sessionId?: string; targetId?: string; action?: unknown };

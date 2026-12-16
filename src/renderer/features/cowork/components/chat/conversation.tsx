@@ -2,7 +2,7 @@ import { memo, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, 
 import { ArrowDownIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
-import { type MessageHistoryAction, SessionSubtaskStatus, Status } from '@shared/protocol.js';
+import { type MessageHistoryAction, type SessionView, SessionSubtaskStatus, Status } from '@shared/protocol.js';
 import { AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
 import { drawioUpdateTool } from '../../../../../../plugins/extensions/drawio/contracts.js';
@@ -37,12 +37,12 @@ function turnsOf(messages: Row[]) {
 
 type HistoryAction = (action: MessageHistoryAction) => Promise<boolean>;
 
-function Attribution({ user, row, speechText, model, branch, userActions }: {
-  user?: boolean; row: Row; speechText?: string; model?: string; branch?(): void; userActions?: ReactNode;
+function Attribution({ user, row, speechText, model, branch, userActions, delegated }: {
+  user?: boolean; row: Row; speechText?: string; model?: string; branch?(): void; userActions?: ReactNode; delegated?: boolean;
 }) {
   const zh = useLanguage() === 'zh';
   const historyLabel = zh ? '从此回复创建分支' : 'Branch from this reply';
-  const author = user ? 'You' : model || (zh ? '助手' : 'Assistant');
+  const author = user ? (delegated ? (zh ? '主会话' : 'Main conversation') : 'You') : model || (zh ? '助手' : 'Assistant');
   const date = row.timestamp == null ? undefined : new Date(row.timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
   const action = branch && <button type="button" className="chat-fork" title={historyLabel}
@@ -85,7 +85,7 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
 }
 
 const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
-  onOpenDelivery, onDragDelivery, apps, canOpenApp, model }: {
+  onOpenDelivery, onDragDelivery, apps, canOpenApp, model, delegated }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
@@ -96,6 +96,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   apps?: Snapshot['apps'];
   canOpenApp: boolean;
   model?: string;
+  delegated: boolean;
 }) {
   const { user, rows } = turn;
   const [editing, setEditing] = useState(false);
@@ -110,7 +111,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   const last = rows.at(-1);
   const files = main && !active ? rows.flatMap(row => row.delivery?.files ?? []) : [];
   const start = active ? 0 : answerStart(rows);
-  const answer = active ? '' : rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('');
+  const answer = !active && (main || onHistory) ? rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('') : '';
   const replyModel = active ? undefined :
     rows.findLast(row => row.role === 'assistant' && row.model)?.model ?? rows.findLast(row => row.model)?.model ?? model;
   const messageApps = new Map<string, ReactNode>();
@@ -144,7 +145,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                   <CopyButton text={user.text} floating />
                 </div>}
                 {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
-                <Attribution user row={user} userActions={canChangeUser &&
+                <Attribution user delegated={delegated} row={user} userActions={canChangeUser &&
                   <UserMessageActions edit={() => setEditing(true)} remove={() => setConfirmDelete(true)} />} />
               </>}
             {confirmDelete && onHistory && canChangeUser &&
@@ -175,9 +176,9 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
 });
 
 export function Conversation({ state, onHistory, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model }: {
-  state: Snapshot; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
+  state: SessionView; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
   historyWaiting?: boolean;
-  variant?: 'main' | 'side'; model?: string;
+  variant?: 'main' | 'side' | 'subtask'; model?: string;
   onReference?(reference: Reference): void;
   onDragDelivery?: DragDelivery;
   onSummary?: { openTab(tab: SummaryTab): void; openFile(path: string): void };
@@ -203,7 +204,7 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
   const beforeSearch = useRef(0);
   const searching = !!query;
   const mode = useMemo(() => ({ expanded, searching, following: !away, follow }), [expanded, searching, away]);
-  const hasProcess = state.messages.some(row => row.role === 'thinking' || row.role === 'tool');
+  const hasProcess = main && state.messages.some(row => row.role === 'thinking' || row.role === 'tool');
   useLayoutEffect(() => {
     const el = view.current!;
     navigating.current = false;
@@ -250,7 +251,7 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
               apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
               stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
-              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
+              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} delegated={variant === 'subtask'} />
           ))}
         </ToolDiffModeProvider></ProcessMode.Provider></div>
       </div>

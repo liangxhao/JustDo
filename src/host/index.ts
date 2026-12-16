@@ -27,6 +27,7 @@ import { admit, browserScreenshot, preview, previewImage, userContent } from './
 import { accountedGuidance } from './session/guidance.js';
 import { readSessionDiagnostics } from './session/session-diagnostics.js';
 import { readSubtaskStatuses, trackSubtasks } from './session/subtask-status.js';
+import { subtaskView } from './session/subtask-view.js';
 import { ownedSubtaskIds, prepareMessageRewind, removeSessionFiles } from './session/session-files.js';
 import { forkData, searchSessions, storedMessages } from './session/session-history.js';
 import { exportConversation } from './session/session-export.js';
@@ -303,6 +304,9 @@ const detachedRuns = new Map<string, {
 }>();
 const manualRuns = new Map<string, Promise<void>>();
 const liveSubtasks = ctx.get('subagents') ? trackSubtasks(ctx, updateSubtaskStatus) : undefined;
+const childView = subtaskView(ctx, agentOptions.provider, workspaceMutationTools, (parentId, childId) =>
+  state.sessionId === parentId ? state.subtasks?.find(task => task.id === childId)?.status : undefined,
+  update => { if (process.connected) process.send?.(update); });
 
 const workspaceRestrictions = new WeakMap<Agent, () => void>();
 
@@ -349,6 +353,7 @@ function publish(update: Partial<SessionView>) {
   }
   if (update.sessionId !== undefined && update.sessionId !== state.sessionId) {
     usageReading?.abort();
+    childView.clear();
     state = { ...state, taskProgress: undefined, subtasks: undefined, agentTerminals: undefined };
   }
   state = { ...state, ...update };
@@ -367,6 +372,7 @@ function publish(update: Partial<SessionView>) {
   agentTerminals?.sync(terminalAgent,
     items => publish({ agentTerminals: items, hasRunningAgentTerminals: hasRunningAgentTerminals() }));
   if (process.connected && (!startupCommands || state.status === Status.Starting)) process.send?.(state);
+  if ('subtasks' in update) childView.sync();
 }
 
 function readProjection(id: string, events: readonly SessionEvent[]) {
@@ -389,7 +395,7 @@ function syncSubtasks(session: Session, restore = false) {
   const catalog = projection.values.subagentCatalog ?? [];
   const previous = new Map(state.subtasks?.map(task => [task.id, task]));
   const rows = catalog.map(child => previous.get(child.id) ?? {
-    id: child.id, parentId: session.id, label: subtaskLabel(child),
+    id: child.id, label: subtaskLabel(child),
     status: liveSubtasks?.has(child.id) ? SessionSubtaskStatus.Running : SessionSubtaskStatus.Pending,
   });
   if (rows.length || previous.size) publish({ subtasks: rows });
@@ -594,7 +600,7 @@ async function recoverSubtasks(id: SessionId, events: readonly SessionEvent[]) {
     if (!catalog?.length) return;
     const statuses = readSubtaskStatuses(events.slice(parent.inheritedEventCount));
     return catalog.map(child => ({
-      id: child.id, label: subtaskLabel(child), parentId: id,
+      id: child.id, label: subtaskLabel(child),
       status: statuses.get(child.id) ?? SessionSubtaskStatus.Unknown,
     }));
   } catch {
@@ -716,6 +722,7 @@ function visibleMessages(id: string) {
 }
 
 ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+  childView.frame(agent.session, frame);
   const detached = detachedRuns.get(agent.session.id);
   if (detached?.turn.agent === agent) {
     detached.projection.frame(frame);
@@ -746,6 +753,7 @@ ctx.on('agent/pre-step', ({ agent, turn, step, signal, messages }, next) => {
 }, { global: true });
 
 ctx.on('session/event', (session, event) => {
+  childView.event(session, event);
   if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
     const ids = automaticInputs.get(session) ?? new Set<string>();
     recordAutomaticInputs(event, ids);
@@ -1038,6 +1046,7 @@ function stop(runId: string) {
 async function close() {
   if (closing) return;
   closing = true;
+  childView.clear();
   usageReading?.abort();
   presetCommand?.abort();
   const activeProbes = [...mcpProbes.values()];
@@ -1180,6 +1189,11 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'read': break;
+    case 'subtaskView': {
+      const accepted = childView.watch(command);
+      if (command.requestId !== undefined && process.connected) process.send?.({ requestId: command.requestId, accepted });
+      return;
+    }
     case 'configurationBarrier': {
       const armedGoal = (agent: Agent) => {
         const goal = ctx.get('goals')?.get(agent);

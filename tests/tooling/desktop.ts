@@ -107,6 +107,7 @@ async function provider(win: BrowserWindow) {
   const guidance = pause();
   const guided = pause();
   const burst = pause();
+  const childTool = pause();
   const child = pause();
   let childRead = '';
   let requests = 0;
@@ -225,13 +226,29 @@ async function provider(win: BrowserWindow) {
       tool('subagent', { description: '核对交付件', prompt: '执行验收子任务' });
     } else if (last.role === 'user' && content.includes('执行验收子任务')) {
       assert.deepEqual(tools.filter(name => name !== 'read_image').toSorted(), ['glob', 'grep', 'read']);
+      await childTool.wait;
       childRead = 'call_' + id;
       tool('read', { file_path: source.path });
     } else if (last.role === 'tool' && last.tool_call_id === childRead) {
       assert.ok(content.includes('备货数量为四件'));
+      emit({ reasoning_content: '子任务核实了文件内容。' });
       await child.wait;
-      emit({ content: '核对完毕' });
+      emit({ content: '**核对完毕**' });
       emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('验证摘要图标上限')) {
+      assert.ok(tools.includes('subagent'));
+      const calls = ['检查清单', '检查说明', '故意失败'].map((description, index) => ({ index, id: `child_${id}_${index}`,
+        type: 'function', function: { name: 'subagent', arguments: JSON.stringify({ description, prompt: `验收更多子任务 ${description}` }) },
+      }));
+      fileCall = calls.at(-1)!.id;
+      emit({ tool_calls: calls });
+      emit({}, 'tool_calls');
+    } else if (last.role === 'user' && content.includes('验收更多子任务')) {
+      if (content.includes('故意失败')) emit({}, 'length');
+      else {
+        emit({ content: '附加核对完毕' });
+        emit({}, 'stop');
+      }
     } else if (last.role === 'user' && content.includes('验证官方任务清单')) {
       assert.ok(tools.includes('todo_write'));
       fileCall = 'call_' + id;
@@ -368,13 +385,13 @@ async function provider(win: BrowserWindow) {
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
   return {
-    url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, child, messageLink,
+    url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child, messageLink,
     get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
-      for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, child]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -1538,20 +1555,64 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         task => task.label === '核对交付件' && task.status === 'running')`);
       if (await run<boolean>("!!q('[data-testid=right-workspace]')")) await click('#panel-hide');
       await click('#chat-summary-toggle');
-      await check('summary shows the real running child count',
-        "q('#chat-summary-open-subtasks')?.textContent.trim() === '运行中 1'");
+      await check('summary shows all headline counts and a native task avatar', `
+        q('#chat-summary-subtask-counts')?.textContent.trim() === '共 1 个 已完成 0 已失败 0' &&
+        q('#chat-summary-open-subtasks [data-subagent-icon]')`);
       await click('#chat-summary-open-subtasks');
-      await check('running child list opens the right sidebar', `q('[data-panel-tab=subtasks][aria-selected=true]') &&
-        q('[data-tool=subtasks] li[data-status=running]')?.textContent.includes('核对交付件')`);
+      const childList = '[data-tool=subtasks]';
+      const childDetail = '[data-tool=subtask]';
+      const childTitle = 'button:has([title="核对交付件"])';
+      await check('running child list opens the right sidebar with label, icon and status', `
+        q('[data-panel-tab=subtasks][aria-selected=true]') &&
+        q('${childList} li[data-status=running] .subtask-status')?.textContent === '运行中' &&
+        q('${childList} li[data-status=running] [data-subagent-icon]')`);
       try {
+        await click(`${childList} ${childTitle}`);
+        await check('child opens in a separate read-only tab using the main chat message renderer', `
+          q('[data-panel-tab=subtask][aria-selected=true]') && q('[data-panel-tab=subtasks]') &&
+          q('${childDetail} [data-chat-variant=subtask] .chat-group--user')?.textContent.includes('执行验收子任务') &&
+          q('${childDetail} .chat-group--user .chat-author')?.textContent === '主会话' &&
+          !q('${childDetail} textarea, ${childDetail} .chat-fork') &&
+          (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
+        await click('[data-panel-tab=subtasks]');
+        await check('switching tabs unmounts the live child detail', `!q('${childDetail}')`);
+        await click('[data-panel-tab=subtask]');
+        await check('the selected child can be reopened while running',
+          `q('${childDetail} .chat-group--user')?.textContent.includes('执行验收子任务')`);
+        model.childTool.resume();
+        await check('open child detail shows live tool and reasoning through the shared renderer', `
+          q('${childDetail} [data-tool-identity]') &&
+          q('${childDetail} .chat-group--streaming-thinking [data-thinking-body]')?.textContent.includes('子任务核实了文件内容')`);
         model.child.resume();
         assert.equal(await reply(summaryTurns + 2), '已收到工具结果');
         assert.ok(model.fileResult.includes('核对完毕'));
-        await check('child list reflects the exact completed child run',
-          "q('[data-tool=subtasks] li[data-status=completed]')?.textContent.includes('核对交付件')");
-      } finally { model.child.resume(); }
+        await check('open child detail shows completed status and rendered final Markdown', `
+          q('${childDetail} .subtask-header[data-status=completed]') &&
+          q('${childDetail} .chat-group--assistant strong')?.textContent === '核对完毕'`);
+        await capture('desktop-subtask-conversation.png');
+        await click('#panel-close');
+        await check('closing detail restores the task list and removes its chat', `
+          q('[data-panel-tab=subtasks][aria-selected=true]') && !q('${childDetail} [data-chat]') &&
+          q('${childList} li[data-status=completed] .subtask-status')?.textContent === '已完成'`);
+      } finally { model.childTool.resume(); model.child.resume(); }
       await capture('desktop-summary-subtasks.png');
       await click('#panel-close');
+      await send('验证摘要图标上限');
+      assert.equal(await reply(summaryTurns + 3), '已收到工具结果');
+      await click('#chat-summary-toggle');
+      await check('the summary caps avatars at three and keeps failed tasks in the counts', `
+        q('#chat-summary-subtask-counts')?.textContent.trim() === '共 4 个 已完成 3 已失败 1' &&
+        document.querySelectorAll('#chat-summary-open-subtasks [data-subagent-icon]').length === 3`);
+      await capture('desktop-summary-subtask-counts.png');
+      await click('#chat-summary-open-subtasks');
+      await check('list shows every avatar and the real failure state', `
+        document.querySelectorAll('${childList} li [data-subagent-icon]').length === 4 &&
+        q('${childList} li[data-status=failed] .subtask-status')?.textContent === '已失败'`);
+      await click(`${childList} li[data-status=failed] button`);
+      await check('failed child opens its own history without showing the prior child', `
+        q('${childDetail} .subtask-header[data-status=failed] h2')?.textContent === '故意失败' &&
+        q('${childDetail} .chat-group--user')?.textContent.includes('验收更多子任务 故意失败') &&
+        !q('${childDetail} .chat-group--user')?.textContent.includes('执行验收子任务')`);
       const requestsWithSummary = model.requests;
       await restart();
       await check('summary records rebuild without repeating work', `
@@ -1559,6 +1620,19 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           task => task.label === '核对交付件' && task.status === 'completed') &&
         q(${JSON.stringify(mediaCard)})
       `);
+      await click('#chat-summary-toggle');
+      await click('#chat-summary-open-subtasks');
+      await click(`${childList} ${childTitle}`);
+      await check('subtask transcript reopens from native history after restart', `
+        q('${childDetail} .chat-group--assistant strong')?.textContent === '核对完毕'`);
+      await click(`${childDetail} .completed-process > summary`);
+      await click(`${childDetail} .process-summary-group > summary`);
+      await click(`${childDetail} [data-tool-identity] > summary`);
+      await check('reopened child can expand the original tool result', `
+        q('${childDetail} [data-tool-identity] summary strong')?.textContent === 'read' &&
+        q('${childDetail} .process-summary__tool-result')?.textContent.includes('备货数量为四件')`);
+      await click('#panel-close');
+      await click('#panel-close');
       assert.equal(model.requests, requestsWithSummary, 'Reopening history must not repeat child execution or file delivery');
       await verifyWorktrees({ run, click, check, capture, directory });
       await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");
@@ -1594,6 +1668,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         root?.textContent.includes('验证摘要中的子任务') && !(await window.harness.state()).subtasks?.length`);
       const copyId = (await state()).sessionId;
       assert.ok(stored(copyId));
+      assert.equal(await run(`window.harness.subtaskView({ action: 'open', sessionId: ${JSON.stringify(copyId)},
+        watchId: crypto.randomUUID(), childId: ${JSON.stringify(childId)} })`), false,
+      'a fork cannot access the source conversation’s child');
 
       await click(parentRow);
       await check('select the subtask owner for deletion', `q('#prompt:enabled') &&

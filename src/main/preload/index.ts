@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { Channel, SendReceipt, SessionInspection, SteerReceipt } from '../../shared/protocol.js';
+import { Channel, SendReceipt, SessionInspection, SteerReceipt, type SubtaskViewUpdate } from '../../shared/protocol.js';
 import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
 import { BackgroundChannel } from '../../shared/cowork/background.js';
@@ -65,6 +65,12 @@ const api: Window['harness'] = {
   install: change => ipcRenderer.invoke(Channel.Install, change),
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
+  subtaskView: input => ipcRenderer.invoke(Channel.SubtaskView, input),
+  watchSubtask(listener) {
+    const receive = (_event: Electron.IpcRendererEvent, update: SubtaskViewUpdate) => listener(update);
+    ipcRenderer.on(Channel.SubtaskUpdate, receive);
+    return () => ipcRenderer.removeListener(Channel.SubtaskUpdate, receive);
+  },
   sessionDiagnostics: (sessionId, targetId) =>
     ipcRenderer.invoke(Channel.Diagnostics, { sessionId, targetId, action: SessionInspection.Read }),
   copySessionId: (sessionId, targetId) =>

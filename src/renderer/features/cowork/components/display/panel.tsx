@@ -1,10 +1,10 @@
 import {
   ChatBubbleLeftEllipsisIcon, CommandLineIcon, DocumentPlusIcon, ExclamationTriangleIcon, FolderIcon,
-  FolderOpenIcon, GlobeAltIcon, RectangleStackIcon, Square2StackIcon, VideoCameraIcon,
+  FolderOpenIcon, GlobeAltIcon, QueueListIcon, Square2StackIcon, VideoCameraIcon,
 } from '@heroicons/react/24/outline';
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MouseEvent, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '@shared/protocol.js';
+import { type ModelInfo, type PanelApp, type SelectedAttachment, type SessionSubtask, Status } from '@shared/protocol.js';
 import type { BrowserOpenTarget, RecordingOpenedRevision, RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
 import { localHtmlAddress, nativeHtmlInput } from '@shared/browser/local-html.js';
 import type { RecordingBodyDirection } from '@shared/browser/recording-network.js';
@@ -18,7 +18,8 @@ import { BrowserRecordingReview } from '@/features/browser/recording/BrowserReco
 import { Files, Review, type WorkspaceFileRequest, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
 import { i18nService } from '@/services/i18n';
 import { WorkspaceTabs, type WorkspaceTab } from '@/features/cowork/components/display/tabs/panel-tabs';
-import { SummaryDetail, type SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
+import { SummaryFiles, type SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
+import { SubtaskList, SubtaskTranscript } from '@/features/cowork/components/subagents/SubtaskViews';
 import { SideChat } from '@/features/cowork/components/chat/side-chat';
 import { Terminal } from '@/features/cowork/components/terminal/terminal';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
@@ -55,13 +56,14 @@ const labels = {
 };
 
 const tools = { review: Square2StackIcon, terminal: CommandLineIcon, files: FolderIcon, chat: ChatBubbleLeftEllipsisIcon };
-const summaryTools = { subtasks: RectangleStackIcon, deliverables: FolderOpenIcon };
+const summaryTools = { subtasks: QueueListIcon, deliverables: FolderOpenIcon };
+const noSubtasks: readonly SessionSubtask[] = [];
 type ToolTab = keyof typeof tools | SummaryTab;
 const toolIcons = { ...tools, ...summaryTools };
 type AppTab = `app:${string}`;
 type Tab = ToolTab | AppTab;
 type HomeTab = `home:${number}`;
-type Page = Tab | MessageAppTab | HomeTab | 'browser' | 'file' | 'recording';
+type Page = Tab | MessageAppTab | HomeTab | 'browser' | 'file' | 'recording' | 'subtask';
 const firstHome: HomeTab = 'home:1';
 const isHome = (id: string): id is HomeTab => id.startsWith('home:');
 const isApp = (id: string): id is AppTab => id.startsWith('app:');
@@ -94,6 +96,7 @@ interface Props {
   summaryRequest?: SummaryTab;
   onSummaryOpened(): void;
   onOpenSummaryFile(path: string): void;
+  onOpenTranscriptLink(event: MouseEvent<HTMLDivElement>): void;
   browserRequest?: { target: BrowserOpenTarget };
   onBrowserOpened(request: { target: BrowserOpenTarget }): void;
   recordingRequest?: RecordingOpenedRevision;
@@ -169,7 +172,7 @@ const releasePages = () => window.harness.browser.action('dispose').then(() => t
 
 export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onPlugins,
   onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
-  onOpenSummaryFile, browserRequest, onBrowserOpened, recordingRequest, onRecordingOpened,
+  onOpenSummaryFile, onOpenTranscriptLink, browserRequest, onBrowserOpened, recordingRequest, onRecordingOpened,
   onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
   const messageApps = useMessageApps();
@@ -232,6 +235,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const activePage = useRef(active);
   useLayoutEffect(() => { activePage.current = active; }, [active]);
   const [tabs, setTabs] = useState<Tab[]>(() => blankDrawio ? [drawioTab] : []);
+  const [selectedSubtask, setSelectedSubtask] = useState<string>();
+  const subtask = selectedSubtask ? state.subtasks?.find(task => task.id === selectedSubtask) : undefined;
   const [file, selectFile] = useState<WorkspaceFileRequest>();
   const consumeFileRequest = useCallback((opened: WorkspaceFileRequest) => {
     selectFile(current => current === opened ? undefined : current);
@@ -348,6 +353,15 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     if (isHome(page) && !tabs.includes(tab)) replaceHome(page, tab);
     open(tab);
   };
+  const openSubtask = useCallback((id: string) => {
+    onWorkspaceNavigation();
+    setSelectedSubtask(id);
+    setActive('subtask');
+    requestAnimationFrame(() => {
+      if (activePage.current === 'subtask')
+        root.current?.querySelector<HTMLButtonElement>('[data-panel-tab=subtask]')?.focus({ preventScroll: true });
+    });
+  }, [onWorkspaceNavigation]);
   const canAddHome = homes.length + (browser?.tabs.length ?? 0) < browserTabLimit;
   useEffect(() => { if (canAddHome) showCapacityWarning(false); }, [canAddHome]);
   const openHome = useCallback((after?: string) => {
@@ -551,6 +565,10 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       select: () => open(tab), close: () => close(tab),
     });
   }
+  if (subtask) descriptors.push({
+    id: 'subtask', tool: 'subtask', title: subtask.label, icon: <QueueListIcon />,
+    select: () => setActive('subtask'), close: () => setSelectedSubtask(undefined),
+  });
   for (const [id, entry] of appReferences) {
     descriptors.push({
       id, tool: 'message-app', title: entry.title, detail: t.appFromMessage, closeLabel: t.returnApp, reference: true,
@@ -699,6 +717,10 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         {appReferences.map(([id]) =>
           <MessageAppDock key={id} id={id} active={appsReady && visible && !hidden && page === id} expanded={full && page === id}
             allowFullscreen={allowFullscreen} />)}
+        {subtask && visible && !hidden && page === 'subtask' && <div className="panel-page" data-tool="subtask">
+          <SubtaskTranscript key={subtask.id} parentId={sessionId} task={subtask} model={model.model}
+            workspace={model.workspace} onOpenLink={onOpenTranscriptLink} />
+        </div>}
         {tabs.filter(tab => tab !== 'files' || !model.workspace).map(tab => {
           const app = isApp(tab) ? state.apps?.find(item => item.id === tab.slice(4)) : undefined;
           const view = isApp(tab) ? appViews.get(tab) : undefined;
@@ -713,8 +735,9 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             tab === 'review' ? <Review workspace={model.workspace} focus={reviewFile} /> :
             tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} agentTerminals={state.agentTerminals} /> :
             tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} onOpenUrl={navigate} /> :
-            tab === 'subtasks' || tab === 'deliverables' ? (page === tab &&
-              <SummaryDetail tab={tab} state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
+            tab === 'subtasks' ? <SubtaskList tasks={state.subtasks ?? noSubtasks} open={openSubtask} /> :
+            tab === 'deliverables' ? (page === tab &&
+              <SummaryFiles state={state} workspace={model.workspace} onOpenFile={onOpenSummaryFile} />) :
             app && view && isApp(tab) && openers.some(item => item.name === view) ? <>
               {openers.length > 1 && <button id={page === tab ? 'back-to-app' : undefined}
                 onClick={() => selectAppView(tab)}>‹ {t.back}</button>}

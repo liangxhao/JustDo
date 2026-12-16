@@ -1,29 +1,30 @@
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AdjustmentsHorizontalIcon, CheckCircleIcon, ChevronRightIcon, ClockIcon, LinkIcon, MinusCircleIcon, XMarkIcon,
+  AdjustmentsHorizontalIcon, CheckCircleIcon, ClockIcon, LinkIcon, MinusCircleIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 
 import { useLanguage } from '@/services/i18n';
+import { type SessionView, SessionSubtaskStatus } from '@shared/protocol.js';
 import { presentedFiles } from '../../chat/delivery-cards';
 import { WorkspaceFileIcon } from '../../shared/file-type-icon';
+import SubagentIcon from '../../subagents/SubagentIcon';
 import './session-summary.css';
 
 export type SummaryTab = 'subtasks' | 'deliverables';
-type Task = NonNullable<Snapshot['subtasks']>[number];
-type Message = Snapshot['messages'][number];
+type Message = SessionView['messages'][number];
 type File = ReturnType<typeof presentedFiles>[number];
 
 const labels = {
   zh: {
     summary: '摘要', progress: '任务进度', outline: '会话大纲', deliverables: '交付文件', subtasks: '子任务', all: '查看全部',
-    close: '关闭摘要', message: '消息', emptyFiles: '暂无交付文件', emptyTasks: '暂无子任务',
-    pending: '待处理', in_progress: '进行中', running: '运行中', completed: '已完成', failed: '失败', stopped: '已停止', unknown: '状态未知',
+    close: '关闭摘要', message: '消息', emptyFiles: '暂无交付文件', total: (count: number) => `共 ${count} 个`,
+    pending: '待处理', in_progress: '进行中', completed: '已完成', failed: '已失败',
   },
   en: {
     summary: 'Summary', progress: 'Task progress', outline: 'Conversation outline', deliverables: 'Delivered files', subtasks: 'Subtasks', all: 'View all',
-    close: 'Close summary', message: 'Message', emptyFiles: 'No delivered files', emptyTasks: 'No subtasks',
-    pending: 'Pending', in_progress: 'In progress', running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', unknown: 'Unknown',
+    close: 'Close summary', message: 'Message', emptyFiles: 'No delivered files', total: (count: number) => `${count} total`,
+    pending: 'Pending', in_progress: 'In progress', completed: 'Completed', failed: 'Failed',
   },
 };
 
@@ -37,30 +38,13 @@ function FileRows({ files, onOpen }: { files: readonly File[]; onOpen(path: stri
   })}</ul>;
 }
 
-function SubtaskRows({ tasks }: { tasks: readonly Task[] }) {
-  const t = labels[useLanguage()];
-  const byId = new Map(tasks.map(task => [task.id, task]));
-  return <ul className="session-summary-task-list">{tasks.map(task => {
-    const parent = task.parentId ? byId.get(task.parentId) : undefined;
-    return <li key={task.id} data-status={task.status}>
-      <span className="session-summary-task-name" title={task.label}>
-        {task.label}{parent && <small>{parent.label}</small>}
-      </span>
-      <small className="session-summary-status">{t[task.status]}</small>
-    </li>;
-  })}</ul>;
-}
-
-export function SummaryDetail({ tab, state, workspace, onOpenFile }: {
-  tab: SummaryTab; state: Snapshot; workspace?: string; onOpenFile(path: string): void;
+export function SummaryFiles({ state, workspace, onOpenFile }: {
+  state: SessionView; workspace?: string; onOpenFile(path: string): void;
 }) {
   const t = labels[useLanguage()];
-  const tasks = state.subtasks ?? [];
-  const files = tab === 'deliverables' ? presentedFiles(workspace, state.messages) : [];
-  return <section className="session-summary-detail" aria-label={t[tab]}>
-    {tab === 'subtasks'
-      ? tasks.length ? <SubtaskRows tasks={tasks} /> : <p>{t.emptyTasks}</p>
-      : files.length ? <FileRows files={files} onOpen={onOpenFile} /> : <p>{t.emptyFiles}</p>}
+  const files = presentedFiles(workspace, state.messages);
+  return <section className="session-summary-detail" aria-label={t.deliverables}>
+    {files.length ? <FileRows files={files} onOpen={onOpenFile} /> : <p>{t.emptyFiles}</p>}
   </section>;
 }
 
@@ -68,7 +52,7 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
   target: HTMLElement | null;
   view: RefObject<HTMLDivElement>;
   turns: readonly { id: string; user?: Message }[];
-  state: Snapshot;
+  state: SessionView;
   workspace?: string;
   onNavigate(): void;
   onOpenTab(tab: SummaryTab): void;
@@ -110,10 +94,12 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
   const prompts = visible ? turns.filter(turn => turn.user) : [];
   const files = visible ? presentedFiles(workspace, state.messages) : [];
   const complete = progress.filter(task => task.status === 'completed').length;
-  const taskCounts = (['running', 'completed', 'failed', 'stopped', 'pending', 'unknown'] as const).flatMap(status => {
-    const count = tasks.filter(task => task.status === status).length;
-    return count ? [{ status, count }] : [];
-  });
+  let completed = 0;
+  let failed = 0;
+  if (visible) for (const task of tasks) {
+    if (task.status === SessionSubtaskStatus.Completed) completed++;
+    if (task.status === SessionSubtaskStatus.Failed) failed++;
+  }
   function openTab(tab: SummaryTab) {
     close();
     onOpenTab(tab);
@@ -142,10 +128,14 @@ export function SessionSummary({ target, view, turns, state, workspace, onNaviga
           <h3 id="chat-summary-subtasks">{t.subtasks}</h3>
           <button type="button" id="chat-summary-open-subtasks" className="session-summary-row" aria-labelledby="chat-summary-subtasks"
             aria-describedby="chat-summary-subtask-counts" onClick={() => openTab('subtasks')}>
-            <span className="session-summary-counts" id="chat-summary-subtask-counts">
-              {taskCounts.map(({ status, count }) => <span key={status} data-status={status}>{t[status]} {count}</span>)}
+            <span className="session-summary-task-icons" aria-hidden="true">
+              {tasks.slice(0, 3).map(task => <SubagentIcon key={task.id} identity={task.id} size={16} />)}
             </span>
-            <ChevronRightIcon aria-hidden="true" />
+            <span className="session-summary-counts" id="chat-summary-subtask-counts">
+              <span>{t.total(tasks.length)}</span>{' '}
+              <span>{t.completed} {completed}</span>{' '}
+              <span data-status={failed ? SessionSubtaskStatus.Failed : undefined}>{t.failed} {failed}</span>
+            </span>
           </button>
         </section>}
         {files.length > 0 && <section aria-labelledby="chat-summary-deliverables">
