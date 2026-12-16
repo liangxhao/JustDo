@@ -713,10 +713,11 @@ async function connectRenderer() {
   });
   listen(Channel.Manage, async payload => {
     const { sessionId, targetId, action } = (payload ?? {}) as Extract<Command, { type: 'manage' }>;
-    const history = action?.type === 'fork' || action?.type === 'edit';
+    const history = action?.type === 'fork' || action?.type === 'edit' || action?.type === 'delete-message';
     if (switching || closing || !host?.connected || typeof sessionId !== 'string' || typeof targetId !== 'string' ||
         !action || !(action.type === 'delete' || action.type === 'duplicate' ||
-          (history && sessionId === targetId && typeof action.messageId === 'string' && action.messageId.length > 0 && action.messageId.length <= 256) ||
+          (history && sessionId === targetId && typeof action.messageId === 'string' && action.messageId.length > 0 && action.messageId.length <= 256 &&
+            (action.type !== 'edit' || typeof action.text === 'string')) ||
           (action.type === 'pin' && typeof action.pinned === 'boolean') ||
           (action.type === 'archive' && typeof action.archived === 'boolean') ||
           (action.type === 'unread' && typeof action.unread === 'boolean') ||

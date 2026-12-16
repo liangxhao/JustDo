@@ -10,6 +10,7 @@ interface Harness {
   check(step: string, expression: string, timeout?: number): Promise<void>;
   send(text: string): Promise<void>;
   reply(turn: number): Promise<string>;
+  restart(): Promise<void>;
   requestCount(): number;
   pointer: WebContents['debugger'];
   capture(name: string): Promise<void>;
@@ -33,16 +34,21 @@ function verifyEditAfterCancelledGuide() {
     { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
   ].map((event, seq) => ({ ...event, seq, time: seq })) as SessionEvent[];
   const points = historyPoints(events);
-  assert.deepEqual(points?.edit, { messageId: 'latest', at: 6 });
+  assert.equal(points?.edit?.messageId, 'latest');
+  assert.equal(points?.edit?.at, 6);
   assert.deepEqual([...points?.replies ?? []], [['latest', 12]]);
 }
 
-export async function verifyMessageHistory({ run, click, check, send, reply, requestCount, pointer, capture }: Harness) {
+export async function verifyMessageHistory({ run, click, check, send, reply, restart, requestCount, pointer, capture }: Harness) {
   verifyEditAfterCancelledGuide();
   const state = () => run<Snapshot>('window.harness.state()');
   const users = (view: Snapshot) => view.messages.filter(row => row.role === 'user');
   await click('#new-session');
   await check('empty history fixture', "q('#prompt:enabled') && !root");
+  const blank = await state();
+  await run("input('#prompt','还未发送的新对话')");
+  await check('typing a new chat leaves it out of the conversation list',
+    `!q('[data-session-id="${blank.sessionId}"]') && q('#prompt').value === '还未发送的新对话'`);
   await send('分支上下文');
   await reply(1);
   await check('desktop page permits clipboard writes without granting clipboard reads', `
@@ -71,10 +77,12 @@ export async function verifyMessageHistory({ run, click, check, send, reply, req
     await pointer.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     await check('hover reveals a clickable floating copy button', `getComputedStyle(chat(${target})).opacity === '1' &&
       document.elementFromPoint(${point.x}, ${point.y})?.closest(${target}) === chat(${target})`);
-    await check('user edit stays in the metadata row before the author', `(() => {
+    await check('the last user message has edit and delete beside the author', `(() => {
       const edit = chat('.chat-group--user .chat-meta .chat-edit');
-      return edit?.nextElementSibling?.matches('.chat-author') &&
-        edit.getBoundingClientRect().width === 30 && getComputedStyle(edit).opacity === '1';
+      const remove = edit?.nextElementSibling;
+      return remove?.matches('.chat-message-delete') && edit.parentElement.nextElementSibling?.matches('.chat-author') &&
+        edit.getBoundingClientRect().width === 30 && remove.getBoundingClientRect().width === 30 &&
+        getComputedStyle(edit.parentElement).opacity === '1';
     })()`);
     await capture('desktop-message-actions.png');
     const copied = await run<string>(`(() => {
@@ -101,7 +109,14 @@ export async function verifyMessageHistory({ run, click, check, send, reply, req
   const source = await state();
   const [first, second] = users(source);
   assert.ok(first.canFork && second.canFork && second.canEdit && !first.canEdit);
+  await check('only the latest user bubble has history actions', `(() => {
+    const rows = [...root.querySelectorAll('.chat-group--user')];
+    return rows.length === 2 && !rows[0].querySelector('.user-message-actions') &&
+      rows[1].querySelector('.chat-edit[aria-label="编辑最后一条消息"]') && rows[1].querySelector('.chat-message-delete');
+  })()`);
   const requests = requestCount();
+  assert.equal(await run(`window.harness.manage(${JSON.stringify(source.sessionId)}, ${JSON.stringify(source.sessionId)},
+    {type:'delete-message', messageId:${JSON.stringify(first.id)}}).then(() => true, () => false)`), false);
   await click('.chat-fork:enabled');
   await check('branch through the first reply only', "q('#prompt:enabled') && chat('.chat-group--user')?.textContent.includes('分支上下文') && !root.textContent.includes('原始末条消息')");
   const branch = await state();
@@ -110,21 +125,66 @@ export async function verifyMessageHistory({ run, click, check, send, reply, req
   assert.equal(requestCount(), requests, 'Fork should not issue a model request');
   await click('[data-session-id="' + source.sessionId + '"]');
   await check('return to intact original', "q('#prompt:enabled') && root?.textContent.includes('原始末条消息')");
-  assert.deepEqual((await state()).messages, source.messages);
+  const before = await state();
+  assert.deepEqual(before.messages, source.messages);
+  assert.deepEqual(before.sessions?.map(row => row.id).sort(), [...(source.sessions ?? []).map(row => row.id), branch.sessionId].sort());
+  await run("input('#prompt','独立主输入框草稿')");
+  await check('an existing conversation keeps its row without a draft badge',
+    `q('[data-session-id="${source.sessionId}"][aria-current=page]') && !q('[data-session-id="${source.sessionId}"] small')`);
   await click('.chat-edit:enabled');
-  await check('edit creates a new draft with the original attachment',
-    "q('#prompt:enabled')?.value === '原始末条消息' && q('[data-attachments=draft]')?.textContent.includes('history.txt')");
-  const edit = await state();
-  assert.notEqual(edit.sessionId, source.sessionId);
-  assert.deepEqual(users(edit).map(row => row.text), ['分支上下文']);
-  assert.equal(requestCount(), requests, 'Edit should wait for an explicit send');
-  await send('改过的末条消息');
+  await check('edit opens a focused inline editor with the original text',
+    "q('.user-message-editor__input')?.value === '原始末条消息' && document.activeElement === q('.user-message-editor__input') && q('#prompt').value === '独立主输入框草稿'");
+  await run("input('.user-message-editor__input','取消后的改动')");
+  await click('.user-message-editor__actions button[type=button]');
+  await check('cancel keeps the last message', "!q('.user-message-editor') && root.textContent.includes('原始末条消息')");
+  assert.deepEqual((await state()).messages, source.messages);
+  assert.equal(requestCount(), requests);
+  await click('.chat-edit:enabled');
+  await run("input('.user-message-editor__input','改过的末条消息')");
+  await click('.user-message-editor__submit:enabled');
   await reply(2);
-  const resent = users(await state()).at(-1)!;
-  const file = await run<{ data: string }>(`window.harness.preview(${JSON.stringify(edit.sessionId)}, ${JSON.stringify(resent.id)}, 0)`);
+  const edited = await state();
+  assert.equal(edited.sessionId, source.sessionId);
+  assert.deepEqual(users(edited).map(row => row.text), ['分支上下文', '改过的末条消息']);
+  assert.deepEqual(edited.sessions, before.sessions, 'Editing preserves the conversation rows and their order');
+  const resent = users(edited).at(-1)!;
+  const file = await run<{ data: string }>(`window.harness.preview(${JSON.stringify(source.sessionId)}, ${JSON.stringify(resent.id)}, 0)`);
   assert.equal(file.data, '历史附件正文');
   assert.equal(requestCount(), requests + 1);
-  await click('[data-session-id="' + source.sessionId + '"]');
-  await check('source remains available after sending edited branch', "q('#prompt:enabled') && root?.textContent.includes('原始末条消息')");
-  assert.deepEqual((await state()).messages, source.messages);
+  assert.equal(await run("q('#prompt').value"), '独立主输入框草稿');
+
+  await click('.chat-message-delete');
+  await check('delete asks for confirmation', "q('.user-message-delete-dialog[open]')");
+  await click('.user-message-delete-dialog footer button[type=button]');
+  assert.deepEqual((await state()).messages, edited.messages);
+  await click('.chat-message-delete');
+  await click('.user-message-delete-confirm');
+  await check('delete keeps only the previous turn', "q('#prompt:enabled') && root?.textContent.includes('分支上下文') && !root.textContent.includes('改过的末条消息')");
+  const withdrawn = await state();
+  assert.equal(withdrawn.sessionId, source.sessionId);
+  assert.deepEqual(withdrawn.sessions, before.sessions);
+  assert.deepEqual(users(withdrawn).map(row => row.id), [first.id]);
+  assert.equal(await run("q('#prompt').value"), '独立主输入框草稿');
+  assert.equal(requestCount(), requests + 1);
+  await restart();
+  await check('deleted turn stays absent after restart', "q('#prompt:enabled') && root?.textContent.includes('分支上下文') && !root.textContent.includes('改过的末条消息')");
+  assert.equal((await state()).sessionId, source.sessionId);
+  await click('.chat-message-delete');
+  await click('.user-message-delete-confirm');
+  const emptySource = `q('#prompt:enabled') && !root && q('[data-session-id="${source.sessionId}"][aria-current=page]')`;
+  await check('deleting the only turn keeps the same empty conversation listed', emptySource);
+  assert.equal((await state()).sessionId, source.sessionId);
+  assert.deepEqual((await state()).sessions, before.sessions);
+  await restart();
+  await check('the now-empty conversation stays listed after restart', emptySource);
+  assert.deepEqual((await state()).sessions, before.sessions);
+
+  await click('[data-session-id="' + branch.sessionId + '"]');
+  await check('the last inherited turn can be changed in the branch', "q('#prompt:enabled') && q('.chat-message-delete')");
+  await click('.chat-message-delete');
+  await click('.user-message-delete-confirm');
+  await check('deleting inherited history leaves the same empty branch listed',
+    `q('#prompt:enabled') && !root && q('[data-session-id="${branch.sessionId}"][aria-current=page]')`);
+  assert.equal((await state()).sessionId, branch.sessionId);
+  assert.equal(requestCount(), requests + 1);
 }

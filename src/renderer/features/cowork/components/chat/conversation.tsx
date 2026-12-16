@@ -1,8 +1,8 @@
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
-import { Status } from '@shared/protocol.js';
+import { type MessageHistoryAction, SessionSubtaskStatus, Status } from '@shared/protocol.js';
 import { AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
 import { AppIcon } from '@/shared/components/app-icon';
 import { useLanguage } from '@/services/i18n';
@@ -12,6 +12,7 @@ import { SessionSummary, type SummaryTab } from '../display/summary/session-summ
 import { FileScope } from './file-links';
 import { DeliveryCards, type DragDelivery } from './delivery-cards';
 import { MessageReferences } from './message-references';
+import { UserMessageActions, UserMessageDeleteDialog, UserMessageEditor } from './user-message-actions';
 import type { Reference } from '../composer/references';
 import { ChatMinimap } from './minimap';
 import { answerStart, ProcessMode, Timeline } from './process';
@@ -33,33 +34,32 @@ function turnsOf(messages: Row[]) {
   return turns;
 }
 
-type HistoryAction = (type: 'fork' | 'edit', messageId: string) => void;
+type HistoryAction = (action: MessageHistoryAction) => Promise<boolean>;
 
-function Attribution({ user, row, speechText, model, history }: {
-  user?: boolean; row: Row; speechText?: string; model?: string; history?(): void;
+function Attribution({ user, row, speechText, model, branch, userActions }: {
+  user?: boolean; row: Row; speechText?: string; model?: string; branch?(): void; userActions?: ReactNode;
 }) {
   const zh = useLanguage() === 'zh';
-  const historyLabel = user ? (zh ? '编辑到分支' : 'Edit in a branch') : (zh ? '从此回复创建分支' : 'Branch from this reply');
+  const historyLabel = zh ? '从此回复创建分支' : 'Branch from this reply';
   const author = user ? 'You' : model || (zh ? '助手' : 'Assistant');
   const date = row.timestamp == null ? undefined : new Date(row.timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
-  const action = history && <button type="button" className={user ? 'chat-edit' : 'chat-fork'} title={historyLabel}
-    aria-label={historyLabel} onClick={history}>
+  const action = branch && <button type="button" className="chat-fork" title={historyLabel}
+    aria-label={historyLabel} onClick={branch}>
     <svg viewBox="0 0 24 24" width={15} height={15} fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={user ? 'm16.86 3.49 3.65 3.65M5 19l3.9-.78L19.6 7.52a2.58 2.58 0 0 0-3.65-3.65L5.25 14.57 5 19Z'
-        : 'M7 4v4a4 4 0 0 0 4 4h6m0 0-3-3m3 3-3 3M7 20v-4'} />
+      <path d="M7 4v4a4 4 0 0 0 4 4h6m0 0-3-3m3 3-3 3M7 20v-4" />
     </svg>
   </button>;
   return (
     <div className="chat-meta">
-      {user && action}
+      {userActions}
       <bdi className="chat-author" title={author}>{author}</bdi>
       {date && <time dateTime={date.toISOString()}>
         {' · ' + date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
           ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())}
       </time>}
-      {!user && action}
+      {action}
       {speechText && <SpeakButton text={speechText} />}
     </div>
   );
@@ -83,10 +83,12 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, onReference,
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
   onOpenDelivery, onDragDelivery, apps, model }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
+  canChangeUser: boolean;
+  historyWaiting: boolean;
   onReference?(reference: Reference): void;
   onOpenDelivery?(path: string): void;
   onDragDelivery?: DragDelivery;
@@ -94,6 +96,15 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   model?: string;
 }) {
   const { user, rows } = turn;
+  const [editing, setEditing] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => {
+    if (!canChangeUser && !committing) {
+      setEditing(false);
+      setConfirmDelete(false);
+    }
+  }, [canChangeUser, committing]);
   const zh = useLanguage() === 'zh';
   const last = rows.at(-1);
   const files = main && !active ? rows.flatMap(row => row.delivery?.files ?? []) : [];
@@ -107,13 +118,26 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
         <section className="chat-group--user" data-message-id={user.id}>
           <div className="chat-avatar"><UserIcon width={17} /></div>
           <div className="chat-content">
-            {user.text && <div className="chat-plain chat-message-bubble">
-              <span className="chat-message-text"><MessageReferences text={user.text} onOpen={onReference} /></span>
-              <CopyButton text={user.text} floating />
-            </div>}
-            {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
-            <Attribution user row={user}
-              history={onHistory && user.canEdit ? () => onHistory('edit', user.id) : undefined} />
+            {editing && onHistory && (canChangeUser || committing) ?
+              <UserMessageEditor text={user.text} attachments={!!user.attachments?.length} cancel={() => setEditing(false)}
+                submit={async text => {
+                  setCommitting(true);
+                  try { return await onHistory({ type: 'edit', messageId: user.id, text }); }
+                  finally { setCommitting(false); }
+                }} /> : <>
+                {user.text && <div className="chat-plain chat-message-bubble">
+                  <span className="chat-message-text"><MessageReferences text={user.text} onOpen={onReference} /></span>
+                  <CopyButton text={user.text} floating />
+                </div>}
+                {user.attachments && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
+                <Attribution user row={user} userActions={canChangeUser &&
+                  <UserMessageActions edit={() => setEditing(true)} remove={() => setConfirmDelete(true)} />} />
+              </>}
+            {confirmDelete && onHistory && canChangeUser &&
+              <UserMessageDeleteDialog cancel={() => setConfirmDelete(false)} confirm={() => {
+                setConfirmDelete(false);
+                void onHistory({ type: 'delete-message', messageId: user.id });
+              }} />}
           </div>
         </section>
       )}
@@ -139,7 +163,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
             {!!files.length && onOpenDelivery && <DeliveryCards files={files} onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
-                history={onHistory && user?.canFork && answer ? () => onHistory('fork', user.id) : undefined} />}
+                branch={onHistory && !historyWaiting && user?.canFork && answer ? () => void onHistory({ type: 'fork', messageId: user.id }) : undefined} />}
           </div>
         </section>
       )}
@@ -147,8 +171,9 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   );
 });
 
-export function Conversation({ state, onHistory, onReference, onDragDelivery, onSummary, jump, variant = 'main', model }: {
+export function Conversation({ state, onHistory, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model }: {
   state: Snapshot; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
+  historyWaiting?: boolean;
   variant?: 'main' | 'side'; model?: string;
   onReference?(reference: Reference): void;
   onDragDelivery?: DragDelivery;
@@ -159,6 +184,9 @@ export function Conversation({ state, onHistory, onReference, onDragDelivery, on
   const main = variant === 'main';
   const turns = useMemo(() => turnsOf(state.messages), [state.messages]);
   const latest = turns.at(-1)?.id;
+  const canChangeHistory = !!onHistory && !historyWaiting && state.status === Status.Ready && !state.preset?.goal &&
+    !state.subtasks?.some(task => task.status === SessionSubtaskStatus.Pending || task.status === SessionSubtaskStatus.Running) &&
+    !state.jobs?.some(job => job.sessionId === state.sessionId && (job.status === 'running' || job.status === 'stopping'));
   const running = state.status === Status.Running || state.status === Status.Stopping;
   const activeTurn = running && turns.some(turn => turn.user?.id === state.runId) ? latest : undefined;
   const view = useRef<HTMLDivElement>(null);
@@ -217,7 +245,8 @@ export function Conversation({ state, onHistory, onReference, onDragDelivery, on
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn} main={main}
               apps={main && state.status === Status.Ready ? state.apps : undefined}
-              stopping={state.status === Status.Stopping} onHistory={onHistory} onReference={onReference}
+              stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
+              canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
               onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
           ))}
         </ProcessMode.Provider></div>

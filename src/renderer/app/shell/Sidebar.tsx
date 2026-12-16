@@ -23,7 +23,7 @@ const labels = {
     failure: '操作失败，请重试', moreRows: '加载更多', searching: '搜索中…',
     more: '管理对话', rename: '重命名', pin: '置顶', pinChat: '置顶对话', unpin: '取消置顶', remove: '删除', delete: '删除对话',
     cancel: '取消',
-    resize: '调整会话列表宽度', recent: '最近对话', search: '搜索对话', empty: '没有匹配的对话', draft: '草稿',
+    resize: '调整会话列表宽度', recent: '最近对话', search: '搜索对话', empty: '没有匹配的对话',
     archive: '归档对话', restore: '取消归档', unread: '标为未读', read: '标为已读', unreadStatus: '未读', archived: '已归档',
     working: '运行中', busy: '请先等待当前回复结束或点击停止。', newChat: '新对话',
   },
@@ -35,7 +35,7 @@ const labels = {
     failure: 'Action failed. Try again.', moreRows: 'Load more', searching: 'Searching…',
     more: 'Manage chat', rename: 'Rename', pin: 'Pin', pinChat: 'Pin conversation', unpin: 'Unpin', remove: 'Delete', delete: 'Delete conversation',
     cancel: 'Cancel',
-    resize: 'Resize chat list', recent: 'Recent chats', search: 'Search chats', empty: 'No matching chats', draft: 'Draft',
+    resize: 'Resize chat list', recent: 'Recent chats', search: 'Search chats', empty: 'No matching chats',
     archive: 'Archive conversation', restore: 'Unarchive', unread: 'Mark as unread', read: 'Mark as read', unreadStatus: 'Unread', archived: 'Archived',
     working: 'Running', busy: 'Wait for a reply or stop it first.', newChat: 'New chat',
   },
@@ -59,7 +59,6 @@ interface SidebarProps {
   onNotice(message: string): void;
   sessionId: string;
   sessions: Rows;
-  hasDraft(id: string): boolean;
   locked: boolean;
   navigationLocked?: boolean;
   busy: boolean;
@@ -101,7 +100,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
     }} />;
 }
 
-export function Sidebar({ sessionId, sessions, hasDraft, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge,
+export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge,
   onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, onNotice }: SidebarProps) {
   const home = page === 'chat';
   const { shortcuts, showArchivedSessions } = usePreferences();
@@ -395,7 +394,7 @@ export function Sidebar({ sessionId, sessions, hasDraft, locked, navigationLocke
                 else if (!selected && !row.archived) onSelect(row.id);
               }}>
               <span>{row.title || t.newChat}</span>
-              {(selected && busy) || row.running ? <i aria-label={t.working} /> : !row.archived && hasDraft(row.id) && <small>{t.draft}</small>}
+              {((selected && busy) || row.running) && <i aria-label={t.working} />}
               {row.archived && <small className="session-archived">{t.archived}</small>}
               {row.unread && !row.archived && <span className="session-unread" title={t.unreadStatus} aria-label={t.unreadStatus} />}
             </button>}

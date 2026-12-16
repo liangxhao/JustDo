@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 
-import type { MessageHistoryAction, SessionMatch, SessionView } from '../../shared/protocol.js';
+import type { SessionMatch, SessionView } from '../../shared/protocol.js';
 import { project } from './projection.js';
 import { historyPoints } from './history-points.js';
 
@@ -13,7 +13,7 @@ export async function storedMessages(ctx: Context, id: string) {
   return project(id, await source.readEvents(undefined, source.persistedEventCount));
 }
 
-export async function forkData(ctx: Context, parent: string, child: string, action?: MessageHistoryAction) {
+export async function forkData(ctx: Context, parent: string, child: string, messageId?: string) {
   const source = await ctx.sessionData.open(SessionId(parent), { mode: 'read' });
   const events = await source.readEvents();
   let at = events.at(-1)?.seq;
@@ -24,15 +24,9 @@ export async function forkData(ctx: Context, parent: string, child: string, acti
     if (event.type === 'agent/inbox/spliced') queued += event.data.inserted.length - (event.data.removedCount ?? 0);
   }
   if (queued || source.persistedEventCount !== source.seq) throw new Error('Unsettled conversation');
-  if (action) {
-    const points = historyPoints(events);
-    if (action.type === 'edit') {
-      if (points?.edit?.messageId !== action.messageId) throw new Error('Message is not editable');
-      at = points.edit.at;
-    } else {
-      at = points?.replies.get(action.messageId);
-      if (at === undefined) throw new Error('Reply is not forkable');
-    }
+  if (messageId !== undefined) {
+    at = historyPoints(events)?.replies.get(messageId);
+    if (at === undefined) throw new Error('Reply is not forkable');
   }
   if (at === undefined) return; // An empty prefix has no inclusive fork point.
   return source.fork(SessionId(child), { at, meta: { parentSession: source.header.id } });

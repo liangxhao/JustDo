@@ -1580,7 +1580,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply, restart });
-      await verifyMessageHistory({ run, click, check, send, reply, requestCount: () => model.requests,
+      await verifyMessageHistory({ run, click, check, send, reply, restart, requestCount: () => model.requests,
         pointer: win.webContents.debugger, capture });
       await openBuiltinPlugins();
       const checklist = '[data-plugin-id=task-checklist] [role=switch]';

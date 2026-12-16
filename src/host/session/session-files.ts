@@ -1,13 +1,93 @@
-import { lstat, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
-import type { Context } from '@deepseek-ai/cordis';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { Context } from '@deepseek-ai/cordis';
+import { applyGoalProjection, goalProjectionDefinition } from '@deepseek-ai/dsh-goal';
+import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import { checkSessionLog, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session';
+import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence';
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 
 import { replaceFile } from '../../node/storage/replacement.js';
+import type { MessageHistoryAction } from '../../shared/protocol.js';
+import { attachmentCount } from './attachments.js';
+import { historyPoints } from './history-points.js';
 
 export const sessionStorageRoot = resolve('sessions');
 const validSessionId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+export async function prepareMessageRewind(ctx: Context, id: SessionId, action: Exclude<MessageHistoryAction, { type: 'fork' }>) {
+  const profile = await realpath('.');
+  const before = await ctx.sessionPersistence.stat(id);
+  if (before?.formatStatus !== 'current') throw new Error('Conversation storage unavailable');
+  const destination = await sessionArtifact(before, id, profile);
+
+  await using reader = await ctx.sessionPersistence.open(id, 'read');
+  const { events } = await reader.read();
+  const point = historyPoints(events)?.edit;
+  if (point?.messageId !== action.messageId)
+    throw new Error('Only the last settled user message can be changed');
+  const lastUser = point.input;
+  let replacement: ContentBlock[] | undefined;
+  if (action.type === 'edit') {
+    const [first, ...files] = lastUser.data.content;
+    if (first?.type !== 'text' || (!action.text.trim() && !attachmentCount(lastUser.data.content)))
+      throw new Error('Invalid edited message');
+    replacement = [{ ...first, text: action.text.trim() }, ...files];
+  }
+  const prefix = events.slice(0, point.at === undefined ? 0 : point.at + 1);
+  const goal = prefix.reduce(applyGoalProjection, goalProjectionDefinition.init());
+  if (goal.current || goal.failure) throw new Error('Rewind would restore an earlier goal');
+  let inherited = reader.inheritedEventCount;
+  if (reader.header.isSeeded && prefix.length <= inherited) {
+    // A shortened branch still needs its native marker at the end of the inherited prefix.
+    inherited = SessionLogOffset(prefix.length);
+    prefix.push({ type: 'session/end-seed', seq: SessionSeq(prefix.length), time: lastUser.time, data: { inherited: true } });
+    checkSessionLog(id, reader.header, prefix, inherited, 'snapshot');
+  }
+
+  const directory = await mkdtemp(resolve(profile, '.message-rewind-'));
+  const discard = () => rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    // Stage a complete native artifact before taking the active writer offline.
+    const staging = new Context();
+    let staged: string;
+    try {
+      await staging.plugin(Jsonl, { root: directory, compression: 'none' });
+      await using writer = await staging.sessionPersistence.create(reader.header, { inheritedEventCount: inherited });
+      if (prefix.length) await writer.append(prefix);
+      await writer.flush();
+      const artifact = (await staging.sessionPersistence.stat(id))?.location;
+      if (artifact?.kind !== 'jsonl') throw new Error('Could not stage conversation rewind');
+      staged = artifact.path;
+    } finally {
+      await staging.fiber.dispose();
+    }
+    return {
+      replacement, discard,
+      async commit(current: () => boolean) {
+        // Hold the native writer lease through the revision check and atomic swap.
+        const owner = await ctx.sessionPersistence.open(id, 'write');
+        let committed = false;
+        try {
+          const latest = await ctx.sessionPersistence.stat(id);
+          if (latest?.revision !== before.revision || latest.location?.path !== destination)
+            throw new Error('Conversation changed during rewind');
+          await replaceFile(staged, destination, current);
+          committed = true;
+        } finally {
+          await owner.close().catch(error => {
+            if (!committed) throw error;
+            console.warn('[SessionStore] Could not release the history writer');
+          });
+        }
+      },
+    };
+  } catch (error) {
+    await discard().catch(() => {});
+    throw error;
+  }
+}
 
 export async function ownedSubtaskIds(ctx: Context, parentId: string) {
   if (!validSessionId.test(parentId) || !ctx.get('subagents')) return [];
@@ -33,8 +113,9 @@ export async function removeSessionFiles(ctx: Context, id: string) {
     if (!staged.isDirectory() || relative(removalPath, await realpath(removalPath)))
       throw new Error('Invalid session cleanup directory');
   } else {
-    const artifact = await sessionArtifact(ctx, id, profile);
-    if (!artifact) return;
+    const stored = await ctx.sessionPersistence.stat(SessionId(id));
+    if (!stored) return;
+    const artifact = await sessionArtifact(stored, id, profile);
     // Remove the directory from the Harness namespace in one operation. A
     // crash during recursive removal can then resume without a readable log.
     await replaceFile(dirname(artifact), removalPath);
@@ -42,9 +123,7 @@ export async function removeSessionFiles(ctx: Context, id: string) {
   await rm(removalPath, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function sessionArtifact(ctx: Context, id: string, profile: string) {
-  const stored = await ctx.sessionPersistence.stat(SessionId(id));
-  if (!stored) return;
+async function sessionArtifact(stored: SessionPersistenceSnapshot, id: string, profile: string) {
   const location = stored.location;
   if (stored.header.id !== id || location?.kind !== 'jsonl' || !isAbsolute(location.path))
     throw new Error('Unrecognized session storage');
@@ -60,5 +139,5 @@ async function sessionArtifact(ctx: Context, id: string, profile: string) {
   if (relative(resolve(profile, 'sessions'), root) || relative(resolve(root, name), artifact) ||
       !(await lstat(location.path)).isFile())
     throw new Error('Session files changed');
-  return artifact;
+  return location.path;
 }

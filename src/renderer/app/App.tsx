@@ -17,7 +17,7 @@ import { BrowserLinkTarget } from '@shared/app/preferences.js';
 import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
-  ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
+  ATTACHMENT_IMAGE_BYTES, MAX_ATTACHMENTS, type MessageHistoryAction, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
   Status, SteerReceipt, type WorkspaceSelection,
 } from '@shared/protocol.js';
 import { attachmentError, AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
@@ -34,7 +34,7 @@ import { isPresetCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
 import { Conversation } from '@/features/cowork/components/chat/conversation';
 import { FileScope } from '@/features/cowork/components/chat/file-links';
-import { WebLinkScope } from '@/features/cowork/components/chat/markdown';
+import { CopyButton, WebLinkScope } from '@/features/cowork/components/chat/markdown';
 import { Dictation } from '@/features/speech/speech';
 import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker } from '@/features/cowork/components/display/workspace/home';
 import { i18nService } from '@/services/i18n';
@@ -72,8 +72,7 @@ const labels = {
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
     startupFailed: '会话引擎未能就绪。请重启应用，或查看数据目录中的 logs。',
-    sourceAttachments: '无法读取原消息附件。请检查原消息中的文件能否打开。',
-    reattach: '请重新添加原消息附件：',
+    messageActionFailed: '更新消息失败。', retainedEdit: '已保留编辑内容，可复制取回。', dismiss: '关闭',
     drawing: '打开画布', diagrams: '对话中的图表', diagram: '图表',
     discard: '当前图表有未保存的更改，确定放弃吗？',
     unknown: '无法确认这次执行的结果，请勿重复发送。可新建对话继续。', blocked: '本轮请求已被阻止。请调整问题后继续。',
@@ -99,8 +98,7 @@ const labels = {
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
     startupFailed: 'The conversation engine is unavailable. Restart the app or check the logs in the data directory.',
-    sourceAttachments: 'Could not read the original attachments. Check whether they open in the source message.',
-    reattach: 'Reattach the original files: ',
+    messageActionFailed: 'Could not update the message.', retainedEdit: 'Your edited text is available to copy.', dismiss: 'Dismiss',
     drawing: 'Open diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
     discard: 'Discard unsaved changes to the drawing?',
     unknown: 'The outcome is unknown. Avoid resending this request. Start a new chat to continue.',
@@ -146,6 +144,7 @@ export function Desktop() {
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
+  const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string }>();
   const [waiting, setWaiting] = useState(false);
   const [browserOwner, keepBrowser] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -450,39 +449,29 @@ export function Desktop() {
     setPage('chat');
     if (approval) requestAnimationFrame(() => document.querySelector<HTMLElement>('#deny-once')?.focus());
   }
-  function useMessageHistory(type: 'fork' | 'edit', messageId: string) {
-    if (!ready || queued || pending.current || !canLeave()) return;
-    const row = messages.find(message => message.id === messageId && message.role === 'user');
-    if (!row || (type === 'fork' ? !row.canFork : !row.canEdit)) return;
-    void perform(async () => {
-      const incoming = [];
-      if (type === 'edit' && row.attachments) {
-        try {
-          for (const index of row.attachments.keys()) {
-            const { name, mediaType, data } = await api.preview(sessionId, messageId, index);
-            const bytes = mediaType === 'text/plain' ? new TextEncoder().encode(data) :
-              Uint8Array.from(atob(data), character => character.charCodeAt(0));
-            incoming.push({ name, bytes: bytes.buffer });
-          }
-        } catch {
-          setNotice(t.sourceAttachments);
-          return;
-        }
+  async function applyMessageHistory(action: MessageHistoryAction) {
+    if (!ready || queued || pending.current) return false;
+    const row = action.type === 'fork'
+      ? messages.find(message => message.id === action.messageId && message.role === 'user')
+      : messages.findLast(message => message.role === 'user');
+    if (row?.id !== action.messageId || (action.type === 'fork' ? !row.canFork || !canLeave() : !row.canEdit)) return false;
+    let applied = false;
+    await perform(async () => {
+      try {
+        await api.manage(sessionId, sessionId, action);
+      } catch (error) {
+        // An uncertain receipt must not put the edit back in the sendable draft.
+        if (action.type === 'edit' && action.text.trim()) setFailedEdit({ sessionId, text: action.text });
+        throw error;
       }
-      const target = await api.manage(sessionId, sessionId, { type, messageId });
-      locate(undefined);
-      closeDrawing();
-      if (type !== 'edit') return;
-      setDrafts(current => ({ ...current, [target]: row.text }));
-      if (incoming.length) {
-        try {
-          const restored = await api.importAttachments(target, incoming);
-          setFileDrafts(current => ({ ...current, [target]: restored }));
-        } catch {
-          setNotice(t.reattach + incoming.map(file => file.name).join(', '));
-        }
+      if (action.type === 'fork') {
+        locate(undefined);
+        closeDrawing();
       }
-    }).then(() => requestAnimationFrame(() => prompt.current?.focus({ preventScroll: true })));
+      if (action.type === 'edit') setFailedEdit(edit => edit?.sessionId === sessionId ? undefined : edit);
+      applied = true;
+    }, t.messageActionFailed);
+    return applied;
   }
   function changeWorkspace(selection: WorkspaceSelection) {
     if (locked || pending.current || !canLeave()) return;
@@ -592,7 +581,6 @@ export function Desktop() {
       navigationLocked={locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting)}
       folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
-      hasDraft={id => !!drafts[id]?.trim() || !!fileDrafts[id]?.length}
       draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {
         if (locked) return;
@@ -691,7 +679,7 @@ export function Desktop() {
             const path = review ?? action?.dataset.filePath;
             if (path) openConversationFile(path, review ? true : undefined);
           }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
-            <Conversation key={sessionId} state={state} onHistory={ready && !queued ? useMessageHistory : undefined}
+            <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
               onReference={reference => {
@@ -710,6 +698,11 @@ export function Desktop() {
             {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
               {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
                 title={text} onClick={() => openDrawing(diagramXml, text)}>
+            {failedEdit?.sessionId === sessionId && <div className="message-edit-recovery" role="status">
+              <span>{t.retainedEdit}</span>
+              <CopyButton text={failedEdit.text} />
+              <button type="button" onClick={() => setFailedEdit(undefined)}>{t.dismiss}</button>
+            </div>}
                 <DrawioIcon />{t.drawing}{diagrams.length > 1 && ' ' + (index + 1)}<ArrowUpRightIcon />
               </button>)}
             </div>}

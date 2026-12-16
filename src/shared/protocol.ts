@@ -174,7 +174,8 @@ export interface SessionView {
   settledRunId?: string;
 }
 
-export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'edit'; messageId: string };
+export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'delete-message'; messageId: string } |
+  { type: 'edit'; messageId: string; text: string };
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
   { type: 'archive'; archived: boolean } | { type: 'unread'; unread: boolean } |
   { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;

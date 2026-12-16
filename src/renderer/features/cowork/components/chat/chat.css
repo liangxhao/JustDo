@@ -185,36 +185,49 @@ html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { pa
   line-height: 1.45;
 }
 
-.chat-meta .chat-edit {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
+.user-message-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
   margin-inline-end: 2px;
-  padding: 0;
-  border-radius: 5px;
   opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
-.chat-group--user:hover .chat-edit,
-.chat-edit:focus-visible {
+.user-message-actions .user-message-action {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  -webkit-app-region: no-drag;
+}
+
+.chat-group--user:hover .user-message-actions,
+.user-message-actions:focus-within {
   opacity: 1;
 }
 
-.chat-meta .chat-edit:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
+.user-message-action:is(:hover, :focus-visible) {
+  outline: none;
+  background: color-mix(in srgb, currentColor 10%, transparent);
   color: var(--foreground);
 }
 
-.chat-meta :is(.chat-edit, .chat-fork) { flex: none; }
+.user-message-actions .chat-message-delete:is(:hover, :focus-visible) { color: #dc2626; }
+.chat-meta .chat-fork { flex: none; }
 
-.chat-copy, .chat-edit, .chat-fork {
+.chat-copy, .chat-fork {
   padding: 2px;
   border-radius: 4px;
 }
 
-:is(.chat-copy, .chat-edit, .chat-fork):hover, .chat-code__header button:hover, .chat-code__header [aria-pressed=true] {
+:is(.chat-copy, .chat-fork):hover, .chat-code__header button:hover, .chat-code__header [aria-pressed=true] {
   background: var(--primary-muted);
   color: var(--primary);
 }
@@ -225,8 +238,72 @@ html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { pa
     pointer-events: auto;
   }
 
-  .chat-meta .chat-edit { opacity: 1; }
+  .user-message-actions { opacity: 1; }
 }
+
+.user-message-editor {
+  box-sizing: border-box;
+  width: min(620px, 72vw);
+  max-width: 100%;
+  margin-inline-start: auto;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--chat-user, var(--primary-muted));
+}
+
+.user-message-editor__input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  max-height: 320px;
+  resize: vertical;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.55;
+}
+
+.user-message-editor__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.user-message-editor__actions button {
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+}
+
+.user-message-editor__actions button:disabled { opacity: 0.55; }
+.user-message-editor__actions .user-message-editor__submit { border-color: transparent; background: var(--primary); color: white; }
+
+.user-message-delete-dialog { width: min(448px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 16px; }
+.user-message-delete-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.user-message-delete-dialog header { padding: 16px 20px 0; }
+.user-message-delete-dialog h2 { font-size: 16px; line-height: 24px; }
+.user-message-delete-dialog p { margin: 12px 0 0; padding: 0 20px 16px; color: var(--text-secondary); font-size: 14px; line-height: 24px; }
+.user-message-delete-dialog footer { margin: 0; gap: 12px; padding: 16px 20px; border-top: 1px solid var(--border); }
+.user-message-delete-dialog footer button { padding: 8px 16px; }
+.user-message-delete-dialog .user-message-delete-confirm { background: #ef4444; color: white; }
+.user-message-delete-dialog .user-message-delete-confirm:hover { background: #dc2626; }
+
+.message-edit-recovery {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.message-edit-recovery > span { flex: 1; }
 
 .chat-pulse, .process-summary__tool-status {
   width: 7px;
