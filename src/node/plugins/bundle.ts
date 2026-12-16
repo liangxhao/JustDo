@@ -7,7 +7,10 @@ import harnessTools from '@deepseek-ai/dsh-tools/package.json' with { type: 'jso
 import { satisfies } from 'semver';
 import { parseDocument } from 'yaml';
 
+import type { Installed } from './store.js';
+
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+const pluginFileBytes = 4 * 1024 * 1024;
 const material = /\.(?:md|mdx|txt|rst|csv|tsv|json|jsonl|yaml|yml|xml|html|css|ts|js|mjs|py|sh|ps1|sql|r|toml|ini|svg)$/i;
 
 export function readBundle(path: string, skill: boolean) {
@@ -32,7 +35,7 @@ export function readBundle(path: string, skill: boolean) {
         continue;
       }
       if (skill && !material.test(name)) continue;
-      const max = skill ? 131072 : 4194304;
+      const max = skill ? 131072 : pluginFileBytes;
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > Math.min(max, remaining) ||
           files.size >= (skill ? 128 : 512)) throw new Error('Unsupported file or package size');
       const fd = openSync(file, 'r');
@@ -69,7 +72,8 @@ export function readBundle(path: string, skill: boolean) {
   const hash = createHash('sha256');
   for (const [key, bytes] of files) hash.update(JSON.stringify([key, bytes.length])).update(bytes);
   const description = typeof manifest.description === 'string' ? manifest.description.trim().slice(0, 300) : '';
-  return { kind: 'plugin' as const, source, name, files, description, version, rows, fingerprint: 'SHA-256 ' + hash.digest('hex').slice(0, 16) };
+  return { kind: 'plugin' as const, source, name, files, description, version, rows, manifest: manifest as unknown,
+    fingerprint: 'SHA-256 ' + hash.digest('hex').slice(0, 16) };
 }
 
 export interface BundleComponent {
@@ -140,6 +144,20 @@ export function bundlePath(root: string, bundle: string, source = '') {
   const result = resolve(folder, source);
   if (source && !result.startsWith(folder + sep)) throw new Error('Invalid bundle path');
   return result;
+}
+
+export function readExtensionConfigurationManifest(root: string, item: Installed): unknown {
+  if (item.kind !== 'plugin' || item.directory !== true || item.source === 'package.json' || item.bundleComponents || !item.bundle) return;
+  try {
+    const folder = bundlePath(root, item.bundle);
+    if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return;
+    const filename = join(folder, 'package.json');
+    const stat = lstatSync(filename, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1 || stat.size > pluginFileBytes) return;
+    return JSON.parse(utf8.decode(readFileSync(filename))) as unknown;
+  } catch {
+    // Optional settings metadata does not own activation of the installed entry point.
+  }
 }
 
 export function installBundle(root: string, bundle: string, files: Map<string, Buffer>) {

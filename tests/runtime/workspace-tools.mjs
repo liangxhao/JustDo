@@ -27,7 +27,7 @@ const hook = registerHooks({
 const { HostSubprocess, mountWorkspace, workspaceCommandTool } = await import(url);
 hook.deregister();
 
-async function fixture(t, approve, timeoutMs) {
+async function fixture(t, approve, timeoutMs, outputBytes) {
   const testRoot = join(repo, 'build/tests');
   await mkdir(testRoot, { recursive: true });
   const directory = await mkdtemp(join(testRoot, 'native-workspace-'));
@@ -44,7 +44,7 @@ async function fixture(t, approve, timeoutMs) {
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
   await ctx.plugin(HostSubprocess);
-  const workspace = await mountWorkspace(ctx, folder, 'command', false, approve, false, timeoutMs);
+  const workspace = await mountWorkspace(ctx, folder, 'command', false, approve, false, timeoutMs, outputBytes);
   ctx.on('tools/execute', workspace.execute, { global: true });
   async function call(name, args) {
     const outcome = await ctx.tools.execute({ signal: globalThis.AbortSignal.timeout(5000),
@@ -133,4 +133,18 @@ test('the desktop command time limit caps a longer native shell request', async 
   const result = await call(workspaceCommandTool, { description: 'Check elapsed time limit', command, timeoutMs: 12000 });
   assert.equal(result.value?.timedOut, true);
   assert.equal(result.value?.timeoutMs, 1000);
+});
+
+test('the configured output limit applies independently to each native command stream', async t => {
+  const outputLimit = 1024;
+  const { call } = await fixture(t, async () => true, undefined, outputLimit);
+  const command = workspaceCommandTool === 'pwsh'
+    ? "[Console]::Out.Write('x' * 2048); [Console]::Error.Write('y' * 2048)"
+    : "printf '%2048s' '' | tr ' ' x; printf '%2048s' '' | tr ' ' y >&2";
+  const { value } = await call(workspaceCommandTool, { description: 'Check stream output limits', command });
+  assert.equal(value.exitCode, 0);
+  assert.equal(value.stdout.text, 'x'.repeat(outputLimit));
+  assert.equal(value.stderr.text, 'y'.repeat(outputLimit));
+  assert.equal(value.stdout.truncated, true);
+  assert.equal(value.stderr.truncated, true);
 });

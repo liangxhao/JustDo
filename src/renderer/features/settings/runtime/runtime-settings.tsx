@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { runtimeSettingsDefaults, runtimeSettingsLimits, type RuntimeSettings as Settings } from '@shared/agents/runtime-settings.js';
+import { runtimeSettingsDefaults, runtimeSettingsLimits, type RuntimeSettings as Settings,
+  type RuntimeSettingsFocus } from '@shared/agents/runtime-settings.js';
 import { isPresetId, Preset, requiresDeveloperTools } from '@shared/cowork/presets';
+import type { ModelInfo } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
 import './runtime-settings.css';
 
@@ -16,11 +18,18 @@ const copy = {
     developerToolsHint: '在会话预设菜单中显示 PTC 和精简模式。关闭后，隐藏的新会话默认预设会恢复为标准。',
     preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', ptc: 'PTC', minimal: '精简', cordis: '创造',
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
+    terminal: '终端命令',
     workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
+    workspaceCommandOutputBytes: ['每个输出流的内存上限', '限制前台命令的标准输出与标准错误各自保留在内存中的字节数，超出时由运行时保留有界的临时输出。'],
+    subagent: '子智能体',
+    maxActiveSubagents: ['子智能体并行上限', '限制每个主会话的所有委派层级中同时运行的只读子智能体数量。'],
+    subagentMaxDepth: ['最大委派深度', '填 1 时只有主会话可以委派。填 2 或 3 时，只读子智能体可以向下再委派。'],
+    subagentModel: '子智能体默认模型', subagentModelHint: '可选择主会话提供方下已启用的模型。',
+    inherit: '与主会话相同', modelUnavailable: '已保存的模型当前不可用',
     mcpToolTimeoutSeconds: ['MCP 工具调用超时', '发出工具请求后，超过此时限会停止等待。服务端操作可能仍在执行。'],
     mcpApps: 'MCP 应用界面', mcpAppsHint: '在对话消息、侧边栏和文件预览中显示 MCP Apps 交互界面。',
     enabled: '启用', disabled: '关闭',
-    seconds: '秒', tokens: 'token', calls: '个', automatic: '自动', cancel: '取消', save: '保存', saving: '正在保存…',
+    seconds: '秒', tokens: 'token', calls: '个', bytes: '字节', agents: '个', levels: '层', automatic: '自动', cancel: '取消', save: '保存', saving: '正在保存…',
     defaults: '恢复默认值', loading: '正在加载运行设置…', loadFailed: '无法加载运行设置。', retry: '重试',
     reconnect: '保存时会重连，并关闭临时侧聊和终端。',
     busy: '当前对话结束后可以保存运行设置。', saved: '运行设置已保存。',
@@ -36,11 +45,18 @@ const copy = {
     preset: 'Default session preset', presetHint: 'Applied when creating a main conversation.',
     standard: 'Standard', chat: 'Chat', ptc: 'PTC', minimal: 'Minimal', cordis: 'Creator',
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
+    terminal: 'Terminal commands',
     workspaceCommandTimeoutSeconds: ['Workspace command time limit', 'Limit the time the assistant can spend executing one PowerShell or Bash command.'],
+    workspaceCommandOutputBytes: ['Memory limit per output stream', 'Set how many bytes of standard output and standard error a foreground command retains in memory. Excess output may be kept in a bounded temporary file.'],
+    subagent: 'Subagents',
+    maxActiveSubagents: ['Parallel subagent limit', 'Limit the read-only subagents that can run at once across all delegation levels of a main conversation.'],
+    subagentMaxDepth: ['Maximum delegation depth', 'Set to 1 to allow delegation from the main conversation. Set to 2 or 3 to let read-only subagents delegate further.'],
+    subagentModel: 'Default subagent model', subagentModelHint: 'Choose an enabled model from the main conversation’s provider.',
+    inherit: 'Same as the main conversation', modelUnavailable: 'The saved model is currently unavailable',
     mcpToolTimeoutSeconds: ['MCP tool call timeout', 'Stop waiting when a tool request exceeds this limit. The server may still be working.'],
     mcpApps: 'MCP Apps interface', mcpAppsHint: 'Show interactive MCP Apps in chat messages, the sidebar, and file previews.',
     enabled: 'Enabled', disabled: 'Off',
-    seconds: 'sec', tokens: 'tokens', calls: 'tools', automatic: 'Auto', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
+    seconds: 'sec', tokens: 'tokens', calls: 'tools', bytes: 'bytes', agents: 'agents', levels: 'levels', automatic: 'Auto', cancel: 'Cancel', save: 'Save', saving: 'Saving…',
     defaults: 'Restore defaults', loading: 'Loading runtime settings…', loadFailed: 'Could not load runtime settings.', retry: 'Retry',
     reconnect: 'Saving reconnects the runtime and closes temporary chats and terminals.',
     busy: 'Wait for the conversation to finish before saving.', saved: 'Runtime settings saved.',
@@ -52,27 +68,39 @@ const fields = {
   streamIdleSeconds: { id: 'stream-idle-timeout', unit: 'seconds' },
   maxOutputTokens: { id: 'max-output-tokens', unit: 'tokens' },
   maxParallelToolCalls: { id: 'max-parallel-tools', unit: 'calls' },
+  maxActiveSubagents: { id: 'max-active-subagents', unit: 'agents' },
+  subagentMaxDepth: { id: 'subagent-max-depth', unit: 'levels' },
   workspaceCommandTimeoutSeconds: { id: 'workspace-command-timeout', unit: 'seconds' },
+  workspaceCommandOutputBytes: { id: 'workspace-command-output', unit: 'bytes' },
   mcpToolTimeoutSeconds: { id: 'mcp-tool-timeout', unit: 'seconds' },
 } as const;
 type Field = keyof typeof fields;
-type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools' | 'mcpAppsEnabled'>;
+type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools' | 'mcpAppsEnabled' | 'subagentModelId'>;
+
+const focusFields = {
+  'agent-loop': 'maxParallelToolCalls', terminal: 'workspaceCommandTimeoutSeconds', subagent: 'maxActiveSubagents',
+} as const satisfies Record<RuntimeSettingsFocus, Field>;
 
 function asDraft(settings: Readonly<Settings>): Draft {
   return {
     streamIdleSeconds: String(settings.streamIdleSeconds),
     maxOutputTokens: settings.maxOutputTokens === null ? '' : String(settings.maxOutputTokens),
     maxParallelToolCalls: String(settings.maxParallelToolCalls),
+    maxActiveSubagents: String(settings.maxActiveSubagents),
+    subagentMaxDepth: String(settings.subagentMaxDepth),
+    subagentModelId: settings.subagentModelId,
     mcpToolTimeoutSeconds: String(settings.mcpToolTimeoutSeconds),
     mcpAppsEnabled: settings.mcpAppsEnabled,
     workspaceCommandTimeoutSeconds: String(settings.workspaceCommandTimeoutSeconds),
+    workspaceCommandOutputBytes: String(settings.workspaceCommandOutputBytes),
     defaultSessionPreset: settings.defaultSessionPreset,
     developerTools: settings.developerTools,
   };
 }
 
-export function RuntimeSettings({ busy, footer, editing, lock }: {
+export function RuntimeSettings({ busy, footer, editing, lock, focus, model }: {
   busy: boolean; footer: HTMLElement | null; editing(value: boolean): void; lock(value: boolean): void;
+  focus?: RuntimeSettingsFocus; model?: ModelInfo;
 }) {
   const t = copy[useLanguage()];
   const [saved, setSaved] = useState<Draft>();
@@ -81,6 +109,8 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<'saved' | 'failed'>();
+  const form = useRef<HTMLFormElement>(null);
+  const loaded = draft !== undefined;
   const dirty = !!draft && !!saved && (Object.keys(draft) as (keyof Draft)[]).some(key => draft[key] !== saved[key]);
 
   useEffect(() => {
@@ -95,6 +125,12 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
     return () => { current = false; };
   }, [attempt]);
   useEffect(() => { editing(dirty); }, [dirty, editing]);
+  useEffect(() => {
+    if (!loaded || !focus) return;
+    const input = form.current?.querySelector<HTMLInputElement>('#' + fields[focusFields[focus]].id);
+    input?.scrollIntoView({ block: 'center' });
+    input?.focus({ preventScroll: true });
+  }, [focus, loaded]);
 
   async function save() {
     if (!draft || !dirty || busy || saving) return;
@@ -106,9 +142,13 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
         streamIdleSeconds: Number(draft.streamIdleSeconds),
         maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),
         maxParallelToolCalls: Number(draft.maxParallelToolCalls),
+        maxActiveSubagents: Number(draft.maxActiveSubagents),
+        subagentMaxDepth: Number(draft.subagentMaxDepth),
+        subagentModelId: draft.subagentModelId,
         mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
         mcpAppsEnabled: draft.mcpAppsEnabled,
         workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
+        workspaceCommandOutputBytes: Number(draft.workspaceCommandOutputBytes),
         defaultSessionPreset: draft.defaultSessionPreset,
         developerTools: draft.developerTools,
       });
@@ -129,6 +169,9 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
   if (!draft) return <p role="status">{t.loading}</p>;
 
   const disabled = busy || saving;
+  const activeProvider = model?.providers.find(provider => provider.enabled && provider.models.some(row => row.id === model.activeId));
+  const subagentModels = activeProvider?.models.filter(row => row.enabled) ?? [];
+  const unavailableModel = draft.subagentModelId && !subagentModels.some(row => row.id === draft.subagentModelId);
   function change(next: Draft | undefined) {
     setDraft(next);
     setStatus(undefined);
@@ -150,14 +193,14 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
   }
 
   return <>
-    <form id="runtime-settings" onSubmit={event => { event.preventDefault(); void save(); }}>
+    <form ref={form} id="runtime-settings" onSubmit={event => { event.preventDefault(); void save(); }}>
       <section aria-labelledby="runtime-model-title">
         <h2 id="runtime-model-title">{t.model}</h2><p>{t.modelHelp}</p>
         <div className="settings-card">{row('streamIdleSeconds')}{row('maxOutputTokens')}</div>
       </section>
       <section aria-labelledby="runtime-tools-title">
         <h2 id="runtime-tools-title">{t.tools}</h2><p>{t.toolsHelp}</p>
-        <div className="settings-card">{row('maxParallelToolCalls')}{row('workspaceCommandTimeoutSeconds')}{row('mcpToolTimeoutSeconds')}
+        <div className="settings-card">{row('maxParallelToolCalls')}{row('mcpToolTimeoutSeconds')}
           <div className="settings-row">
             <div><label htmlFor="runtime-mcp-apps">{t.mcpApps}</label><p id="runtime-mcp-apps-hint">{t.mcpAppsHint}</p></div>
             <select id="runtime-mcp-apps" aria-describedby="runtime-mcp-apps-hint" disabled={disabled}
@@ -187,6 +230,24 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
               }}>
               {Object.values(Preset).filter(id => draft.developerTools || !requiresDeveloperTools(id))
                 .map(id => <option key={id} value={id}>{t[id]}</option>)}
+            </select>
+          </div>
+        </div>
+      </section>
+      <section aria-labelledby="runtime-terminal-title">
+        <h2 id="runtime-terminal-title">{t.terminal}</h2>
+        <div className="settings-card">{row('workspaceCommandTimeoutSeconds')}{row('workspaceCommandOutputBytes')}</div>
+      </section>
+      <section aria-labelledby="runtime-subagent-title">
+        <h2 id="runtime-subagent-title">{t.subagent}</h2>
+        <div className="settings-card">{row('maxActiveSubagents')}{row('subagentMaxDepth')}
+          <div className="settings-row">
+            <div><label htmlFor="subagent-model">{t.subagentModel}</label><p id="subagent-model-hint">{t.subagentModelHint}</p></div>
+            <select id="subagent-model" aria-describedby="subagent-model-hint" disabled={disabled}
+              value={draft.subagentModelId ?? ''} onChange={event => change({ ...draft, subagentModelId: event.currentTarget.value || null })}>
+              <option value="">{t.inherit}</option>
+              {unavailableModel && <option value={draft.subagentModelId ?? ''}>{t.modelUnavailable}</option>}
+              {subagentModels.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
             </select>
           </div>
         </div>

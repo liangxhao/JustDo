@@ -5,11 +5,12 @@ import { type BrowserWindow, dialog, safeStorage, shell } from 'electron';
 import { BundledExtensionFolder, type ExtensionChange, type ExtensionInfo } from '../../../shared/protocol.js';
 import { drawioAssetDirectory } from '../app/drawioHost.js';
 
-import { readExtensions, type Installed } from '../../../node/plugins/store.js';
-import { bundlePath, installBundle, readBundle } from '../../../node/plugins/bundle.js';
+import { parseExtensions, readExtensions, type Installed } from '../../../node/plugins/store.js';
+import { bundlePath, installBundle, readBundle, readExtensionConfigurationManifest } from '../../../node/plugins/bundle.js';
+import { extensionConfigurationFields, updateExtensionConfiguration } from '../../../node/plugins/extension-configuration.js';
 import { extensionOutboundHeaderManifest, outboundHeaderManifestDigest, parseOutboundHeaderManifest } from '../../../node/plugins/outbound-header-policy.js';
 import { connection, credential, environment, scope } from '../../../node/plugins/mcp.js';
-import { writeDocument } from '../../storage/replace-file.js';
+import { withJsonFile, writeDocument } from '../../storage/replace-file.js';
 import type { OAuthRequest } from '../../../shared/plugins/oauth.js';
 import { McpTokens } from '../mcp/mcp-tokens.js';
 import { readInstalledOutboundHeaderManifest } from '../../core/network/outbound-header-policy.js';
@@ -44,6 +45,23 @@ function policyDigest(bytes: Buffer | undefined) {
   return outboundHeaderManifestDigest(bytes);
 }
 
+function extensionConfiguration(root: string, item: Installed) {
+  const manifest = readExtensionConfigurationManifest(root, item);
+  if (manifest === undefined) return;
+  const fields = extensionConfigurationFields(manifest, item.configuration);
+  if (!fields.length) return;
+  const revision = createHash('sha256').update(JSON.stringify([item.bundle, item.source, fields])).digest('hex');
+  return { manifest, fields, revision };
+}
+
+function compatibleExtensionConfiguration(root: string, previous: Installed, manifest: unknown) {
+  if (!previous.configuration) return;
+  const previousFields = new Map(extensionConfiguration(root, previous)?.fields.map(field => [field.path, field.value]));
+  const changes = extensionConfigurationFields(manifest, previous.configuration).flatMap(({ path, value }) =>
+    value !== undefined && previousFields.get(path) === value ? [{ path, value }] : []);
+  if (changes.length) return updateExtensionConfiguration(manifest, {}, changes);
+}
+
 export class ExtensionStore {
   readonly filename: string;
   private readonly tokens: McpTokens;
@@ -56,13 +74,16 @@ export class ExtensionStore {
   }
 
   list(): ExtensionInfo[] {
-    return readExtensions(this.filename).map(({ id, name, description, source, enabled, kind, stdio,
-      auth, directory, bundle, oauth, grant, revocable, version, bundleComponents }) => {
+    return readExtensions(this.filename).map(item => {
+      const { id, name, description, source, enabled, kind, stdio,
+        auth, directory, bundle, oauth, grant, revocable, version, bundleComponents } = item;
       // Older installs stored the trust prompt fingerprint as the description.
       const pluginFingerprint = kind === 'plugin' && /^SHA-256 [0-9a-f]{16}$/.test(description);
+      const config = extensionConfiguration(this.root, item);
       return { id, name, description: kind === 'mcp' ? source : pluginFingerprint ? '' : description,
         enabled, kind, stdio, auth, directory, canOpenFolder: kind === 'plugin' && !!bundle,
-        oauth, authorized: !!grant, revocable, version, bundleComponents };
+        oauth, authorized: !!grant, revocable, version, bundleComponents,
+        ...(config && { configurationFields: config.fields, configurationRevision: config.revision }) };
     });
   }
 
@@ -140,10 +161,29 @@ export class ExtensionStore {
     return answer.response === 1;
   }
 
+  private configure(change: Extract<ExtensionChange, { type: 'configure' }>) {
+    const read = () => readFileSync(this.filename, 'utf8');
+    return withJsonFile(this.filename, async save => {
+      const original = read();
+      const items = parseExtensions(original);
+      const index = items.findIndex(item => item.id === change.id);
+      const previous = items[index];
+      const config = previous && extensionConfiguration(this.root, previous);
+      if (!config || change.revision !== config.revision) throw new Error('Extension configuration changed');
+      const overrides = updateExtensionConfiguration(config.manifest, previous.configuration ?? {}, change.changes);
+      const configuration = Object.keys(overrides).length ? overrides : undefined;
+      if (JSON.stringify(previous.configuration) === JSON.stringify(configuration)) return false;
+      items[index] = { ...previous, configuration };
+      await save(items, () => read() === original);
+      return previous.enabled;
+    });
+  }
+
   async change(win: BrowserWindow, input: unknown) {
     const change = input as ExtensionChange;
-    const items = readExtensions(this.filename);
     if (!change || change.type === 'cancelAuthorization') throw new Error('Missing selection');
+    if (change.type === 'configure') return this.configure(change);
+    const items = readExtensions(this.filename);
     const previous = change.id ? items.find(row => row.id === change.id) : undefined;
     let incoming: { name: string; files: Map<string, Buffer> } | undefined;
     let authorized: Installed | undefined;
@@ -197,6 +237,7 @@ export class ExtensionStore {
           incoming = { name: bundle, files: pack.files };
           item = { ...base, kind: 'plugin', name: pack.name, description: pack.description, bundle, version: pack.version,
             bundleComponents: pack.rows?.map(({ id: componentId, name, enabled }) => ({ id: componentId, name, enabled })),
+            configuration: previous && !pack.rows ? compatibleExtensionConfiguration(this.root, previous, pack.manifest) : undefined,
             outboundHeaderPolicyHash: hash };
         }
       } else if (change.type === 'import' && (change.kind === 'skill' || change.kind === 'plugin')) {

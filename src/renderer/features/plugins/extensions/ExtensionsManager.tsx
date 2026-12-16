@@ -6,9 +6,10 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Status, type ExtensionChange, type ExtensionInfo, type McpProbe } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
 import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
+import { ExtensionConfigurationDialog } from './ExtensionConfigurationDialog';
 import { McpBulkProbeDialog, McpProbeDialog, type McpProbeTarget } from '@/features/plugins/mcp/mcp-probe-dialogs';
 import { TransferDialog, type McpEndpoint } from '@/features/plugins/mcp/mcp-transfer';
-import { PluginDetail, PluginGroup, PluginState } from '@/features/plugins/shared/plugin-hub';
+import { PluginConfigureButton, PluginDetail, PluginGroup, PluginState } from '@/features/plugins/shared/plugin-hub';
 import { AppIcon } from '@/shared/components/app-icon';
 import './extensions.css';
 
@@ -151,6 +152,7 @@ type ImportKind = Exclude<Kind, 'mcp'>;
 export type BuiltinMcpProbeTarget = Pick<ExtensionInfo, 'id' | 'name' | 'enabled'>;
 type ProbeTarget = ExtensionInfo | BuiltinMcpProbeTarget;
 type Overlay = { kind: 'connection'; id?: string; draft?: McpEndpoint } | { kind: 'details'; id: string } | { kind: 'transfer' }
+  | { kind: 'configuration'; id: string; revision: string }
   | { kind: 'import'; source: ImportKind } | { kind: 'bulk'; servers: ProbeTarget[] };
 
 const artwork = {
@@ -242,7 +244,16 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
       if (input.type === 'connect' || input.type === 'import') { search(''); filter(''); }
     } catch {
       if (oauth || input.type === 'revoke') report(oauth ? 'authFailed' : 'revokeFailed');
-      else setFailed(true);
+      else {
+        setFailed(true);
+        if (input.type === 'configure') {
+          const current = await window.harness.extensions().catch(() => undefined);
+          if (current) {
+            setItems(current);
+            if (!current.some(item => item.id === input.id && item.configurationFields?.length)) open(undefined);
+          }
+        }
+      }
     } finally {
       setWorking(false);
       pending.current = false;
@@ -358,6 +369,7 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
           const { Icon, tone } = artwork[item.kind];
           const openLabel = item.kind === 'mcp' ? t.edit : t.details;
           const app = state.apps?.find(entry => entry.id === item.id);
+          const revision = item.configurationRevision;
           const warning = item.oauth && !item.authorized || item.enabled && !!state.extensionErrors?.includes(item.id);
           return <article key={item.id} className="plugin-hub-card" data-extension={item.kind} data-extension-id={item.id}>
             <button type="button" className={'plugin-hub-card-opener' + (item.kind === 'mcp' ? ' edit-mcp' : '')}
@@ -376,6 +388,11 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
                 <strong className="plugin-hub-card-title" title={item.name}>{item.name}</strong>
                 {warning && <ExclamationCircleIcon className="extension-warning" role="img" aria-label={status(item)} />}
                 <div className="plugin-hub-card-actions">
+                  {item.kind === 'plugin' && !!item.configurationFields?.length && revision &&
+                    <PluginConfigureButton name={item.name} disabled={working || loading} onOpen={() => {
+                      clearFeedback();
+                      open({ kind: 'configuration', id: item.id, revision });
+                    }} />}
                   {item.kind === 'mcp' && <>
                     {item.enabled && state.extensionErrors?.includes(item.id) &&
                     <button type="button" className="plugin-hub-state reconnect-mcp" title={t.reconnect}
@@ -458,6 +475,10 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
             disabled={busy} onClick={() => void change({ type: 'reconnect', id: selected.id })}>{t.reconnect}</button>}
         </div>}
       </PluginDetail>}
+    {overlay?.kind === 'configuration' && selected?.configurationFields &&
+      <ExtensionConfigurationDialog key={overlay.revision} name={selected.name} fields={selected.configurationFields}
+        busy={busy} saving={working} failed={failed} onClose={close}
+        onSave={changes => void change({ type: 'configure', id: selected.id, revision: overlay.revision, changes })} />}
     {overlay?.kind === 'details' && selected && selected.kind !== 'mcp' &&
       <PluginDetail title={selected.name} icon={<SelectedIcon />} tone={artwork[selected.kind].tone} onClose={close} busy={working}
         folderId={selected.canOpenFolder ? selected.id : undefined}

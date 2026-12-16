@@ -92,16 +92,29 @@ export async function prepareMessageRewind(ctx: Context, id: SessionId, action: 
   }
 }
 
-export async function ownedSubtaskIds(ctx: Context, parentId: string) {
+export async function ownedSubtaskIds(ctx: Context, parentId: string, protectedIds: ReadonlySet<string>) {
   if (!validSessionId.test(parentId) || !ctx.get('subagents')) return [];
   const parent = await ctx.sessionPersistence.stat(SessionId(parentId));
   if (!parent || parent.header.id !== parentId || parent.header.origin === 'subagent') return [];
 
-  // A child can have a durable header before the parent catalog entry is flushed.
-  // Match native ownership so a fork or a catalog reference cannot claim a child.
-  const stored = await ctx.sessionPersistence.list();
-  return stored.flatMap(({ header }) =>
-    header.origin === 'subagent' && header.parentSession === parentId && validSessionId.test(header.id) ? [header.id] : []);
+  // Use durable direct-parent ownership even before the parent catalog is flushed.
+  const children = new Map<string, string[]>();
+  for (const { header } of await ctx.sessionPersistence.list()) {
+    if (header.origin !== 'subagent' || !header.parentSession || !validSessionId.test(header.id) || protectedIds.has(header.id)) continue;
+    const siblings = children.get(header.parentSession) ?? [];
+    siblings.push(header.id);
+    children.set(header.parentSession, siblings);
+  }
+  const ancestorsFirst = [parentId];
+  const seen = new Set(ancestorsFirst);
+  for (const id of ancestorsFirst) {
+    for (const child of children.get(id) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      ancestorsFirst.push(child);
+    }
+  }
+  return ancestorsFirst.slice(1).reverse();
 }
 
 export async function removeSessionFiles(ctx: Context, id: string) {

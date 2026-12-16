@@ -79,7 +79,7 @@ function previewText(value: unknown) {
 }
 
 export async function mountWorkspace(ctx: Context, folder: string, access: 'read' | 'edit' | 'command',
-  sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number) {
+  sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number, commandOutputBytes?: number) {
   const root = await realpath(folder);
   const canWrite = access !== 'read';
   const canCommand = access === 'command' && (!sandbox || process.platform === 'win32');
@@ -89,7 +89,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
   await ctx.plugin(FileTools, { write: canWrite, edit: canWrite, applyPatch: canWrite });
   await ctx.plugin(SearchTools, { sampleOverCapGlobResults: false });
   if (canCommand) {
-    await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs);
+    await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs, commandOutputBytes);
     await ctx.plugin(ShellEnv);
     const shellTool = workspaceCommandTool === 'pwsh'
       ? await import('@deepseek-ai/dsh-tool-pwsh') : await import('@deepseek-ai/dsh-tool-bash');

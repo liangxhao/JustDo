@@ -502,7 +502,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await reply(3);
     assert.ok((await state()).messages.at(-2)?.text.includes('ABC963'));
     await click('#nav-plugins');
-    await check('installed', "q('[data-extension=plugin] .plugin-hub-card-opener')");
+    await check('a plugin without declared parameters shows only its details entry',
+      "q('[data-extension=plugin] .plugin-hub-card-opener') && !q('[data-extension=plugin] .plugin-configure')");
     await click('[data-extension=plugin] .plugin-hub-card-opener');
     await check('installed single-file plugin details omit the fingerprint and offer removal', `
       q('.plugin-hub-detail[open] h2')?.textContent === 'sample' &&
@@ -751,7 +752,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     }
     assert.deepEqual((await state()).registeredTools?.toSorted(), [
       'create_diagram', 'create_goal', 'get_goal', 'read_diagram', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
-      'update_diagram', 'update_goal',
+      'update_diagram', 'update_goal', 'web_fetch',
     ]);
     await click('#nav-home');
     await manage();

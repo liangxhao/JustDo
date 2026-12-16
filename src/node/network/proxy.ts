@@ -40,9 +40,7 @@ let agents = new Map<string, Dispatcher>();
 export function applyApplicationProxy(config: ProxyConfig, resolve: (target: string, signal?: AbortSignal) => Promise<string>, token?: string) {
   const current = new Map<string, Dispatcher>();
   const rules = config.bypass ? config.bypass.split(',') : [];
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  async function dispatcherFor(url: URL, signal?: AbortSignal | null) {
     signal?.throwIfAborted();
     let proxy = '';
     if (config.mode === 'manual') {
@@ -72,6 +70,13 @@ export function applyApplicationProxy(config: ProxyConfig, resolve: (target: str
         token: config.mode === 'manual' ? token : undefined }) : new Agent();
       current.set(proxy, dispatcher);
     }
+    return dispatcher;
+  }
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const dispatcher = await dispatcherFor(url, signal);
+    if (current !== agents) throw new Error('Proxy changed before dispatch');
     // A redirect could send an authenticated body to a different origin while
     // reusing the first origin's bypass decision and dispatcher.
     const options: RequestInit & { dispatcher: Dispatcher } = { ...init, dispatcher };
@@ -81,4 +86,5 @@ export function applyApplicationProxy(config: ProxyConfig, resolve: (target: str
   // Gracefully drain requests already submitted before the setting changed.
   for (const agent of agents.values()) void agent.close().catch(() => {});
   agents = current;
+  return dispatcherFor;
 }

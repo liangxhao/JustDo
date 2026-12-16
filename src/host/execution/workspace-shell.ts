@@ -35,8 +35,9 @@ function subprocessEnv<T extends string | undefined>(input: Record<string, T> | 
 }
 
 export async function mountWorkspaceShell(ctx: Context, cwd: string, sandbox: boolean,
-  timeoutMs = runtimeSettingsDefaults.workspaceCommandTimeoutSeconds * 1000) {
-  const limits = { cwd, timeoutMs, maxTimeoutMs: timeoutMs, maxOutputBytes: 16 * 1024, maxSpillBytes: 16 * 1024 };
+  timeoutMs = runtimeSettingsDefaults.workspaceCommandTimeoutSeconds * 1000,
+  maxOutputBytes = runtimeSettingsDefaults.workspaceCommandOutputBytes) {
+  const limits = { cwd, timeoutMs, maxTimeoutMs: timeoutMs, maxOutputBytes, maxSpillBytes: 16 * 1024 };
   if (!windows) {
     const { default: Bash } = await import('@deepseek-ai/dsh-bash-local');
     await ctx.plugin(Bash, limits);

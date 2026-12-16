@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ import { build } from 'esbuild';
 
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';export * from './src/shared/agents/runtime-settings.ts';" +
+    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';export * from './src/host/session/session-files.ts';export * from './src/shared/agents/runtime-settings.ts';" +
       "export * from './src/host/session/attachment-access.ts';export * from './src/host/session/attachments.ts';export * from './src/node/attachments/local-file.ts';",
     resolveDir: resolve(import.meta.dirname, '../..'),
   },
@@ -41,11 +42,13 @@ const hook = registerHooks({
   },
 });
 const { admit, authorizeMessageAttachments, enableAttachmentReader, HostSubprocess, identifyLocalFile, installSubtaskTool,
-  messageWithAttachments, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, runtimeSettingsDefaults,
+  messageWithAttachments, mountPresetFeatures, mountWorkspace, ownedSubtaskIds, readSubtaskStatuses, runtimeSettingsDefaults,
   trackSubtasks, validateRuntimeSettings, workspaceCommandTool } = await import(url);
 hook.deregister();
 
-async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false, defaultPreset } = {}) {
+async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false,
+  defaultPreset, subagentOptions, subagentMaxDepth = runtimeSettingsDefaults.subagentMaxDepth,
+  maxActiveSubagents = runtimeSettingsDefaults.maxActiveSubagents } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'session-presets-'));
   const ctx = new Context();
   t.after(async () => {
@@ -77,9 +80,9 @@ async function fixture(t, { approveCommand, persistentShell = 'local', mountSand
   }));
   const presets = await mountPresetFeatures(ctx, { defaultPreset, ...(approveCommand && { persistentShell }) });
   if (subtasks) {
-    await ctx.plugin(SubagentRuntime, { maxDepth: 1, maxActiveSubagents: 4 });
+    await ctx.plugin(SubagentRuntime, { maxDepth: subagentMaxDepth, maxActiveSubagents });
     await ctx.plugin(SpawnSubagent, { providerName: 'spawn' });
-    installSubtaskTool(ctx);
+    installSubtaskTool(ctx, subagentOptions);
   }
   const id = SessionId(randomUUID());
   const agentOptions = { provider: 'test', model: 'test', maxTokens: 64 };
@@ -195,6 +198,18 @@ test('turning off coding tools resets the default without changing the stored pr
   assert.throws(() => validateRuntimeSettings({ ...selected, developerTools: 'yes' }));
 });
 
+test('legacy runtime settings retain the default child and command output limits', () => {
+  const previous = { ...runtimeSettingsDefaults };
+  delete previous.maxActiveSubagents;
+  delete previous.subagentMaxDepth;
+  delete previous.subagentModelId;
+  delete previous.workspaceCommandOutputBytes;
+  assert.deepEqual(validateRuntimeSettings(previous), runtimeSettingsDefaults);
+  assert.throws(() => validateRuntimeSettings({ ...previous, maxActiveSubagents: 0 }), /maxActiveSubagents/u);
+  assert.throws(() => validateRuntimeSettings({ ...previous, subagentMaxDepth: 4 }), /subagentMaxDepth/u);
+  assert.throws(() => validateRuntimeSettings({ ...previous, workspaceCommandOutputBytes: 1e6 }), /workspaceCommandOutputBytes/u);
+});
+
 test('official PTC and Creator registries compose, switch, and restore a saved PTC session', async t => {
   const { ctx, presets, open, resume } = await fixture(t);
   const original = await open();
@@ -266,9 +281,17 @@ class TextModel extends LlmAdapter {
   }
 }
 
-test('a read-only subtask returns its result to the caller and retains a native outcome when unloaded', async t => {
-  const { ctx, open, resume, writes } = await fixture(t, { approveCommand: async () => true, subtasks: true });
-  ctx.llm.registerAdapter(['test'], new TextModel());
+test('a read-only subtask uses the selected model and retains a native outcome when unloaded', async t => {
+  const subagentOptions = { provider: 'test', model: 'test-child' };
+  const { ctx, open, resume, writes } = await fixture(t, { approveCommand: async () => true, subtasks: true, subagentOptions });
+  const routes = [];
+  class ChildModel extends TextModel {
+    async* stream({ model }) {
+      routes.push(model);
+      yield* super.stream();
+    }
+  }
+  ctx.llm.registerAdapter(['test'], new ChildModel());
   const handle = await open();
   const { agent } = handle;
   const started = [];
@@ -294,6 +317,7 @@ test('a read-only subtask returns its result to the caller and retains a native 
   const { result } = results[0];
   assert.equal(result.isError, false, JSON.stringify(result));
   assert.equal(result.value, 'The draft has been reviewed.');
+  assert.deepEqual(routes, ['test-child']);
   assert.equal(started.length, 1);
   const [{ id, runId, parentSessionId, tools }] = started;
   assert.equal(parentSessionId, agent.id);
@@ -309,6 +333,103 @@ test('a read-only subtask returns its result to the caller and retains a native 
   const reopened = await resume();
   const events = await reopened.agent.session.readEvents();
   assert.deepEqual([...readSubtaskStatuses(events)], [[id, 'completed']]);
+});
+
+test('read-only children can overlap without exceeding the configured native capacity', async t => {
+  const { ctx, open } = await fixture(t, { approveCommand: async () => true, subtasks: true, maxActiveSubagents: 2 });
+  const bothStarted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let running = 0;
+  let peak = 0;
+  class ConcurrentChildModel extends TextModel {
+    async* stream() {
+      running++;
+      peak = Math.max(peak, running);
+      if (running === 2) bothStarted.resolve();
+      await release.promise;
+      running--;
+      yield* super.stream();
+    }
+  }
+  ctx.llm.registerAdapter(['test'], new ConcurrentChildModel());
+  const { agent } = await open();
+  const run = descriptions => ctx.tools.execute({
+    agent, signal: globalThis.AbortSignal.timeout(10000),
+    calls: descriptions.map(description => ({ type: 'tool-call', id: randomUUID(), name: 'subagent',
+      arguments: JSON.stringify({ description, prompt: 'Review the draft.' }) })),
+  });
+  const first = run(['One', 'Two']);
+  try {
+    const deadline = once(globalThis.AbortSignal.timeout(5000), 'abort').then(() => assert.fail('Both children did not start together'));
+    await Promise.race([bothStarted.promise, deadline]);
+    const { results } = await run(['Three']);
+    assert.equal(results[0].result.isError, true);
+  } finally { release.resolve(); }
+  const { results } = await first;
+  assert.equal(peak, 2);
+  assert.ok(results.every(({ result }) => !result.isError));
+});
+
+test('nested read-only delegation shares the root capacity and joins every child on cancellation', async t => {
+  const { ctx, open } = await fixture(t, { approveCommand: async () => true, subtasks: true, subagentMaxDepth: 3, maxActiveSubagents: 3 });
+  const leafStarted = Promise.withResolvers();
+  class NestedChildModel extends TextModel {
+    async* stream({ messages, signal }) {
+      const current = messages.findLast(message => message.source?.kind === 'agent-message' || message.role === 'tool');
+      const prompt = JSON.stringify(current?.content);
+      if (current?.role !== 'user' || !prompt?.includes('level-')) {
+        yield* super.stream();
+        return;
+      }
+      if (prompt.includes('level-three')) {
+        leafStarted.resolve();
+        if (!signal.aborted) await once(signal, 'abort');
+        signal.throwIfAborted();
+      }
+      const next = prompt.includes('level-one') ? 'level-two' : 'level-three';
+      const id = randomUUID();
+      const args = JSON.stringify({ description: next, prompt: next });
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index: 0, id, name: 'subagent', argumentsDelta: args };
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'subagent', arguments: args } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }
+  }
+  ctx.llm.registerAdapter(['test'], new NestedChildModel());
+  const { agent } = await open();
+  const started = [];
+  const ended = [];
+  ctx.on('subagent/start', ({ id, runId, parentSessionId }) => {
+    const child = ctx.agents.get(id);
+    started.push({ id, runId, parentSessionId, header: child.session.header, owner: ctx.subagents.rootOf(child),
+      tools: ctx.tools.getAll(child).map(tool => tool.name).sort() });
+  }, { global: true });
+  ctx.on('subagent/end', ({ id, runId, parentSessionId, stopReason }) => ended.push({ id, runId, parentSessionId, stopReason }), { global: true });
+  const cancel = new globalThis.AbortController();
+  const work = ctx.tools.execute({ agent, signal: cancel.signal, calls: [{ type: 'tool-call', id: randomUUID(), name: 'subagent',
+    arguments: JSON.stringify({ description: 'First review', prompt: 'level-one' }) }] });
+  try {
+    const deadline = once(globalThis.AbortSignal.timeout(5000), 'abort').then(() => assert.fail('The leaf did not start'));
+    await Promise.race([leafStarted.promise, deadline]);
+    assert.equal(started.length, 3);
+    assert.deepEqual(ctx.subagents.capacityOf(agent), { running: 3, limit: 3 });
+    for (const [index, child] of started.entries()) {
+      assert.equal(child.owner, agent);
+      assert.equal(child.parentSessionId, index === 0 ? agent.id : started[index - 1].id);
+      assert.equal(child.header.parentSession, child.parentSessionId);
+      assert.equal(child.header.delegationDepth, index + 1);
+      assert.deepEqual(child.tools, index === 2 ? ['glob', 'grep', 'read'] : ['glob', 'grep', 'read', 'subagent']);
+    }
+  } finally {
+    cancel.abort();
+    await work;
+  }
+  assert.deepEqual(ctx.subagents.capacityOf(agent), { running: 0, limit: 3 });
+  assert.deepEqual(ended, started.toReversed().map(({ id, runId, parentSessionId }) => ({ id, runId, parentSessionId, stopReason: 'aborted' })));
+  assert.ok(started.every(({ id }) => !ctx.agents.get(id)));
+  assert.deepEqual(await ownedSubtaskIds(ctx, agent.id, new Set()), started.toReversed().map(({ id }) => id));
+  assert.deepEqual(await ownedSubtaskIds(ctx, agent.id, new Set([started[0].id])), []);
 });
 
 test('the native plan review receives the full plan and exits only after approval', async t => {

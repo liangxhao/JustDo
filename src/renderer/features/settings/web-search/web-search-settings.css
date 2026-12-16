@@ -1,0 +1,2 @@
+#web-search-settings .settings-row :is(input[type="url"], input[type="password"]) { flex: 0 1 max(54%, 240px); min-width: 0; }
+#web-search-settings .settings-row label { font-weight: 500; }

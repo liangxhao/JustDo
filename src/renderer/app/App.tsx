@@ -40,6 +40,7 @@ import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker, Worktre
 import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
+import { useComputerSettings } from '@/features/settings/computer/useComputerSettings';
 import { AssistantPicker } from '@/features/agents/assistants';
 import { meetsSendShortcut } from '@shared/app/shortcuts.js';
 import { usePreferences } from '@/services/rendererPreferences';
@@ -154,6 +155,7 @@ export function Desktop() {
   const [showBuiltinPlugins, revealBuiltinPlugins] = useState(false);
   const [pluginReference, setPluginReference] = useState<Reference>();
   const plugins = page === 'plugins';
+  const computer = useComputerSettings(plugins || !!settings);
   const showingChat = page === 'chat';
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
@@ -767,7 +769,7 @@ export function Desktop() {
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
     {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
-      reference={pluginReference} onReturn={returnToChat}
+      reference={pluginReference} computer={computer} onReturn={returnToChat}
       onToggle={key => {
         const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
         if (disablingDraw && !drawing.allowClose()) return;
@@ -779,7 +781,7 @@ export function Desktop() {
           if (disablingDraw) drawing.close();
           setModel(next);
         });
-      }} onSettings={() => showSettings('model')} />}
+      }} onSettings={showSettings} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId}
       sessionTitle={id => id === sessionId ? title : sessions.find(row => row.id === id)?.title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
@@ -1022,7 +1024,7 @@ export function Desktop() {
     </MessageAppProvider>
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
-    {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} browserControl={browserControl}
+    {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} computer={computer} browserControl={browserControl}
       onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
       onOpenHistory={openEmbeddedPage}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}

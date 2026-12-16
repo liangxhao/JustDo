@@ -58,6 +58,26 @@
 .extension-import-sources button strong { font-size: 13px; font-weight: 500; }
 .extension-import-sources button span { color: var(--text-secondary); font-size: 12px; }
 
+.extension-configuration form, .extension-configuration-field {
+  display: grid;
+  gap: 8px;
+}
+.extension-configuration form { gap: 16px; }
+.extension-configuration-field label { font-size: 13px; font-weight: 500; }
+.extension-configuration-control { display: flex; align-items: center; gap: 8px; }
+.extension-configuration-field :is(input, select) {
+  min-width: 0;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+.extension-configuration-field button { flex: none; }
+.extension-configuration-field p { margin: 0; color: var(--text-secondary); font-size: 12px; }
+
 .extension-connection-form fieldset {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));

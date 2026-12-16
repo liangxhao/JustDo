@@ -230,7 +230,7 @@ function writeDirectory(sessions: Entry[], sessionId: string, pendingRemovals: s
 async function finishRemoval(id: string) {
   if (!removals.includes(id)) return;
   try {
-    const children = (await ownedSubtaskIds(ctx, id)).filter(child => !entries.some(row => row.id === child));
+    const children = await ownedSubtaskIds(ctx, id, new Set(entries.map(row => row.id)));
     if (children.some(child => !removals.includes(child)))
       writeDirectory(entries, cursorSessionId, [...new Set([...removals, ...children])]);
     for (const target of [...children, id]) {

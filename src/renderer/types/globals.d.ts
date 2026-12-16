@@ -18,6 +18,7 @@ interface Window {
     computer(change?: { enabled: boolean }): Promise<{ enabled: boolean }>;
     commandSandbox(request?: import('@shared/security/command-sandbox.js').CommandMode | 'refresh'): Promise<import('@shared/security/command-sandbox.js').CommandSandboxSettings>;
     runtimeSettings(input?: import('@shared/agents/runtime-settings.js').RuntimeSettings): Promise<import('@shared/agents/runtime-settings.js').RuntimeSettings>;
+    webSearchSettings(input?: import('@shared/plugins/web-search.js').WebSearchUpdate): Promise<import('@shared/plugins/web-search.js').WebSearchSettings>;
     preferences(patch?: Partial<import('@shared/app/preferences.js').Preferences>): Promise<import('@shared/app/preferences.js').PreferenceState>;
     proxy(scope?: import('@shared/network/proxy.js').ProxyScope, config?: import('@shared/network/proxy.js').ProxyConfig): Promise<import('@shared/network/proxy.js').ProxySettings>;
     outboundHeaders(update?: import('@shared/network/outbound-headers.js').OutboundHeaderUpdate): Promise<import('@shared/network/outbound-headers.js').OutboundHeaderSettings>;

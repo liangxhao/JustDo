@@ -442,7 +442,15 @@ export class ModelProfile {
     return createHmac('sha256', apiKey ?? '').update(JSON.stringify(identity)).digest('hex');
   }
 
-  launch(harness: string) {
+  subagentRoute(subagentModelId?: string | null) {
+    const active = findModel(this.providers, this.activeId);
+    const subagent = subagentModelId && active?.provider.models.find(row => row.id === subagentModelId && row.enabled);
+    return subagent && subagent.model !== this.value?.model
+      ? JSON.stringify({ model: subagent.model, contextWindow: subagent.execution?.contextWindow,
+        imageInput: subagent.execution?.imageInput }) : undefined;
+  }
+
+  launch(harness: string, subagentModelId?: string | null) {
     const partition = this.partition();
     if (!this.value || !partition) return;
     const { apiKey, model, baseURL, headers } = this.value;
@@ -452,6 +460,7 @@ export class ModelProfile {
         HARNESS_MODEL: model, HARNESS_BASE_URL: baseURL,
         HARNESS_MODEL_HEADERS: headers && JSON.stringify(headers),
         HARNESS_EXECUTION: JSON.stringify(this.value.execution ?? {}),
+        HARNESS_SUBAGENT_MODEL: this.subagentRoute(subagentModelId),
         HARNESS_ROLE: this.assistant?.instructions ?? '',
         HARNESS_WORKSPACE: this.folder ?? '',
         HARNESS_ASK: this.value.askEnabled === false ? '0' : '1',

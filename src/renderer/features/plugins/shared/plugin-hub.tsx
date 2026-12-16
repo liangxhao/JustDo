@@ -1,5 +1,5 @@
 import {
-  ArrowPathIcon, CheckCircleIcon, ChevronDownIcon, FolderIcon, LockClosedIcon, MinusCircleIcon, XMarkIcon,
+  ArrowPathIcon, CheckCircleIcon, ChevronDownIcon, Cog6ToothIcon, FolderIcon, LockClosedIcon, MinusCircleIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
@@ -7,8 +7,8 @@ import { i18nService } from '@/services/i18n';
 import './plugin-hub.css';
 
 const hubCopy = {
-  zh: { close: '关闭', collapse: '收起', expand: '展开', openFolder: '打开文件夹', openFolderFailed: '无法打开扩展文件夹。' },
-  en: { close: 'Close', collapse: 'Collapse', expand: 'Expand', openFolder: 'Open folder', openFolderFailed: 'Could not open the extension folder.' },
+  zh: { close: '关闭', collapse: '收起', expand: '展开', configure: '配置', openFolder: '打开文件夹', openFolderFailed: '无法打开扩展文件夹。' },
+  en: { close: 'Close', collapse: 'Collapse', expand: 'Expand', configure: 'Configure', openFolder: 'Open folder', openFolderFailed: 'Could not open the extension folder.' },
 };
 
 export type PluginTone = 'violet' | 'amber' | 'sky' | 'emerald' | 'rose' | 'slate';
@@ -53,6 +53,15 @@ export function PluginState({ label, checked, locked, disabled, busy, onToggle }
         data-checked={checked} data-busy={busy} disabled={disabled} aria-label={label} title={label} onClick={onToggle}>
         <Icon aria-hidden="true" strokeWidth={1.75} />
       </button>;
+}
+
+export function PluginConfigureButton({ name, onOpen, disabled }: { name: string; onOpen(): void; disabled?: boolean }) {
+  const t = hubCopy[i18nService.getLanguage()];
+  const label = t.configure + ' · ' + name;
+  return <button type="button" className="plugin-hub-icon-button plugin-configure" aria-haspopup="dialog"
+    aria-label={label} title={label} disabled={disabled} onClick={onOpen}>
+    <Cog6ToothIcon aria-hidden="true" />
+  </button>;
 }
 
 export function PluginCard({ id, source, title, description, icon, tone, registered, actions, onOpen }: {

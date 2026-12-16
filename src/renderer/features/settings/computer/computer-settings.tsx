@@ -3,9 +3,8 @@ import {
   ExclamationCircleIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
-import { useEffect, useState } from 'react';
-
 import { useLanguage } from '@/services/i18n';
+import type { ComputerSettingsControl } from './useComputerSettings';
 import './computer-settings.css';
 
 const labels = {
@@ -14,8 +13,8 @@ const labels = {
     description: '在 Windows 主对话中使用 DeepSeek Harness 官方组件操作应用窗口。',
     loading: '正在读取设置…',
     saving: '正在保存设置…',
-    loadFailed: '无法读取电脑操控设置。',
-    saveFailed: '无法保存电脑操控设置，请重试。',
+    loadFailed: '无法读取自动电脑操作设置。',
+    saveFailed: '无法保存自动电脑操作设置，请重试。',
     unavailable: '未能加载官方 Windows 电脑操控组件。',
     reset: '重置为关闭',
   },
@@ -31,24 +30,16 @@ const labels = {
   },
 };
 
-export function ComputerSettings({ busy, unavailable, lock }: { busy: boolean; unavailable?: true; lock(value: boolean): void }) {
+export function ComputerSettings({ busy, control, unavailable, lock }: {
+  busy: boolean; control: ComputerSettingsControl; unavailable?: true; lock(value: boolean): void;
+}) {
   const t = labels[useLanguage()];
-  const [enabled, setEnabled] = useState<boolean>();
-  const [failure, setFailure] = useState<'load' | 'save'>();
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    let current = true;
-    window.harness.computer().then(value => { if (current) setEnabled(value.enabled); }, () => { if (current) setFailure('load'); });
-    return () => { current = false; };
-  }, []);
+  const { enabled, failure, saving, supported } = control;
 
   async function update(value: boolean) {
     lock(true);
-    setSaving(true);
-    setFailure(undefined);
-    try { setEnabled((await window.harness.computer({ enabled: value })).enabled); }
-    catch { setFailure('save'); }
-    finally { lock(false); setSaving(false); }
+    try { await control.update(value); }
+    finally { lock(false); }
   }
 
   const pending = saving ? t.saving : enabled === undefined && !failure ? t.loading : undefined;
@@ -64,7 +55,7 @@ export function ComputerSettings({ busy, unavailable, lock }: { busy: boolean; u
       {enabled === undefined ? <span className="computer-settings-switch-placeholder" aria-hidden="true" /> :
         <input id="computer-enabled" type="checkbox" role="switch" className="pref-switch"
           aria-labelledby="computer-control-label" aria-describedby="computer-control-description"
-          checked={enabled} disabled={busy || saving || !navigator.userAgent.includes('Windows')}
+          checked={enabled} disabled={busy || saving || !supported}
           onChange={event => void update(event.currentTarget.checked)} />}
     </section>
     {failure && <div className="computer-settings-notice" data-tone="error">

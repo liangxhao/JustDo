@@ -12,7 +12,8 @@
 | 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
 | 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-skill-filesystem` 和 `@deepseek-ai/dsh-tool-skill` | 打开主会话时发现本机和当前工作目录的技能。助手通过 `skill` 读取正文，并按需读取配套资料 |
 | [Browser Control](extensions/browser-control/README.md) | [本地工具](../../plugins/extensions/browser-control/index.ts) | 默认启用，开关对所有模型生效。统一注册 `browser` 和浏览器自动化技能，支持内置、Chrome 扩展和远程调试。网页动作逐次审批 |
-| [电脑操控](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
+| [自动电脑操作](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
+| [网页搜索与获取](extensions/web-search/README.md) | DeepSeek Harness 官方 `dsh-tool-web` 和 `dsh-web-fetch-http` | 默认从本机读取给定网页，关键词搜索由用户配置服务 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [内置 MCP App](../../plugins/extensions/drawio/server.ts) | 在消息和侧栏编辑图表，处理工作目录的 `.drawio` 文件。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
 | [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循会话权限模式，默认逐次审批 |
 | [助手终端](../features/terminal.md#助手终端) | DeepSeek Harness 官方 Terminal Controller、Terminal Panel 和 Terminal Tools | 有工作目录且启用命令工具时，主会话可经授权创建独立终端。用户可在右侧「终端」查看、接管或交还 |
@@ -28,6 +29,8 @@ DeepDesk 通过宿主提供工作目录、审批界面和 MCP 接入。随本应
 勾选状态表示已保存的配置。每次创建或恢复会话后，Host 通过 `ctx.tools.getAll(handle.agent)` 获取当前 Agent 作用域中的工具名称。插件页按实际结果标注注册状态，并列出没有专用卡片的其他已注册工具。列表在会话打开时更新。
 
 在设置中连接模型后，可在空闲时切换交互问答、任务清单和绘图。Browser Control 的开关对所有模型生效。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，模型级开关随连接配置只读。
+
+「子智能体」「网页搜索与获取」「Agent 循环」「终端」和「自动电脑操作」的卡片都位于「系统内置」。点击卡片查看详情，点击齿轮打开对应参数。Windows 的「自动电脑操作」还提供快捷开关，与设置页共用状态。
 
 ## 桌面端管理
 
@@ -58,6 +61,20 @@ Harness Host 从当前原生配置建立临时测试连接，完成握手后读�
 ### 离线目录
 
 使用「导入扩展 → 选择文件夹」选择已构建的插件根目录。入口可以是 `.mjs`、`.js` 或 `.cjs`，按 Node 的模块规则加载。入口需导出 Cordis 插件函数或含 `apply` 的对象。可以相对导入模块并读取随包资源，`@deepseek-ai/` 依赖使用应用提供的版本。其它依赖需预先打包或放入包内。不会运行安装脚本、下载依赖或编译 TypeScript。插件目录最多 512 个文件，每个文件最大 4 MiB，合计最大 16 MiB。
+
+单入口目录扩展可以在 `package.json` 的 `configSchema` 中声明参数，并在 `uiHints` 中逐项标为 `configurable: true`。卡片齿轮据此生成表单。例如下面的声明会显示一个整数输入框。
+
+```json
+{
+  "configSchema": {
+    "type": "object",
+    "properties": { "maxItems": { "type": "integer", "minimum": 1, "default": 10 } }
+  },
+  "uiHints": { "maxItems": { "configurable": true, "label": "最大条数" } }
+}
+```
+
+通用表单支持固定路径下的字符串、数字、整数、布尔值及其枚举。Main 只读取已安装快照的清单，验证可编辑字段并将覆盖值保存到对应的 `extensions.json` 条目。敏感、隐藏及只读字段不进入通用表单。停用时可编辑，保存后保持停用。启用时由 Host 将受支持的默认值与用户覆盖传给插件入口。更新扩展时保留符合新声明的已配置值。
 
 对于组合包，`package.json` 中的 `dsh.bundle.patch` 可声明一条路径或按应用顺序排列的路径数组。各 YAML 补丁使用 `insert` 添加 Host 组件，组件可指定 `id`、`name`、`disabled` 和 `config`。组件名可指向包内 JavaScript 模块、包自身的入口或应用随附的 Harness 模块。声明的 Harness 版本范围在导入和启动时检查。此入口支持新增 Host 组件，不处理上游 profile 覆盖、浏览器侧组件、运行时安装依赖或动态 YAML 表达式。启用或停用组合包会重新加载 Host。任一组件加载失败则撤回本次已经加载的组件。
 

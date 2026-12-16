@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, fork, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs';
@@ -78,6 +78,69 @@ async function listen(t, server) {
   });
   return server.address().port;
 }
+
+test('The native HTTP provider resolves each scoped route, honors manual bypass, and cancels pending routing', async t => {
+  const entry = join(temporary(t), 'host.cjs');
+  await build({
+    entryPoints: ['tests/runtime/proxy-host.ts'], absWorkingDir: repo, outfile: entry,
+    platform: 'node', format: 'cjs', bundle: true, packages: 'external',
+  });
+  const visited = [];
+  function fixture(name) {
+    return createServer((req, res) => {
+      visited.push({ name, url: req.url });
+      if (req.url === 'http://routing.invalid/redirect?initial=1')
+        res.writeHead(302, { Location: '/final?redirected=2' }).end();
+      else res.writeHead(200, { 'Content-Type': 'text/plain' }).end(name);
+    });
+  }
+  const [local, first, second] = await Promise.all(['local', 'first', 'second'].map(name => listen(t, fixture(name))));
+  const origin = 'http://127.0.0.1:' + local;
+  const forkHost = config => fork(entry, ['--check-native', config.mode, origin], {
+    execArgv: [], env: { ...process.env, HARNESS_PROXY: JSON.stringify(config) }, windowsHide: true,
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'], timeout: 10000,
+  });
+  const system = forkHost({ mode: 'system' });
+  const lookups = [];
+  const routes = ['PROXY 127.0.0.1:' + first, 'PROXY 127.0.0.1:' + second];
+  let delayed;
+  system.on('message', ({ proxyLookup, target }) => {
+    lookups.push(target);
+    switch (target) {
+      case 'http://routing.invalid/delayed':
+        delayed = proxyLookup;
+        system.send({ cancelNativeRouting: true });
+        break;
+      case 'http://routing.invalid/after-cancel':
+        system.send({ proxyRoute: delayed, route: routes[0] });
+        system.send({ proxyRoute: proxyLookup, route: routes[0] });
+        break;
+      case 'http://routing.invalid/redirect':
+        system.send({ proxyRoute: proxyLookup, route: routes[0] });
+        break;
+      case 'http://routing.invalid/final':
+        system.send({ proxyRoute: proxyLookup, route: routes[1] });
+        break;
+      default:
+        system.send({ proxyRoute: proxyLookup, route: 'SOCKS5 127.0.0.1:1; DIRECT' });
+    }
+  });
+  const [status] = await once(system, 'close');
+  assert.equal(status, 0);
+  assert.deepEqual(lookups, ['/redirect', '/final', '/unsupported', '/delayed', '/after-cancel']
+    .map(path => 'http://routing.invalid' + path));
+
+  const manual = forkHost({ mode: 'manual', url: 'http://127.0.0.1:' + first, bypass: '127.0.0.1' });
+  assert.equal((await once(manual, 'close'))[0], 0);
+  assert.deepEqual(visited, [
+    { name: 'first', url: 'http://routing.invalid/redirect?initial=1' },
+    { name: 'second', url: 'http://routing.invalid/final?redirected=2' },
+    { name: 'local', url: '/unscoped' },
+    { name: 'first', url: 'http://routing.invalid/after-cancel' },
+    { name: 'local', url: '/bypassed' },
+    { name: 'first', url: 'http://routing.invalid/manual' },
+  ]);
+});
 
 test('HTTP and HTTPS CONNECT preserve proxy authentication and validate private CA and target identity', async t => {
   const openssl = findOpenSSL();

@@ -208,6 +208,7 @@ button.plugin-hub-state:enabled:hover, .plugin-hub-icon-button:enabled:hover { b
 
 .plugin-hub-icon-button { color: var(--text-secondary); }
 .plugin-hub-icon-button:enabled:hover { color: var(--foreground); }
+.plugin-configure:focus-visible { outline: 2px solid var(--primary); }
 .plugin-hub-action {
   display: inline-flex;
   justify-content: center;

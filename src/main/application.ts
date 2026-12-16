@@ -27,6 +27,8 @@ import { WorktreeChannel, type WorktreeProblem, type WorktreeStartRequest, type 
 import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
 import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
   type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
+import { WebFetchMode, WebSearchSettingsChannel } from '../shared/plugins/web-search.js';
+import { loadWebSearchSettings } from './plugins/web-search/settings.js';
 import { Attachments, previewLocalFile } from './cowork/attachments.js';
 import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork/sessionExport/session-export.js';
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
@@ -110,6 +112,7 @@ let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let commandSandbox: Awaited<ReturnType<typeof loadCommandSandbox>>;
 let runtimeSettings: Awaited<ReturnType<typeof loadRuntimeSettings>>;
+let webSearchSettings: Awaited<ReturnType<typeof loadWebSearchSettings>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
 let outboundHeaderPolicy: ReturnType<typeof createOutboundHeaderPolicy>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
@@ -261,7 +264,11 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   }
   const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions'];
   if (!temporary) targets.push(...extensions.enabledHttpEndpoints());
+  const webSearch = temporary ? undefined : webSearchSettings.launch();
+  if (webSearch?.search) targets.push(webSearch.search.endpoint);
+  if (webSearch?.fetch?.kind === WebFetchMode.Service) targets.push(webSearch.fetch.endpoint);
   const bootstrap = {
+    webSearch,
     credentials: temporary ? {} : extensions.credentials(),
     outboundHeaders: [...new Set(targets)].flatMap(target => {
       const headers = outboundHeaderPolicy.headers(target);
@@ -281,7 +288,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
 
 function launch() {
   if (closing || host) return;
-  const selected = models.launch(layout.harness);
+  const selected = models.launch(layout.harness, runtimeSettings.current().subagentModelId);
   if (!selected) return;
   const launchedAt = performance.now();
   const elapsed = () => Math.round(performance.now() - launchedAt);
@@ -443,6 +450,14 @@ async function connectRenderer() {
     return runtimeSettings.current();
   });
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
+  listen(WebSearchSettingsChannel, async input => {
+    if (input !== undefined) await reconfigure(() => {
+      if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      if (!confirmDiscardDrawings()) throw new Error('Unsaved drawing');
+      return webSearchSettings.save(input);
+    });
+    return webSearchSettings.current();
+  });
   listen(OutboundHeaderChannel, async update => {
     if (update !== undefined) await reconfigure(() => outboundHeaders.save(update));
     return outboundHeaders.current();
@@ -998,6 +1013,12 @@ async function connectRenderer() {
     await reconfigure(() => {
       if ((change as { auth?: unknown })?.auth === 'OAuth' && epoch !== cancelEpoch)
         throw new Error('Authorization cancelled');
+      const settingsChange = change as { type?: unknown; id?: unknown };
+      if (settingsChange?.type === 'configure' && extensions.list().some(item =>
+        item.kind === 'plugin' && item.id === settingsChange.id && item.enabled)) {
+        if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+        if (!confirmDiscardDrawings()) throw new Error('Unsaved drawing');
+      }
       return extensions.change(win, change);
     });
     return extensions.list();
@@ -1009,7 +1030,11 @@ async function connectRenderer() {
     jobs.decide(runId, id, allow);
     return request(host, { type: 'approve', runId, id, allow }).then(() => true, () => false);
   });
-  listen(Channel.Configure, input => reconfigure(() => models.save(input as ModelChange)));
+  listen(Channel.Configure, input => reconfigure(async () => {
+    const { subagentModelId } = runtimeSettings.current();
+    const previous = models.subagentRoute(subagentModelId);
+    return await models.save(input as ModelChange) || models.subagentRoute(subagentModelId) !== previous;
+  }));
   const materializeWorktree = connectWorktrees(win, listen, layout, testing, { workspace: () => models.workspace });
   listen(WorktreeChannel.Start, async input => {
     const { sessionId, action, text, tokens } = (input ?? {}) as Partial<WorktreeStartRequest>;
@@ -1250,6 +1275,7 @@ async function start(test?: DesktopTest) {
   proxies = await loadProxySettings(layout.settings, layout.browser);
   commandSandbox = await loadCommandSandbox(layout.settings, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
   runtimeSettings = await loadRuntimeSettings(layout.settings);
+  webSearchSettings = await loadWebSearchSettings(layout.settings);
   outboundHeaders = await loadOutboundHeaders(layout.settings);
   try {
     const { enabled } = JSON.parse(readFileSync(resolve(layout.settings, 'computer.json'), 'utf8'));

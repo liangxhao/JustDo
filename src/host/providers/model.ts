@@ -109,6 +109,16 @@ export async function installModel(ctx: Context, options: import('../../shared/p
       url.search || url.hash || !key?.trim() || !model) {
     throw new Error('Set HARNESS_BASE_URL, HARNESS_API_KEY and HARNESS_MODEL to configure an internal model.');
   }
+  const subagentSelection = process.env.HARNESS_SUBAGENT_MODEL;
+  delete process.env.HARNESS_SUBAGENT_MODEL;
+  const subagent = subagentSelection
+    ? JSON.parse(subagentSelection) as { model: string; contextWindow?: number; imageInput?: boolean } : undefined;
+  const models: PiAI.PiAiModelProfile[] = [{
+    id: model, input: options.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: options.contextWindow,
+  }];
+  if (subagent) models.push({
+    id: subagent.model, input: subagent.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: subagent.contextWindow,
+  });
   const provider = COMPLETIONS_PROVIDER;
   const headers = customHeaders();
   installRequestHeaders(ctx, url, rules, !!headers);
@@ -119,7 +129,7 @@ export async function installModel(ctx: Context, options: import('../../shared/p
         apiKeyEnv: 'HARNESS_API_KEY',
         baseURL: url.href,
         headers,
-        models: [{ id: model, input: options.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: options.contextWindow }],
+        models,
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
         streamIdleTimeoutMs: runtime.streamIdleSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },
@@ -129,6 +139,7 @@ export async function installModel(ctx: Context, options: import('../../shared/p
   const info = await ctx.llm.resolveModelInfo(provider, model);
   return {
     agentOptions: { provider, model, maxTokens: runtime.maxOutputTokens ?? undefined },
+    subagentOptions: subagent ? { provider, model: subagent.model } : undefined,
     contextModel: {
       provider, model, contextWindow: info.context?.contextWindow,
       estimatedWindow: options.contextWindow === undefined,

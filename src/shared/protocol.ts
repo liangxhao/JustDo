@@ -319,6 +319,8 @@ export interface ExtensionInfo {
   description: string;
   version?: string;
   bundleComponents?: { id: string; name: string; enabled: boolean }[];
+  configurationFields?: import('./plugins/extension-configuration.js').ExtensionConfigurationField[];
+  configurationRevision?: string;
   directory?: boolean;
   canOpenFolder?: boolean;
   stdio?: { command: string; args: string[]; cwd?: string };
@@ -336,6 +338,7 @@ export const BundledExtensionFolder = {
 
 export type ExtensionChange =
   | { type: 'import'; kind: 'plugin' | 'skill'; id?: string; directory?: boolean }
+  | { type: 'configure'; id: string; revision: string; changes: import('./plugins/extension-configuration.js').ExtensionConfigurationChange[] }
   | { type: 'connect'; name: string; url: string; id?: string; stdio?: ExtensionInfo['stdio']; auth?: string; secret?: string; oauth?: McpOAuthConfig }
   | { type: 'cancelAuthorization' }
   | { type: 'revoke'; id: string }

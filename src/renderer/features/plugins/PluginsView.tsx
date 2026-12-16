@@ -1,6 +1,6 @@
 import {
-  BoltIcon, CalendarDaysIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon,
-  CommandLineIcon, ComputerDesktopIcon, DocumentDuplicateIcon, FlagIcon, FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon,
+  ArrowPathRoundedSquareIcon, BoltIcon, CalendarDaysIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ClipboardDocumentListIcon,
+  CommandLineIcon, ComputerDesktopIcon, DocumentDuplicateIcon, FlagIcon, FolderOpenIcon, GlobeAltIcon, MagnifyingGlassIcon, PuzzlePieceIcon, SparklesIcon, Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import { useState } from 'react';
 
@@ -9,9 +9,11 @@ import { PRODUCT_NAME } from '@shared/productMetadata';
 import { DrawioIcon } from '../../../../plugins/extensions/drawio/icon';
 import { i18nService } from '@/services/i18n';
 import { ExtensionManager } from '@/features/plugins/extensions/ExtensionsManager';
-import { PluginCard, PluginDetail, PluginGroup, PluginState, type PluginTone } from '@/features/plugins/shared/plugin-hub';
+import { PluginCard, PluginConfigureButton, PluginDetail, PluginGroup, PluginState, type PluginTone } from '@/features/plugins/shared/plugin-hub';
 import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
 import type { Reference } from '@/features/cowork/components/composer/references';
+import type { ComputerSettingsControl } from '@/features/settings/computer/useComputerSettings';
+import type { SettingsTarget } from '@/features/settings/Settings';
 
 const copy = {
   zh: {
@@ -22,7 +24,12 @@ const copy = {
     unavailable: '当前会话未注册',
     browser: 'Browser Control', web: '助手经确认后可操作内置浏览器、已共享的 Chrome 标签页和本轮任务标签页。',
     drawing: '离线绘图扩展，支持编辑 .drawio 文件。助手可生成图表，并在获得确认后读取或修改当前画布。',
-    computer: '电脑操控', control: '使用 DeepSeek Harness 官方组件查看和操作经授权的 Windows 应用。',
+    computer: '自动电脑操作', control: '允许助手在你确认后操作 Windows 应用程序。',
+    computerWindows: '仅在 Windows 可用', computerLoadFailed: '无法读取自动电脑操作设置。', computerSaveFailed: '无法保存自动电脑操作设置。',
+    subagent: '子智能体', subagentSettings: '配置只读子任务的运行限制和模型。',
+    webTools: '网页搜索与获取', webSettings: '为助手配置网页搜索和网页正文获取服务。',
+    agentLoop: 'Agent 循环', agentLoopSettings: '设置每一步最多可并行运行多少个工具调用。',
+    shell: '终端', shellSettings: '设置助手执行命令的时间和输出上限。',
     workspace: '工作目录工具', fileTools: '使用 DeepSeek Harness 官方工具读取和搜索所选工作目录中的文件。写入、编辑和运行命令遵循会话权限模式。',
     interactive: '交互问答', questions: '需要补充信息时，助手可以在对话中提问。选择答案或补充文字后继续。',
     checklist: '任务清单', tasks: '助手可以建立任务清单，并随工作进展更新每项任务的状态。',
@@ -45,7 +52,12 @@ const copy = {
     unavailable: 'Unregistered in this session',
     browser: 'Browser Control', web: 'The assistant can use the built-in browser, a shared Chrome tab, or a task tab after approval.',
     drawing: 'An offline drawing extension for .drawio files. The assistant can create diagrams and, with approval, read or edit the open canvas.',
-    computer: 'Computer control', control: 'View and interact with authorized Windows apps using the official DeepSeek Harness components.',
+    computer: 'Computer use', control: 'Allow the assistant to operate Windows apps after your confirmation.',
+    computerWindows: 'Available on Windows', computerLoadFailed: 'Could not load computer use settings.', computerSaveFailed: 'Could not save computer use settings.',
+    subagent: 'Subagent', subagentSettings: 'Configure limits and the model for read-only subtasks.',
+    webTools: 'Web search and fetch', webSettings: 'Configure services for web searches and page content.',
+    agentLoop: 'Agent loop', agentLoopSettings: 'Set the maximum number of tool calls that can run in parallel per step.',
+    shell: 'Shell', shellSettings: 'Set time and output limits for the assistant’s commands.',
     workspace: 'Workspace tools', fileTools: 'Read and search files in the selected folder with official DeepSeek Harness tools. Writes, edits and commands follow the session permission mode.',
     interactive: 'Interactive questions', questions: 'When the assistant needs details, choose an answer or add a note to continue in the chat.',
     checklist: 'Task checklist', tasks: 'The assistant can create a checklist and update the status of each task as it works.',
@@ -73,14 +85,16 @@ type ToggleKey = 'drawEnabled' | 'askEnabled' | 'browserEnabled' | 'todoEnabled'
 type Category = typeof categories[number]['key'];
 type Card = {
   id: string; source: 'harness' | 'desktop'; title: string; description: string;
-  names: readonly string[]; tone: PluginTone; Icon: typeof PuzzlePieceIcon; toggle?: ToggleKey; packages?: readonly string[];
+  names: readonly string[]; tone: PluginTone; Icon: typeof PuzzlePieceIcon;
+  toggle?: ToggleKey; packages?: readonly string[]; setting?: SettingsTarget;
 };
 
-export function Catalog({ model, state, waiting, showBuiltins, reference, onReturn, onToggle, onSettings }: {
+export function Catalog({ model, state, waiting, showBuiltins, reference, computer, onReturn, onToggle, onSettings }: {
   model: ModelInfo; state: Snapshot; waiting: boolean;
   showBuiltins: boolean;
+  computer: ComputerSettingsControl;
   reference?: Reference;
-  onReturn(): void; onToggle(key: ToggleKey): void; onSettings(): void;
+  onReturn(): void; onToggle(key: ToggleKey): void; onSettings(target: SettingsTarget): void;
 }) {
   const t = copy[i18nService.getLanguage()];
   const [category, setCategory] = useState<Category>(reference?.kind === 'skill' ? 'skill' : 'plugin');
@@ -91,6 +105,19 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
   const runtimeLocked = !model.model || applying || active;
   const note = !model.model ? t.configure : applying ? t.applying : active ? t.busy : model.fromEnv ? t.env : '';
   const registered = new Set(state.registeredTools ?? []);
+  const settingCards: Card[] = [
+    { id: 'subagent', source: 'harness', names: ['subagent'], title: t.subagent, description: t.subagentSettings,
+      Icon: Squares2X2Icon, tone: 'violet', setting: 'subagent' },
+    { id: 'web-search', source: 'harness', names: ['web_search', 'web_fetch'], title: t.webTools, description: t.webSettings,
+      Icon: GlobeAltIcon, tone: 'violet', setting: 'web-search' },
+    { id: 'agent-loop', source: 'harness', names: [], title: t.agentLoop, description: t.agentLoopSettings,
+      Icon: ArrowPathRoundedSquareIcon, tone: 'violet', setting: 'agent-loop' },
+    { id: 'terminal', source: 'harness', names: ['pwsh', 'bash'], title: t.shell, description: t.shellSettings,
+      Icon: CommandLineIcon, tone: 'violet', setting: 'terminal' },
+    { id: 'computer', source: 'harness', names: ['cua'], title: t.computer, description: t.control,
+      Icon: ComputerDesktopIcon, tone: 'rose', setting: 'computer',
+      packages: ['@deepseek-ai/dsh-computer-use', '@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-cua-windows'] },
+  ];
   const cards: Card[] = [
     {
       id: BundledExtensionFolder.AskUserQuestion, source: 'harness', names: ['ask_user_question'], title: t.interactive, description: t.questions,
@@ -111,11 +138,6 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
     {
       id: BundledExtensionFolder.Drawio, source: 'desktop', names: ['create_diagram', 'read_diagram', 'update_diagram'],
       title: 'Draw.io', description: t.drawing, Icon: DrawioIcon, tone: 'amber', toggle: 'drawEnabled',
-    },
-    {
-      id: 'computer', source: 'harness', names: ['cua'], title: t.computer, description: t.control,
-      Icon: ComputerDesktopIcon, tone: 'rose',
-      packages: ['@deepseek-ai/dsh-computer-use', '@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-cua-windows'],
     },
     {
       id: 'workspace', source: 'harness', names: ['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash'],
@@ -156,15 +178,17 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
     const index = fields.join(' ').toLowerCase();
     return tokens.every(token => index.includes(token));
   };
-  const visible = cards.filter(card => matches([card.title, card.id, card.description, sourceLabel(card), ...card.names, ...(card.packages ?? [])]))
-    .sort((a, b) => Number(!a.toggle) - Number(!b.toggle) || collator.compare(a.title, b.title) || collator.compare(a.id, b.id));
+  const allCards = [...settingCards, ...cards.toSorted((a, b) =>
+    Number(!a.toggle) - Number(!b.toggle) || collator.compare(a.title, b.title) || collator.compare(a.id, b.id))];
+  const visible = allCards.filter(card => matches([card.title, card.id, card.description, sourceLabel(card), ...card.names,
+    ...(card.packages ?? []), card.id === 'computer' ? '电脑操控 computer control' : '']));
   const drawioMcp = category === 'mcp' ? visible.find(card => card.id === BundledExtensionFolder.Drawio) : undefined;
   const discovered = state.discoveredSkills ?? [];
   const visibleSkills = discovered.filter(skill => matches([skill.name, skill.description]))
     .sort((a, b) => collator.compare(a.name, b.name));
-  const selected = category !== 'skill' ? cards.find(card => card.id === selectedId) : undefined;
+  const selected = category !== 'skill' ? allCards.find(card => card.id === selectedId) : undefined;
   const selectedSkill = category === 'skill' ? discovered.find(skill => skill.name === selectedId) : undefined;
-  const extra = [...registered].filter(name => !cards.some(card => card.names.includes(name)))
+  const extra = [...registered].filter(name => !allCards.some(card => card.names.includes(name)))
     .filter(name => tokens.every(token => name.toLowerCase().includes(token))).sort(collator.compare);
   const pending = active && (state.approval || state.question);
   return <main className="catalog plugin-hub">
@@ -192,7 +216,7 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
             <button type="button" id={state.approval ? 'return-to-approval' : 'return-to-question'} className="plugin-hub-action"
               data-primary="true" onClick={onReturn}>{state.approval ? t.approve : t.answer}</button>
           </div> : note && <div className="plugin-hub-note" role="status">
-            {model.model ? note : <button type="button" className="plugin-hub-action" onClick={onSettings}>{note}</button>}
+            {model.model ? note : <button type="button" className="plugin-hub-action" onClick={() => onSettings('model')}>{note}</button>}
           </div>}
           <ExtensionManager state={state} locked={applying || active} category={category} searchQuery={query}
             hasBuiltinMatches={!!drawioMcp || category === 'plugin' && (visible.length > 0 || extra.length > 0) ||
@@ -211,15 +235,26 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, onRetu
               </PluginGroup>} />
           {category === 'plugin' && visible.length > 0 &&
             <PluginGroup title={t.builtin} count={visible.length} collapsible defaultExpanded={showBuiltins} searching={!!query.trim()}>
+              {computer.failure && visible.some(card => card.id === 'computer') && <div className="plugin-hub-note" role="alert">
+                {computer.failure === 'load' ? t.computerLoadFailed : t.computerSaveFailed}
+              </div>}
               <div className="plugin-hub-grid">
                 {visible.map(card => {
-                  const { id, source, title, description, Icon, tone, toggle } = card;
-                  const loaded = id === 'local-skills' ? state.discoveredSkills !== undefined : card.names.some(name => registered.has(name));
+                  const { id, source, title, description, Icon, tone, toggle, setting } = card;
+                  const loaded = id === 'local-skills' ? state.discoveredSkills !== undefined : id === 'agent-loop'
+                    ? !!state.sessionId && !applying : card.names.some(name => registered.has(name));
+                  const computerStatus = !computer.supported ? t.computerWindows : applying || computer.saving ? t.applying
+                    : loaded ? t.registered : computer.enabled ? t.unavailable : t.disabled;
                   const configured = toggle ? !!model[toggle] : loaded;
                   const status = applying ? t.applying : loaded ? t.registered : !toggle || configured ? t.unavailable : t.disabled;
                   return <PluginCard key={id} id={id} source={source} registered={loaded} title={title}
                     description={description} icon={<Icon aria-hidden="true" />} tone={tone} onOpen={() => setSelectedId(id)}
-                    actions={<PluginState label={title + ' · ' + status} checked={configured} disabled={toggle === 'browserEnabled' ? applying || active : runtimeLocked}
+                    actions={setting ? <>
+                      <PluginConfigureButton name={title} onOpen={() => onSettings(setting)} />
+                      {id === 'computer' && <PluginState label={title + ' · ' + computerStatus} checked={computer.enabled === true}
+                        busy={computer.saving} disabled={applying || active || computer.saving || computer.enabled === undefined}
+                        onToggle={computer.supported ? () => void computer.update(!computer.enabled) : undefined} />}
+                    </> : <PluginState label={title + ' · ' + status} checked={configured} disabled={toggle === 'browserEnabled' ? applying || active : runtimeLocked}
                       locked={!toggle || model.fromEnv} onToggle={toggle ? () => onToggle(toggle) : undefined} />} />;
                 })}
               </div>

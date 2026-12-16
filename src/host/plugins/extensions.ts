@@ -10,7 +10,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
 import type { Installed } from '../../node/plugins/store.js';
-import { bundleComponents, bundlePath } from '../../node/plugins/bundle.js';
+import { bundleComponents, bundlePath, readExtensionConfigurationManifest } from '../../node/plugins/bundle.js';
+import { extensionConfigurationForMount } from '../../node/plugins/extension-configuration.js';
 import { scope } from '../../node/plugins/mcp.js';
 import { readView } from './mcp-history.js';
 import { mcpAppLeases, type McpAppLaunch } from './mcp-app-lease.js';
@@ -317,7 +318,8 @@ export async function registerExtensions(ctx: Context, entries: Installed[],
             fibers.push(ctx.plugin(await importPlugin(location), row.config));
           }
         } else {
-          fibers.push(ctx.plugin(await importPlugin(pathToFileURL(file(item.source)).href)));
+          const config = extensionConfigurationForMount(readExtensionConfigurationManifest(root, item), item.configuration ?? {});
+          fibers.push(ctx.plugin(await importPlugin(pathToFileURL(file(item.source)).href), Object.keys(config).length ? config : undefined));
         }
       } else {
         const location = 'data:text/javascript;base64,' + Buffer.from(item.source).toString('base64');

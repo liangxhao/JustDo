@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { WebSearchSettingsChannel } from '../../shared/plugins/web-search.js';
 
 import { Channel, SendReceipt, SessionInspection, SteerReceipt, type SubtaskViewUpdate } from '../../shared/protocol.js';
 import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
@@ -36,6 +37,7 @@ const api: Window['harness'] = {
   computer: change => ipcRenderer.invoke(Channel.Computer, change),
   commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   runtimeSettings: input => ipcRenderer.invoke(RuntimeSettingsChannel, input),
+  webSearchSettings: input => ipcRenderer.invoke(WebSearchSettingsChannel, input),
   preset: (sessionId, input) => ipcRenderer.invoke(PresetChannel, input, sessionId),
   background: (sessionId, action) => ipcRenderer.invoke(BackgroundChannel, action, sessionId),
   schedules: (sessionId, action) => ipcRenderer.invoke(ScheduleChannel, action, sessionId),
