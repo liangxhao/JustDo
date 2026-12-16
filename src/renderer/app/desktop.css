@@ -156,6 +156,30 @@
   box-shadow: 0 2px 7px rgb(0 0 0 / 5%);
 }
 .input-box:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
+.composer-prompt[data-command] {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.composer-prompt[data-command] #prompt { flex: 1; min-width: 0; }
+#composer-goal-token {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 20px;
+}
+#composer-goal-token svg { width: 12px; height: 12px; color: var(--text-secondary); }
+#composer-goal-token:hover:enabled { border-color: var(--primary); }
+.home-column .composer-prompt[data-command] { padding-inline-start: 16px; }
+.home-column #composer-goal-token { margin-block-start: 8px; }
+.home-column .composer-prompt[data-command] #prompt { padding-inline-start: 0; }
 #prompt {
   display: block;
   width: 100%;

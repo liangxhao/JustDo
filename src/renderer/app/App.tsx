@@ -1,7 +1,7 @@
 import './desktop.css';
 import '@/shared/components/dialogs.css';
 
-import { ArrowUpIcon, FolderIcon } from '@heroicons/react/24/outline';
+import { ArrowUpIcon, FolderIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import logo from '../../../resources/icons/logo.png';
@@ -27,7 +27,7 @@ import { ComposerPermissionPicker } from '@/features/cowork/components/composer/
 import { useComposerSuggestions } from '@/features/cowork/components/composer/composer-suggestions';
 import type { Reference } from '@/features/cowork/components/composer/references';
 import { PlanModeChip, PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
-import { planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
+import { type ComposerCommand, planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
 import { isPresetCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
 import { Conversation } from '@/features/cowork/components/chat/conversation';
@@ -69,7 +69,8 @@ const labels = {
     setup: '先在设置中连接模型，即可开始对话。', help: '把想做的事告诉我，我们一起慢慢完成。',
     greetings: ['夜深了，事情做不完也可以明天继续', '早上好，新的一天，从一件小事开始',
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
-    planDraft: '描述你想规划的任务', presetFailed: '操作未完成，请重试。',
+    planDraft: '描述你想规划的任务', goalDraft: '描述你想完成的目标', removeGoal: '移除 /goal 命令',
+    goalAttachments: '请移除附件后发送目标。', presetFailed: '操作未完成，请重试。',
     compacted: '已压缩上下文。', nothingToCompact: '暂无可压缩的历史消息。', compactFailed: '上下文压缩未完成。',
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
@@ -97,7 +98,8 @@ const labels = {
     setup: 'Connect a model in Settings to start chatting.', help: 'Tell me what you’d like to do and we can work through it together.',
     greetings: ['It’s late. We can pick this up tomorrow.', 'Good morning, let’s start with one small thing.',
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
-    planDraft: 'Describe the task you want to plan', presetFailed: 'The action did not complete. Try again.',
+    planDraft: 'Describe the task you want to plan', goalDraft: 'Describe your goal', removeGoal: 'Remove the /goal command',
+    goalAttachments: 'Remove the attachments to submit the goal.', presetFailed: 'The action did not complete. Try again.',
     compacted: 'Context compacted.', nothingToCompact: 'There is no history to compact yet.', compactFailed: 'Context compaction did not complete.',
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
@@ -121,6 +123,8 @@ function greetingIndex() {
   const hour = new Date().getHours();
   return hour < 5 || hour >= 23 ? 0 : hour < 11 ? 1 : hour < 14 ? 2 : hour < 18 ? 3 : 4;
 }
+
+type ComposerDraft = { text: string; command?: '/goal' };
 
 export function Desktop() {
   const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget } = usePreferences();
@@ -153,7 +157,7 @@ export function Desktop() {
   const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string }>();
   const [waiting, setWaiting] = useState(false);
   const [browserOwner, keepBrowser] = useState('');
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [queued, setQueued] = useState<{ sessionId: string; runId: string; text: string; files: SelectedAttachment[] }>();
   const consumed = useRef<typeof queued>();
   const [fileDrafts, setFileDrafts] = useState<Record<string, SelectedAttachment[]>>({});
@@ -173,7 +177,6 @@ export function Desktop() {
   const ready = configured && state?.status === Status.Ready && !waiting;
   const busy = state?.status === Status.Running || state?.status === Status.Stopping;
   const planning = planModeEnabled(state?.preset?.plan);
-  const promptLabel = planning ? t.planDraft : t.draft;
   const modelSwitchBlocked = waiting || busy || state?.status === Status.Starting;
   const locked = !configured || modelSwitchBlocked;
   useLayoutEffect(() => {
@@ -197,7 +200,10 @@ export function Desktop() {
   }, [t.failed]);
 
   const restoreDraft = useCallback((message: NonNullable<typeof queued>) => {
-    setDrafts(current => ({ ...current, [message.sessionId]: [message.text, current[message.sessionId]].filter(Boolean).join('\n\n') }));
+    setDrafts(current => ({
+      ...current, [message.sessionId]: { ...current[message.sessionId],
+        text: [message.text, current[message.sessionId]?.text].filter(Boolean).join('\n\n') },
+    }));
     if (message.files.length) setFileDrafts(current => ({
       ...current, [message.sessionId]: [...message.files, ...(current[message.sessionId] ?? [])],
     }));
@@ -276,6 +282,9 @@ export function Desktop() {
   }, [settings, showingChat, ready, state?.sessionId]);
 
   const draftId = state?.sessionId;
+  const composerDraft = draftId ? drafts[draftId] : undefined;
+  const goalCommand = composerDraft?.command;
+  const promptLabel = goalCommand ? t.goalDraft : planning ? t.planDraft : t.draft;
   useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, model?.workspace, composerVisible]);
   const [goalEditor, showGoalEditor] = useState<string>();
   useEffect(() => {
@@ -284,7 +293,9 @@ export function Desktop() {
   }, [composerVisible, draftId]);
   const appendDraft = useCallback((text: string) => {
     if (!draftId) return;
-    setDrafts(current => ({ ...current, [draftId]: [current[draftId], text].filter(Boolean).join('\n\n') }));
+    setDrafts(current => ({ ...current, [draftId]: {
+      ...current[draftId], text: [current[draftId]?.text, text].filter(Boolean).join('\n\n'),
+    } }));
     prompt.current?.focus();
   }, [draftId]);
 
@@ -298,13 +309,33 @@ export function Desktop() {
     void api.extensions().then(rows => { if (live) setExtensions(rows); }, () => {});
     return () => { live = false; };
   }, [api, draftId, plugins]);
+  function chooseComposerCommand(command: ComposerCommand, remainingDraft?: string) {
+    if (!draftId || !ready || !composerVisible || pending.current) return;
+    if (command.name === 'goal') {
+      showGoalEditor(undefined);
+      setComposerFeedback(undefined);
+      setDrafts(current => ({ ...current, [draftId]: {
+        text: remainingDraft ?? current[draftId]?.text ?? '', command: '/goal',
+      } }));
+      prompt.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (remainingDraft !== undefined) {
+      setDrafts(current => ({ ...current, [draftId]: { text: remainingDraft } }));
+    }
+    void perform(async () => { await runComposerCommand(command.line); });
+  }
+
   const commands = presetCommands(state?.preset, language);
   const suggestions = useComposerSuggestions({
-    value: draftId ? drafts[draftId] ?? '' : '',
+    value: composerDraft?.text ?? '',
     input: prompt,
-    setValue: text => { if (draftId) setDrafts(current => ({ ...current, [draftId]: text })); },
+    setValue: text => {
+      if (draftId) setDrafts(current => ({ ...current, [draftId]: { ...current[draftId], text } }));
+    },
+    chooseCommand: chooseComposerCommand,
     workspace: model?.workspace,
-    commands,
+    commands: goalCommand ? [] : commands,
     references: [
       ...(state?.sessions ?? []).filter(row => !row.archived && row.title).map(row => ({ kind: 'session' as const, id: row.id, label: row.title })),
       ...(state?.discoveredSkills ?? []).map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
@@ -345,13 +376,15 @@ export function Desktop() {
   const { sessionId, sessions = [], runId, question, approval, messages, status } = state;
   const title = sessions.find(row => row.id === sessionId)?.title ||
     messages.find(row => row.role === 'user')?.text || t.newChat;
-  const draft = drafts[sessionId] ?? '';
+  const draft = composerDraft?.text ?? '';
   const files = fileDrafts[sessionId] ?? [];
   const queuedHere = queued?.sessionId === sessionId ? queued : undefined;
   const attachmentCount = files.length + (queuedHere?.files.length ?? 0);
-  const canAttach = configured && !waiting && (ready || status === Status.Running);
-  const canSubmit = ready && (!!draft.trim() || files.length > 0);
-  const canQueue = status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
+  const canAttach = !goalCommand && configured && !waiting && (ready || status === Status.Running);
+  const goalLine = goalCommand && draft.trim() ? goalCommand + ' ' + draft.trim().replace(/\s+/gu, ' ') : undefined;
+  const canSubmit = ready && (goalCommand ? !files.length && !!state.preset?.plan && isPresetCommand(goalLine)
+    : !!draft.trim() || files.length > 0);
+  const canQueue = !goalCommand && status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const workspacePicker = workspaceAnchor && !locked && !settings;
   const workspacePath = model.workspace;
   const workspaceName = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) || workspacePath;
@@ -366,7 +399,7 @@ export function Desktop() {
   function queueDraft() {
     if (!canQueue || !runId || pending.current) return;
     setQueued({ sessionId, runId, text: draft.trim(), files });
-    setDrafts(current => ({ ...current, [sessionId]: '' }));
+    setDrafts(current => ({ ...current, [sessionId]: { text: '' } }));
     if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
     prompt.current?.focus();
   }
@@ -406,10 +439,6 @@ export function Desktop() {
 
   async function runComposerCommand(line: string) {
     setComposerFeedback(undefined);
-    if (line === '/goal' && state?.preset?.plan) {
-      showGoalEditor(sessionId);
-      return true;
-    }
     const compact = line === '/compact';
     try {
       const feedback = await api.preset(sessionId, line);
@@ -417,6 +446,7 @@ export function Desktop() {
       if (compact) setComposerFeedback({
         sessionId, text: feedback.sourceEventSeq === undefined ? t.nothingToCompact : t.compacted,
       });
+      else if (line === '/goal' && feedback.text) setComposerFeedback({ sessionId, text: feedback.text });
       return true;
     } catch {
       setComposerFeedback({ sessionId, text: compact ? t.compactFailed : t.presetFailed });
@@ -424,18 +454,24 @@ export function Desktop() {
     }
   }
 
+  function removeGoalCommand() {
+    setComposerFeedback(undefined);
+    setDrafts(current => ({ ...current, [sessionId]: { text: current[sessionId]?.text ?? '' } }));
+    prompt.current?.focus({ preventScroll: true });
+  }
+
   function submit() {
     if (!canSubmit) return;
     void perform(async () => {
-      const text = draft.trim();
-      if (state?.preset && !files.length && isPresetCommand(text)) {
+      const text = goalLine ?? draft.trim();
+      if (state.preset && !files.length && isPresetCommand(text)) {
         if (!await runComposerCommand(text)) return;
       } else if (await api.send(text, sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
         setNotice(attachmentError());
         return;
       }
       if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
-      setDrafts(current => current[sessionId] === draft ? { ...current, [sessionId]: '' } : current);
+      setDrafts(current => current[sessionId] === composerDraft ? { ...current, [sessionId]: { text: '' } } : current);
     });
   }
 
@@ -786,26 +822,39 @@ export function Desktop() {
                   setFileDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ?? []).filter(file => file.token !== token) }));
                 })} />}
               {suggestions.menu}
-              <textarea {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1} value={draft} disabled={!ready && !busy}
-                placeholder={promptLabel} aria-label={promptLabel} onPaste={event => {
-                  if (!event.clipboardData.files.length) return;
-                  event.preventDefault();
-                  importAttachments(event.clipboardData.files);
-                }} onChange={event => {
-                  const text = event.target.value;
-                  setComposerFeedback(undefined);
-                  setDrafts(current => ({ ...current, [sessionId]: text }));
-                  suggestions.updateCaret(event.currentTarget);
-                }} onKeyDown={event => {
-                  if (suggestions.onKeyDown(event)) return;
-                  if ((busy && !canQueue) || !meetsSendShortcut(event, shortcuts) || event.defaultPrevented ||
-                    event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-                  event.preventDefault();
-                  if (!event.repeat) {
-                    if (busy) queueDraft();
-                    else submit();
-                  }
-                }} />
+              <div className="composer-prompt" data-command={goalCommand}>
+                {goalCommand && <button id="composer-goal-token" type="button" disabled={!ready && !busy}
+                  title={t.removeGoal} aria-label={t.removeGoal} onClick={removeGoalCommand}>
+                  <span>{goalCommand}</span><XMarkIcon aria-hidden="true" />
+                </button>}
+                <textarea {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1}
+                  value={draft} disabled={!ready && !busy} maxLength={goalCommand ? 4000 : undefined}
+                  placeholder={promptLabel} aria-label={promptLabel} onPaste={event => {
+                    if (!event.clipboardData.files.length) return;
+                    event.preventDefault();
+                    importAttachments(event.clipboardData.files);
+                  }} onChange={event => {
+                    const text = event.target.value;
+                    setComposerFeedback(undefined);
+                    setDrafts(current => ({ ...current, [sessionId]: { ...current[sessionId], text } }));
+                    suggestions.updateCaret(event.currentTarget);
+                  }} onKeyDown={event => {
+                    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                    if (goalCommand && event.key === 'Backspace' && !event.currentTarget.selectionStart &&
+                        !event.currentTarget.selectionEnd && !event.repeat) {
+                      event.preventDefault();
+                      removeGoalCommand();
+                      return;
+                    }
+                    if (suggestions.onKeyDown(event)) return;
+                    if ((busy && !canQueue) || !meetsSendShortcut(event, shortcuts)) return;
+                    event.preventDefault();
+                    if (!event.repeat) {
+                      if (busy) queueDraft();
+                      else submit();
+                    }
+                  }} />
+              </div>
               <div className="controls">
                 <div className="composer-leading">
                   <ComposerAddMenu key={'add:' + sessionId} canAttach={composerVisible && canAttach} attachmentCount={attachmentCount}
@@ -813,11 +862,7 @@ export function Desktop() {
                       appendAttachments(await api.attach(sessionId));
                     }, attachmentError())}
                     commands={ready && composerVisible ? commands : []}
-                    chooseCommand={command => {
-                      if (!ready || !composerVisible || pending.current) return;
-                      if (command.name === 'goal') showGoalEditor(sessionId);
-                      else void perform(async () => { await runComposerCommand(command.line); });
-                    }} />
+                    chooseCommand={chooseComposerCommand} />
                   <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
                     disabled={!ready || !composerVisible}
                     choose={mode => { void perform(() => api.permissionMode(sessionId, mode)); }} />
@@ -845,8 +890,10 @@ export function Desktop() {
                   </span>}
                 </div>
               </div>
-              {composerFeedback?.sessionId === sessionId &&
-                <output className="composer-command-feedback" role="status">{composerFeedback.text}</output>}
+              {goalCommand && files.length > 0
+                ? <output className="composer-command-feedback" role="status">{t.goalAttachments}</output>
+                : composerFeedback?.sessionId === sessionId &&
+                  <output className="composer-command-feedback" role="status">{composerFeedback.text}</output>}
             </div>
           </ComposerColumn>
         </div>
@@ -880,7 +927,9 @@ export function Desktop() {
         onPlugins={() => { revealBuiltinPlugins(true); setPluginReference(undefined); setPage('plugins'); }}
         onBrowserSettings={showSettings}
         onDraft={(value: string, images?: SelectedAttachment[]) => {
-          if (value) setDrafts(current => ({ ...current, [sessionId]: (current[sessionId] ? current[sessionId] + '\n' : '') + value }));
+          if (value) setDrafts(current => ({ ...current, [sessionId]: {
+            ...current[sessionId], text: [current[sessionId]?.text, value].filter(Boolean).join('\n'),
+          } }));
           if (images) appendAttachments(images);
           requestAnimationFrame(() => prompt.current?.focus());
         }}

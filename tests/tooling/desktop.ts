@@ -32,7 +32,7 @@ import { verifySchedules } from '../renderer/schedules.js';
 import { verifyAssistants } from '../renderer/assistants.js';
 import { verifyFilePreviews, verifyFiles } from '../workspace-window/files.js';
 import { verifyChatNavigation } from '../renderer/chat-navigation.js';
-import { verifyComposerCommands } from '../renderer/composer-commands.js';
+import { verifyComposerCommands, verifyComposerGoalSubmission } from '../renderer/composer-commands.js';
 import { verifyTerminal } from '../workspace-window/terminal.js';
 import { verifyModels } from '../renderer/models.js';
 import { verifyPermissions } from '../runtime/permissions.js';
@@ -1774,6 +1774,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await send('验证本机技能');
       assert.equal(await reply(1), '已收到工具结果');
       assert.ok(model.fileResult.includes(body));
+      await click('#new-session:enabled');
+      await check('new conversation for native goal verification', "q('#prompt:enabled') && !root");
+      await verifyComposerGoalSubmission({ run, click, check });
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

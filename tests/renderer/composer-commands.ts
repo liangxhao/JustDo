@@ -96,10 +96,16 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   })()`);
   await capture('desktop-composer-commands.png');
   await click('#composer-command-goal');
-  await check('goal menu entry opens its objective editor', `
-    !q('.composer-add-menu') && q('.preset-goal textarea:enabled') === document.activeElement && ` + draftKept);
-  await click('#close-goal-editor');
-  await check('closing the goal editor preserves the draft', `!q('.preset-goal') && ` + draftKept);
+  await check('goal menu entry inserts an inline command and keeps the draft focused', `
+    !q('.composer-add-menu, .preset-goal') && q('#composer-goal-token')?.textContent === '/goal' &&
+    q('#prompt:enabled') === document.activeElement && ` + draftKept);
+  await run(`(() => {
+    const prompt = q('#prompt');
+    prompt.setSelectionRange(0, 0);
+    prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+  })()`);
+  await check('Backspace at the beginning removes the entire command and keeps the draft',
+    `!q('#composer-goal-token') && ` + draftKept);
   await pick('plan');
   await check('plan from plus changes native plan mode without sending the draft', `
     q('#composer-permission-picker').parentElement.nextElementSibling === q('#preset-plan-status:enabled') &&
@@ -122,5 +128,52 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   await check('typed slash still offers the same commands', `
     ['/compact', '/goal', '/plan'].every(command => q('#composer-suggestions')?.textContent.includes(command))
   `);
+  const selectSuggestion = (line: string) => run(`[...q('#composer-suggestions').querySelectorAll('[role=option]')]
+    .find(row => row.querySelector('span').textContent === ${JSON.stringify(line)}).click()`);
+  const complete = async (prefix: string, line: string) => {
+    await check('the composer is ready for ' + line, "q('#prompt:enabled')");
+    await run(`(() => {
+      const prompt = q('#prompt');
+      prompt.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(
+        prompt, ${JSON.stringify(prefix + ' 保留的对话草稿')});
+      prompt.setSelectionRange(${prefix.length}, ${prefix.length});
+      prompt.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    })()`);
+    await check('slash menu offers ' + line, `[...q('#composer-suggestions')?.querySelectorAll('[role=option]') ?? []]
+      .some(row => row.querySelector('span').textContent === ${JSON.stringify(line)})`);
+    await run("q('#prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+  };
+  await complete('/pl', '/plan');
+  await check('plan from slash completion activates planning and retains the draft',
+    `q('#preset-plan-status:enabled') && !q('.preset-goal') && (await window.harness.state()).preset?.plan?.active && ` + draftKept);
+  await complete('/pl', '/plan off');
+  await check('plan off from slash completion leaves planning and retains the draft',
+    `!q('#preset-plan-status') && (await window.harness.state()).preset?.plan?.active === false && ` + draftKept);
+  await complete('/co', '/compact');
+  await check('compact from slash completion runs separately from the draft',
+    `q('.input-box .composer-command-feedback')?.textContent === '暂无可压缩的历史消息。' && ` + draftKept);
+
+  await run("(() => { q('#prompt').focus(); input('#prompt', '/'); })()");
+  await check('goal shortcut is available', "q('#composer-suggestions')?.textContent.includes('/goal')");
+  await selectSuggestion('/goal');
+  await check('slash completion inserts the same empty command token',
+    "q('#composer-goal-token')?.textContent === '/goal' && q('#prompt').value === '' && q('#send button:disabled')");
+  await run("input('#prompt', '整理本周交付清单')");
+  await check('a goal with text can be sent', "q('#send button:enabled') && q('#composer-goal-token')");
+  await capture('desktop-composer-goal.png');
+  await click('#composer-goal-token');
+  await check('removing the goal tag keeps the text', "!q('#composer-goal-token') && q('#prompt').value === '整理本周交付清单'");
   await run("input('#prompt', '')");
+}
+
+export async function verifyComposerGoalSubmission({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>) {
+  await click('#composer-add:enabled');
+  await click('#composer-command-goal');
+  await run("input('#prompt', '整理本周交付清单')");
+  await click('#send button:enabled');
+  await check('sending the command creates the native goal and clears the composer', `
+    !q('#composer-goal-token, .preset-goal') && q('#prompt').value === '' &&
+    (await window.harness.state()).preset?.goal?.objective === '整理本周交付清单'
+  `);
 }

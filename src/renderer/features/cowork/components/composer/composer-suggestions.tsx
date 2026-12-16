@@ -7,7 +7,8 @@ import type { ComposerCommand } from './presets/preset-commands';
 import './composer-suggestions.css';
 
 type FileEntry = { name: string; directory: boolean };
-type Suggestion = { key: string; label: string; detail?: string; insert: string; directory?: boolean };
+type Suggestion = { key: string; label: string; detail?: string } &
+  ({ command: ComposerCommand } | { insert: string; directory?: boolean });
 
 const labels = {
   zh: { commands: '快捷命令', references: '引用', session: '会话', plugin: '插件', skill: '技能', directory: '文件夹', file: '文件',
@@ -16,10 +17,11 @@ const labels = {
     file: 'File', ongoing: 'Loading files…', failed: 'Could not read this folder' },
 };
 
-export function useComposerSuggestions({ value, input, setValue, workspace, references, commands, disabled }: {
+export function useComposerSuggestions({ value, input, setValue, chooseCommand, workspace, references, commands, disabled }: {
   value: string;
   input: RefObject<HTMLTextAreaElement>;
   setValue(text: string): void;
+  chooseCommand(command: ComposerCommand, remainingDraft: string): void;
   workspace?: string;
   references: readonly Reference[];
   commands: readonly ComposerCommand[];
@@ -53,7 +55,7 @@ export function useComposerSuggestions({ value, input, setValue, workspace, refe
   if (active?.kind === 'command') {
     for (const command of commands) {
       if (!command.name.toLocaleLowerCase().startsWith(query)) continue;
-      result.push({ key: command.name, label: command.line, detail: command.label, insert: command.line });
+      result.push({ key: command.name, label: command.line, detail: command.label, command });
     }
   } else if (active?.kind === 'reference') {
     if (boundary < 0) {
@@ -89,6 +91,14 @@ export function useComposerSuggestions({ value, input, setValue, workspace, refe
   function accept(row: Suggestion) {
     if (!active) return;
     const tail = value.slice(active.end);
+    if ('command' in row) {
+      chooseCommand(row.command, tail.replace(/^[ \t]/u, ''));
+      setCaret(0);
+      pick(undefined);
+      requestAnimationFrame(() => input.current?.setSelectionRange(0, 0));
+      return;
+    }
+
     const space = !row.directory && !/^\s/u.test(tail) ? ' ' : '';
     const next = value.slice(0, active.start) + row.insert + space + tail;
     const place = active.start + row.insert.length + space.length;
