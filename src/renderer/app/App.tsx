@@ -374,7 +374,7 @@ export function Desktop() {
     workspace: model?.workspace,
     commands: goalCommand ? [] : commands,
     references: [
-      ...(state?.sessions ?? []).filter(row => !row.archived && row.title).map(row => ({ kind: 'session' as const, id: row.id, label: row.title })),
+      ...(state?.sessions ?? []).flatMap(row => !row.archived && row.title ? [{ kind: 'session' as const, id: row.id, label: row.title }] : []),
       ...(state?.discoveredSkills ?? []).map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
       ...extensions.filter(row => row.enabled && row.kind === 'skill' && !state?.discoveredSkills?.some(skill => skill.name === row.name))
         .map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
@@ -411,8 +411,7 @@ export function Desktop() {
   </div>;
 
   const { sessionId, sessions = [], runId, question, approval, messages, status } = state;
-  const title = sessions.find(row => row.id === sessionId)?.title ||
-    messages.find(row => row.role === 'user')?.text || t.newChat;
+  const title = sessions.find(row => row.id === sessionId)?.title || t.newChat;
   const draft = composerDraft?.text ?? '';
   const files = fileDrafts[sessionId] ?? [];
   const queuedHere = queued?.sessionId === sessionId ? queued : undefined;
@@ -786,7 +785,8 @@ export function Desktop() {
           setModel(next);
         });
       }} onSettings={() => showSettings('model')} />}
-    {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId} sessionTitle={title}
+    {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId}
+      sessionTitle={id => id === sessionId ? title : sessions.find(row => row.id === id)?.title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
       canRun={canRunSchedule} awaitingUser={!!(question || approval)}
       sessionRunning={id => id === sessionId ? busy : sessions.some(row => row.id === id && row.running)}

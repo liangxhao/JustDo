@@ -10,6 +10,7 @@ import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { loadRuntimeSettings } from '../../src/main/ipc/cowork/runtime-settings.js';
 import type { ModelInfo } from '../../src/shared/protocol.js';
 import { runtimeSettingsDefaults, type RuntimeSettings } from '../../src/shared/agents/runtime-settings.js';
+import { sessionTitleRequestContent } from './session-titles.js';
 
 interface Controls {
   run<T = void>(code: string): Promise<T>;
@@ -41,16 +42,27 @@ export async function verifyModels({ run, click, check, capture, restart, direct
   let stalled = false;
   let probes = 0;
   let requests = 0;
+  const titleRoutes: { model: string; authorized: boolean }[] = [];
   const server = createServer(async (req, res) => {
     if (req.url === '/v1/models') {
       if (req.headers.authorization !== 'Bearer ' + key || req.headers['x-test-model-account'] !== header) return res.writeHead(401).end();
       return res.end(JSON.stringify({ data: [{ id: 'local-vision' }, { id: 'local-vision' }] }));
     }
     if (req.url === '/changed/models') return res.writeHead(req.headers.authorization || req.headers['x-test-model-account'] ? 500 : 401).end();
-    requests++;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (sessionTitleRequestContent(body.messages) !== undefined) {
+      titleRoutes.push({ model: body.model, authorized: req.headers.authorization === 'Bearer ' + key &&
+        req.headers['x-test-model-account'] === header });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({
+        id: 'title', object: 'chat.completion.chunk', model: body.model,
+        choices: [{ index: 0, delta: { role: 'assistant', content: '附件会话' }, finish_reason: 'stop' }],
+      }) + '\n\ndata: [DONE]\n\n');
+      return;
+    }
+    requests++;
     const parts = body.messages.at(-1)?.content;
     if (parts === 'Reply OK.' && body.messages.length === 1 && req.headers.authorization === 'Bearer ' + key) probes++;
     if (body.messages.at(-1)?.role === 'user' && JSON.stringify(parts)?.includes('stall-runtime-test')) {
@@ -288,6 +300,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const retained = await run<ModelInfo>('window.harness.modelInfo()');
     assert.deepEqual(retained, initial);
     assert.equal(requests, 4);
+    assert.deepEqual(titleRoutes, [{ model: 'local-vision', authorized: true }]);
   } finally {
     server.close();
     server.closeAllConnections();

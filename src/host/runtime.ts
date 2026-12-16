@@ -10,6 +10,8 @@ import SessionData from '@deepseek-ai/dsh-session-data-persisted';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import SessionStore from '@deepseek-ai/dsh-session-store';
+import SessionTitles from '@deepseek-ai/dsh-session-title';
+import * as FirstPromptTitle from '@deepseek-ai/dsh-session-title-first-prompt-llm';
 import SubagentRuntime from '@deepseek-ai/dsh-subagent';
 import * as SpawnSubagent from '@deepseek-ai/dsh-subagent-spawn-in-process';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
@@ -46,6 +48,7 @@ import { mountPresetFeatures } from './presets/index.js';
 import { mountWorkspace, type ApproveWorkspace } from './execution/workspace.js';
 import { HostSubprocess, workspaceCommandTool } from './execution/workspace-shell.js';
 import { sessionStorageRoot } from './session/session-files.js';
+import { maxSessionTitleBytes } from './session/session-titles.js';
 import { type Credentials, registerExtensions } from './plugins/extensions.js';
 import { readExtensions } from '../node/plugins/store.js';
 import type { OutboundHeaderRule } from '../shared/network/outbound-headers.js';
@@ -109,6 +112,10 @@ export async function createRuntime(approveWorkspace: ApproveWorkspace,
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
   await ctx.plugin(AgentRegistry);
+  await ctx.plugin(SessionTitles, { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: maxSessionTitleBytes });
+  if (desktop) await ctx.plugin(FirstPromptTitle, {
+    targetWords: 5, targetCjkCharacters: 10, maxInputBytes: 4096, maxOutputTokens: 4096, timeoutMs: 60_000,
+  });
   await ctx.plugin(AgentLoop, { maxParallelToolCalls: runtime.maxParallelToolCalls });
   if (desktop) await mountHostStorage(ctx);
   if (process.env.HARNESS_TODO === '1') await ctx.plugin(Todo, { allowParallelInProgress: false, reminder: { enabled: false } });

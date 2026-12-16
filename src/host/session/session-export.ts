@@ -240,9 +240,10 @@ async function html(title: string, rows: Rows, language: Language,
 
 export async function exportConversation(title: string, rows: Rows, language: Language,
   format: SessionExportFormat = SessionExportFormat.Markdown, options: ExportConversationOptions = {}): Promise<SessionExportDocument> {
-  title ||= labels[language].untitled;
+  const displayTitle = title || labels[language].untitled;
   const diagrams: SessionExportDiagram[] = [];
   const content = format === SessionExportFormat.Json ? json(rows, language) :
-    format === SessionExportFormat.Html ? await html(title, rows, language, options.attachments, diagrams) : markdown(title, rows, language);
-  return { title, format, content, ...(diagrams.length && { diagrams }) };
+    format === SessionExportFormat.Html ? await html(displayTitle, rows, language, options.attachments, diagrams)
+      : markdown(displayTitle, rows, language);
+  return { title, displayTitle, format, content, ...(diagrams.length && { diagrams }) };
 }

@@ -62,7 +62,6 @@ function ruleOf(task: ScheduleCatalogEntry): ScheduleRule {
 export async function mountSchedules(ctx: Context, activation: {
   resolve(id: string): Promise<Agent>;
   create(id: string, cwd?: string, agentPreset?: string): Promise<void>;
-  title(id: string): string;
   canRead(id: string): boolean;
   changed(): void;
 }) {
@@ -110,7 +109,9 @@ export async function mountSchedules(ctx: Context, activation: {
 
   let receipts: { manual: string[]; removed: ScheduleDocument['results'] } = { manual: [], removed: [] };
   try {
-    receipts = JSON.parse(readFileSync(receiptsPath, 'utf8')) as typeof receipts;
+    const saved = JSON.parse(readFileSync(receiptsPath, 'utf8')) as typeof receipts;
+    receipts = { manual: saved.manual, removed: saved.removed.map(({ id, taskId, sessionId, name, at, status, unread, trigger }) =>
+      ({ id, taskId, sessionId, name, at, status, unread, trigger })) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -131,7 +132,7 @@ export async function mountSchedules(ctx: Context, activation: {
       const sessionId = target.kind === 'new' ? '' : target.sessionId;
       return {
         id: task.id, revision: task.updatedAt, name: task.title, text: task.prompt, at: Date.parse(task.scheduledAt),
-        rule: ruleOf(task), sessionId, sessionTitle: activation.title(sessionId), target: target.kind,
+        rule: ruleOf(task), sessionId, target: target.kind,
         enabled: task.status === 'active' || !!disabled?.includes(task.id), running: task.executionActive,
       };
     });
@@ -139,7 +140,7 @@ export async function mountSchedules(ctx: Context, activation: {
       const history = await ctx.schedule.history({ id: task.id, limit: 100 });
       return 'records' in history ? history.records.map(item => ({
         id: task.id + ':' + item.messageId, taskId: task.id, sessionId: item.targetSessionId,
-        sessionTitle: activation.title(item.targetSessionId), name: task.title, at: Date.parse(item.deliveredAt),
+        name: task.title, at: Date.parse(item.deliveredAt),
         status: Delivery.Sent, unread: true,
         trigger: (receipts.manual.includes(item.messageId) ? 'manual' : 'schedule') as 'manual' | 'schedule',
       })) : [];

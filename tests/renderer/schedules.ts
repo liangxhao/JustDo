@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 interface Controls {
   run<T = void>(code: string): Promise<T>;
@@ -7,17 +9,19 @@ interface Controls {
   capture(name: string): Promise<void>;
   reply(turn: number): Promise<string>;
   restart(): Promise<void>;
+  profiles: string;
   releaseManualRun(): void;
 }
 
-export async function verifySchedules({ run, click, check, capture, reply, restart, releaseManualRun }: Controls) {
-  await click('#new-session');
+export async function verifySchedules({ run, click, check, capture, reply, restart, profiles, releaseManualRun }: Controls) {
+  await click('#new-session:enabled');
   await check('empty chat for schedule', "q('#prompt:enabled') && !root");
   const sessionId = await run<string>('(await window.harness.state()).sessionId');
   const listed = `q('[data-session-id="${sessionId}"]')`;
   assert.equal(await run(`!!${listed}`), false);
   const timedTask = '定时任务验收';
   const manualTask = '手动运行验收';
+  const rename = (title: string) => run(`window.harness.manage('${sessionId}', '${sessionId}', ${JSON.stringify({ type: 'rename', title })})`);
   const card = (name: string) => "Array.from(document.querySelectorAll('[data-schedule-id]')).find(el => el.textContent.includes(" +
     JSON.stringify(name) + '))';
   const result = (name: string) =>
@@ -77,6 +81,9 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await check('open receipt updates when the native reply is committed',
     "q('#schedule-run-details[open] .schedule-result-reply strong')?.textContent === '手动调度'");
   await click('#schedule-run-details .schedule-modal-close');
+  await check('the background run is settled before opening its conversation', `
+    (await window.harness.state()).sessions?.some(row => row.id === ${JSON.stringify(sessionId)} && !row.running) && ${receiptLink}
+  `);
   await run(receiptLink + '.click()');
   await check('opening a background conversation restores the submitted message and its reply', `
     q('#prompt:enabled') && root?.querySelectorAll('.chat-group--user').length === 2 &&
@@ -84,6 +91,10 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
     (await window.harness.state()).messages.some(row => row.role === 'user' && row.text === '手动运行测试')
   `);
   assert.equal(await run('(await window.harness.state()).sessionId'), sessionId);
+  await check('the untitled scheduled conversation uses the same default label in both views',
+    `q('.room header strong')?.textContent === '新对话' && ${listed}?.querySelector('span')?.textContent === '新对话'`);
+  assert.equal(await run(`window.harness.exportSession('${sessionId}', '${sessionId}', 'markdown')`), true);
+  await rename('原定时会话');
   await restart();
   await check('restored scheduled conversation', `q('#prompt:enabled') && (await window.harness.state()).sessionId === ${JSON.stringify(sessionId)}`);
   await open();
@@ -99,6 +110,22 @@ export async function verifySchedules({ run, click, check, capture, reply, resta
   await check('task removed', '!' + card(timedTask));
   await click('#schedule-results');
   await check('task receipts persist independently', [result(timedTask), result(manualTask)].join(' && '));
+  await check('the saved receipt shows its current conversation title', `${result(timedTask)}?.textContent.includes('原定时会话')`);
+  const stored = readdirSync(profiles).map(name => resolve(profiles, name, 'schedule-receipts.json')).filter(existsSync)
+    .flatMap(path => (JSON.parse(readFileSync(path, 'utf8')) as { removed: Array<Record<string, unknown>> }).removed)
+    .find(row => row.name === timedTask && row.sessionId === sessionId);
+  assert.ok(stored);
+  assert.ok(!('sessionTitle' in stored));
+  await rename('重命名后的定时会话');
+  await check('both historical and live receipts follow the Harness title',
+    [timedTask, manualTask].map(name => `${result(name)}?.textContent.includes('重命名后的定时会话')`).join(' && '));
+  await click('#schedule-close');
+  await restart();
+  await check('the renamed conversation is ready after restart', "q('#prompt:enabled')");
+  await open();
+  await click('#schedule-results');
+  await check('the deleted task still links to the renamed conversation after restart',
+    `${result(timedTask)}?.textContent.includes('重命名后的定时会话') && ${result(timedTask)}?.querySelector('[data-open-session]:enabled')`);
   await capture('desktop-schedule-inbox.png');
   await click('#schedule-close');
 }

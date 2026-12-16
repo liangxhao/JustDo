@@ -1,16 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
+import { foldSessionTitle } from '@deepseek-ai/dsh-session-title';
 
 import type { SessionMatch, SessionView } from '../../shared/protocol.js';
 import { project } from './projection.js';
 import { historyPoints } from './history-points.js';
 
-type Entry = { id: string; title: string };
-type Rows = SessionView['messages'];
+type Conversation = { title: string; messages: SessionView['messages'] };
 
-export async function storedMessages(ctx: Context, id: string) {
+export async function storedConversation(ctx: Context, id: string): Promise<Conversation> {
   const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
-  return project(id, await source.readEvents(undefined, source.persistedEventCount));
+  const events = await source.readEvents(undefined, source.persistedEventCount);
+  return { title: foldSessionTitle(events)?.title ?? '', messages: project(id, events) };
 }
 
 export async function forkData(ctx: Context, parent: string, child: string, messageId?: string) {
@@ -42,16 +43,16 @@ function snippet(value: string, query: string) {
   return (from ? '…' : '') + text.slice(from, to) + (to < text.length ? '…' : '');
 }
 
-export async function searchSessions(entries: Entry[], query: string, read: (id: string) => Promise<Rows>,
+export async function searchSessions(entries: readonly { id: string }[], query: string, read: (id: string) => Promise<Conversation>,
   current: () => boolean): Promise<SessionMatch[]> {
   const key = query.trim().replace(/\s+/g, ' ').toLowerCase();
   const matches: SessionMatch[] = [];
   if (!key) return matches;
-  for (const { id, title } of entries) {
+  for (const { id } of entries) {
     if (!current()) return [];
+    const { messages, title } = await read(id);
     const titleMatch = snippet(title, key) !== undefined;
     let hit: SessionMatch | undefined;
-    const messages = await read(id);
     for (const row of messages) {
       const fields = [row.text, row.toolName, row.args, ...(row.attachments?.map(file => file.name) ?? [])];
       const match = fields.map(field => field && snippet(field, key)).find(Boolean);

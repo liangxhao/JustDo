@@ -13,6 +13,7 @@ export interface SessionExportDiagram {
 
 export interface SessionExportDocument {
   title: string;
+  displayTitle: string;
   format: SessionExportFormat;
   content: string;
   diagrams?: readonly SessionExportDiagram[];

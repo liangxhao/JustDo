@@ -14,6 +14,7 @@ import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
 import { openSessionMenu, verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
+import { sessionTitleRequestContent, titleScenarios, verifySessionTitles } from '../renderer/session-titles.js';
 import {
   diagramTools, reviseDiagram, verifyCreatedDrawing, verifyDrawing, verifyLargeDrawingFile, writeLargeDrawingFixture,
 } from '../plugins/drawio/drawio.js';
@@ -109,6 +110,9 @@ async function provider(win: BrowserWindow) {
   const burst = pause();
   const childTool = pause();
   const child = pause();
+  const delayedTitle = pause();
+  const supersededTitle = pause();
+  const titleRequests: string[] = [];
   let childRead = '';
   let requests = 0;
   let tools: string[] = [];
@@ -134,16 +138,37 @@ async function provider(win: BrowserWindow) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    function messageText(content: unknown): string {
+      return typeof content === 'string' ? content :
+        Array.isArray(content) ? content.find(part => part.type === 'text')?.text ?? '' : '';
+    }
+    const titleInput = sessionTitleRequestContent(body.messages);
+    if (titleInput !== undefined) {
+      const [{ text }] = JSON.parse(titleInput) as [{ text: string }];
+      titleRequests.push(text);
+      assert.equal(body.tools?.length ?? 0, 0);
+      if (text === titleScenarios.failed) {
+        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'Title model refused' } }));
+        return;
+      }
+      if (text === titleScenarios.delayed) await delayedTitle.wait;
+      if (text === titleScenarios.superseded) await supersededTitle.wait;
+      const title = text === titleScenarios.delayed ? titleScenarios.generated : text === titleScenarios.superseded
+        ? '迟到的标题' : text.trim().replace(/\s+/g, ' ').slice(0, 60);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const [delta, finish_reason] of [[{ role: 'assistant', content: title }, null], [{}, 'stop']]) {
+        res.write('data: ' + JSON.stringify({ id: 'title-' + titleRequests.length, object: 'chat.completion.chunk', model: body.model,
+          choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+      }
+      res.end('data: [DONE]\n\n');
+      return;
+    }
     const advertised = (body.tools ?? []) as { type: string; function: {
       name: string;
       description?: string;
       parameters?: { type?: string; properties?: Record<string, { type?: string }>; required?: string[] };
     } }[];
     tools = advertised.map(item => item.function.name);
-    function messageText(content: unknown): string {
-      return typeof content === 'string' ? content :
-        Array.isArray(content) ? content.find(part => part.type === 'text')?.text ?? '' : '';
-    }
     const scheduledBrowserPrompt = /^reminder_prompt_json: ("browser-test .*")$/mu;
     const last = body.messages.findLast((message: { role: string; content: unknown }) => {
       if (message.role === 'tool') return true;
@@ -386,11 +411,14 @@ async function provider(win: BrowserWindow) {
   messageLink = origin + messagePath;
   return {
     url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child, messageLink,
+    titleRequests, releaseDelayedTitle: delayedTitle.resume, releaseSupersededTitle: supersededTitle.resume,
     get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
     close() {
+      delayedTitle.resume();
+      supersededTitle.resume();
       for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child]) step.resume();
       server.close();
       server.closeAllConnections();
@@ -606,6 +634,18 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
+    const verifyTitles = (fixture: NonNullable<typeof model>) =>
+      verifySessionTitles({ run, click, check, send, reply, restart, profiles, ...fixture });
+    if (model && process.env.TEST_SESSION_TITLES_ONLY === '1') {
+      await verifyTitles(model);
+      console.info('[DesktopVerify] Passed native titles, detached generation, failed title fallback and restart');
+      await verifySchedules({ run, click, check, capture, reply, restart, profiles, releaseManualRun: model.manualSchedule.resume });
+      console.info('[DesktopVerify] Passed scheduled conversation delivery, opening and restart');
+      await verifyMessageHistory({ run, click, check, send, reply, restart, requestCount: () => model.requests,
+        pointer: win.webContents.debugger, capture });
+      console.info('[DesktopVerify] Passed message edits, branches and rewind');
+      return;
+    }
     if (model && process.env.TEST_MCP_APPS_ONLY === '1') {
       await verifyNativePluginCatalog();
       await verifyMcpApps({ run, click, check, send, reply, capture, directory });
@@ -1819,7 +1859,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
-      await verifySchedules({ run, click, check, capture, reply, restart, releaseManualRun: model.manualSchedule.resume });
+      await verifySchedules({ run, click, check, capture, reply, restart, profiles, releaseManualRun: model.manualSchedule.resume });
       await verifyMessageHistory({ run, click, check, send, reply, restart, requestCount: () => model.requests,
         pointer: win.webContents.debugger, capture });
       await openBuiltinPlugins();
@@ -1898,6 +1938,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await send('验证本机技能');
       assert.equal(await reply(1), '已收到工具结果');
       assert.ok(model.fileResult.includes(body));
+      await verifyTitles(model);
       await click('#new-session:enabled');
       await check('new conversation for native goal verification', "q('#prompt:enabled') && !root");
       await verifyComposerGoalSubmission({ run, click, check });

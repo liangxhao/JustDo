@@ -154,7 +154,7 @@ export interface SessionView {
   draftSessionIds?: string[];
   runId?: string;
   steerAvailable?: boolean;
-  sessions?: Array<{ id: string; title: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean; running?: boolean }>;
+  sessions?: Array<{ id: string; title?: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean; running?: boolean }>;
   question?: QuestionBatch;
   approval?: {
     id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'computer' | DeviceJob['kind'];

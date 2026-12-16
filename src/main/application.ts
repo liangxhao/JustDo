@@ -159,7 +159,7 @@ function forward(state: Snapshot) {
   for (const job of pendingExports) {
     const target = state.sessions?.find(row => row.id === job.targetId);
     if (state.sessionId !== job.sessionId || (!job.allowRunning && state.runId) || state.status === Status.Starting ||
-        !target || (job.title !== undefined && target.title !== job.title)) pendingExports.delete(job);
+        !target || (job.title !== undefined && target.title !== undefined && target.title !== job.title)) pendingExports.delete(job);
   }
   const appAccess = state.status === Status.Ready || state.status === Status.Running;
   if (state.status === Status.Ready) workspaceMcpAccess ??= new AbortController();
@@ -874,7 +874,8 @@ async function connectRenderer() {
       const { document, sessions } = await request(current, { type: 'export', sessionId, targetId, format, language: preferences.language() });
       const target = sessions?.find(row => row.id === targetId);
       if (!document || !target || document.format !== format) throw new Error('No conversation to export');
-      job.title = target.title;
+      if (target.title !== undefined && target.title !== document.title) throw new Error('Conversation changed during export');
+      job.title = document.title;
       return await saveConversation(win, document, () => pendingExports.has(job) && current === host &&
         current.connected && !switching && !closing && !win.isDestroyed());
     } finally {

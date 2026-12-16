@@ -31,7 +31,7 @@ export function saveConversation(win: BrowserWindow, document: SessionExportDocu
   const filter = filters[document.format];
   const diagrams = document.format === SessionExportFormat.Html ? document.diagrams : undefined;
   const content = diagrams?.length ? () => materializeSessionDiagrams(win, document.content, diagrams, current) : document.content;
-  return saveDocument(win, filename(document.title, filter.extensions[0]), filter, content, current);
+  return saveDocument(win, filename(document.displayTitle, filter.extensions[0]), filter, content, current);
 }
 
 export function diagnosticSummary(sessionId: string, data: SessionDiagnostics) {

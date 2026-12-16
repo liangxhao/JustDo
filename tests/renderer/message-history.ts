@@ -174,10 +174,13 @@ export async function verifyMessageHistory({ run, click, check, send, reply, res
   const emptySource = `q('#prompt:enabled') && !root && q('[data-session-id="${source.sessionId}"][aria-current=page]')`;
   await check('deleting the only turn keeps the same empty conversation listed', emptySource);
   assert.equal((await state()).sessionId, source.sessionId);
-  assert.deepEqual((await state()).sessions, before.sessions);
+  const emptyDirectory = before.sessions?.map(row => row.id === source.sessionId ? { ...row, title: '' } : row);
+  assert.deepEqual((await state()).sessions, emptyDirectory);
   await restart();
-  await check('the now-empty conversation stays listed after restart', emptySource);
-  assert.deepEqual((await state()).sessions, before.sessions);
+  const remainingTitles = JSON.stringify(emptyDirectory?.map(({ id, title }) => [id, title]));
+  await check('the now-empty conversation stays listed and native titles restore after restart', `${emptySource} &&
+    JSON.stringify((await window.harness.state()).sessions?.map(({ id, title }) => [id, title])) === ${JSON.stringify(remainingTitles)}`);
+  assert.deepEqual((await state()).sessions, emptyDirectory);
 
   await click('[data-session-id="' + branch.sessionId + '"]');
   await check('the last inherited turn can be changed in the branch', "q('#prompt:enabled') && q('.chat-message-delete')");

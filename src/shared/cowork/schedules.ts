@@ -13,7 +13,6 @@ export interface ScheduleDraft {
   id?: string;
   revision?: string;
   sessionId?: string;
-  sessionTitle?: string;
   target?: ScheduleTarget;
   name: string;
   text: string;
@@ -25,7 +24,6 @@ export interface ScheduleDraft {
 export interface Schedule extends ScheduleDraft {
   id: string;
   sessionId: string;
-  sessionTitle: string;
   enabled: boolean;
   running?: true;
 }
@@ -37,7 +35,6 @@ export interface ScheduleResult {
   id: string;
   taskId: string;
   sessionId: string;
-  sessionTitle: string;
   name: string;
   at: number;
   status: Delivery;

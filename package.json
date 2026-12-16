@@ -79,6 +79,8 @@
     "@deepseek-ai/dsh-session-query-sqlite": "0.3.0-rc.1",
     "@deepseek-ai/dsh-session-reference": "0.3.0-rc.1",
     "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-title": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-title-first-prompt-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-shell-env": "0.3.0-rc.1",
     "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
     "@deepseek-ai/dsh-skill-filesystem": "0.3.0-rc.1",

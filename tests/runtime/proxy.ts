@@ -5,11 +5,13 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
+import { json } from 'node:stream/consumers';
 import { app } from 'electron';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 import type { OutboundHeaderSettings } from '../../src/shared/network/outbound-headers.js';
 import type { ProxySettings } from '../../src/shared/network/proxy.js';
 import type { SpeechCatalog, SpeechCatalogAction } from '../../src/shared/speech/speech.js';
+import { sessionTitleRequestContent } from '../renderer/session-titles.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -33,6 +35,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   const token = Buffer.from(username + ':' + password).toString('base64');
   const authenticated: boolean[] = [];
   const outboundValues: Array<string | string[] | undefined> = [];
+  const titles: Array<{ target: string; authorized: boolean; outbound: string | string[] | undefined }> = [];
   const policyOrigin = 'http://header-policy.example.invalid';
   const policyTarget = policyOrigin + '/v1';
   const policyRequests: Array<Array<string | string[] | undefined>> = [];
@@ -41,20 +44,25 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
   const mappedValue = randomUUID();
   let speechAuthorization: string | undefined;
   const outboundValue = randomUUID();
-  const proxy = createServer((req, res) => {
+  const proxy = createServer(async (req, res) => {
     // No forwarding or other network destinations. Absolute URLs prove proxy use.
     const target = req.url ?? '';
-    req.resume();
+    const body = req.method === 'POST' && target.endsWith('/chat/completions')
+      ? await json(req) as { messages: Array<{ role: string; content: unknown }> } : undefined;
+    if (!body) req.resume();
+    const titleRequest = body && sessionTitleRequestContent(body.messages) !== undefined;
+    const authorized = req.headers['proxy-authorization'] === 'Basic ' + token;
     const fromPolicyTest = target.startsWith(policyOrigin + '/');
     if (fromPolicyTest) {
       policyRequests.push(['x-policy-client', 'x-policy-account', 'x-policy-mapped', 'x-policy-missing']
         .map(name => req.headers[name]));
+    } else if (titleRequest) {
+      titles.push({ target, authorized, outbound: req.headers['x-test-outbound'] });
     } else {
       paths.push(target);
       outboundValues.push(req.headers['x-test-outbound']);
+      authenticated.push(authorized);
     }
-    const authorized = req.headers['proxy-authorization'] === 'Basic ' + token;
-    if (!fromPolicyTest) authenticated.push(authorized);
     if (target.startsWith('http:') && !authorized) {
       res.writeHead(407, { 'proxy-authenticate': 'Basic realm="local"' });
       res.end();
@@ -73,7 +81,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const chunk = { id: 'local', object: 'chat.completion.chunk', model: 'local', created: 1,
-      choices: [{ index: 0, delta: { role: 'assistant', content: '代理转发成功' }, finish_reason: 'stop' }] };
+      choices: [{ index: 0, delta: { role: 'assistant', content: titleRequest ? '代理连接验证' : '代理转发成功' }, finish_reason: 'stop' }] };
     res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
   });
   proxy.listen(0, '127.0.0.1');
@@ -336,6 +344,7 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     assert.equal(paths.at(-1), '/v10/models');
     assert.deepEqual(authenticated, [true, true, true, false, false]);
     assert.deepEqual(outboundValues, [outboundValue, outboundValue, outboundValue, outboundValue, undefined]);
+    assert.deepEqual(titles, [{ target: paths[1], authorized: true, outbound: outboundValue }]);
     const speechCatalog = (action?: SpeechCatalogAction) =>
       run<SpeechCatalog>('window.harness.speech.catalog(' + (action ? JSON.stringify(action) : '') + ')');
     const { routing } = await speechCatalog();

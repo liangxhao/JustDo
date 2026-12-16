@@ -375,7 +375,7 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
             }}>
             {selection && <input type="checkbox" aria-label={row.title || t.newChat} checked={selection.includes(row.id)}
               onChange={() => toggle(row.id)} />}
-            {editingTitle ? <InlineTitle name={row.title} label={t.rename} onFinish={(title, focusRow) => {
+            {editingTitle ? <InlineTitle name={row.title ?? ''} label={t.rename} onFinish={(title, focusRow) => {
               setRenaming(undefined);
               if (focusRow) requestAnimationFrame(() => {
                 document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(row.id)}"]`)?.focus({ preventScroll: true });
@@ -414,13 +414,16 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   const searchable = new Map((finding ? sessions : []).map(row => [row.id, row]));
   const results = new Map<string, SessionMatch>();
   if (finding) {
-    const queryText = term.toLocaleLowerCase();
+    const queryText = term.trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
     for (const row of searchable.values()) {
-      if (!queryText || `${row.title}\n${row.id}\n${folder ?? ''}`.toLocaleLowerCase().includes(queryText)) {
+      if (!queryText || `${row.title ?? ''}\n${row.id}\n${folder ?? ''}`.toLocaleLowerCase().includes(queryText)) {
         results.set(row.id, { id: row.id, snippet: '' });
       }
     }
-    hits?.forEach(hit => { if (searchable.has(hit.id)) results.set(hit.id, hit); });
+    hits?.forEach(hit => {
+      const row = searchable.get(hit.id);
+      if (row && (hit.messageId || row.title === undefined || results.has(hit.id))) results.set(hit.id, hit);
+    });
   }
   const openable = (id: string) => {
     const row = searchable.get(id);

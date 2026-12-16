@@ -102,7 +102,7 @@ type Copy = typeof labels.en | typeof labels.zh;
 type Language = keyof typeof labels;
 type Tab = 'tasks' | 'inbox';
 type Filter = 'all' | 'active' | 'paused' | 'failed';
-type Overlay = { kind: 'create'; sessionId: string; sessionTitle: string } | { kind: 'settings' } |
+type Overlay = { kind: 'create'; sessionId: string } | { kind: 'settings' } |
   { kind: 'edit' | 'run' | 'deleteTask' | 'history'; id: string } |
   { kind: 'details' | 'deleteResult'; id: string };
 const cycles = ['daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron', 'rrule'] as const;
@@ -167,10 +167,11 @@ function ScheduleModal({ id, title, subtitle, closeLabel, onClose, children }: {
   </dialog>;
 }
 
-function Editor({ task, controller, binding, t, onClose }: {
+function Editor({ task, controller, sessionId, sessionTitle, t, onClose }: {
   task?: Schedule;
   controller: ScheduleController;
-  binding: { sessionId: string; sessionTitle: string };
+  sessionId: string;
+  sessionTitle: string | undefined;
   t: Copy;
   onClose(): void;
 }) {
@@ -187,7 +188,6 @@ function Editor({ task, controller, binding, t, onClose }: {
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   const [error, setError] = useState<'future' | 'saveFailed'>();
   const mode = kind === 'once' ? 'once' : 'recurring';
-  const sessionTitle = task?.sessionTitle ?? binding.sessionTitle;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving) return;
@@ -205,7 +205,7 @@ function Editor({ task, controller, binding, t, onClose }: {
     if (!text.trim()) return;
     const title = name.trim() || (task?.name ?? text.trim().split(/\r?\n/u)[0].slice(0, maxScheduleName));
     setSaving(true);
-    const saved = await controller.save({ ...binding, sessionId: target === 'session' ? binding.sessionId || undefined : undefined,
+    const saved = await controller.save({ sessionId: target === 'session' ? sessionId || undefined : undefined,
       id: task?.id, revision: task?.revision, name: title, text: text.trim(), at, enabled, rule, target });
     setSaving(false);
     if (!saved) {
@@ -271,8 +271,9 @@ function Editor({ task, controller, binding, t, onClose }: {
   </ScheduleModal>;
 }
 
-function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle, onOpenSession }: {
+function TaskCard({ task, sessionTitle, last, language, t, ready, disabled, onAction, onToggle, onOpenSession }: {
   task: Schedule;
+  sessionTitle: string | undefined;
   last?: ScheduleResult;
   language: Language;
   t: Copy;
@@ -294,9 +295,9 @@ function TaskCard({ task, last, language, t, ready, disabled, onAction, onToggle
     </header>
     <div className="schedule-card-info">
       <UserIcon />{onOpenSession ? <button type="button" className="schedule-card-chat" data-schedule-action="open-chat"
-        title={t.openChat} aria-label={t.openChat + ' · ' + (task.sessionTitle || t.currentChat)}
-        onClick={onOpenSession}>{task.sessionTitle || t.currentChat}</button>
-        : <span title={task.sessionTitle}>{task.sessionTitle || t.currentChat}</span>}
+        title={t.openChat} aria-label={t.openChat + ' · ' + (sessionTitle || t.currentChat)}
+        onClick={onOpenSession}>{sessionTitle || t.currentChat}</button>
+        : <span title={sessionTitle}>{sessionTitle || t.currentChat}</span>}
       <CalendarDaysIcon /><span title={next}>{next}</span>
       <ChatBubbleLeftRightIcon /><span className="schedule-card-prompt" title={task.text}>{task.text}</span>
       {last && <><ClockIcon /><span title={timeLabel(last.at, language)}>{t.last} · {timeLabel(last.at, language)} · {t[last.status]}</span></>}
@@ -348,7 +349,7 @@ function ScheduleResultPreview({ sessionId, taskId, resultId, label, targetRunni
 export interface SchedulePageProps {
   controller: ScheduleController;
   sessionId: string;
-  sessionTitle: string;
+  sessionTitle(sessionId: string): string | undefined;
   canCreate: boolean;
   canRun: boolean;
   awaitingUser?: boolean;
@@ -407,7 +408,7 @@ export function SchedulePage({
   const close = () => setOverlay(undefined);
   const create = () => {
     setActionError(undefined);
-    setOverlay({ kind: 'create', sessionId, sessionTitle });
+    setOverlay({ kind: 'create', sessionId });
   };
   const openDetails = (row: ScheduleResult) => {
     if (row.unread) controller.markRead(row.id);
@@ -477,7 +478,8 @@ export function SchedulePage({
             <div><h2 id="schedule-custom-heading">{t.custom}<span>{visible.length}</span></h2><p>{t.customHint}</p></div>
           </div>
           <div className="schedule-grid" data-compact={visible.length <= 2 || undefined}>
-            {visible.map(row => <TaskCard key={row.id} task={row} last={latest.get(row.id)} language={language} t={t} disabled={failed}
+            {visible.map(row => <TaskCard key={row.id} task={row} sessionTitle={sessionTitle(row.sessionId)}
+              last={latest.get(row.id)} language={language} t={t} disabled={failed}
               ready={canRun && !failed && !running && !row.running && !confirmationRequired}
               onOpenSession={row.sessionId !== sessionId && sessionAvailable(row.sessionId) ? () => openLinkedChat(row.sessionId) : undefined}
               onToggle={() => { void controller.setEnabled(row.id, !row.enabled).then(ok => setActionError(ok ? undefined : 'enableFailed')); }}
@@ -525,7 +527,7 @@ export function SchedulePage({
                     disabled={failed} onClick={() => setOverlay({ kind: 'deleteResult', id: row.id })}><TrashIcon /></button>
                 </div>
               </header>
-              <p>{row.sessionTitle || t.currentChat} · {row.trigger === 'manual' ? t.manual : t.automatic}</p>
+              <p>{sessionTitle(row.sessionId) || t.currentChat} · {row.trigger === 'manual' ? t.manual : t.automatic}</p>
               {row.status !== Delivery.Skipped && sessionAvailable(row.sessionId) && <button type="button" data-open-session
                 onClick={() => { controller.markRead(row.id); openLinkedChat(row.sessionId); }}>{t.openChat}</button>}
             </article>
@@ -534,7 +536,7 @@ export function SchedulePage({
       </section>
     </div>
     {editing && <Editor task={task} controller={controller}
-      binding={{ sessionId: editing.sessionId, sessionTitle: editing.sessionTitle }}
+      sessionId={editing.sessionId} sessionTitle={sessionTitle(editing.sessionId)}
       t={t} onClose={close} />}
     {overlay?.kind === 'settings' && <ScheduleModal id="schedule-settings-dialog" title={t.settings} closeLabel={t.close} onClose={close}>
       <div className="schedule-modal-body schedule-editor-fields">
@@ -594,7 +596,7 @@ export function SchedulePage({
           <dt>{t.state}</dt><dd className="schedule-delivery" data-delivery={receipt.status}>{t[receipt.status]}</dd>
           <dt>{t.receiptTime}</dt><dd>{timeLabel(receipt.at, language)}</dd>
           <dt>{t.trigger}</dt><dd>{receipt.trigger === 'manual' ? t.manual : t.automatic}</dd>
-          <dt>{t.bound}</dt><dd>{receipt.sessionTitle || t.currentChat}</dd>
+          <dt>{t.bound}</dt><dd>{sessionTitle(receipt.sessionId) || t.currentChat}</dd>
         </dl>
         <p className="schedule-receipt-hint">{t[`${receipt.status}Hint`]}</p>
         {receipt.status === Delivery.Sent && sessionAvailable(receipt.sessionId) &&

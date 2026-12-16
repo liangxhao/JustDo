@@ -6,6 +6,7 @@ import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh
 import { createUserMessage, type ContentBlock, HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type Session, type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence';
+import { foldSessionTitle, truncateTitleUtf8 } from '@deepseek-ai/dsh-session-title';
 import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-user-questions';
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
@@ -29,7 +30,8 @@ import { readSessionDiagnostics } from './session/session-diagnostics.js';
 import { readSubtaskStatuses, trackSubtasks } from './session/subtask-status.js';
 import { subtaskView } from './session/subtask-view.js';
 import { ownedSubtaskIds, prepareMessageRewind, removeSessionFiles } from './session/session-files.js';
-import { forkData, searchSessions, storedMessages } from './session/session-history.js';
+import { forkData, searchSessions, storedConversation } from './session/session-history.js';
+import { liveSessionTitle, maxSessionTitleBytes, readStoredTitle, renameStoredSession } from './session/session-titles.js';
 import { exportConversation } from './session/session-export.js';
 import { sessionExportAttachments } from './session/session-export-attachments.js';
 import { SessionExportFormat } from '../shared/cowork/session-export.js';
@@ -72,10 +74,10 @@ reportStartup({ startupPhase: HostStartupPhase.Proxy });
 await configureProxy().catch(error => abortStartup(HostStartupStep.ConfigureProxy, error));
 const cursorPath = 'active.json';
 interface Entry {
-  id: string; title: string; updatedAt: number; pinned?: boolean; pending?: string; offset?: number;
+  id: string; updatedAt: number; pinned?: boolean; pending?: string; offset?: number;
   guidance?: string[];
   permissionMode?: PermissionMode;
-  hasMessages?: boolean; // First-input admission persists after a history rewind.
+  hasMessages: boolean; // First-input admission persists after a history rewind.
   archived?: boolean;
   unread?: boolean;
 }
@@ -108,11 +110,11 @@ async function readDirectory(): Promise<Entry | undefined> {
     throw error;
   }
   const cursor = JSON.parse(source);
-  const rows: Array<Entry & { deleted?: boolean }> = cursor?.sessions;
+  const rows: Entry[] = cursor?.sessions;
   const queued: unknown = cursor?.removals ?? [];
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id ||
-      typeof row.title !== 'string' || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
-      (row.hasMessages !== undefined && typeof row.hasMessages !== 'boolean') ||
+      typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
+      typeof row.hasMessages !== 'boolean' ||
       (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending)) ||
       (row.guidance !== undefined && (!row.pending || !Array.isArray(row.guidance) ||
         row.guidance.some(id => typeof id !== 'string' || !id || row.pending === id) ||
@@ -121,25 +123,22 @@ async function readDirectory(): Promise<Entry | undefined> {
       queued.some(id => typeof id !== 'string' || !id || rows.some(row => row.id === id)) ||
       new Set(queued).size !== queued.length)
     throw new HarnessError('Invalid session directory', HostStartupReason.InvalidSessionDirectory);
-  const active = rows.find(row => row.id === cursor.sessionId);
-  if (!active || active.deleted) throw new HarnessError('Invalid active session', HostStartupReason.InvalidSessionDirectory);
   // A pending first input can reach native storage before its directory marker.
-  // Classify those entries and cursors without markers before publishing the list.
-  const remaining = rows.filter(row => !row.deleted);
-  for (const row of remaining) {
-    if (row.hasMessages || (!row.pending && row.hasMessages !== undefined)) continue;
+  // Project the directory schema independently of the titles in the native log.
+  const directory = rows.map(({ id, updatedAt, pinned, pending, offset, guidance, permissionMode, hasMessages, archived, unread }) =>
+    ({ id, updatedAt, pinned, pending, offset, guidance, permissionMode, hasMessages, archived, unread }));
+  const active = directory.find(row => row.id === cursor.sessionId);
+  if (!active) throw new HarnessError('Invalid active session', HostStartupReason.InvalidSessionDirectory);
+  for (const row of directory) {
+    if (row.hasMessages || !row.pending) continue;
     try {
-      const reader = await ctx.sessionPersistence.open(SessionId(row.id), 'read');
-      try {
-        row.hasMessages = hasNativeMessages((await reader.read()).events);
-      } finally {
-        await reader.close();
-      }
+      await using reader = await ctx.sessionPersistence.open(SessionId(row.id), 'read');
+      row.hasMessages = hasNativeMessages((await reader.read()).events);
     } catch {
       console.warn('[SessionStore] Could not read conversation history');
     }
   }
-  entries = remaining;
+  entries = directory;
   cursorSessionId = active.id;
   removals = queued;
   return active;
@@ -170,10 +169,51 @@ function registeredToolsFor(agent: Agent) {
   return presets?.toolNames(agent) ?? ctx.tools.getAll(agent).map(tool => tool.name);
 }
 
-function sessionList() {
-  return entries.filter(hasListedMessages)
-    .map(({ id, title, updatedAt, pinned, archived, unread }) => ({ id, title, updatedAt, pinned, archived, unread,
-      running: autonomous.has(id) || (id === state.sessionId ? handle : resident.get(id))?.agent.status === 'running' || undefined }));
+function sessionList(recovered?: { id: string; title: string }) {
+  const displayed = new Map<string, string>();
+  for (const row of state.sessions ?? []) {
+    if (row.title !== undefined) displayed.set(row.id, row.title);
+  }
+  if (recovered) displayed.set(recovered.id, recovered.title);
+  const sessions: NonNullable<SessionView['sessions']> = [];
+  for (const entry of entries) {
+    if (!hasListedMessages(entry)) continue;
+    const { id, updatedAt, pinned, archived, unread } = entry;
+    sessions.push({ id, title: liveSessionTitle(ctx, id) ?? displayed.get(id),
+      updatedAt, pinned, archived, unread,
+      running: autonomous.has(id) || (id === state.sessionId ? handle : resident.get(id))?.agent.status === 'running' || undefined });
+  }
+  return sessions;
+}
+
+async function restoreListTitles(signal: AbortSignal) {
+  // Batch updates to the outgoing list. Native reads never update a second title store.
+  const batch = new Map<string, string>();
+  const publishBatch = () => {
+    if (!batch.size || signal.aborted) return;
+    let changed = false;
+    const sessions = state.sessions?.map(row => {
+      const title = batch.get(row.id);
+      // An empty native title has been resolved, just like a non-empty one.
+      if (title === undefined || row.title !== undefined || ctx.sessions.get(SessionId(row.id))) return row;
+      changed = true;
+      return { ...row, title };
+    });
+    batch.clear();
+    if (changed) publish({ sessions });
+  };
+  for (const { id, title } of state.sessions ?? []) {
+    if (signal.aborted) return;
+    if (title !== undefined || ctx.sessions.get(SessionId(id))) continue;
+    try {
+      batch.set(id, await readStoredTitle(ctx, id, signal));
+      if (batch.size === 32) publishBatch();
+    } catch {
+      if (signal.aborted) return;
+      console.warn('[SessionStore] Could not read conversation title');
+    }
+  }
+  publishBatch();
 }
 
 function writeDirectory(sessions: Entry[], sessionId: string, pendingRemovals: string[]) {
@@ -214,11 +254,6 @@ function persist(entry: Entry, sessionId = entry.id, removedId?: string) {
   writeDirectory(sessions, sessionId, removedId ? [...removals, removedId] : removals);
   if (entry.hasMessages) admittedSessions.delete(entry.id);
   if (removedId) admittedSessions.delete(removedId);
-  return sessionList();
-}
-
-function titleOf(text: string) {
-  return text.trim().replace(/\s+/g, ' ').slice(0, 60);
 }
 
 // One desktop input opens the run; steering can supply later steps in that turn.
@@ -281,6 +316,11 @@ let streamUpdate: ReturnType<typeof setTimeout> | undefined;
 let handle: AgentHandle | undefined;
 const appOwners = new WeakMap<AgentHandle, string>();
 const resident = new Map<string, AgentHandle>();
+const titleStreams = new WeakSet<Session>();
+const reclaimableResidents = new WeakSet<AgentHandle>();
+const titleEdits = new Map<string, Promise<void>>();
+const residentDisposals = new Map<string, Promise<void>>();
+const titleRestore = new AbortController();
 const scheduled = new Map<string, Promise<AgentHandle>>();
 const autonomous = new Map<string, Promise<void>>();
 const automaticInputs = new WeakMap<Agent['session'], Set<string>>();
@@ -423,19 +463,64 @@ if (ctx.get('subagents')) {
   });
 }
 
+function hasArmedGoal(agent: Agent) {
+  const goal = ctx.get('goals')?.get(agent);
+  return goal?.phase === 'active' && goal.activation === 'armed';
+}
+
+function disposeResident(session: AgentHandle) {
+  const id = session.agent.session.id;
+  const disposal = session.dispose().finally(() => residentDisposals.delete(id));
+  residentDisposals.set(id, disposal);
+  return disposal;
+}
+
 function adoptHandle(session: AgentHandle) {
   const id = session.agent.session.id;
-  if (session.agent.status !== 'idle' || autonomous.has(id) || scheduled.has(id) ||
+  if (session.agent.status !== 'idle' || autonomous.has(id) || scheduled.has(id) || hasArmedGoal(session.agent) ||
     ctx.get('terminalController')?.list(session.agent.id).length ||
     backgroundJobs(ctx, [id]).some(job => job.status === 'running' || job.status === 'stopping')) {
     resident.set(id, session);
     watchDetachedTerminals(session.agent);
     return;
   }
-  return session.dispose();
+  if (titleStreams.has(session.agent.session) || titleEdits.has(id)) {
+    resident.set(id, session);
+    reclaimableResidents.add(session);
+    return;
+  }
+  return disposeResident(session);
 }
 
+function releaseIdleResident(session: Session) {
+  const candidate = resident.get(session.id);
+  if (!candidate || candidate.agent.session !== session || !reclaimableResidents.has(candidate) || closing ||
+      state.sessionId === session.id || manualRuns.has(session.id) || titleEdits.has(session.id) || titleStreams.has(session)) return;
+  reclaimableResidents.delete(candidate);
+  resident.delete(session.id);
+  void adoptHandle(candidate)?.catch(() => console.warn('[SessionStore] Previous session cleanup failed'));
+}
+
+ctx.on('llm/stream', (request, next) => {
+  const session = request.purpose === 'session-title' && request.sessionId && ctx.sessions.get(request.sessionId);
+  if (!session) return next();
+  return (async function* () {
+    titleStreams.add(session);
+    try {
+      yield* next();
+    } finally {
+      // Let the official provider commit the title after consuming the stream.
+      setImmediate(() => {
+        titleStreams.delete(session);
+        releaseIdleResident(session);
+      });
+    }
+  })();
+}, { global: true });
+
 async function scheduleAgent(id: string, create = false) {
+  const edit = titleEdits.get(id);
+  if (edit) await edit;
   if (closing || configuring || !directoryReady || removals.includes(id)) throw new Error('Conversation unavailable');
   const entry = entries.find(row => row.id === id);
   if (entry?.archived) throw new Error('Conversation is archived');
@@ -450,9 +535,12 @@ async function scheduleAgent(id: string, create = false) {
   const loaded = resident.get(id);
   if (loaded) {
     if (loaded.agent.status !== 'idle') throw new Error('Conversation is busy');
+    reclaimableResidents.delete(loaded);
     return loaded;
   }
   const load = async () => {
+    const disposal = residentDisposals.get(id);
+    if (disposal) await disposal;
     const sessionId = SessionId(id);
     const next = entry
       ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: presets?.setup })
@@ -460,7 +548,7 @@ async function scheduleAgent(id: string, create = false) {
     try {
       if (permissionModeOf(entry) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
-      if (!entry) persist({ id, title: '', updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
+      if (!entry) persist({ id, updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
       resident.set(id, next);
       return next;
     } catch (error) {
@@ -483,8 +571,7 @@ function observeAutonomous(session: Agent['session'], event: Extract<SessionEven
   const foreground = id === state.sessionId && !activeTurn &&
     (state.status === Status.Ready || state.status === Status.Starting);
   const permissionMode = permissionModeOf(previous);
-  const entry = { ...previous, hasMessages: true, unread: !foreground,
-    title: previous.title || titleOf(input.text || ''), updatedAt: event.time };
+  const entry = { ...previous, hasMessages: true, unread: !foreground, updatedAt: event.time };
   persist(entry, cursorSessionId);
   if (foreground) {
     const messages: SessionView['messages'] = [...state.messages, { id: event.data.id, role: 'user', ...input, timestamp: event.time }];
@@ -534,6 +621,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
     projection = running.projection;
     detachedRuns.delete(id);
     resident.delete(id);
+    reclaimableResidents.delete(handle);
     publish({ ...running.view, messages: projection.streamingSnapshot() ?? projection.snapshot(), sessions: sessionList(),
       subtasks: undefined,
       scheduleRevision: state.scheduleRevision, jobs: state.jobs, apps: state.apps, extensionErrors: state.extensionErrors });
@@ -557,14 +645,22 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
   // Keep the original handle until both replacement and deletion commit.
   let next: AgentHandle | undefined;
   let view: SessionView;
+  let recoveredTitle: { id: string; title: string } | undefined;
   try {
+    const edit = titleEdits.get(id);
+    if (edit) await edit;
+    const disposal = residentDisposals.get(id);
+    if (disposal) await disposal;
     const recovered = await recoverPending(id, entry);
     if (entry && recovered.status === Status.Unknown) {
-      const { hasMessages, ...session } = recovered;
-      view = { ...session, permissionMode, sessions: persist({ ...entry, hasMessages: entry.hasMessages || hasMessages }, id, removedId) };
+      const { hasMessages, title, ...session } = recovered;
+      persist({ ...entry, hasMessages: entry.hasMessages || hasMessages }, id, removedId);
+      view = { ...session, permissionMode };
+      recoveredTitle = { id, title };
     } else {
       next = resident.get(id);
       resident.delete(id);
+      if (next) reclaimableResidents.delete(next);
       next ??= entry
         ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: presets?.setup })
         : await createAgent(id);
@@ -579,7 +675,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
   handle = next;
   publish({
     registeredTools: undefined, runId: undefined, outcome: undefined, failure: undefined,
-    question: undefined, approval: undefined, ...view,
+    question: undefined, approval: undefined, ...view, sessions: sessionList(recoveredTitle),
   });
   if (next) syncSubtasks(next.agent.session, true);
   if (removedId) {
@@ -624,7 +720,7 @@ async function recoverPending(id: SessionId, entry?: Entry) {
         }
       }
       if (!recovered.outcome) {
-        return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
+        return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events), title: foldSessionTitle(events)?.title ?? '',
           messages: project(id, events, workspaceMutationTools), taskProgress: taskProgress(events), subtasks: await recoverSubtasks(id, events),
           usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
       }
@@ -642,18 +738,17 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
   if (!await ctx.sessions.flush(session)) throw new HarnessError('Persistence unavailable', HostStartupReason.PersistenceUnavailable);
   const events = await session.readEvents();
   const messages = readProjection(id, events);
-  const title = entry?.title || titleOf(messages.find(message => message.role === 'user')?.text ?? '');
   const permissionMode = permissionModeOf(entry);
   const discoveredSkills = await listDiscoveredSkills?.().catch(() => {
     console.warn('[Skills] Could not refresh the local skill catalog');
     return undefined;
   });
   const registeredTools = registeredToolsFor(active.agent);
-  const sessions = persist({ ...entry, id, title, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
+  persist({ ...entry, id, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
     hasMessages: entry?.hasMessages || hasNativeMessages(events),
     pending: undefined, offset: undefined, guidance: undefined,
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
-  return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
+  return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, messages, registeredTools, discoveredSkills,
     taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
@@ -664,14 +759,17 @@ async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) 
   const id = randomUUID();
   const suffix = messageId !== undefined ? (language === 'zh' ? '（分支）' : ' (branch)')
     : language === 'zh' ? '（副本）' : ' (copy)';
-  const title = (target.title || (language === 'zh' ? '新对话' : 'New chat')).slice(0, 120 - suffix.length) + suffix;
   let child: AgentHandle | undefined;
   let view: SessionView;
   try {
+    const sourceTitle = liveSessionTitle(ctx, target.id) ?? await readStoredTitle(ctx, target.id);
+    const title = truncateTitleUtf8(sourceTitle || (language === 'zh' ? '新对话' : 'New chat'),
+      maxSessionTitleBytes - Buffer.byteLength(suffix)) + suffix;
     const data = await forkData(ctx, target.id, id, messageId);
     child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: presets?.setup })
       : await createAgent(SessionId(id), SessionId(target.id));
-    view = await ready(child, { id, title, updatedAt: Date.now() });
+    ctx.sessionTitle.rename(child.agent.session, title);
+    view = await ready(child, { id, updatedAt: Date.now(), hasMessages: false });
   } catch (error) {
     await child?.dispose();
     publish({ status });
@@ -679,7 +777,7 @@ async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) 
   }
   const previous = handle;
   handle = child;
-  publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined });
+  publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined, sessions: sessionList() });
   syncSubtasks(child.agent.session, true);
   try { if (previous) await adoptHandle(previous); }
   catch { console.warn('[SessionStore] Previous session cleanup failed'); }
@@ -698,12 +796,13 @@ async function rewindLastMessage(target: Entry, action: Exclude<MessageHistoryAc
   publish({ status: Status.Starting });
   try {
     if (!await ctx.sessions.flush(active.agent.session)) throw new Error('Persistence unavailable');
-    const rewind = await prepareMessageRewind(ctx, active.agent.session.id, action);
     const current = () => !closing && state.sessionId === target.id && state.status === Status.Starting;
+    if (!current()) throw new Error('Conversation unavailable');
+    // Release the live writer and its title work before taking the rewind snapshot.
+    handle = undefined;
+    await active.dispose();
+    const rewind = await prepareMessageRewind(ctx, active.agent.session.id, action);
     try {
-      if (!current()) throw new Error('Conversation unavailable');
-      handle = undefined;
-      await active.dispose();
       await rewind.commit(current);
       return rewind.replacement;
     } finally {
@@ -717,8 +816,13 @@ async function rewindLastMessage(target: Entry, action: Exclude<MessageHistoryAc
   }
 }
 
-function visibleMessages(id: string) {
-  return id === state.sessionId ? Promise.resolve(state.messages) : storedMessages(ctx, id);
+async function visibleConversation(id: string) {
+  if (id === state.sessionId) {
+    const messages = state.messages;
+    return { title: liveSessionTitle(ctx, id) ?? await readStoredTitle(ctx, id), messages };
+  }
+  const conversation = await storedConversation(ctx, id);
+  return { ...conversation, title: liveSessionTitle(ctx, id) ?? conversation.title };
 }
 
 ctx.on('agent/assistant-stream', ({ agent, frame }) => {
@@ -753,6 +857,12 @@ ctx.on('agent/pre-step', ({ agent, turn, step, signal, messages }, next) => {
 }, { global: true });
 
 ctx.on('session/event', (session, event) => {
+  if (event.type === 'session/title') {
+    if (!closing && entries.some(row => row.id === session.id && hasListedMessages(row))) {
+      publish({ sessions: sessionList() });
+    }
+    return;
+  }
   childView.event(session, event);
   if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
     const ids = automaticInputs.get(session) ?? new Set<string>();
@@ -956,12 +1066,11 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], pre
   const offset = session.seq;
   const message = createUserMessage({ content, source: { kind: 'user' } });
   const input = userContent(content);
-  const text = input.text || input.attachments?.[0]?.name || '';
   const runId = message.id;
   const previous = entries.find(row => row.id === session.id);
   const permissionMode = permissionModeOf(previous);
   const timestamp = Date.now();
-  const entry = { ...previous, id: session.id, title: previous?.title || titleOf(text), pinned: previous?.pinned, permissionMode,
+  const entry = { ...previous, id: session.id, pinned: previous?.pinned, permissionMode,
     pending: undefined, offset: undefined, guidance: undefined,
     hasMessages: previous?.hasMessages ?? false, updatedAt: (preserveListPosition ? previous?.updatedAt : undefined) ?? timestamp };
   const receipt = { pending: runId, offset };
@@ -1019,7 +1128,10 @@ function beginRun(session: AgentHandle, content: readonly ContentBlock[], preser
       detachedRuns.delete(id);
       publish({ sessions: sessionList() });
     }
-  }).finally(() => manualRuns.delete(id));
+  }).finally(() => {
+    manualRuns.delete(id);
+    releaseIdleResident(session.agent.session);
+  });
   manualRuns.set(id, work);
   return work;
 }
@@ -1029,6 +1141,7 @@ function detachRun() {
     state.question || state.approval) return false;
   detachedRuns.set(state.sessionId, { handle, view: state, turn: activeTurn, projection });
   resident.set(state.sessionId, handle);
+  reclaimableResidents.add(handle);
   watchDetachedTerminals(handle.agent);
   handle = undefined;
   activeTurn = undefined;
@@ -1046,6 +1159,7 @@ function stop(runId: string) {
 async function close() {
   if (closing) return;
   closing = true;
+  titleRestore.abort();
   childView.clear();
   usageReading?.abort();
   presetCommand?.abort();
@@ -1053,6 +1167,8 @@ async function close() {
   for (const probe of activeProbes) probe.controller.abort();
   if (state.runId) stop(state.runId);
   await pending;
+  await Promise.allSettled(titleEdits.values());
+  await Promise.allSettled(residentDisposals.values());
   await Promise.allSettled(activeProbes.map(probe => probe.pending));
   await Promise.allSettled(scheduled.values());
   for (const session of resident.values()) session.agent.cancel({ kind: 'user' });
@@ -1102,7 +1218,6 @@ try {
         const { agent } = await scheduleAgent(id, true);
         if (preset && isPresetId(preset)) await presets?.select(agent, preset);
       },
-      title: id => entries.find(row => row.id === id)?.title ?? '',
       canRead: id => entries.some(row => row.id === id),
       changed: () => publish({ scheduleRevision: (state.scheduleRevision ?? 0) + 1 }),
     });
@@ -1132,6 +1247,7 @@ startupCommands = undefined;
 reportStartup({ startupPhase: HostStartupPhase.Complete, initialStatus: state.status, failure: startupFailure });
 publish({});
 for (const command of commands) dispatch(command);
+if (!startupFailure && state.sessions?.some(row => row.title === undefined)) void restoreListTitles(titleRestore.signal);
 
 function dispatch(command: HostCommand) {
   if (closing) return;
@@ -1199,13 +1315,9 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'configurationBarrier': {
-      const armedGoal = (agent: Agent) => {
-        const goal = ctx.get('goals')?.get(agent);
-        return goal?.phase === 'active' && goal.activation === 'armed';
-      };
       if (command.locked && (state.runId || state.status === Status.Starting || scheduled.size || manualRuns.size ||
-        autonomous.size || handle?.agent.status === 'running' || hasRunningAgentTerminals() ||
-        [handle, ...resident.values()].some(item => item && armedGoal(item.agent)) ||
+        autonomous.size || titleEdits.size || handle?.agent.status === 'running' || hasRunningAgentTerminals() ||
+        [handle, ...resident.values()].some(item => item && hasArmedGoal(item.agent)) ||
         state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'))) return reply(false);
       configuring = command.locked;
       break;
@@ -1316,7 +1428,7 @@ function dispatch(command: HostCommand) {
       if (command.sessionId !== state.sessionId || !directoryReady) return reply(false);
       const id = ++searchId;
       const current = () => !closing && id === searchId && command.sessionId === state.sessionId;
-      void searchSessions(sessionList(), command.query, visibleMessages, current).then(matches => {
+      void searchSessions(entries.filter(hasListedMessages), command.query, visibleConversation, current).then(matches => {
         if (!current()) return reply(true, { matches: [] });
         const visible = new Set(sessionList().map(row => row.id));
         reply(true, { matches: matches.filter(match => visible.has(match.id)) });
@@ -1328,10 +1440,10 @@ function dispatch(command: HostCommand) {
       const current = () => !closing && command.sessionId === state.sessionId && !state.runId &&
         state.status !== Status.Starting && !!target && entries.includes(target);
       if (!target || !current()) return reply(false);
-      void visibleMessages(target.id).then(async messages => {
+      void visibleConversation(target.id).then(async ({ title, messages }) => {
         if (!current()) return reply(false);
         const attachments = command.format === SessionExportFormat.Html ? sessionExportAttachments(ctx, target.id, current) : undefined;
-        const document = await exportConversation(target.title, messages, command.language, command.format, { attachments });
+        const document = await exportConversation(title, messages, command.language, command.format, { attachments });
         if (!current()) return reply(false);
         reply(true, { document });
       }).catch(() => reply(false));
@@ -1466,7 +1578,7 @@ function dispatch(command: HostCommand) {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
       if (!directoryReady || !target || sessionId !== state.sessionId || state.runId || detachedRuns.has(target.id) ||
-        autonomous.has(target.id) || scheduled.has(target.id) || state.status === Status.Starting) {
+        autonomous.has(target.id) || scheduled.has(target.id) || titleEdits.has(target.id) || state.status === Status.Starting) {
         accepted = false;
         break;
       }
@@ -1480,6 +1592,24 @@ function dispatch(command: HostCommand) {
         }, () => reply(false));
         return;
       }
+      if (action.type === 'rename') {
+        if (target.pending) return reply(false);
+        const id = SessionId(target.id);
+        let session: Session | undefined;
+        const rename = async () => {
+          const disposal = residentDisposals.get(id);
+          if (disposal) await disposal;
+          session = ctx.sessions.get(id);
+          if (!session) return renameStoredSession(ctx, id, action.title);
+          ctx.sessionTitle.rename(session, action.title);
+          if (!await ctx.sessions.flush(session)) throw new Error('Could not save the conversation title');
+        };
+        titleEdits.set(id, rename().then(() => reply(true), () => reply(false)).finally(() => {
+          titleEdits.delete(id);
+          if (session) releaseIdleResident(session);
+        }));
+        return;
+      }
       const change = async () => {
         if (action.type === 'duplicate') return branch(target, command.language);
         if (action.type === 'fork') {
@@ -1490,11 +1620,22 @@ function dispatch(command: HostCommand) {
           if (backgroundJobs(ctx, [targetId]).some(job => job.status === 'running' || job.status === 'stopping'))
             throw new Error('Conversation has background jobs');
           if (targetId === sessionId) return open(entries.find(row => row.id !== targetId && !row.archived && hasListedMessages(row)), targetId);
+          const checkTarget = () => {
+            if (sessionId !== state.sessionId || state.status === Status.Starting || !entries.includes(target) ||
+                titleEdits.has(targetId) || scheduled.has(targetId) || autonomous.has(targetId) || detachedRuns.has(targetId))
+              throw new Error('Conversation unavailable');
+          };
+          const disposal = residentDisposals.get(targetId);
+          if (disposal) {
+            await disposal;
+            checkTarget();
+          }
           const cached = resident.get(targetId);
           if (cached) {
+            reclaimableResidents.delete(cached);
             resident.delete(targetId);
-            await cached.dispose();
-            if (sessionId !== state.sessionId || !entries.includes(target)) throw new Error('Conversation unavailable');
+            await disposeResident(cached);
+            checkTarget();
           }
           writeDirectory(entries.filter(row => row.id !== targetId), sessionId, [...removals, targetId]);
           admittedSessions.delete(targetId);
@@ -1508,10 +1649,10 @@ function dispatch(command: HostCommand) {
               backgroundJobs(ctx, [targetId]).some(job => job.status === 'running' || job.status === 'stopping'))
             throw new Error('Conversation has running work');
         }
-        const patch = action.type === 'rename' ? { title: action.title.trim() }
-          : action.type === 'archive' ? { archived: action.archived }
-            : action.type === 'unread' ? { unread: action.unread } : { pinned: action.pinned };
-        publish({ sessions: persist({ ...target, ...patch }, state.sessionId) });
+        const patch = action.type === 'archive' ? { archived: action.archived }
+          : action.type === 'unread' ? { unread: action.unread } : { pinned: action.pinned };
+        persist({ ...target, ...patch }, state.sessionId);
+        publish({ sessions: sessionList() });
         if (action.type === 'archive' && action.archived && targetId === sessionId) {
           await open(entries.find(row => row.id !== targetId && !row.archived && hasListedMessages(row)));
         }

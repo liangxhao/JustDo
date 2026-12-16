@@ -36,6 +36,8 @@ export async function prepareMessageRewind(ctx: Context, id: SessionId, action: 
     replacement = [{ ...first, text: action.text.trim() }, ...files];
   }
   const prefix = events.slice(0, point.at === undefined ? 0 : point.at + 1);
+  const title = events.findLast(event => event.type === 'session/title');
+  const keepTitle = title && title.seq >= prefix.length && title.data.messageSeqs.every(seq => seq < prefix.length);
   const goal = prefix.reduce(applyGoalProjection, goalProjectionDefinition.init());
   if (goal.current || goal.failure) throw new Error('Rewind would restore an earlier goal');
   let inherited = reader.inheritedEventCount;
@@ -45,6 +47,7 @@ export async function prepareMessageRewind(ctx: Context, id: SessionId, action: 
     prefix.push({ type: 'session/end-seed', seq: SessionSeq(prefix.length), time: lastUser.time, data: { inherited: true } });
     checkSessionLog(id, reader.header, prefix, inherited, 'snapshot');
   }
+  if (keepTitle) prefix.push({ ...title, seq: SessionSeq(prefix.length) });
 
   const directory = await mkdtemp(resolve(profile, '.message-rewind-'));
   const discard = () => rm(directory, { recursive: true, force: true, maxRetries: 3 });
