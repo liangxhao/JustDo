@@ -32,6 +32,11 @@ export async function mountComputerUse(ctx: Context, desktopExecutable: string |
     blockSystemInput: true,
     recentActivityWindowMs: 'off',
   });
+  try {
+    await ctx.plugin(await import('@deepseek-ai/dsh-cua-animations'));
+  } catch {
+    console.warn('[ComputerUse] Could not load the Windows animation component');
+  }
   const approvedApps = new WeakMap<Agent, Map<string, ApprovedApplication>>();
   return async (
     agent: Agent, { arguments: input, signal }: ToolDispatchExecution,

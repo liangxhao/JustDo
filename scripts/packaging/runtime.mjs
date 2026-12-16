@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { build } from 'esbuild';
 
+import { verifyComputerAnimator } from './computer-animations.mjs';
 import { metadata, root } from './product.mjs';
 
 const { packages } = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'));
@@ -62,6 +63,7 @@ export async function hostPackages(app) {
       throw new Error('Missing Windows runtime file: ' + name + '/' + file);
     }
   }
+  verifyComputerAnimator(root);
   console.info('[Packaging] Host packages: ' + selected.size);
   return selected;
 }

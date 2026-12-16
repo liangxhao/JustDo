@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 import { verifyPythonRuntime } from '../runtime/python.mjs';
 import { browserAuthenticationAlias, browserAuthenticationRelay, verifyBrowserAuthenticationBuild } from './browser-authentication.mjs';
+import { probeComputerAnimator, verifyComputerAnimator } from './computer-animations.mjs';
 import { installer, product, root, sha256 } from './product.mjs';
 
 async function wait(label, probe, timeout = 40000) {
@@ -208,6 +209,7 @@ async function verify() {
   const cua = join(app, 'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64');
   const helper = JSON.parse(readFileSync(join(cua, 'cua-helper.json'), 'utf8'));
   for (const file of Object.keys(helper.files)) assert.ok(existsSync(join(cua, file)), 'Missing Windows CUA helper file ' + file);
+  await probeComputerAnimator(verifyComputerAnimator(app), env);
   assert.ok(readFileSync(join(app, 'dist/main.cjs'), 'utf8').includes('user-data-dir'),
     'This package does not support an isolated profile');
   const probe = [
@@ -215,6 +217,7 @@ async function verify() {
     "import '@modelcontextprotocol/sdk/client/index.js';",
     "import '@deepseek-ai/dsh-attachment-local';",
     "import '@deepseek-ai/dsh-cua-windows';",
+    "import '@deepseek-ai/dsh-cua-animations';",
     "import { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep';",
     "import { execFileSync } from 'node:child_process';",
     "import { once } from 'node:events';",
@@ -233,7 +236,7 @@ async function verify() {
     cwd: app, env: { ...env, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' },
     windowsHide: true, timeout: 10000, encoding: 'utf8',
   }), /--autoConnect/);
-  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider, MCP, ripgrep and browser script runtime loaded');
+  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider and animator, MCP, ripgrep and browser script runtime loaded');
   verifyPythonRuntime(join(target, 'resources/python-win'), env);
   console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');
   execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {

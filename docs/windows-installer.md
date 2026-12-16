@@ -26,11 +26,14 @@
 
 ```powershell
 npm run setup:python
+npm run setup:computer-animations
 npm run package:win
 npm run verify:win
 ```
 
 `setup:python` 核对缓存文件的 SHA-256，使用 Windows 自带的 `tar.exe` 解压解释器，并从锁定的本地 wheel 安装依赖，产物位于 `build/runtimes/python-win/`。Python 版本、配置或依赖变化后重新运行。`package:win` 先进行类型检查和桌面构建，再输出单文件安装程序和 SHA-256 校验文件到 `dist/`。如果已完成相同源码的桌面构建，可以直接执行 `node scripts/packaging/windows.mjs` 复用该次构建产物。构建脚本仅使用本地工具和运行时。
+
+`setup:computer-animations` 用 .NET 10 SDK 编译官方动画程序，按锁定版本从 NuGet 缓存或配置的源还原依赖。打包时校验程序的构建记录及修复版 JSON 运行库的 SHA-256。
 
 配置[企业自动登录](features/browser.md#windows-企业自动登录)后需重新构建桌面和安装包。配置名与主程序名相同时直接使用主程序。配置独立认证进程时，安装包附带 `resources/browser-transport/relay.cjs`，主程序只打包一份。安装时在主程序旁生成认证进程副本，卸载时一并清理。副本名称须避开安装包内已有文件名。
 
@@ -43,6 +46,7 @@ npm run verify:win
 - `resources/app/node_modules/` 包含 Host 的外部模块和应用声明的 Harness 包，依据锁文件保留嵌套版本、对等依赖以及适用的原生依赖。前端模块由 Vite 构建。
 - `resources/app/node_modules/node-pty/` 包含运行所需的 JavaScript、工作线程、Windows x64 预编译模块与 ConPTY 组件。构建时从锁定的 npm 包提取，不需要重新编译 Electron 原生模块。终端界面和缩放插件已打进本地前端资源。
 - `resources/app/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/` 包含 DSH 官方电脑操控助手及配套 DLL。助手使用 Windows 的 .NET Framework 4.8，启用电脑操控时从安装目录启动。
+- `resources/app/node_modules/@deepseek-ai/dsh-cua-animations/native/bin/win32-x64/` 包含目标窗口边框和虚拟指针动画程序及配套 DLL。动画程序使用 Windows 的 .NET Framework 4.8。
 - `resources/app/LICENSE` 和 `resources/app/THIRD-PARTY-NOTICES.txt` 包含应用许可、第三方包元数据及可从这些包取得的许可和声明文本。
 
 ## 验证边界
@@ -51,7 +55,7 @@ npm run verify:win
 
 验证调用包内 Python 检查预装模块、pip 依赖完整性和 `python3` 命令，使用包内 Node 加载 MCP 与附件模块并实际转换一张图片，启动[本地终端](features/terminal.md)辅助进程，核对伪终端行列数和中文输出。随后以空白配置启动安装版窗口，通过临时回环调试端口操作首次设置界面，保存测试模型，发送一条消息并打开离线 Draw.io。完整退出后重启同一安装版，核对已保存的模型、会话 ID、消息内容和插件管理入口，并确认没有重新发起模型请求。最后检查非空目录拒绝安装，运行卸载程序并确认清单外的测试文件得到保留。调试端口和测试模型仅用于该次验证，普通启动不启用。
 
-安装验证会加载官方电脑操控组件，并检查 Windows 助手清单中的文件。对话中的授权与停止流程随桌面回归测试执行。
+安装验证会加载官方电脑操控组件，检查 Windows 助手清单中的文件，并启动动画程序验证配置应答和退出。对话中的授权与停止流程随桌面回归测试执行。
 
 启用企业自动登录时，安装验证同时检查认证进程副本与主程序字节一致、转发脚本与构建源一致，以及卸载清理。
 

@@ -4,6 +4,10 @@
 
 主会话通过 DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use` 注册能力，由 `@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` 提供 `cua`。工具可选择应用窗口、读取无障碍树、截图、点击、滚动、输入文字和按键。无需工作目录。截图需使用支持图片输入的工具模型。Windows x64 安装包包含运行所需的官方程序。
 
+启用电脑操控后，官方 `@deepseek-ai/dsh-cua-animations` 为目标窗口描边，并在指针操作时显示虚拟鼠标及点击反馈。提示层允许鼠标穿透。关闭系统动画时，指针和描边仍以静态样式显示。轮次结束时释放该轮的提示层。[官方动画组件说明](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/experimental/cua-animations/README.zh.md)
+
+安装版随附原生动画程序。源码版可用 .NET 10 SDK 运行 `npm run setup:computer-animations`。脚本沿用官方构建和锁定还原，并将 `System.Text.Json` 固定在包含安全修复的版本。执行 `npm ci` 后需重新准备动画程序。准备前仍可操控电脑。[Microsoft 安全公告 CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) · [CVE-2026-136570](https://github.com/advisories/GHSA-mr7c-36pq-2g89)
+
 ## 操作流程
 
 1. 在主对话中指定要操作的 Windows 应用及任务。助手可先列出应用，再使用官方组件返回的标识选择目标。每次工具调用前，核对方法和参数，再决定是否允许本次调用。已选定应用或观察过目标窗口时，审批也显示应用名和最近观察的窗口标题。

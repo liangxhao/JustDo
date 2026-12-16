@@ -1,0 +1,45 @@
+.computer-settings { display: grid; gap: 16px; }
+.computer-settings-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-raised) 42%, var(--surface));
+}
+.computer-settings-device {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+.computer-settings-device svg { width: 24px; height: 24px; }
+.settings-body .computer-settings h2 { margin: 0; font-size: 14px; }
+.settings-body .computer-settings p { margin-top: 3px; }
+.settings-body .computer-settings-progress:empty { margin: 0; }
+.computer-settings-switch-placeholder {
+  width: 38px;
+  height: 22px;
+  border-radius: 20px;
+  background: var(--border);
+}
+.computer-settings-notice {
+  --notice-color: var(--destructive);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--notice-color) 9%, var(--surface));
+  color: var(--notice-color);
+  font-size: 13px;
+}
+.computer-settings-notice[data-tone=warning] { --notice-color: light-dark(#86500d, #f5bf76); }
+.computer-settings-notice > svg { flex: none; width: 18px; height: 18px; }
+.settings-body .computer-settings-notice > span { flex: 1; color: inherit; }
