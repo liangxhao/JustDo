@@ -354,6 +354,7 @@ interface BrowserPanelProps {
   initialTabs?: readonly BrowserPanelTab[];
   retainedTargetIds?: readonly string[];
   agentInteractionStates?: readonly BrowserAgentInteractionState[];
+  acknowledgedPanelInteractions?: WeakSet<BrowserAgentInteractionState>;
   embedded?: boolean;
   pageToolsVisible?: boolean;
   navigationBarVisible?: boolean;
@@ -382,6 +383,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
     initialTabs,
     retainedTargetIds,
     agentInteractionStates = [],
+    acknowledgedPanelInteractions,
     embedded = false,
     pageToolsVisible = true,
     navigationBarVisible = true,
@@ -839,6 +841,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
         !acknowledgement.busy ||
         !acknowledgement.operationId ||
         acknowledgedExternalInteractionsRef.current.has(acknowledgement.operationId) ||
+        acknowledgedPanelInteractions?.has(acknowledgement) ||
         (userInteractionLocked && acknowledgement.sessionId === activeResourceSessionId)
       ) {
         continue;
@@ -850,6 +853,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
         operationId: acknowledgement.operationId,
       });
       acknowledgedExternalInteractionsRef.current.add(acknowledgement.operationId);
+      acknowledgedPanelInteractions?.add(acknowledgement);
     }
     for (const [operationId, acknowledgement] of pendingAgentInteractionAcksRef.current) {
       const tab = tabsRef.current.find(
@@ -875,6 +879,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
       pendingAgentInteractionAcksRef.current.delete(operationId);
     }
   }, [
+    acknowledgedPanelInteractions,
     activeTabTargetId,
     activeResourceSessionId,
     draftKey,

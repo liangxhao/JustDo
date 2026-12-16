@@ -167,6 +167,7 @@ function BrowserPanelHarness({
   initialTabs,
   retainedTargetIds,
   agentInteractionStates,
+  acknowledgedPanelInteractions,
   onStopTask,
   onContinueTask,
   renderStartPage,
@@ -184,6 +185,7 @@ function BrowserPanelHarness({
   initialTabs?: readonly BrowserPanelTab[];
   retainedTargetIds?: readonly string[];
   agentInteractionStates?: readonly BrowserAgentInteractionState[];
+  acknowledgedPanelInteractions?: ComponentProps<typeof BrowserPanel>['acknowledgedPanelInteractions'];
   onStopTask?: ComponentProps<typeof BrowserPanel>['onStopTask'];
   onContinueTask?: ComponentProps<typeof BrowserPanel>['onContinueTask'];
   renderStartPage?: ComponentProps<typeof BrowserPanel>['renderStartPage'];
@@ -207,6 +209,7 @@ function BrowserPanelHarness({
       initialTabs={initialTabs}
       retainedTargetIds={retainedTargetIds}
       agentInteractionStates={agentInteractionStates}
+      acknowledgedPanelInteractions={acknowledgedPanelInteractions}
       onStopTask={onStopTask}
       onContinueTask={onContinueTask}
       renderStartPage={renderStartPage}
@@ -3085,33 +3088,44 @@ describe('BrowserPanel embedded webview', () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it('acknowledges a panel-scoped lock before an embedded tab exists', () => {
-    const interaction: BrowserAgentInteractionState = {
-      sessionId: 'session-1',
-      targetId: BROWSER_AGENT_PANEL_TARGET_ID,
-      profile: 'imported',
-      busy: true,
-      operationId: 'panel-operation-1',
-    };
-    const { container } = render(
-      <BrowserPanelHarness
-        draftKey="session-1"
-        embedded
-        isOpen={false}
-        initialTabs={[]}
-        agentInteractionStates={[interaction]}
-      />,
-    );
+  it.each(['unacknowledged', 'already acknowledged'])(
+    'keeps an empty panel locked for an %s panel operation',
+    acknowledgement => {
+      const interaction: BrowserAgentInteractionState = {
+        sessionId: 'session-1',
+        targetId: BROWSER_AGENT_PANEL_TARGET_ID,
+        profile: 'imported',
+        busy: true,
+        operationId: 'panel-operation-1',
+      };
+      const acknowledgedPanelInteractions = new WeakSet<BrowserAgentInteractionState>();
+      if (acknowledgement === 'already acknowledged') acknowledgedPanelInteractions.add(interaction);
+      const { container } = render(
+        <BrowserPanelHarness
+          draftKey="session-1"
+          embedded
+          isOpen={false}
+          initialTabs={[]}
+          agentInteractionStates={[interaction]}
+          acknowledgedPanelInteractions={acknowledgedPanelInteractions}
+        />,
+      );
 
-    expect(container.querySelector('webview')).toBeNull();
-    expect(screen.getByTestId('browser-agent-interaction-lock')).not.toBeNull();
-    expect(acknowledgeAgentInteraction).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      targetId: BROWSER_AGENT_PANEL_TARGET_ID,
-      profile: 'imported',
-      operationId: 'panel-operation-1',
-    });
-  });
+      expect(container.querySelector('webview')).toBeNull();
+      expect(screen.getByTestId('browser-agent-interaction-lock')).not.toBeNull();
+      expect(acknowledgedPanelInteractions.has(interaction)).toBe(true);
+      if (acknowledgement === 'already acknowledged') {
+        expect(acknowledgeAgentInteraction).not.toHaveBeenCalled();
+      } else {
+        expect(acknowledgeAgentInteraction).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session-1',
+          targetId: BROWSER_AGENT_PANEL_TARGET_ID,
+          profile: 'imported',
+          operationId: 'panel-operation-1',
+        });
+      }
+    },
+  );
 
   it('keeps two delegated resources separate inside one owner panel, including acknowledgements and close', async () => {
     let panel: BrowserPanelHandle | null = null;

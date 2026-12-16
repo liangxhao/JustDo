@@ -1927,12 +1927,16 @@ export class BrowserAgentBridge {
         };
         return locksInteraction
           ? withPanelLease(() => {
+              if (!tab.headless) this.requireCurrentRegisteredGuest(tab, guest);
               return this.withAgentInteractionLease(
                 tab,
                 sessionId,
                 profile,
                 operationController.signal,
-                executeOnGuest,
+                () => {
+                  this.requireCurrentRegisteredGuest(tab, guest);
+                  return executeOnGuest();
+                },
               );
             })
           : executeOnGuest();
@@ -2807,6 +2811,17 @@ export class BrowserAgentBridge {
   }
 
   private discardTabRuntime(tab: RegisteredTab): void {
+    const operationId = this.agentInteractionLeases.get(tab.webContentsId)?.operationId;
+    const waiter = operationId ? this.interactionAckWaiters.get(operationId) : undefined;
+    if (
+      waiter?.sessionId === tab.sessionId &&
+      waiter.targetId === tab.targetId &&
+      waiter.profile === tab.profile &&
+      waiter.ownerId === tab.ownerId &&
+      waiter.webContentsId === tab.webContentsId
+    ) {
+      waiter.reject(new Error('The browser page is no longer available.'));
+    }
     this.userInteractionLocks.delete(tab.webContentsId);
     cancelBrowserAgentDownloadsForWebContents(tab.webContentsId);
     const activeEvaluation = this.activeEvaluations.get(tab.webContentsId);

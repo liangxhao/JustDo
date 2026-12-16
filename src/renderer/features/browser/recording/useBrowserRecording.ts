@@ -1033,22 +1033,24 @@ export function useBrowserRecording(options: Options) {
     })();
   }, [options.activeTab?.targetId, options.isOpen, options.draftKey, session?.status,
     activeTabRecordable, activeTabProfile]);
+  const recordingId = session?.status === RecordingStatus.Review ? undefined : session?.id;
+  const recordingStartedAt = session?.startedAt;
+  useEffect(() => {
+    if (recordingId === undefined || recordingStartedAt === undefined) return;
+    const remaining = Math.max(0, recordingStartedAt + RECORDING_LIMITS.durationMs - Date.now());
+    const deadline = setTimeout(() => {
+      const capture = ref.current;
+      if (capture?.id !== recordingId || capture.status === RecordingStatus.Review) return;
+      actions.current.update({ ...capture, limited: true });
+      void actions.current.stop();
+    }, remaining);
+    return () => clearTimeout(deadline);
+  }, [recordingId, recordingStartedAt]);
+
   useEffect(() => {
     const captureTimers = timers.current;
-    const timer = setInterval(() => {
-      const s = ref.current;
-      if (
-        s &&
-        s.status !== RecordingStatus.Review &&
-        Date.now() - s.startedAt >= RECORDING_LIMITS.durationMs
-      ) {
-        actions.current.update({ ...s, limited: true });
-        void actions.current.stop();
-      }
-    }, 1000);
     mounted.current = true;
     return () => {
-      clearInterval(timer);
       clearTimeout(checkpointTimer.current);
       mounted.current = false;
       actions.current.control(false);

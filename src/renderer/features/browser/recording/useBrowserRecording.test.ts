@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { BrowserPanelTab } from '@shared/browser/browser';
-import { BrowserRecordingChannel } from '@shared/browser/browserRecording';
+import { BrowserRecordingChannel, RECORDING_LIMITS, RecordingStatus } from '@shared/browser/browserRecording';
 import type { RecordingFilesCommand, RecordingFilesReply } from '@shared/browser/browserRecordingFiles';
 import type { RecordingNetworkCommand, RecordingNetworkReply } from '@shared/browser/browserRecordingNetwork';
 import { act, renderHook, waitFor } from '@testing-library/react';
@@ -53,6 +53,27 @@ function setup(recordingFiles?: (command: RecordingFilesCommand) => Promise<Reco
   return { ...hook, lease, network, tab, guest, options };
 }
 describe('browser recording lifecycle', () => {
+  it('keeps idle panels timer-free and stops a paused recording at its original deadline', async () => {
+    vi.useFakeTimers();
+    const view = setup();
+    try {
+      expect(vi.getTimerCount()).toBe(0);
+      await act(() => view.result.current.start());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await act(() => view.result.current.pause());
+
+      await act(() => vi.advanceTimersByTimeAsync(RECORDING_LIMITS.durationMs - 1001));
+      expect(view.result.current.session?.status).toBe(RecordingStatus.Paused);
+
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(view.result.current.session).toMatchObject({ status: RecordingStatus.Review, limited: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it('publishes with the original file session before releasing a promoted capture lease', async () => {
     const artifact = {
       recordingId: 'rec-abcdefgh12',

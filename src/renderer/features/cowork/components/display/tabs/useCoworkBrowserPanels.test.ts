@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { BROWSER_AGENT_PANEL_TARGET_ID } from '@shared/browser/browser';
 import { BrowserLinkTarget } from '@shared/browser/browserLinkOpening';
 import { DEFAULT_BROWSER_TAB_LIMIT } from '@shared/browser/browserTabLimit';
 import { MessageFileLinkSourceKind } from '@shared/preview/messageFileLink';
@@ -81,7 +82,6 @@ test.each([BrowserLinkTarget.Embedded, BrowserLinkTarget.Chrome])(
       browserTabCreationSequence: 0,
       browserPanelRefs: { current: new Map() },
       displayStates: {},
-      setBrowserAgentPanelStates: vi.fn(),
       setSessionField: vi.fn(),
       pendingBrowserAgentPanelStatesRef: { current: new Map() },
       sessions: [{ id: 'clicked-session', status: 'idle' }],
@@ -171,7 +171,6 @@ test.each([
       ),
     },
     displayStates: {},
-    setBrowserAgentPanelStates: vi.fn(),
     setSessionField,
     pendingBrowserAgentPanelStatesRef: { current: new Map() },
     sessions: [],
@@ -224,6 +223,7 @@ function createOptions(overrides: Partial<Options> = {}): Options {
     configurable: true,
     value: {
       browser: {
+        acknowledgeAgentInteraction: vi.fn(),
         onAgentEnsureTab: () => vi.fn(),
         onAgentInteractionState: () => vi.fn(),
         onAgentCloseTab: () => vi.fn(),
@@ -245,7 +245,6 @@ function createOptions(overrides: Partial<Options> = {}): Options {
     browserTabCreationSequence: 0,
     browserPanelRefs: { current: new Map() },
     displayStates: {},
-    setBrowserAgentPanelStates: vi.fn(),
     setSessionField: vi.fn(),
     pendingBrowserAgentPanelStatesRef: { current: new Map() },
     sessions: [
@@ -539,6 +538,55 @@ test('does not clear another resource selection when its panel is not mounted', 
       { targetId: 'page-b', resourceSessionId: 'child-b' },
     ]),
   ).toEqual([{ targetId: 'page-b', resourceSessionId: 'child-b' }]);
+});
+
+test('acknowledges the first browser open before the workspace portal mounts its panel', () => {
+  type Browser = Window['electron']['browser'];
+  let interaction!: Parameters<Browser['onAgentInteractionState']>[0];
+  let ensure!: Parameters<Browser['onAgentEnsureTab']>[0];
+  const options = createOptions({ availableAgentBrowserSessionIdsRef: { current: ['session'] } });
+  vi.spyOn(window.electron.browser, 'onAgentInteractionState').mockImplementation(callback => {
+    interaction = callback;
+    return vi.fn();
+  });
+  vi.spyOn(window.electron.browser, 'onAgentEnsureTab').mockImplementation(callback => {
+    ensure = callback;
+    return vi.fn();
+  });
+  const { result } = renderHook(() => {
+    const display = useSessionDisplayState('session', 520);
+    useCoworkBrowserPanels({
+      ...options,
+      ...display.setters,
+      displayStates: display.states,
+      browserTabs: display.state.browserTabs,
+      setSessionField: display.setSessionField,
+    });
+    return display;
+  });
+
+  act(() => interaction({
+    sessionId: 'child', ownerSessionId: 'session', targetId: BROWSER_AGENT_PANEL_TARGET_ID,
+    profile: 'embedded', operationId: 'first-open', busy: true,
+  }));
+
+  expect(result.current.state.browserTabs).toEqual([]);
+  expect(window.electron.browser.acknowledgeAgentInteraction).toHaveBeenCalledExactlyOnceWith({
+    sessionId: 'child', targetId: BROWSER_AGENT_PANEL_TARGET_ID,
+    profile: 'embedded', operationId: 'first-open',
+  });
+
+  act(() => ensure({
+    sessionId: 'child', ownerSessionId: 'session', targetId: 'first-tab', profile: 'embedded',
+  }));
+  expect(result.current.state.browserTabs).toMatchObject([
+    { targetId: 'first-tab', resourceSessionId: 'child' },
+  ]);
+  act(() => interaction({
+    sessionId: 'child', ownerSessionId: 'session', targetId: BROWSER_AGENT_PANEL_TARGET_ID,
+    profile: 'embedded', operationId: 'existing-tab', busy: true,
+  }));
+  expect(window.electron.browser.acknowledgeAgentInteraction).toHaveBeenCalledTimes(1);
 });
 
 test('retains the actual group selection, sidebar visibility and file tree across sibling tab creation', () => {

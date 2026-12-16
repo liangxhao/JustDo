@@ -15,7 +15,6 @@ import {
 import { AgentExecutionRuntimeId } from '@shared/agents/agentExecutionSelection';
 import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import type { AppShortcutAction } from '@shared/app/shortcuts';
-import { type BrowserAgentInteractionState } from '@shared/browser/browser';
 import { type BrowserAnnotationDraft } from '@shared/browser/browserAnnotation';
 import { BrowserLinkTarget, isWebBrowserLink } from '@shared/browser/browserLinkOpening';
 import { BROWSER_ANNOTATION_CONTEXT_MAX_LENGTH, composeBrowserGatewayPrompt, parseBrowserAnnotationPrompt, serializeBrowserAnnotationContext } from '@shared/browser/browserMessageContext';
@@ -516,9 +515,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     | null
   >(null);
   continueBrowserTaskRef.current = null;
-  const [browserAgentPanelStates, setBrowserAgentPanelStates] = useState(
-    () => new Map<string, Map<string, BrowserAgentInteractionState>>(),
-  );
   const pendingBrowserAgentPanelStatesRef = useRef(
     new Map<string, PendingBrowserAgentPanelState>(),
   );
@@ -1945,7 +1941,12 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     : homeWorkspaceFolderPath;
   const terminalWorkingDirectory = currentSessionFolderPath || homeWorkspaceFolderPath;
 
-  const { handleCreateBrowserTab, openLocalHtml } = useCoworkBrowserPanels({
+  const {
+    acknowledgedPanelInteractions,
+    browserAgentPanelStates,
+    handleCreateBrowserTab,
+    openLocalHtml,
+  } = useCoworkBrowserPanels({
     filePreviewRequestIdRef,
     pendingBrowserTabsRef,
     displaySessionKey,
@@ -1961,7 +1962,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     browserTabCreationSequence,
     browserPanelRefs,
     displayStates,
-    setBrowserAgentPanelStates,
     setSessionField,
     pendingBrowserAgentPanelStatesRef,
     sessions,
@@ -2474,6 +2474,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 agentInteractionStates={[
                   ...(browserAgentPanelStates.get(sessionKey)?.values() ?? []),
                 ]}
+                acknowledgedPanelInteractions={acknowledgedPanelInteractions}
                 onAddAnnotation={isActiveSession ? handleAddBrowserAnnotation : () => false}
                 onRequestBrowserSettings={browserPage =>
                   onRequestAppSettings?.({ initialTab: 'browser', browserPage })

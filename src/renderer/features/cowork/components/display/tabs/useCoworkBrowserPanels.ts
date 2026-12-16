@@ -9,7 +9,7 @@ import {
   isWebBrowserLink,
   normalizeBrowserLinkTarget,
 } from '@shared/browser/browserLinkOpening';
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { type BrowserPanelHandle, createBrowserPanelTab } from '@/features/browser/BrowserPanel';
 import {
@@ -64,9 +64,6 @@ interface CoworkBrowserPanelsOptions {
   browserTabCreationSequence: number;
   browserPanelRefs: React.MutableRefObject<Map<string, BrowserPanelHandle>>;
   displayStates: SessionDisplayStateMap;
-  setBrowserAgentPanelStates: React.Dispatch<
-    React.SetStateAction<Map<string, Map<string, BrowserAgentInteractionState>>>
-  >;
   setSessionField: <K extends keyof SessionDisplayState>(
     targetSessionKey: string,
     field: K,
@@ -97,7 +94,6 @@ export function useCoworkBrowserPanels({
   browserTabCreationSequence,
   browserPanelRefs,
   displayStates,
-  setBrowserAgentPanelStates,
   setSessionField,
   pendingBrowserAgentPanelStatesRef,
   sessions,
@@ -105,6 +101,12 @@ export function useCoworkBrowserPanels({
   handleBrowserTargetChange,
   openBrowserTab,
 }: CoworkBrowserPanelsOptions) {
+  const [browserAgentPanelStates, setBrowserAgentPanelStates] = useState(
+    () => new Map<string, Map<string, BrowserAgentInteractionState>>(),
+  );
+  const acknowledgedPanelInteractions = useRef(
+    new WeakSet<BrowserAgentInteractionState>(),
+  ).current;
   const displayStatesRef = useRef(displayStates);
   displayStatesRef.current = displayStates;
   const pendingResourceTargetsRef = useRef(new Map<string, Map<string, string>>());
@@ -281,8 +283,40 @@ export function useCoworkBrowserPanels({
         setSessionField(ownerSessionId, 'hasBrowserPanelOpened', true);
       }
     },
-    [setBrowserAgentPanelStates, setSessionField],
+    [setSessionField],
   );
+
+  useLayoutEffect(() => {
+    // The workspace portal can still be loading. An empty panel has no guest to lock.
+    // Its first page will inherit the busy state and must still register with Main.
+    for (const [owner, interactions] of browserAgentPanelStates) {
+      const displayState = displayStates[owner];
+      if (
+        !displayState?.hasBrowserPanelOpened ||
+        displayState.browserTabs.length > 0 ||
+        browserPanelRefs.current.has(owner) ||
+        !isAgentBrowserSessionAvailable(availableAgentBrowserSessionIdsRef.current, owner)
+      ) {
+        continue;
+      }
+      for (const [operationId, interaction] of interactions) {
+        if (acknowledgedPanelInteractions.has(interaction)) continue;
+        window.electron.browser.acknowledgeAgentInteraction({
+          sessionId: interaction.sessionId,
+          targetId: interaction.targetId,
+          profile: interaction.profile,
+          operationId,
+        });
+        acknowledgedPanelInteractions.add(interaction);
+      }
+    }
+  }, [
+    acknowledgedPanelInteractions,
+    availableAgentBrowserSessionIdsRef,
+    browserAgentPanelStates,
+    browserPanelRefs,
+    displayStates,
+  ]);
 
   useEffect(() => {
     const available = takeAvailableBrowserAgentPanelStates(
@@ -601,5 +635,10 @@ export function useCoworkBrowserPanels({
       window.removeEventListener(MessageBrowserEvent.OpenLocalHtml, handleOpenLocalHtml);
     };
   }, [filePreviewRequestIdRef]);
-  return { handleCreateBrowserTab, openLocalHtml };
+  return {
+    acknowledgedPanelInteractions,
+    browserAgentPanelStates,
+    handleCreateBrowserTab,
+    openLocalHtml,
+  };
 }

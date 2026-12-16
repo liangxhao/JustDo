@@ -379,7 +379,7 @@ stale-ref 动作，才能刷新同一 target 的快照后重试一次；批量�
 
 Agent 控制同一页面期间，Renderer 使用交互遮罩；用户画笔、框选、元素检查、评论和录制期间，反向 lease 阻止 Agent 导航、输入、切 Tab 或关闭。允许的观察不应改变页面。
 
-profile 管理动作在修改 Renderer 前取得 scope lease。无 Tab 时可先挂载空面板完成遮罩 ACK，但不预造隐藏 guest；并发 readiness 共享，单个等待取消不能让其他调用失败。
+profile 管理动作在修改 Renderer 前取得 scope lease。首次打开页面时，如果工作区仍在加载，已提交忙碌状态的所属会话可为尚未挂载且没有 Tab 的面板确认 scope lease。随后创建的页面沿用忙碌状态，Main 仍等待真实 guest 注册后才执行页面操作。已有面板由 BrowserPanel 确认，标签被关闭或替换时结束该标签的待确认操作。并发调用共享同一 lease 的就绪状态，单个等待取消不能让其他调用失败。
 
 暂停和停止录制时，先截止活动标签的网络采集，同时提交 guest 的最后输入，停止收尾后释放保护。窗口销毁、导航、取消和 Gateway 停止清理请求与 lease。操作步骤和截图由 guest/Renderer 负责，Main 只暂存有界网络明细，见[录制说明](browser-operation-recording.md)。
 

@@ -192,7 +192,8 @@ const retainTabs = (state: SessionDisplayState, retainedTabIds: Set<string>) => 
     summaryResourceTabs,
     sideChatTabs,
     isBrowserPanelOpen: browserTabs.length > 0 && state.isBrowserPanelOpen,
-    hasBrowserPanelOpened: browserTabs.length > 0 && state.hasBrowserPanelOpened,
+    hasBrowserPanelOpened:
+      state.hasBrowserPanelOpened && (state.browserTabs.length === 0 || browserTabs.length > 0),
     browserPanelTargetId:
       state.browserPanelTargetId &&
       liveIds.has(`${BROWSER_TAB_PREFIX}${state.browserPanelTargetId}`)

@@ -46,7 +46,11 @@ import {
   BROWSER_CONTROL_RELEASED_EVENT,
   BROWSER_CONTROL_REQUESTED_EVENT,
 } from '../../../plugins/extensions/browser-control/browserExecutionContract';
-import { BROWSER_AGENT_PANEL_TARGET_ID, BrowserIpc } from '../../shared/browser/browser';
+import {
+  BROWSER_AGENT_PANEL_TARGET_ID,
+  type BrowserAgentInteractionState,
+  BrowserIpc,
+} from '../../shared/browser/browser';
 import {
   BrowserInterventionIpc,
   type BrowserInterventionResult,
@@ -685,6 +689,62 @@ test('rechecks a delegated plugin epoch after the renderer ACK before creating a
   expect(outcome.result).toBeUndefined();
   expect(send.mock.calls.some(([channel]) => channel === BrowserIpc.AgentEnsureTab)).toBe(false);
 });
+
+test.each([false, true])(
+  'settles pending and queued interactions when a parallel command closes the page (ACK during close: %s)',
+  async acknowledgeOnClose => {
+    let tabInteraction: BrowserAgentInteractionState | undefined;
+    const sendToRenderer = vi.fn((channel: string, state: unknown) => {
+      const acknowledge = electron.handlers.get(BrowserIpc.AgentInteractionReady);
+      if (channel === BrowserIpc.AgentCloseTab && acknowledgeOnClose) {
+        acknowledge?.(trustedEvent(), tabInteraction);
+      }
+      if (channel !== BrowserIpc.AgentInteractionState) return;
+      const interaction = state as BrowserAgentInteractionState;
+      if (!interaction.busy) return;
+      if (interaction.targetId === BROWSER_AGENT_PANEL_TARGET_ID) {
+        acknowledge?.(trustedEvent(), interaction);
+      } else {
+        tabInteraction = interaction;
+      }
+    });
+    bridge = new BrowserAgentBridge(sendToRenderer, () => true, () => null, true);
+    bridge.registerIpc();
+    const loadURL = vi.fn().mockResolvedValue(undefined);
+    electron.guests.set(7, {
+      id: 7,
+      getType: () => 'webview',
+      isDestroyed: () => false,
+      session: electron.partition,
+      hostWebContents: { id: 10 },
+      getURL: () => 'about:blank',
+      loadURL,
+    });
+    registerGuest(7);
+
+    const onNavigateError = vi.fn();
+    const navigation = bridge.executeCommand('justdo:session-1', {
+      action: 'navigate', targetId: 'embedded-1', url: 'https://example.com/',
+    });
+    void navigation.catch(onNavigateError);
+    await vi.waitFor(() => expect(tabInteraction).toMatchObject({ targetId: 'embedded-1' }));
+    const onQueuedNavigateError = vi.fn();
+    const queuedNavigation = bridge.executeCommand('justdo:session-1', {
+      action: 'navigate', targetId: 'embedded-1', url: 'https://example.com/next',
+    });
+    void queuedNavigation.catch(onQueuedNavigateError);
+
+    await expect(bridge.executeCommand('justdo:session-1', {
+      action: 'close', targetId: 'embedded-1',
+    })).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => {
+      const unavailable = new Error('The browser page is no longer available.');
+      expect(onNavigateError).toHaveBeenCalledWith(unavailable);
+      expect(onQueuedNavigateError).toHaveBeenCalledWith(unavailable);
+    });
+    expect(loadURL).not.toHaveBeenCalled();
+  },
+);
 
 test('keeps a shared panel lock ready when the first concurrent caller is cancelled', async () => {
   const sendToRenderer = vi.fn();

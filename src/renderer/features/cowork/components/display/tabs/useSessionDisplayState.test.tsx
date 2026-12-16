@@ -395,6 +395,20 @@ describe('useSessionDisplayState', () => {
     expect(retained.background.browserPanelTargetId).toBeNull();
   });
 
+  it('leaves an empty browser panel available when its session loses a background terminal tab', () => {
+    const active = createSessionDisplayState(520);
+    const openingBrowser = {
+      ...active,
+      hasBrowserPanelOpened: true,
+      terminalTabs: [{ id: 'terminal:idle', cwd: 'C:\\work', label: 'Idle' }],
+    };
+
+    const retained = enforceBackgroundTabLimit({ active, openingBrowser }, 'active', 0);
+
+    expect(retained.openingBrowser.terminalTabs).toEqual([]);
+    expect(retained.openingBrowser.hasBrowserPanelOpened).toBe(true);
+  });
+
   it('retains an unsent recording runtime even with zero background tabs, then releases protection', () => {
     const background = {
       ...createSessionDisplayState(520),
