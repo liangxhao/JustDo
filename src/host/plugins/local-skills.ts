@@ -23,7 +23,7 @@ export interface LocalSkills {
   readMaterial(name: string, file: string, signal: AbortSignal): Promise<string | undefined>;
 }
 
-export type BundledSkill = { name: string; description: string; content: string };
+export type BundledSkill = { name: string; description: string; content: string; materials?: Readonly<Record<string, string>> };
 
 const maxSkillFileBytes = 128 * 1024;
 
@@ -116,39 +116,65 @@ export async function installLocalSkills(ctx: Context, userSkills: string, works
   };
 }
 
-function readImportedSkill(entry: Installed) {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(entry.source);
+function skillSource(source: string) {
+  const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   const document = front && parseDocument(front[1], { uniqueKeys: true });
   if (document && (document.errors.length || document.warnings.length)) throw new Error('Invalid skill metadata');
-  const metadata = document?.toJS({ maxAliasCount: 0 });
+  return { metadata: document?.toJS({ maxAliasCount: 0 }), content: (front ? source.slice(front[0].length) : source).trim() };
+}
+
+export function readBundledSkill(directory: string): BundledSkill {
+  const snapshot = readBundle(directory, true);
+  if (snapshot.kind !== 'skill') throw new Error('Invalid bundled skill snapshot');
+  const { metadata, content } = skillSource(snapshot.source);
+  const { name, description } = metadata ?? {};
+  if (typeof name !== 'string' || !isSkillName(name) || typeof description !== 'string' || !description.trim() || !content)
+    throw new Error('Invalid bundled skill metadata');
+  return { name, description, content, materials: snapshot.materials };
+}
+
+function materialBase(references: readonly string[], materialTool = 'read_skill_file') {
+  return references.length ? {
+    kind: 'opaque' as const,
+    description: 'Approved companion files. Use ' + materialTool + ' with the exact skill name and relative file path.',
+  } : undefined;
+}
+
+function withMaterialNames(content: string, references: readonly string[]) {
+  return references.length ? content + '\n\nAvailable companion files: ' + JSON.stringify(references) : content;
+}
+
+function readImportedSkill(entry: Installed) {
+  const { metadata, content } = skillSource(entry.source);
   const references = Object.keys(entry.materials ?? {});
   const invocation = {
     modelInvocable: metadata?.['disable-model-invocation'] !== true,
     userInvocable: metadata?.['user-invocable'] !== false,
   };
-  const content = (front ? entry.source.slice(front[0].length) : entry.source).trim();
   if (!isSkillName(entry.name) || !content) throw new Error('Invalid imported skill');
   const candidate: SkillCandidate = {
     name: entry.name, description: entry.description, invocation,
     source: 'desktop-import', provider: 'desktop-import', rank: 0, locator: entry.name,
-    resourceBase: references.length ? { kind: 'opaque',
-      description: 'Approved companion files. Use read_skill_file with the exact skill name and relative file path.' } : undefined,
+    resourceBase: materialBase(references),
   };
-  return { candidate, content: references.length
-    ? content + '\n\nAvailable companion files: ' + JSON.stringify(references) : content, entry };
+  return { candidate, content: withMaterialNames(content, references), entry };
 }
 
 export async function installSkillTools(ctx: Context, entries: Installed[], localSkills?: LocalSkills,
-  bundled: readonly BundledSkill[] = []) {
+  bundled: readonly BundledSkill[] = [], materialTool = 'read_skill_file') {
   const invalidSkills: string[] = [];
   if (!entries.length && !localSkills && !bundled.length) return { invalidSkills };
   if (!ctx.get('skills')) await ctx.plugin(SkillRegistry).await();
-  const bundledNames = new Set(bundled.map(skill => skill.name));
+  const bundledByName = new Map(bundled.map(skill => [skill.name, skill]));
   const bundledSummary = bundled.map(({ name, description }): DiscoveredSkill => ({ name, description, bundled: true }));
-  for (const skill of bundled) ctx.skills.register({ ...skill, source: 'bundled' });
+  for (const { name, description, content, materials } of bundled) {
+    const references = Object.keys(materials ?? {});
+    ctx.skills.register({ name, description, source: 'bundled', content: withMaterialNames(content, references),
+      resourceBase: materialBase(references, materialTool) });
+  }
   const imported = new Map<string, ReturnType<typeof readImportedSkill>>();
   for (const entry of entries) {
-    if (bundledNames.has(entry.name)) continue;
+    if (bundledByName.has(entry.name)) continue;
     try {
       imported.set(entry.name, readImportedSkill(entry));
     } catch {
@@ -168,6 +194,7 @@ export async function installSkillTools(ctx: Context, entries: Installed[], loca
   const hasImportedSkill = [...imported.values()].some(value => isModelInvocable(value.candidate));
   const hasImportedMaterials = [...imported.values()].some(value =>
     isModelInvocable(value.candidate) && Object.keys(value.entry.materials ?? {}).length);
+  const hasBundledMaterials = bundled.some(skill => Object.keys(skill.materials ?? {}).length > 0);
   let skillTool: Fiber | undefined;
   let removeMaterialTool: (() => void) | undefined;
   async function updateTools(discovered: readonly DiscoveredSkill[]) {
@@ -184,25 +211,30 @@ export async function installSkillTools(ctx: Context, entries: Installed[], loca
       await skillTool.dispose();
       skillTool = undefined;
     }
-    if ((hasImportedMaterials || discovered.length) && !removeMaterialTool) {
+    const canReadMaterial = hasBundledMaterials || hasImportedMaterials || discovered.length > 0;
+    if (canReadMaterial && !removeMaterialTool) {
       removeMaterialTool = ctx.tools.register(defineTool({
-        name: 'read_skill_file',
+        name: materialTool,
         description: 'Read one companion document by the skill name and exact relative file path. Use skill to load its main instructions first.',
         parameters: { name: { type: 'string', required: true }, file: { type: 'string', required: true } },
         output: { schema: { type: 'string' }, render: (_args, text: string) => [{ type: 'text', text }] },
         async execute({ name, file }, { signal }) {
+          const bundledSkill = bundledByName.get(name);
           const skill = imported.get(name);
-          if (skill) {
+          if (bundledSkill) {
+            const materials = bundledSkill.materials;
+            if (materials && Object.hasOwn(materials, file)) return materials[file];
+          } else if (skill) {
             const materials = skill.entry.materials;
             if (skill.candidate.invocation.modelInvocable && materials && Object.hasOwn(materials, file)) return materials[file];
-          } else if (!bundledNames.has(name)) {
+          } else {
             const text = await localSkills?.readMaterial(name, file, signal);
             if (text !== undefined) return text;
           }
           throw new Error('Unknown skill file');
         },
       }));
-    } else if (!hasImportedMaterials && !discovered.length && removeMaterialTool) {
+    } else if (!canReadMaterial && removeMaterialTool) {
       removeMaterialTool();
       removeMaterialTool = undefined;
     }
@@ -211,7 +243,7 @@ export async function installSkillTools(ctx: Context, entries: Installed[], loca
   return { invalidSkills, listDiscoveredSkills: localSkills || bundled.length ? async () => {
     if (!localSkills) return bundledSummary;
     await localSkills.refresh();
-    const discovered = (await localSkills.list()).filter(skill => !bundledNames.has(skill.name));
+    const discovered = (await localSkills.list()).filter(skill => !bundledByName.has(skill.name));
     await updateTools(discovered);
     return [...bundledSummary, ...discovered];
   } : undefined };

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { runtimeSettingsDefaults, runtimeSettingsLimits, type RuntimeSettings as Settings } from '@shared/agents/runtime-settings.js';
-import { isPresetId, Preset, type PresetId } from '@shared/cowork/presets';
+import { isPresetId, Preset, requiresDeveloperTools } from '@shared/cowork/presets';
 import { useLanguage } from '@/services/i18n';
 import './runtime-settings.css';
 
@@ -12,7 +12,9 @@ const copy = {
     streamIdleSeconds: ['流式空闲超时', '模型一直未发送数据时结束这次请求。计时从开始等待首包或下一段数据时算起。'],
     maxOutputTokens: ['单次请求最大输出', '限制每次模型请求的输出 token 数。留空时使用模型与适配器的默认值。'],
     tools: '工具执行', toolsHelp: '调整工具的并行数量和调用时限。',
-    preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', minimal: '精简',
+    developerTools: '显示代码工作视图',
+    developerToolsHint: '在会话预设菜单中显示 PTC 和精简模式。关闭后，隐藏的新会话默认预设会恢复为标准。',
+    preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', ptc: 'PTC', minimal: '精简', cordis: '创造',
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
     workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
     mcpToolTimeoutSeconds: ['MCP 工具调用超时', '发出工具请求后，超过此时限会停止等待。服务端操作可能仍在执行。'],
@@ -27,8 +29,10 @@ const copy = {
     streamIdleSeconds: ['Stream idle timeout', 'End a request when the model sends no data. The timer runs while waiting for the first or next chunk.'],
     maxOutputTokens: ['Maximum output per request', 'Limit output tokens per model request. Leave blank to use the model and adapter defaults.'],
     tools: 'Tool execution', toolsHelp: 'Set tool concurrency and call time limits.',
+    developerTools: 'Show coding view',
+    developerToolsHint: 'Show PTC and Minimal in the preset menus. Turning it off resets a hidden default to Standard.',
     preset: 'Default session preset', presetHint: 'Applied when creating a main conversation.',
-    standard: 'Standard', chat: 'Chat', minimal: 'Minimal',
+    standard: 'Standard', chat: 'Chat', ptc: 'PTC', minimal: 'Minimal', cordis: 'Creator',
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
     workspaceCommandTimeoutSeconds: ['Workspace command time limit', 'Limit the time the assistant can spend executing one PowerShell or Bash command.'],
     mcpToolTimeoutSeconds: ['MCP tool call timeout', 'Stop waiting when a tool request exceeds this limit. The server may still be working.'],
@@ -48,7 +52,7 @@ const fields = {
   mcpToolTimeoutSeconds: { id: 'mcp-tool-timeout', unit: 'seconds' },
 } as const;
 type Field = keyof typeof fields;
-type Draft = Record<Field, string> & { defaultSessionPreset: PresetId };
+type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools'>;
 
 function asDraft(settings: Readonly<Settings>): Draft {
   return {
@@ -58,6 +62,7 @@ function asDraft(settings: Readonly<Settings>): Draft {
     mcpToolTimeoutSeconds: String(settings.mcpToolTimeoutSeconds),
     workspaceCommandTimeoutSeconds: String(settings.workspaceCommandTimeoutSeconds),
     defaultSessionPreset: settings.defaultSessionPreset,
+    developerTools: settings.developerTools,
   };
 }
 
@@ -99,6 +104,7 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
         mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
         workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
         defaultSessionPreset: draft.defaultSessionPreset,
+        developerTools: draft.developerTools,
       });
       setSaved(asDraft(result));
       setDraft(asDraft(result));
@@ -147,13 +153,26 @@ export function RuntimeSettings({ busy, footer, editing, lock }: {
         <h2 id="runtime-tools-title">{t.tools}</h2><p>{t.toolsHelp}</p>
         <div className="settings-card">{row('maxParallelToolCalls')}{row('workspaceCommandTimeoutSeconds')}{row('mcpToolTimeoutSeconds')}
           <div className="settings-row">
+            <div><label htmlFor="runtime-developer-tools">{t.developerTools}</label>
+              <p id="runtime-developer-tools-hint">{t.developerToolsHint}</p></div>
+            <input id="runtime-developer-tools" type="checkbox" role="switch" className="pref-switch"
+              aria-describedby="runtime-developer-tools-hint" checked={draft.developerTools} disabled={disabled}
+              onChange={event => {
+                const developerTools = event.currentTarget.checked;
+                const defaultSessionPreset = !developerTools && requiresDeveloperTools(draft.defaultSessionPreset)
+                  ? Preset.Standard : draft.defaultSessionPreset;
+                change({ ...draft, developerTools, defaultSessionPreset });
+              }} />
+          </div>
+          <div className="settings-row">
             <div><label htmlFor="runtime-default-preset">{t.preset}</label><p>{t.presetHint}</p></div>
             <select id="runtime-default-preset" value={draft.defaultSessionPreset} disabled={disabled}
               onChange={event => {
                 const value = event.currentTarget.value;
                 if (isPresetId(value)) change({ ...draft, defaultSessionPreset: value });
               }}>
-              {Object.values(Preset).map(id => <option key={id} value={id}>{t[id]}</option>)}
+              {Object.values(Preset).filter(id => draft.developerTools || !requiresDeveloperTools(id))
+                .map(id => <option key={id} value={id}>{t[id]}</option>)}
             </select>
           </div>
         </div>

@@ -25,7 +25,7 @@ import { build } from 'esbuild';
 
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';",
+    contents: "export * from './src/host/presets/index.ts';export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';export * from './src/host/execution/subtasks.ts';export * from './src/host/session/subtask-status.ts';export * from './src/shared/agents/runtime-settings.ts';",
     resolveDir: resolve(import.meta.dirname, '../..'),
   },
   bundle: true, packages: 'external', write: false, format: 'esm', platform: 'node',
@@ -36,7 +36,8 @@ const hook = registerHooks({
     return id === url ? { source: bundle.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { HostSubprocess, installSubtaskTool, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, trackSubtasks, workspaceCommandTool } = await import(url);
+const { HostSubprocess, installSubtaskTool, mountPresetFeatures, mountWorkspace, readSubtaskStatuses, runtimeSettingsDefaults,
+  trackSubtasks, validateRuntimeSettings, workspaceCommandTool } = await import(url);
 hook.deregister();
 
 async function fixture(t, { approveCommand, persistentShell = 'local', mountSandbox = false, subtasks = false } = {}) {
@@ -78,7 +79,7 @@ async function fixture(t, { approveCommand, persistentShell = 'local', mountSand
   const id = SessionId(randomUUID());
   const agentOptions = { provider: 'test', model: 'test', maxTokens: 64 };
   const setup = presets.setup;
-  const open = () => ctx.agents.create({ sessionId: id, setup, agentOptions });
+  const open = () => ctx.agents.create({ sessionId: id, setup, agentOptions, meta: { agentPreset: 'standard' } });
   const resume = () => ctx.agents.resume({ resumeSessionId: id, setup, agentOptions });
   return { ctx, presets, open, resume, directory, writes: () => writes };
 }
@@ -96,6 +97,49 @@ test('official presets restrict Chat tools and retain the selected preset on reo
   const reopened = await resume();
   assert.equal(presets.view(reopened.agent).id, 'chat');
   assert.deepEqual(ctx.tools.getAll(reopened.agent), []);
+});
+
+test('turning off coding tools resets the default without changing the stored preset vocabulary', () => {
+  const selected = { ...runtimeSettingsDefaults, developerTools: true, defaultSessionPreset: 'ptc' };
+  assert.equal(validateRuntimeSettings(selected).defaultSessionPreset, 'ptc');
+  assert.equal(validateRuntimeSettings({ ...selected, developerTools: false }).defaultSessionPreset, 'standard');
+  assert.equal(validateRuntimeSettings({ ...selected, defaultSessionPreset: 'cordis', developerTools: false }).defaultSessionPreset, 'cordis');
+  assert.throws(() => validateRuntimeSettings({ ...selected, developerTools: 'yes' }));
+});
+
+test('official PTC and Creator registries compose, switch, and restore a saved PTC session', async t => {
+  const { ctx, presets, open, resume } = await fixture(t);
+  const original = await open();
+  await presets.select(original.agent, 'cordis');
+  assert.ok(presets.toolNames(original.agent).includes('cordis_inspect'));
+  assert.ok(presets.view(original.agent).plan);
+  await presets.select(original.agent, 'ptc');
+  assert.deepEqual(ctx.tools.getAll(original.agent).map(tool => tool.name), ['run_code']);
+  assert.ok(presets.toolNames(original.agent).includes('write_record'));
+  const restore = original.agent.ctx.tools.restrict({ deny: ['write_record'] });
+  try { assert.ok(!presets.toolNames(original.agent).includes('write_record')); }
+  finally { restore(); }
+  await presets.select(original.agent, 'standard');
+  assert.ok(ctx.tools.getAll(original.agent).some(tool => tool.name === 'write_record'));
+  assert.ok(!presets.toolNames(original.agent).includes('cordis_inspect'));
+  await presets.select(original.agent, 'ptc');
+  assert.ok(await ctx.sessions.flush(original.agent.session));
+  await original.dispose();
+  const reopened = await resume();
+  assert.equal(presets.view(reopened.agent).id, 'ptc');
+  assert.equal(presets.view(reopened.agent).developerTools, false);
+  assert.deepEqual(ctx.tools.getAll(reopened.agent).map(tool => tool.name), ['run_code']);
+  ctx.llm.registerAdapter(['test'], new TextModel());
+  reopened.agent.followup(createUserMessage({
+    source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue this conversation.' }],
+  }));
+  await reopened.agent.whenIdle();
+  assert.equal(presets.view(reopened.agent).selectable, false);
+  assert.ok(await ctx.sessions.flush(reopened.agent.session));
+  await reopened.dispose();
+  const continued = await resume();
+  assert.equal(presets.view(continued.agent).id, 'ptc');
+  assert.equal(presets.view(continued.agent).selectable, false);
 });
 
 test('official planning blocks a mutation and goal and compaction commands settle natively', async t => {

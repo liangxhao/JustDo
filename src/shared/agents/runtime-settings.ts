@@ -1,4 +1,4 @@
-import { isPresetId, Preset, type PresetId } from '../cowork/presets.js';
+import { isPresetId, Preset, type PresetId, requiresDeveloperTools } from '../cowork/presets.js';
 
 export const RuntimeSettingsChannel = 'runtime:settings';
 
@@ -9,6 +9,7 @@ export interface RuntimeSettings {
   mcpToolTimeoutSeconds: number;
   workspaceCommandTimeoutSeconds: number;
   defaultSessionPreset: PresetId;
+  developerTools: boolean;
 }
 
 export const runtimeSettingsDefaults: Readonly<RuntimeSettings> = {
@@ -18,6 +19,7 @@ export const runtimeSettingsDefaults: Readonly<RuntimeSettings> = {
   mcpToolTimeoutSeconds: 30,
   workspaceCommandTimeoutSeconds: 30,
   defaultSessionPreset: Preset.Standard,
+  developerTools: false,
 };
 
 export const runtimeSettingsLimits = {
@@ -31,11 +33,12 @@ export const runtimeSettingsLimits = {
 export function validateRuntimeSettings(input: unknown): RuntimeSettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid runtime settings');
   const { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
-    workspaceCommandTimeoutSeconds = runtimeSettingsDefaults.workspaceCommandTimeoutSeconds,
-    defaultSessionPreset = runtimeSettingsDefaults.defaultSessionPreset } = input as RuntimeSettings;
+    workspaceCommandTimeoutSeconds, defaultSessionPreset, developerTools } = input as RuntimeSettings;
   if (!isPresetId(defaultSessionPreset)) throw new Error('Invalid default session preset');
+  if (typeof developerTools !== 'boolean') throw new Error('Invalid developer tools setting');
   const settings = { streamIdleSeconds, maxOutputTokens, maxParallelToolCalls, mcpToolTimeoutSeconds,
-    workspaceCommandTimeoutSeconds, defaultSessionPreset };
+    workspaceCommandTimeoutSeconds, developerTools,
+    defaultSessionPreset: developerTools || !requiresDeveloperTools(defaultSessionPreset) ? defaultSessionPreset : Preset.Standard };
   for (const key of Object.keys(runtimeSettingsLimits) as (keyof typeof runtimeSettingsLimits)[]) {
     const value = settings[key];
     const { min, max } = runtimeSettingsLimits[key];

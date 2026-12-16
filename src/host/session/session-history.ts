@@ -29,7 +29,8 @@ export async function forkData(ctx: Context, parent: string, child: string, mess
     if (at === undefined) throw new Error('Reply is not forkable');
   }
   if (at === undefined) return; // An empty prefix has no inclusive fork point.
-  return source.fork(SessionId(child), { at, meta: { parentSession: source.header.id } });
+  const { id: parentSession, agentPreset } = source.header;
+  return source.fork(SessionId(child), { at, meta: { parentSession, ...(agentPreset && { agentPreset }) } });
 }
 
 function snippet(value: string, query: string) {

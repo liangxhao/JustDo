@@ -32,7 +32,7 @@ import { exportConversation } from './session/session-export.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './session/conversation-inputs.js';
 import { backgroundJobs, jobAction, projectJob } from './execution/background.js';
 import { mountSchedules } from './execution/schedules.js';
-import { isPresetCommand, isPresetId } from '../shared/cowork/presets.js';
+import { isPresetCommand, isPresetId, requiresDeveloperTools } from '../shared/cowork/presets.js';
 import { relative } from 'node:path';
 import type {} from '@deepseek-ai/dsh-tool-present/types';
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent';
@@ -129,6 +129,27 @@ async function readDirectory(): Promise<Entry | undefined> {
 
 function hasListedMessages(entry: Entry) {
   return entry.hasMessages || admittedSessions.has(entry.id);
+}
+
+function viewPreset(agent: Agent) {
+  const preset = presets?.view(agent);
+  // Rewinding a turn can remove the native lock, but the conversation has already been used.
+  if (preset?.selectable && entries.some(entry => entry.id === agent.session.id && hasListedMessages(entry))) {
+    return { ...preset, selectable: false };
+  }
+  return preset;
+}
+
+function createAgent(id: SessionId, parentSession?: SessionId) {
+  const agentPreset = ctx.get('agentPresets')?.defaultId;
+  return ctx.agents.create({
+    sessionId: id, agentOptions, setup: presets?.setup,
+    meta: { cwd: workspaceFolder, ...(parentSession && { parentSession }), ...(agentPreset && { agentPreset }) },
+  });
+}
+
+function registeredToolsFor(agent: Agent) {
+  return presets?.toolNames(agent) ?? ctx.tools.getAll(agent).map(tool => tool.name);
 }
 
 function sessionList() {
@@ -380,7 +401,7 @@ async function scheduleAgent(id: string, create = false) {
     const sessionId = SessionId(id);
     const next = entry
       ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: presets?.setup })
-      : await ctx.agents.create({ sessionId, agentOptions, setup: presets?.setup, meta: { cwd: workspaceFolder } });
+      : await createAgent(sessionId);
     try {
       if (permissionModeOf(entry) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
@@ -432,7 +453,7 @@ function observeAutonomous(session: Agent['session'], event: Extract<SessionEven
       activeTurn = undefined;
       projection = undefined;
       publish({ ...result, messages: readProjection(id, events), status: result.outcome ? Status.Ready : Status.Unknown,
-        runId: undefined, preset: presets?.view(agent), usage: reportedUsage(events),
+        runId: undefined, preset: viewPreset(agent), usage: reportedUsage(events),
         contextUsage: reportedContextUsage(events, contextModel), sessions: sessionList() });
     }
   };
@@ -490,7 +511,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
       resident.delete(id);
       next ??= entry
         ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: presets?.setup })
-        : await ctx.agents.create({ sessionId: id, agentOptions, setup: presets?.setup, meta: { cwd: workspaceFolder } });
+        : await createAgent(id);
       if (permissionMode === PermissionMode.ReadOnly && !workspaceRestrictions.has(next.agent)) restrictWorkspace(next.agent);
       view = { ...await ready(next, entry, removedId, preserveUnread), ...recovered };
     }
@@ -571,12 +592,12 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
     console.warn('[Skills] Could not refresh the local skill catalog');
     return undefined;
   });
-  const registeredTools = ctx.tools.getAll(active.agent).map(tool => tool.name);
+  const registeredTools = registeredToolsFor(active.agent);
   const sessions = persist({ ...entry, id, title, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
     hasMessages: entry?.hasMessages || hasNativeMessages(events),
     pending: undefined, offset: undefined, guidance: undefined,
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
-  return { sessionId: id, permissionMode, preset: presets?.view(active.agent), status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
+  return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, sessions, messages, registeredTools, discoveredSkills,
     taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
@@ -593,8 +614,7 @@ async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) 
   try {
     const data = await forkData(ctx, target.id, id, messageId);
     child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: presets?.setup })
-      : await ctx.agents.create({ sessionId: SessionId(id), meta: { parentSession: SessionId(target.id), cwd: workspaceFolder },
-        agentOptions, setup: presets?.setup });
+      : await createAgent(SessionId(id), SessionId(target.id));
     view = await ready(child, { id, title, updatedAt: Date.now() });
   } catch (error) {
     await child?.dispose();
@@ -710,6 +730,8 @@ ctx.on('session/event', (session, event) => {
   if (detached?.turn.agent.session === session) {
     if (recordsProgress && detached.view.taskProgress !== progress)
       detached.view = { ...detached.view, taskProgress: progress };
+    if (event.type === 'turn/start' && detached.view.preset?.selectable)
+      detached.view = { ...detached.view, preset: viewPreset(detached.turn.agent) };
     if (event.type !== 'user/message' || current?.guidance.includes(event.data.id)) detached.projection.append(event);
     if (listChanged) publish({ sessions: sessionList() });
     return;
@@ -723,6 +745,7 @@ ctx.on('session/event', (session, event) => {
   // The root user message is optimistic; steering appears only on native admission.
   const visible = event.type !== 'user/message' || current?.guidance.includes(event.data.id);
   const update: Partial<SessionView> = listChanged ? { sessions: sessionList() } : {};
+  if (event.type === 'turn/start' && state.preset?.selectable) update.preset = viewPreset(handle.agent);
   if (progressChanged) update.taskProgress = progress;
   if (event.type === 'assistant/message' || event.type === 'request/context') {
     update.contextUsage = reportedContextUsage([event], contextModel, state.contextUsage);
@@ -730,7 +753,7 @@ ctx.on('session/event', (session, event) => {
   const contextChanged = 'contextUsage' in update && (update.contextUsage?.contextWindow !== state.contextUsage?.contextWindow ||
     update.contextUsage?.usedTokens !== state.contextUsage?.usedTokens);
   if (visible && projection.append(event)) publish({ ...update, messages: projection.snapshot() });
-  else if (availabilityChanged || listChanged || contextChanged || progressChanged) publish(update);
+  else if (availabilityChanged || listChanged || contextChanged || progressChanged || update.preset) publish(update);
 }, { global: true });
 
 // The blocking user-questions request has no call ID of its own. Scope the
@@ -912,7 +935,7 @@ async function run({ agent }: AgentHandle, content: readonly ContentBlock[], pre
   else if (hasMessages !== entry.hasMessages) persist({ ...entry, ...receipt, hasMessages, guidance: turn.guidance });
   publish({
     messages: readProjection(session.id, events), usage: reportedUsage(events), runId: undefined, outcome, failure, question: undefined,
-    preset: presets?.view(agent),
+    preset: viewPreset(agent),
     contextUsage: reportedContextUsage(events, contextModel),
     settledRunId: outcome === 'completed' ? runId : undefined,
     registeredTools: outcome ? state.registeredTools : undefined,
@@ -1000,7 +1023,7 @@ try {
       title: id => entries.find(row => row.id === id)?.title ?? '',
       changed: () => publish({ scheduleRevision: (state.scheduleRevision ?? 0) + 1 }),
     });
-    publish({ scheduleRevision: 0, registeredTools: handle && ctx.tools.getAll(handle.agent).map(tool => tool.name) });
+    publish({ scheduleRevision: 0, registeredTools: handle && registeredToolsFor(handle.agent) });
     ctx.get('jobs')?.events.subscribe({ owners: 'all' }, event => {
       if (event.type === 'output' || event.type === 'progress') return;
       const { id, owner } = event.job;
@@ -1017,7 +1040,7 @@ try {
 const mcpProbes = new Set<string>();
 onMcpDisconnect(() => publish({
   apps: [...apps], extensionErrors: [...extensionErrors],
-  registeredTools: handle ? ctx.tools.getAll(handle.agent).map(tool => tool.name) : undefined,
+  registeredTools: handle ? registeredToolsFor(handle.agent) : undefined,
 }));
 process.on('disconnect', () => void close());
 const commands = startupCommands;
@@ -1099,14 +1122,17 @@ function dispatch(command: HostCommand) {
         activeTurn?.autonomous && activeTurn.agent === agent;
       if (agent && presets && pause && command.sessionId === state.sessionId && state.status === Status.Running) {
         void presets.runCommand(agent, command.line, new AbortController().signal).then(commandFeedback => {
-          publish({ preset: presets.view(agent) });
+          publish({ preset: viewPreset(agent) });
           reply(true, { commandFeedback });
         }, () => reply(false));
         return;
       }
       if (!agent || !presets || command.sessionId !== state.sessionId || state.status !== Status.Ready ||
         agent.status !== 'idle' || activeTurn) return reply(false);
-      if (command.type === 'selectPreset' ? !isPresetId(command.preset) : !isPresetCommand(command.line)) return reply(false);
+      if (command.type === 'selectPreset') {
+        if (!state.preset?.selectable || !isPresetId(command.preset) ||
+            (requiresDeveloperTools(command.preset) && !state.preset.developerTools)) return reply(false);
+      } else if (!isPresetCommand(command.line)) return reply(false);
       publish({ status: Status.Starting });
       const controller = new AbortController();
       presetCommand = controller;
@@ -1115,12 +1141,12 @@ function dispatch(command: HostCommand) {
           ? (await presets.select(agent, command.preset), undefined)
           : await presets.runCommand(agent, command.line, controller.signal);
         const events = await agent.session.readEvents();
-        publish({ ...(!activeTurn && { status: Status.Ready }), preset: presets.view(agent),
-          registeredTools: ctx.tools.getAll(agent).map(tool => tool.name), contextUsage: reportedContextUsage(events, contextModel) });
+        publish({ ...(!activeTurn && { status: Status.Ready }), preset: viewPreset(agent),
+          registeredTools: registeredToolsFor(agent), contextUsage: reportedContextUsage(events, contextModel) });
         reply(true, { commandFeedback });
       };
       pending = perform().catch(() => {
-        publish({ ...(!activeTurn && { status: Status.Ready }), preset: presets.view(agent) });
+        publish({ ...(!activeTurn && { status: Status.Ready }), preset: viewPreset(agent) });
         reply(false);
       }).finally(() => { if (presetCommand === controller) presetCommand = undefined; });
       return;
@@ -1210,7 +1236,7 @@ function dispatch(command: HostCommand) {
         return reply(false);
       }
       if (previous === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
-      publish({ permissionMode: command.mode, registeredTools: ctx.tools.getAll(agent).map(tool => tool.name) });
+      publish({ permissionMode: command.mode, registeredTools: registeredToolsFor(agent) });
       return reply(true);
     }
     case 'send': {
@@ -1294,8 +1320,6 @@ function dispatch(command: HostCommand) {
         accepted = false;
         break;
       }
-      const change = async () => {
-        if (action.type === 'duplicate') return branch(target, command.language);
       if (action.type === 'edit' || action.type === 'delete-message') {
         pending = rewindLastMessage(target, action).then(content => {
           if (action.type === 'delete-message') return reply(true);
@@ -1306,6 +1330,8 @@ function dispatch(command: HostCommand) {
         }, () => reply(false));
         return;
       }
+      const change = async () => {
+        if (action.type === 'duplicate') return branch(target, command.language);
         if (action.type === 'fork') {
           if (sessionId !== targetId || state.status !== Status.Ready) throw new Error('Inactive conversation');
           return branch(target, command.language, action.messageId);

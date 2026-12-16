@@ -575,6 +575,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(existsSync(target), false);
       await click('#allow-once');
       assert.equal(await reply(1), '已收到工具结果');
+      await check('a started conversation shows the fixed preset in the header',
+        "q('#chat-preset-label[data-preset=standard]')?.checkVisibility() && !q('#composer-preset-picker')");
+      await capture('desktop-continued-preset.png');
       assert.equal((await state()).messages.find(row => row.toolName === 'write')?.phase, Phase.Completed);
       assert.ok(model.fileResult.includes(proposal.path));
       assert.equal(readFileSync(target, 'utf8'), proposal.content);

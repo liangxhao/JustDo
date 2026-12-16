@@ -12,6 +12,59 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
     await click('#composer-command-' + name + ':enabled');
   };
   await run("input('#prompt', '保留的对话草稿')");
+  await click('#composer-preset-picker:enabled');
+  await check('preset menu explains all choices and focuses the active preset', `
+    q('#composer-preset-picker[aria-expanded=true]') &&
+    q('.composer-preset-menu [data-preset-option=standard][aria-checked=true]') === document.activeElement &&
+    q('[data-preset-option=standard] small')?.textContent.includes('计划和目标') &&
+    q('[data-preset-option=chat] small')?.textContent.includes('不调用工具') &&
+    q('[data-preset-option=cordis] small')?.textContent.includes('插件') &&
+    !q('[data-preset-option=ptc], [data-preset-option=minimal]')
+  `);
+  await capture('desktop-composer-presets.png');
+  await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))");
+  await check('arrow key navigates the preset choices', "document.activeElement?.dataset.presetOption === 'chat'");
+  await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+  await check('Escape returns focus to the preset button', "!q('.composer-preset-menu') && document.activeElement?.id === 'composer-preset-picker'");
+  const selectPreset = async (preset: string) => {
+    await click('#composer-preset-picker:enabled');
+    await click('[data-preset-option=' + preset + ']');
+    await check('selecting ' + preset + ' updates the native preset and keeps the draft', `
+      q('#composer-preset-picker[data-preset=${preset}]:enabled[aria-expanded=false]') &&
+      (await window.harness.state()).preset?.id === ${JSON.stringify(preset)} && (${draftKept})
+    `);
+  };
+  const setDeveloperTools = async (enabled: boolean) => {
+    await click('#nav-settings');
+    await click('#settings-runtime');
+    await click('#runtime-developer-tools:enabled');
+    await click('#save-runtime-settings:enabled');
+    await check('runtime applied the developer tools setting', `
+      q('#save-runtime-settings:disabled') && (await window.harness.state()).preset?.developerTools === ${enabled}
+    `);
+    await click('#close-settings');
+  };
+  await selectPreset('chat');
+  await selectPreset('cordis');
+  await check('Creator uses the official inspection tool', "(await window.harness.state()).registeredTools?.includes('cordis_inspect')");
+  await setDeveloperTools(true);
+  await click('#composer-preset-picker:enabled');
+  await check('developer tools exposes all five native presets in order', `
+    Array.from(document.querySelectorAll('[data-preset-option]'), node => node.dataset.presetOption).join() ===
+      'standard,chat,ptc,minimal,cordis' &&
+    q('.composer-preset-menu').scrollHeight <= q('.composer-preset-menu').clientHeight
+  `);
+  await capture('desktop-composer-developer-presets.png');
+  await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+  await selectPreset('ptc');
+  await check('PTC registers the official program tool', "(await window.harness.state()).registeredTools?.includes('run_code')");
+  await selectPreset('minimal');
+  await selectPreset('standard');
+  await setDeveloperTools(false);
+  await click('#composer-preset-picker:enabled');
+  await check('developer-only presets disappear when the setting is off',
+    "!q('[data-preset-option=ptc], [data-preset-option=minimal]') && q('[data-preset-option=cordis]')");
+  await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
   await click('#composer-add:enabled');
   await check('plus groups the available shortcuts with its attachment actions', `
     q('.composer-add-menu #attach-files:enabled') &&
@@ -19,7 +72,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
     q('.composer-add-menu [role=group] #composer-command-plan kbd')?.textContent === '/plan' &&
     q('.composer-add-menu [role=group] #composer-command-compact kbd')?.textContent === '/compact' &&
     q('#composer-command-compact').getBoundingClientRect().bottom < q('.composer-add-menu').getBoundingClientRect().bottom &&
-    !q('.preset-controls button')
+    !q('.preset-controls .icon-button')
   `);
   await check('plus labels, slash aliases, and descriptions share one row', `(() => {
     const rows = Array.from(document.querySelectorAll('.composer-add-menu button[role=menuitem]'));

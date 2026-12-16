@@ -7,8 +7,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { Context } from '@deepseek-ai/cordis';
+import Loader from '@deepseek-ai/cordis-plugin-loader';
 import Tools from '@deepseek-ai/dsh-tools';
 import { AgentRegistry } from '@deepseek-ai/dsh-agent';
+import AgentLoop from '@deepseek-ai/dsh-agent-loop';
+import LlmRuntime from '@deepseek-ai/dsh-llm';
+import * as CordisTool from '@deepseek-ai/dsh-tool-cordis';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import SessionData from '@deepseek-ai/dsh-session-data-persisted';
@@ -22,7 +26,7 @@ const output = await build({
   stdin: {
     contents: "export * from './src/host/plugins/extensions.ts';export * from './src/node/plugins/bundle.ts';" +
       "export * from './src/node/plugins/mcp.ts';export * from './src/host/plugins/mcp-history.ts';" +
-      "export * from './src/host/plugins/local-skills.ts';",
+      "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';",
     resolveDir: repo,
   },
   write: false, bundle: true, platform: 'node', format: 'esm', packages: 'external',
@@ -33,7 +37,8 @@ const hook = registerHooks({
     return id === url ? { source: output.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView, installLocalSkills } = await import(url);
+const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView,
+  installLocalSkills, mountCreatorInspection } = await import(url);
 hook.deregister();
 
 async function fixture(t) {
@@ -113,6 +118,45 @@ test('the bundled browser skill loads through the native skill tool', async t =>
 
   assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
   assert.equal((await ctx.tools.get('skill').execute({ name }, { signal })).content, content);
+});
+
+test('Creator loads the official dsh-doc skill and exposes scoped read-only runtime inventory', async t => {
+  const { ctx } = await fixture(t);
+  await ctx.plugin(Loader);
+  await ctx.plugin(LlmRuntime);
+  await ctx.plugin(AgentLoop);
+  await mountCreatorInspection(ctx);
+  const agentOptions = { provider: 'test', model: 'test', maxTokens: 64 };
+  const ordinary = await ctx.agents.create({ sessionId: randomUUID(), agentOptions });
+  const creator = await ctx.agents.create({ sessionId: randomUUID(), agentOptions, async setup(scope) {
+    await scope.plugin(ctx.loader.builtins['desktop-creator-support']).await();
+    await scope.plugin(CordisTool).await();
+  } });
+  try {
+    const creatorPrompt = await ctx.systemPrompt.assemble({ scope: creator.agent });
+    const ordinaryPrompt = await ctx.systemPrompt.assemble({ scope: ordinary.agent });
+    assert.match(creatorPrompt.sections.find(section => section.name === 'desktop:creator').text, /dsh-doc/);
+    assert.ok(!ordinaryPrompt.sections.some(section => section.name === 'desktop:creator'));
+    const call = (tool, args) => ctx.tools.get(tool, creator.agent).execute(args, { agent: creator.agent, signal });
+    const discovered = await call('cordis_inspect', {});
+    assert.deepEqual(discovered.providers.map(({ platform, id }) => [platform, id]), [['host', 'Runtime'], ['host', 'Tool']]);
+    const runtime = await call('cordis_inspect', { query: { platform: 'host', provider: 'Runtime', method: 'getVersion' } });
+    assert.equal(runtime.data.version, '0.3.0-rc.1');
+    const tools = await call('cordis_inspect', { query: { platform: 'host', provider: 'Tool', method: 'listTools' } });
+    assert.deepEqual(tools.data.tools.map(tool => tool.name).sort(), ['cordis_inspect', 'read_dsh_doc_file', 'skill']);
+    const official = await call('skill', { name: 'dsh-doc' });
+    assert.match(official.content, /DeepSeek Harness documentation/);
+    assert.match(official.content, /read_dsh_doc_file/);
+    assert.match(await call('read_dsh_doc_file', { name: 'dsh-doc', file: 'references/compositions.md' }), /Editing Cordis compositions/);
+    await assert.rejects(call('read_dsh_doc_file', { name: 'dsh-doc', file: '../../package.json' }), /Unknown skill file/);
+    assert.equal(ctx.tools.get('cordis_inspect', ordinary.agent), undefined);
+    assert.equal(ctx.tools.get('read_dsh_doc_file', ordinary.agent), undefined);
+    assert.equal(ctx.tools.get('skill', ordinary.agent), undefined);
+    assert.equal(ctx.get('dynamicCordisRunner'), undefined);
+  } finally {
+    await creator.dispose();
+    await ordinary.dispose();
+  }
 });
 
 test('message applications require the matching service and exact originating call', () => {

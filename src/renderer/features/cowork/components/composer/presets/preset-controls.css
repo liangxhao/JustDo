@@ -4,7 +4,80 @@
   align-items: center;
   gap: 3px;
 }
-.preset-controls select,
+.preset-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.preset-trigger:enabled:hover,
+.preset-trigger[aria-expanded=true] {
+  border-color: var(--primary);
+  background: var(--primary-muted);
+}
+
+.preset-trigger:disabled { color: var(--text-secondary); }
+.preset-trigger > svg { flex: none; width: 14px; height: 14px; color: var(--text-secondary); }
+.preset-trigger > svg:last-child { width: 11px; height: 11px; }
+.preset-trigger[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+
+.room > header .chat-header-title {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+}
+
+.room > header .chat-header-title > strong { flex: 0 1 auto; min-width: 0; }
+
+.chat-preset-label {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.room > header .chat-preset-label svg { width: 13px; height: 13px; }
+
+.composer-preset-menu {
+  width: min(21rem, calc(100vw - 16px));
+  padding: 5px;
+  border-radius: 12px;
+}
+
+.composer-preset-menu [role=menuitemradio] {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border-radius: 8px;
+  color: var(--foreground);
+  text-align: start;
+}
+
+.composer-preset-menu [role=menuitemradio] + [role=menuitemradio] { margin-top: 2px; }
+.composer-preset-menu [role=menuitemradio] > span:first-of-type { flex: 1; min-width: 0; }
+.composer-preset-menu strong { display: block; font-size: 13px; font-weight: 600; line-height: 18px; }
+.composer-preset-menu small { display: block; margin-top: 2px; color: var(--text-secondary); font-size: 12px; line-height: 17px; }
+.composer-preset-menu svg { flex: none; width: 16px; height: 16px; }
+.composer-preset-menu button > svg { margin-top: 1px; color: var(--text-secondary); }
+.composer-preset-menu button[aria-checked=true] > svg, .preset-selection-mark { color: var(--primary); }
+.preset-selection-mark { display: grid; place-items: center; flex: none; width: 16px; min-height: 18px; }
+
 .preset-goal button {
   border: 1px solid var(--border);
   border-radius: 6px;

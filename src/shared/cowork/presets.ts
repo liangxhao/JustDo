@@ -1,7 +1,9 @@
 export const Preset = {
   Standard: 'standard',
   Chat: 'chat',
+  Ptc: 'ptc',
   Minimal: 'minimal',
+  Creator: 'cordis',
 } as const;
 export const PresetChannel = 'harness:preset';
 
@@ -9,12 +11,17 @@ export type PresetId = typeof Preset[keyof typeof Preset];
 export const maxPlanReviewCharacters = 40_000;
 
 export function isPresetId(value: unknown): value is PresetId {
-  return value === Preset.Standard || value === Preset.Chat || value === Preset.Minimal;
+  return Object.values(Preset).some(id => value === id);
+}
+
+export function requiresDeveloperTools(id: PresetId): boolean {
+  return id === Preset.Ptc || id === Preset.Minimal;
 }
 
 export interface PresetSessionView {
   id: PresetId;
   selectable: boolean;
+  developerTools: boolean;
   plan?: { active: boolean; pending?: boolean };
   goal?: {
     objective: string;

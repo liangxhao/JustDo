@@ -87,10 +87,10 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
     await new Promise(resolve => server.close(resolve));
     await rm(folder, { recursive: true, force: true });
   });
-  const start = async () => {
+  const start = async runtime => {
     state = undefined;
     child = fork(built, [], { cwd: folder, env: { ...process.env, HARNESS_DRAWIO: '0', HARNESS_EXTENSIONS: extensionFile,
-      HARNESS_WORKSPACE: workspace ?? '',
+      HARNESS_WORKSPACE: workspace ?? '', ...(runtime && { HARNESS_RUNTIME: JSON.stringify(runtime) }),
       HARNESS_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1', HARNESS_MODEL: 'test-model', HARNESS_API_KEY: 'test-key' },
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
     child.on('message', message => { if ('status' in message) state = message; });
@@ -115,6 +115,47 @@ async function hostTest(t, exercise, { jobs = false } = {}) {
   });
   await exercise({ start, stop, crash, wait, request, workspace });
 }
+
+test('only a new conversation can change its preset, even after deleting the first turn', async t => {
+  await hostTest(t, async ({ start, stop, wait, request }) => {
+    const original = await start();
+    assert.equal(original.preset.id, 'standard');
+    assert.equal(original.preset.selectable, true);
+    await request({ type: 'send', text: 'Start this conversation' });
+    const completed = await wait(view => view.status === 'ready' && view.messages.some(message => message.role === 'assistant'));
+    assert.equal(completed.preset.selectable, false);
+    await assert.rejects(() => request({ type: 'selectPreset', preset: 'chat' }), /Host rejected/);
+
+    await request({ type: 'manage', targetId: original.sessionId, language: 'en', action: { type: 'duplicate' } });
+    const duplicate = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    assert.equal(duplicate.preset.id, 'standard');
+    assert.equal(duplicate.preset.selectable, false);
+    await request({ type: 'select', targetId: original.sessionId });
+    await wait(view => view.status === 'ready' && view.sessionId === original.sessionId);
+
+    const message = completed.messages.find(row => row.role === 'user');
+    await request({ type: 'manage', targetId: original.sessionId, language: 'en',
+      action: { type: 'delete-message', messageId: message.id } });
+    await wait(view => view.status === 'ready' && view.messages.length === 0);
+    await stop();
+
+    const reopened = await start({
+      streamIdleSeconds: 60, maxOutputTokens: 4096, maxParallelToolCalls: 4, mcpToolTimeoutSeconds: 30,
+      workspaceCommandTimeoutSeconds: 30, developerTools: false, defaultSessionPreset: 'chat',
+    });
+    assert.equal(reopened.sessionId, original.sessionId);
+    assert.equal(reopened.preset.id, 'standard');
+    assert.equal(reopened.preset.selectable, false);
+    await assert.rejects(() => request({ type: 'selectPreset', preset: 'chat' }), /Host rejected/);
+
+    await request({ type: 'new' });
+    const blank = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    assert.equal(blank.preset.id, 'chat');
+    assert.equal(blank.preset.selectable, true);
+    await request({ type: 'selectPreset', preset: 'standard' });
+    await wait(view => view.status === 'ready' && view.preset?.id === 'standard');
+  });
+});
 
 test('native schedules deliver to a background conversation and recover its reply and receipt after restart', async t => {
   await hostTest(t, async ({ start, stop, wait, request }) => {

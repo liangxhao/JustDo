@@ -132,6 +132,7 @@ export async function createRuntime(approve: Approve, approveWorkspace: ApproveW
     persistentShell: workspace?.mutations.includes(workspaceCommandTool) ? (sandboxEnabled ? 'sandbox' : 'local') : undefined,
     shellTimeoutMs: runtime.workspaceCommandTimeoutSeconds * 1000,
     defaultPreset: runtime.defaultSessionPreset,
+    developerTools: runtime.developerTools,
   }) : undefined;
   if (presets) {
     await ctx.plugin(GoalDriver);

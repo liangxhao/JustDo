@@ -28,7 +28,7 @@ import { ComposerModelPicker } from '@/features/cowork/components/composer/compo
 import { ComposerPermissionPicker } from '@/features/cowork/components/composer/composer-permission-picker';
 import { useComposerSuggestions } from '@/features/cowork/components/composer/composer-suggestions';
 import type { Reference } from '@/features/cowork/components/composer/references';
-import { PresetControls } from '@/features/cowork/components/composer/presets/preset-controls';
+import { PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
 import { presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
 import { isPresetCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
@@ -638,7 +638,10 @@ export function Desktop() {
     <main className="workbench" hidden={!showingChat}>
       <section ref={room} className="room" data-home={!messages.length}>
         <header>
-          {(messages.length > 0 || title !== t.newChat) && <strong title={title}>{title}</strong>}
+          <div className="chat-header-title">
+            {(messages.length > 0 || title !== t.newChat) && <strong title={title}>{title}</strong>}
+            {state.preset && !state.preset.selectable && <PresetLabel id={state.preset.id} />}
+          </div>
           {messages.length > 0 && workspacePath && <button type="button" id="workspace-badge" title={workspacePath}
             aria-label={`${t.openFolder} · ${workspaceName}`} onClick={() => void openWorkspaceFolder(workspacePath)}>
             <FolderIcon aria-hidden="true" /><bdi dir="ltr">{workspaceName}</bdi>
@@ -695,14 +698,14 @@ export function Desktop() {
               jump={jump?.sessionId === sessionId ? jump : undefined} />
           </WorkspaceFileApps.Provider></WebLinkScope.Provider></FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
-            {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
-              {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
-                title={text} onClick={() => openDrawing(diagramXml, text)}>
             {failedEdit?.sessionId === sessionId && <div className="message-edit-recovery" role="status">
               <span>{t.retainedEdit}</span>
               <CopyButton text={failedEdit.text} />
               <button type="button" onClick={() => setFailedEdit(undefined)}>{t.dismiss}</button>
             </div>}
+            {!!diagrams.length && <div className="diagrams" aria-label={t.diagrams}>
+              {diagrams.map(({ id, diagramXml, text }, index) => <button key={id} data-diagram-id={id}
+                title={text} onClick={() => openDrawing(diagramXml, text)}>
                 <DrawioIcon />{t.drawing}{diagrams.length > 1 && ' ' + (index + 1)}<ArrowUpRightIcon />
               </button>)}
             </div>}

@@ -38,7 +38,7 @@ const pages = [
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CubeIcon, '模型', 'Model', '语言模型 语音识别 语音合成 音色 供应商 地址 密钥 连接 language models speech recognition synthesis voices provider API key endpoint test'],
   ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
-  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 工具 MCP stream idle timeout output parallel tools'],
+  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 工具 MCP 代码工作视图 会话预设 PTC stream idle timeout output parallel tools coding view session presets'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 Git branch checkout folder storage'],
   ['computer', 2, ComputerDesktopIcon, '电脑操控', 'Computer control', '整机控制 截图 键盘 鼠标 desktop screenshot keyboard mouse'],
