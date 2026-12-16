@@ -4,16 +4,23 @@ import type { BrowserAnnotationBridge } from './browser-annotation.js';
 import type { BrowserImportBridge } from './browser-import.js';
 import type { BrowserRecordingTarget, RecordingActionType } from './browser-recording-guest.js';
 import type { RecordingInteraction } from './recording-details.js';
+import { localHtmlAddress, nativeHtmlInput } from './local-html.js';
+import type { RecordingBody, RecordingBodyDirection, RecordingBodyState } from './recording-network.js';
 
 export const BrowserChannel = {
   State: 'browser:state',
+  Profile: 'browser:profile',
   Update: 'browser:update',
   Open: 'browser:open',
+  Duplicate: 'browser:duplicate',
   Navigate: 'browser:navigate',
   Action: 'browser:action',
   Layout: 'browser:layout',
+  HttpAuthAnswer: 'browser:http-auth-answer',
   History: 'browser:history',
   HistoryList: 'browser:history-list',
+  AddressPaste: 'browser:address-paste',
+  FocusAddress: 'browser:focus-address',
   HistoryRemove: 'browser:history-remove',
   HistoryFavicon: 'browser:history-favicon',
   Download: 'browser:download',
@@ -22,6 +29,8 @@ export const BrowserChannel = {
   Demonstration: 'browser:demonstration',
   RecordingReview: 'browser:recording-review',
   RecordingExport: 'browser:recording-export',
+  RecordingBody: 'browser:recording-body',
+  RecordingOpen: 'browser:recording-open',
   Picture: 'browser:picture',
   Pictures: 'browser:pictures',
   ControlState: 'browser-control:state',
@@ -61,13 +70,16 @@ export interface BrowserControlBridge {
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string; lastVisitAt?: number };
+export type BrowserAddressSuggestion = Pick<BrowserVisit, 'url' | 'title'>;
+export const browserAddressQueryLimit = 512;
 export const browserFaviconBytes = 256 * 1024;
 export function isBrowserFaviconDataUrl(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 4 * Math.ceil(browserFaviconBytes / 3) + 64 &&
     /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(value);
 }
 export const browserTabLimit = { min: 1, max: 50, initial: 20 } as const;
-export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose';
+export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop' | 'close' | 'select' | 'dispose' | 'open-local-external' |
+  { type: 'rename'; title: string } | { type: 'mute'; muted: boolean };
 export type HistoryAction = 'pin' | 'unpin' | 'delete';
 export type DownloadAction = 'cancel' | 'pause' | 'resume' | 'reveal' | 'open' | 'delete';
 export type DownloadLocationAction = 'choose' | 'reset' | { askEveryTime: boolean };
@@ -115,6 +127,7 @@ export interface BrowserExchange {
   outcome?: 'complete' | 'failed' | 'cancelled' | 'redirected';
   failure?: 'dns' | 'tls' | 'timeout' | 'blocked' | 'connection' | 'other';
   crossOrigin?: true;
+  bodies?: Partial<Record<RecordingBodyDirection, RecordingBodyState>>;
 }
 export interface BrowserRecording {
   id: number;
@@ -124,20 +137,42 @@ export interface BrowserRecording {
   network: boolean;
   steps: BrowserStep[];
   requests: BrowserExchange[];
+  reference?: string;
 }
 export type DemonstrationAction = 'stop' | 'pause' | 'resume' | 'capture' |
   { type: 'start'; pictures: boolean; network: boolean };
 export type RecordingReviewAction = 'clear' | { type: 'remove'; id: number };
-export type RecordingReviewSource = { sessionId: string; recordingId: number };
+export type RecordingReviewSource = { sessionId: string; recordingId: number; revisionToken?: string };
+export type RecordingOpenedRevision = {
+  source: RecordingReviewSource;
+  recording: BrowserRecording;
+  title: string;
+  note?: string;
+  reference: string;
+  readOnly?: true;
+  external?: true;
+};
 export type RecordingReviewExport = {
+  format?: 'dev';
   title: string;
   note?: string;
   steps: { id: number; note?: string; value?: string }[];
   requests: number[];
 };
 
+export type BrowserHttpAuthRequest = { id: string; origin: string; realm: string };
+export type BrowserHttpAuthAnswer = { id: string } | { id: string; username: string; password: string };
+
+export const defaultBrowserProfile = 'embedded';
+export const importedBrowserProfile = 'imported';
+export function isBrowserProfileName(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value);
+}
+
 export interface BrowserState {
-  tabs: { id: string; title: string; url: string; faviconUrl?: string }[];
+  tabs: { id: string; profile: string; title: string; url: string; faviconUrl?: string; customTitle?: string; muted?: boolean }[];
+  newTabProfile: string;
+  profiles: string[];
   activeId?: string;
   documentRevision: number;
   approvedTab?: { sessionId: string; tabId: string };
@@ -148,10 +183,14 @@ export interface BrowserState {
   canBack: boolean;
   canForward: boolean;
   error?: 'load' | 'crash';
+  errorCode?: string;
+  httpAuth?: BrowserHttpAuthRequest;
   recent: BrowserVisit[];
   downloads: BrowserDownload[];
   demonstration: BrowserRecording;
 }
+
+export type BrowserOpenTarget = string | { workspace: string; localHtml: string; navigationSuffix?: string };
 
 export interface BrowserBridge {
   control: BrowserControlBridge;
@@ -159,13 +198,20 @@ export interface BrowserBridge {
   annotation: BrowserAnnotationBridge;
   imports: BrowserImportBridge;
   state(): Promise<BrowserState>;
+  chooseProfile(name: string, create?: true): Promise<boolean>;
   subscribe(listener: (state: BrowserState) => void): () => void;
-  open(url: string): Promise<string | undefined>;
+  open(target: BrowserOpenTarget): Promise<string | undefined>;
+  duplicate(id: string): Promise<string | undefined>;
   navigate(url: string, id: string): Promise<boolean>;
-  action(action: BrowserAction, id?: string): Promise<void>;
+  action(action: 'open-local-external', id: string): Promise<boolean>;
+  action(action: Exclude<BrowserAction, 'open-local-external'>, id?: string): Promise<void>;
   layout(id: string, bounds: BrowserBounds | null): Promise<void>;
+  answerHttpAuth(answer: BrowserHttpAuthAnswer): Promise<boolean>;
   history(url: string, action: HistoryAction): Promise<void>;
   listHistory(): Promise<BrowserVisit[]>;
+  suggestAddress(query: string): Promise<BrowserAddressSuggestion[]>;
+  readAddressClipboard(): Promise<string>;
+  onFocusAddress(listener: (id: string) => void): () => void;
   removeHistory(urls?: string[]): Promise<void>;
   historyFavicon(url: string): Promise<void>;
   download(id: string, action: DownloadAction): Promise<boolean>;
@@ -174,6 +220,8 @@ export interface BrowserBridge {
   demonstration(id: string, action: DemonstrationAction): Promise<boolean>;
   reviewRecording(source: RecordingReviewSource, action: RecordingReviewAction): Promise<boolean>;
   exportRecording(source: RecordingReviewSource, selection: RecordingReviewExport): Promise<string | undefined>;
+  recordingBody(source: RecordingReviewSource, row: number, direction: RecordingBodyDirection): Promise<RecordingBody | undefined>;
+  openRecordingRevision(sessionId: string, reference?: string, messageId?: string): Promise<RecordingOpenedRevision | null | undefined>;
   picture(source: RecordingReviewSource, step: number): Promise<string | undefined>;
   pictures(source: RecordingReviewSource, steps: number[]): Promise<SelectedAttachment[] | undefined>;
 }
@@ -207,6 +255,8 @@ export function validBrowserSearchTemplate(value: unknown): value is string {
 
 export function resolveBrowserInput(value: string, template: string | null): { url: string } | { query: string } | undefined {
   const raw = value.trim();
+  const local = localHtmlAddress(raw);
+  if (local || nativeHtmlInput(raw)) return { url: local ?? raw };
   if (!raw || /^[/?#]/.test(raw) || /[\p{Cc}\\]/u.test(raw)) return;
   const explicit = /^[a-z][\w+.-]*:/i.test(raw) && !/^[\w.-]+:\d+(?:[/?#]|$)/i.test(raw);
   const loopback = /^(?:localhost|127(?:\.\d+){3}|\[::1\])(?=[:/?#]|$)/i.test(raw);

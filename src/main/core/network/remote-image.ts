@@ -1,11 +1,9 @@
-const metadataHosts = new Set(['metadata.google.internal', 'metadata.azure.internal', 'instance-data.ec2.internal']);
+import { isBrowserMetadataHost } from './metadata-host.js';
 
 export function remoteImageTarget(input: string) {
   const url = URL.parse(input);
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.hostname) return;
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (metadataHosts.has(host) || /^169\.254\.|^fe[89ab][a-f0-9]:|^(?:0*:)*ffff:a9fe:/.test(host) ||
-      host === '100.100.100.200' || host === '::ffff:6464:64c8' || host === 'fd00:ec2::254') return;
+  if (isBrowserMetadataHost(url.hostname)) return;
   url.hash = '';
   return url;
 }

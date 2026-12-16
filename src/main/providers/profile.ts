@@ -416,10 +416,10 @@ export class ModelProfile {
     this.folder = folder;
   }
 
-  partition() {
+  partition(includeWorkspace = true) {
     if (!this.value) return;
     const { apiKey, model, baseURL, headers } = this.value;
-    const identity: unknown[] = this.folder ? [baseURL, model, this.folder] : [baseURL, model];
+    const identity: unknown[] = includeWorkspace && this.folder ? [baseURL, model, this.folder] : [baseURL, model];
     if (this.assistant) identity.push({ assistantId: this.assistant.id });
     if (headers) identity.push({ headers });
     return createHmac('sha256', apiKey ?? '').update(JSON.stringify(identity)).digest('hex');

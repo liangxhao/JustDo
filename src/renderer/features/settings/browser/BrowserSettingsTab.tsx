@@ -15,6 +15,7 @@ import { browserSearchPresets, browserSearchTemplateLimit, browserTabLimit, vali
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
 import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
 import { BrowserDownloadLocationSettings } from './browser-downloads';
+import { BrowserProfileSettings } from './browser-profiles';
 import { BrowserSettingsSelect, BrowserSettingsSwitch } from './browser-settings-controls';
 import { useLanguage } from '@/services/i18n';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
@@ -411,6 +412,7 @@ export function BrowserSettings({ control, disabled, onManage }: {
       <header className="browser-settings-heading"><h2><WindowIcon aria-hidden="true" />{t.builtIn}</h2></header>
       <div className="browser-settings-card-body">
         <SearchSettings />
+        <BrowserProfileSettings />
         <div className="browser-settings-row">
           <div><label htmlFor="browser-tab-limit">{t.limit}</label><p id="browser-tab-limit-description">{t.limitHelp}</p>
             {error === 'limit' && <p role="alert">{t.failure}</p>}</div>

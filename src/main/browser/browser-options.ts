@@ -6,7 +6,10 @@ import {
   BrowserClearCategory, BrowserOption, BrowserOptionChannel, type BrowserOptionReply, type BrowserOptionRequest, browserZoom,
 } from '../../shared/browser/browser-options.js';
 import { webAddress } from '../../shared/browser/browser.js';
+import { localHtmlAddress, workspaceBrowserAddress } from '../../shared/browser/local-html.js';
 import { writeDocument } from '../storage/replace-file.js';
+import { isBrowserPdf } from './browser-navigation.js';
+import { holdBrowserProfile } from './data/browser-profile-usage.js';
 
 interface BrowserOptionTarget {
   id: string;
@@ -20,6 +23,7 @@ interface BrowserOptionsContext {
   win: BrowserWindow;
   listen(channel: string, handler: (input: unknown) => unknown): void;
   browserSession: Session;
+  storageSessions?(): Session[];
   current(): BrowserOptionTarget | undefined;
   clearHistory(): void | Promise<void>;
   clearDownloads(): void | Promise<void>;
@@ -45,7 +49,7 @@ function sameDocument(left: BrowserOptionTarget | undefined, right: BrowserOptio
 }
 
 export function connectBrowserOptions({
-  win, listen, browserSession, current, clearHistory, clearDownloads, clearPasswords, language, downloadPath,
+  win, listen, browserSession, storageSessions, current, clearHistory, clearDownloads, clearPasswords, language, downloadPath,
 }: BrowserOptionsContext) {
   let find: Find | undefined;
   let capturing = false;
@@ -117,14 +121,30 @@ export function connectBrowserOptions({
     }
   }
 
+  async function clearBrowserProfiles(clear: (profile: Session) => Promise<void>) {
+    const profiles = storageSessions?.() ?? [browserSession];
+    const releases: Array<() => void> = [];
+    try {
+      for (const profile of profiles) {
+        const release = holdBrowserProfile(profile, 'clear');
+        if (!release) throw new Error('A browser profile is in use by a background task.');
+        releases.push(release);
+      }
+      const results = await Promise.allSettled(profiles.map(profile => Promise.resolve().then(() => clear(profile))));
+      if (results.some(result => result.status === 'rejected')) throw new Error('Browser profile storage was not fully cleared.');
+    } finally {
+      for (const release of releases) release();
+    }
+  }
+
   const cleaners: Record<BrowserClearCategory, () => void | Promise<void>> = {
     [BrowserClearCategory.History]: clearHistory,
     [BrowserClearCategory.Downloads]: clearDownloads,
     [BrowserClearCategory.Passwords]: clearPasswords,
-    [BrowserClearCategory.Cache]: () => browserSession.clearCache(),
-    [BrowserClearCategory.SiteData]: () => browserSession.clearStorageData({
+    [BrowserClearCategory.Cache]: () => clearBrowserProfiles(profile => profile.clearCache()),
+    [BrowserClearCategory.SiteData]: () => clearBrowserProfiles(profile => profile.clearStorageData({
       storages: ['cookies', 'filesystem', 'indexdb', 'localstorage', 'websql', 'serviceworkers', 'cachestorage'],
-    }),
+    })),
   };
 
   async function clearData(categories: BrowserClearCategory[]): Promise<BrowserOptionReply> {
@@ -147,7 +167,7 @@ export function connectBrowserOptions({
     if (!input || typeof input !== 'object' || Array.isArray(input) || win.isDestroyed()) return failed;
     const request = input as BrowserOptionRequest;
     const target = current();
-    const url = webAddress(request.url);
+    const url = webAddress(request.url) ?? localHtmlAddress(request.url) ?? workspaceBrowserAddress(request.url)?.href;
     if (!target || request.tabId !== target.id || request.revision !== target.revision || !url ||
         target.web.isDestroyed() || target.web.getURL() !== url) return failed;
     const { web } = target;
@@ -167,6 +187,7 @@ export function connectBrowserOptions({
           return { ok: true, zoomFactor: web.getZoomFactor() };
         }
         case BrowserOption.Print:
+          if (isBrowserPdf(web)) return { ok: true, printFromPdfToolbar: true };
           return await new Promise(resolve => web.print({ silent: false }, (success, reason) =>
             resolve(success ? done : /cancel/i.test(reason) ? cancelled : failed)));
         case BrowserOption.DevTools:

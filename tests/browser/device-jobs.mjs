@@ -114,6 +114,42 @@ test('changing the built-in browser setting waits for dispatched actions and wit
   assert.equal(next.path, 'chrome');
 });
 
+test('disabled built-in browser control does not look up or disclose private browser profiles', async () => {
+  const lookups = [];
+  let allowed = false;
+  const router = browserRouter({
+    embedded: {
+      profileNames() { lookups.push('profiles'); return ['embedded', 'personal']; },
+      tabStatus(profile) { lookups.push(profile); return { tabCount: 2, running: true }; },
+      invalidate() {},
+    },
+    chrome: { state: () => ({ connected: true }), invalidate() {} },
+    enabled: () => true, embeddedAllowed: () => allowed, changed() {}, withdraw() {},
+  });
+  const job = { sessionId: 'chat', runId: 'run' };
+  router.sync(job.sessionId);
+  const ask = (action, profile) => router.prepare({ browser: 'embedded', action, profile }, job);
+
+  for (const action of ['status', 'doctor']) {
+    for (const profile of ['personal', 'unknown']) {
+      const { text } = await ask(action, profile);
+      assert.deepEqual(JSON.parse(text), { browser: 'embedded', switching: false, available: false });
+    }
+  }
+  await assert.rejects(ask('profiles'), { code: 'BROWSER_EMBEDDED_DISABLED' });
+  await assert.rejects(ask('open', 'unknown'), { code: 'BROWSER_EMBEDDED_DISABLED' });
+  await router.prepare({ browser: 'chrome', action: 'status' }, job);
+  assert.deepEqual(lookups, []);
+
+  allowed = true;
+  router.embeddedPolicyChanged();
+  const { text } = await ask('profiles');
+  assert.deepEqual(JSON.parse(text).profiles, [
+    { name: 'embedded', isDefault: true, tabCount: 2, running: true },
+    { name: 'personal', isDefault: false, tabCount: 2, running: true },
+  ]);
+});
+
 test('Chrome starts with the extension and uses CDP only for a new unbound run', async () => {
   let connected = true;
   const calls = [];
@@ -135,6 +171,8 @@ test('Chrome starts with the extension and uses CDP only for a new unbound run',
   const open = { action: 'open', browser: 'chrome', url: 'https://example.test' };
   const first = await router.prepare(open, job);
   assert.equal(first.path, 'extension');
+  const extension = JSON.parse((await router.prepare({ action: 'status', browser: 'chrome' }, job)).text);
+  assert.ok(extension.capabilities.actions.includes('focus'));
   await router.execute(first.id);
 
   connected = false;

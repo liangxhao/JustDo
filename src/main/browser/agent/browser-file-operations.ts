@@ -62,6 +62,25 @@ function downloadAddress(value: string) {
   return url ? url.origin + url.pathname : undefined;
 }
 
+function downloadReceipt(item: DownloadItem, state: DownloadState): DownloadReceipt {
+  return {
+    state,
+    url: downloadAddress(item.getURL()),
+    suggestedFilename: item.getFilename().replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 255),
+    mimeType: item.getMimeType().slice(0, 128),
+    receivedBytes: item.getReceivedBytes(),
+    totalBytes: item.getTotalBytes(),
+  };
+}
+
+function admitDownload(context: BrowserFileContext, event: Event, incoming: DownloadItem, origin: string) {
+  assertCurrent(context);
+  if (event.defaultPrevented) throw fileError('Chromium cancelled the browser download.');
+  const chain = incoming.getURLChain();
+  if (!chain.length || !chain.every(address => allowedDownload(address, origin)))
+    throw fileError('The browser download redirected to an unsupported address.');
+}
+
 /** Both browser lanes consult the same one-use event before applying their ordinary download policy. */
 export function claimBrowserFileDownload(event: Event, item: DownloadItem, page: WebContents | undefined): boolean {
   if (claimedDownloads.has(item)) return true;
@@ -121,23 +140,12 @@ export async function downloadBrowserFile(context: BrowserFileContext, output: B
     accept(event, incoming) {
       if (item) { event.preventDefault(); return; }
       try {
-        assertCurrent(context);
-        if (event.defaultPrevented) throw fileError('Chromium cancelled the browser download.');
-        const chain = incoming.getURLChain();
-        if (!chain.length || !chain.every(address => allowedDownload(address, origin)))
-          throw fileError('The browser download redirected to an unsupported address.');
+        admitDownload(context, event, incoming, origin);
         item = incoming;
         incoming.once('done', (_event, state) => {
           finished = true;
           if (retiring) { stage.dispose(); return; }
-          resolve({
-            state,
-            url: downloadAddress(incoming.getURL()),
-            suggestedFilename: incoming.getFilename().replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 255),
-            mimeType: incoming.getMimeType().slice(0, 128),
-            receivedBytes: incoming.getReceivedBytes(),
-            totalBytes: incoming.getTotalBytes(),
-          });
+          resolve(downloadReceipt(incoming, state));
         });
         incoming.setSavePath(stage.file);
         savePathSet = true;
@@ -179,6 +187,109 @@ export async function downloadBrowserFile(context: BrowserFileContext, output: B
       retiring = true;
       try { item.cancel(); } catch { stage.dispose(); }
     } else stage.dispose();
+  }
+}
+
+const actionDownloadWindow = 350;
+const actionDownloadTimeout = 30_000;
+
+/** Observe downloads during one approved action. The preapproved workspace outputs are one-use. */
+export async function observeBrowserActionDownloads<T>(context: BrowserFileContext, outputs: BrowserWorkspaceOutput[],
+  dispatch: () => Promise<T>, observeAfterDispatch: (result: T) => boolean) {
+  assertCurrent(context);
+  const { page, signal } = context;
+  const pageUrl = webAddress(page.getURL());
+  if (!pageUrl || downloads.has(page)) throw notDispatched();
+  const origin = new URL(pageUrl).origin;
+  const handles: { settle(): Promise<DownloadReceipt | undefined>; close(): void }[] = [];
+  const issues = new Set<string>();
+  let outputIndex = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let captureTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = pendingResult<undefined>();
+  function stop() { stopped.resolve(undefined); }
+  const capture: DownloadCapture = {
+    accept(event, incoming) {
+      const output = outputs[outputIndex++];
+      if (!output) {
+        event.preventDefault();
+        issues.add('BROWSER_ACTION_DOWNLOAD_LIMIT');
+        return;
+      }
+      let stage: ReturnType<BrowserWorkspaceOutput['stage']> | undefined;
+      try {
+        admitDownload(context, event, incoming, origin);
+        const destination = stage = output.stage();
+        const completed = pendingResult<DownloadReceipt>();
+        let retired = false;
+        let done = false;
+        incoming.once('done', (_event, state) => {
+          done = true;
+          if (retired) { destination.dispose(); return; }
+          completed.resolve(downloadReceipt(incoming, state));
+        });
+        incoming.setSavePath(destination.file);
+        handles.push({
+          async settle() {
+            const receipt = await Promise.race([completed.promise, stopped.promise]);
+            if (!receipt) {
+              issues.add('BROWSER_ACTION_DOWNLOAD_UNCONFIRMED');
+              return;
+            }
+            if (receipt.state !== 'completed') return receipt;
+            try {
+              assertCurrent(context);
+              destination.publish();
+              return { ...receipt, path: output.path };
+            } catch {
+              issues.add('BROWSER_ACTION_DOWNLOAD_SAVE_FAILED');
+              return;
+            }
+          },
+          close() {
+            if (done) destination.dispose();
+            else {
+              retired = true;
+              try { incoming.cancel(); } catch { destination.dispose(); }
+            }
+          },
+        });
+      } catch {
+        event.preventDefault();
+        stage?.dispose();
+        issues.add('BROWSER_ACTION_DOWNLOAD_SAVE_FAILED');
+      }
+    },
+  };
+  downloads.set(page, capture);
+  signal?.addEventListener('abort', stop, { once: true });
+  page.once('destroyed', stop);
+  let result: T | undefined;
+  let failure: { error: unknown } | undefined;
+  try {
+    try { result = await dispatch(); }
+    catch (error) { failure = { error }; }
+    if (result !== undefined && observeAfterDispatch(result) && !signal?.aborted && !page.isDestroyed()) await Promise.race([
+      stopped.promise, new Promise<void>(resolve => { captureTimer = setTimeout(resolve, actionDownloadWindow); }),
+    ]);
+    downloads.delete(page);
+    timer = setTimeout(stop, actionDownloadTimeout);
+    const receipts = (await Promise.all(handles.map(handle => handle.settle()))).filter(receipt => receipt !== undefined);
+    if (failure && !receipts.length && !issues.size) throw failure.error;
+    const error = failure?.error;
+    const actionError = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+      ? error.code : 'TOOL_OUTCOME_UNKNOWN';
+    return {
+      output: result, downloads: receipts, downloadErrors: [...issues],
+      ...(failure && { actionError }),
+    };
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(captureTimer);
+    if (downloads.get(page) === capture) downloads.delete(page);
+    signal?.removeEventListener('abort', stop);
+    page.off('destroyed', stop);
+    for (const handle of handles) handle.close();
   }
 }
 

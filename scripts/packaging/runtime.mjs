@@ -18,10 +18,10 @@ function installation(name, parent) {
 }
 
 // Keep npm's nested versions, peers and platform-specific optional packages.
-// Renderer dependencies are already bundled, so start from the actual Host imports.
+// Renderer dependencies are bundled. Discover the imports used by the separate Node entries.
 export async function hostPackages(app) {
   const { metafile } = await build({
-    entryPoints: [resolve(app, 'dist/host.mjs'), resolve(app, 'dist/sandbox-check.mjs')],
+    entryPoints: ['host.mjs', 'sandbox-check.mjs', 'browser-script-worker.mjs'].map(file => resolve(app, 'dist', file)),
     outdir: resolve(app, 'dist'), bundle: true, packages: 'external', metafile: true,
     format: 'esm', platform: 'node', write: false,
   });

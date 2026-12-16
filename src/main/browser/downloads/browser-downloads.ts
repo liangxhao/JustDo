@@ -5,7 +5,12 @@ import { basename, dirname, extname, resolve } from 'node:path';
 import { shell, type DownloadItem, type Session, type WebContents } from 'electron';
 
 import { claimBrowserFileDownload } from '../agent/browser-file-operations.js';
-import { type BrowserDownload, webAddress } from '../../../shared/browser/browser.js';
+import { webAddress } from '../../../shared/browser/browser.js';
+import { mainLog } from '../../core/logging/logger.js';
+import { withJsonFile } from '../../storage/replace-file.js';
+import {
+  browserDownloadHistoryLimit, readBrowserDownloadHistory, type BrowserDownloadHistoryEntry,
+} from './browser-download-history.js';
 
 interface DownloadLocation {
   defaultPath(filename: string): string;
@@ -50,10 +55,36 @@ async function cleanStage(stage: StagedDownload) {
 }
 
 export function browserDownloads(network: Session, admitted: (page: WebContents, initialURL: string) => boolean,
-  publish: () => void, location: DownloadLocation, testDirectory?: string) {
-  type Entry = { view: BrowserDownload; item?: DownloadItem; path?: string };
-  const items = new Map<string, Entry>();
-  network.on('will-download', (event, item, page) => {
+  publish: () => void, location: DownloadLocation, historyFile: string, testDirectory?: string) {
+  type Entry = BrowserDownloadHistoryEntry & { item?: DownloadItem };
+  const items: Map<string, Entry> = readBrowserDownloadHistory(historyFile);
+  const attached = new WeakSet<Session>();
+
+  function history(excluded: ReadonlySet<string> = new Set()) {
+    const entries: BrowserDownloadHistoryEntry[] = [];
+    for (const [id, entry] of items) {
+      if (!excluded.has(id)) entries.push({ view: entry.view, path: entry.path });
+    }
+    return { version: 1, entries };
+  }
+
+  function persist() {
+    void withJsonFile(historyFile, save => save(history())).catch(() =>
+      mainLog.warn('BrowserDownloads', 'Could not save download history'));
+  }
+
+  async function remove(ids: () => Set<string>) {
+    return withJsonFile(historyFile, async save => {
+      const excluded = ids();
+      if (!excluded.size) return false;
+      await save(history(excluded));
+      for (const id of excluded) items.delete(id);
+      publish();
+      return true;
+    });
+  }
+
+  function receive(event: Electron.Event, item: DownloadItem, page: WebContents) {
     if (claimBrowserFileDownload(event, item, page)) return;
     const urls = item.getURLChain();
     if (!urls.length || urls.some(url => !webAddress(url)) || !admitted(page, urls[0]) ||
@@ -87,10 +118,11 @@ export function browserDownloads(network: Session, admitted: (page: WebContents,
       publish();
     }
     items.set(id, saved);
-    if (items.size > 20) {
+    if (items.size > browserDownloadHistoryLimit) {
       const previous = [...items].find(([, row]) => !row.view.pending);
       if (previous) items.delete(previous[0]);
     }
+    persist();
     item.on('updated', (_event, status) => update(status));
     item.once('done', (_event, outcome) => {
       const path = item.getSavePath();
@@ -112,27 +144,33 @@ export function browserDownloads(network: Session, admitted: (page: WebContents,
         saved.view = { ...saved.view, status, received, total, pending: false, resumable: false, updatedAt: Date.now(),
           ...(stage && saved.path ? { filename: basename(saved.path) } : {}),
           ...(saved.path ? { fileAvailable: true } : {}) };
+        persist();
         publish();
       }
       void finish();
     });
     publish();
-  });
+  }
+
+  function attach(profile: Session) {
+    if (attached.has(profile)) return;
+    attached.add(profile);
+    profile.on('will-download', receive);
+  }
+  attach(network);
 
   return {
+    attach,
     list: () => [...items.values()].reverse().map(row => row.view),
-    clear() {
-      for (const [id, entry] of items) if (!entry.view.pending) items.delete(id);
-      publish();
+    async clear() {
+      await remove(() => new Set([...items].filter(([, entry]) => !entry.view.pending).map(([id]) => id)));
     },
     async act(id: unknown, action: unknown) {
       const row = typeof id === 'string' ? items.get(id) : undefined;
       if (!row) return false;
       if (action === 'delete') {
-        if (row.view.pending) return false;
-        items.delete(row.view.id);
-        publish();
-        return true;
+        return remove(() => new Set(row.view.pending || items.get(row.view.id) !== row ? [] : [row.view.id]))
+          .catch(() => false);
       }
       if ((action === 'reveal' || action === 'open') && row.path && !row.view.pending) {
         try {

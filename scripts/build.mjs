@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { build as bundle } from 'esbuild';
 import { build } from 'vite';
 import { assembleChromeExtension } from '../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { BROWSER_AUTHENTICATION_CONFIG } from '../src/config/browserAuthentication.ts';
+import { BROWSER_AUTHENTICATION_BUILD_FILE, resolveBrowserAuthenticationConfig } from '../src/shared/browser/browserAuthentication.ts';
 
 async function buildChromeNativeHost() {
   if (process.platform !== 'win32') return;
@@ -20,6 +22,7 @@ async function buildChromeNativeHost() {
   ], { windowsHide: true });
 }
 
+const { executableName, localEndpoint } = resolveBrowserAuthenticationConfig(BROWSER_AUTHENTICATION_CONFIG);
 await Promise.all([
   assembleChromeExtension(),
   buildChromeNativeHost(),
@@ -36,7 +39,11 @@ await Promise.all([
     external: ['node-pty'], format: 'cjs', outfile: 'dist/terminal.cjs',
   }),
   bundle({
-    entryPoints: { host: 'src/host/index.ts', 'sandbox-check': 'src/host/execution/sandbox-check.ts' },
+    entryPoints: {
+      host: 'src/host/index.ts',
+      'sandbox-check': 'src/host/execution/sandbox-check.ts',
+      'browser-script-worker': 'src/main/browser/agent/browser-script-worker.ts',
+    },
     platform: 'node', bundle: true, packages: 'external', format: 'esm', outdir: 'dist', outExtension: { '.js': '.mjs' },
   }),
   build({
@@ -54,3 +61,5 @@ await Promise.all([
     },
   }),
 ]);
+await writeFile(resolve('dist', BROWSER_AUTHENTICATION_BUILD_FILE),
+  JSON.stringify({ executableName, localEndpoint: localEndpoint.href }));

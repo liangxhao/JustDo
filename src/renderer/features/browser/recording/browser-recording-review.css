@@ -581,3 +581,8 @@
     display: none;
   }
 }
+.recording-request-bodies { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.recording-request-bodies .recording-button { min-height: 26px; padding: 3px 8px; font-size: 11px; }
+.recording-request-bodies :is(pre, p) { flex-basis: 100%; min-width: 0; margin: 0; font-size: 11px; }
+.recording-request-bodies pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 7px; background: var(--surface-raised); border-radius: 5px; }
+.recording-revision-reference { min-width: 0; margin: 0; overflow-wrap: anywhere; font-size: 11px; color: var(--text-secondary); }

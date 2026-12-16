@@ -2,6 +2,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { BROWSER_AUTHENTICATION_BUILD_FILE } from '../src/shared/browser/browserAuthentication.ts';
+
 const marker = 'node_modules/electron/path.txt';
 const executable = existsSync(marker) && resolve('node_modules/electron/dist', readFileSync(marker, 'utf8').trim());
 if (!executable || !existsSync(executable)) {
@@ -13,7 +15,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 const live = process.argv.includes('--live-test');
 const testing = live || process.argv.includes('--verify');
 const assets = ['renderer/index.html', 'main.cjs', 'preload.cjs', 'browser-recording-guest.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs',
-    'drawio/public.pack', 'drawio/integrity.json', 'chrome-extension/manifest.json'];
+  'browser-script-worker.mjs', BROWSER_AUTHENTICATION_BUILD_FILE, 'drawio/public.pack', 'drawio/integrity.json', 'chrome-extension/manifest.json'];
 if (process.platform === 'win32') assets.push('chrome-native/BrowserControlHost.exe');
 const buildEnv = { ...env };
 for (const key of ['HARNESS_API_KEY', 'HARNESS_MODEL', 'HARNESS_BASE_URL']) delete buildEnv[key];

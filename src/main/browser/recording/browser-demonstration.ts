@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { Menu, type BrowserWindow, type WebContents, type WebFrameMain } from 'electron';
 
 import {
   BrowserRecordingGuestChannel as Guest, parseRecordingGuestEvent, RecordingAction as Action, recordingPageTitle,
   recordingText, recordingUrl, type BrowserRecordingGuestReady,
 } from '../../../shared/browser/browser-recording-guest.js';
-import { demoLimit, type BrowserStep, type RecordingReviewExport } from '../../../shared/browser/browser.js';
+import { demoLimit, type BrowserStep } from '../../../shared/browser/browser.js';
 import { exchanges, screenshot } from './browser-evidence.js';
+import { recordingNetwork } from './browser-recording-network.js';
+import { selectRecordingEvidence } from './browser-recording-selection.js';
 
 type GuestLease = {
   web: WebContents;
@@ -29,6 +32,7 @@ export function browserDemonstration(options: {
   win: BrowserWindow;
   current(): WebContents | undefined;
   address(url: string): string | undefined;
+  protectedNetworkAddress?(url: string): boolean;
   publish(): void;
   zh(): boolean;
 }) {
@@ -36,6 +40,8 @@ export function browserDemonstration(options: {
   let recording = false;
   let paused = false;
   let recordingId = 0;
+  let artifactId: string | undefined;
+  let reference: string | undefined;
   let reviewRevision = 0;
   let epoch = 0;
   let generation = 0;
@@ -58,6 +64,10 @@ export function browserDemonstration(options: {
   let proofSequence = 0;
   const images = new Map<number, Buffer>();
   const measured = exchanges(current, publish, () => ++sequence);
+  const recentStep = () => lastAction && performance.now() - lastAction.time < 1500 ? lastAction.id : undefined;
+  const blockedNetwork = options.protectedNetworkAddress ?? (() => false);
+  const observed = recordingNetwork({ current, accepting: () => recording && network && !paused && !stopping,
+    blocked: blockedNetwork, currentStep: recentStep, evidence: measured });
 
   function sendControl(target: GuestLease, active: boolean) {
     if (target.web.isDestroyed()) return false;
@@ -93,6 +103,7 @@ export function browserDemonstration(options: {
   }
 
   function invalidate(navigating?: WebContents) {
+    observed.release();
     releaseGuest(recording && !paused && !stopping);
     resetPictures();
     lastAction = undefined;
@@ -117,6 +128,8 @@ export function browserDemonstration(options: {
     reviewRevision++;
     images.clear();
     measured.clear();
+    artifactId = undefined;
+    reference = undefined;
     steps = [];
     lastPage = undefined;
   }
@@ -184,6 +197,7 @@ export function browserDemonstration(options: {
 
   function page(web: WebContents) {
     if (!recording || paused || stopping || current() !== web || web.isLoadingMainFrame()) return;
+    if (network) observed.observe(web);
     if (lease?.web === web) {
       const url = web.getURL();
       if (lease.documentId && lastPage?.url !== url) visitPage(web);
@@ -319,13 +333,20 @@ export function browserDemonstration(options: {
     isRecording: () => recording,
     isReview: (id: unknown) => recordingId > 0 && id === recordingId && !recording,
     reviewRevision: () => reviewRevision,
-    state: () => ({ id: recordingId, recording, paused, steps, pictures, network, requests: measured.rows }),
+    state: () => ({ id: recordingId, recording, paused, steps, pictures, network, requests: measured.rows, reference }),
+    savedBase(path: string) {
+      reference = path;
+      publish();
+    },
     begin(details: Electron.OnBeforeRequestListenerDetails) {
-      if (network && !paused && !stopping)
-        measured.begin(details, lastAction && performance.now() - lastAction.time < 1500 ? lastAction.id : undefined);
+      if (network && !paused && !stopping && !blockedNetwork(details.url) && !observed.handles(details))
+        measured.begin(details, recentStep());
     },
     finish(details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails | Electron.OnBeforeRedirectListenerDetails) {
       if (network && !paused) measured.finish(details);
+    },
+    body(id: unknown, direction: unknown) {
+      if (!recording) return measured.body(id, direction);
     },
     preview(id: unknown) {
       const image = !recording && typeof id === 'number' && images.get(id);
@@ -338,33 +359,9 @@ export function browserDemonstration(options: {
       return order.map(id => ({ name: 'browser-' + id + '.jpg', bytes: Uint8Array.from(images.get(id)!).buffer }));
     },
     exportSelection(input: unknown) {
-      const value = input as Partial<RecordingReviewExport> | null;
-      if (recording || typeof value?.title !== 'string' || value.title.length > 160 ||
-          (value.note !== undefined && (typeof value.note !== 'string' || value.note.length > 2000)) ||
-          !Array.isArray(value.steps) || value.steps.length > steps.length || !Array.isArray(value.requests) ||
-          value.requests.length > measured.rows.length) return;
-      const edits = new Map<number, RecordingReviewExport['steps'][number]>();
-      for (const row of value.steps) {
-        if (!row || !Number.isSafeInteger(row.id) || edits.has(row.id) ||
-            [row.note, row.value].some(text => text !== undefined && (typeof text !== 'string' || text.length > 2000))) return;
-        edits.set(row.id, row);
-      }
-      const chosen = steps.filter(step => edits.has(step.id));
-      const requestIds = new Set(value.requests);
-      const requests = measured.rows.filter(row => requestIds.has(row.id));
-      if (chosen.length !== edits.size || requests.length !== value.requests.length || (!chosen.length && !requests.length)) return;
-      const changed = new Set<number>();
-      const output = chosen.map(step => {
-        const edit = edits.get(step.id)!;
-        const note = edit.note && recordingText(edit.note, 2000);
-        if (step.kind !== Action.Input || step.sensitive || edit.value === undefined || edit.value === step.value)
-          return { ...step, note };
-        changed.add(step.id);
-        return { ...step, note, value: recordingText(edit.value, 2000), target: undefined, interaction: undefined };
-      });
-      return { title: value.title, note: value.note,
-        steps: output.filter(step => !changed.has(step.captureFor ?? 0) && !changed.has(step.relatedStep ?? 0)),
-        requests: requests.map(row => changed.has(row.step ?? 0) ? { ...row, step: undefined } : row) };
+      if (recording) return;
+      artifactId ??= randomUUID();
+      return selectRecordingEvidence({ id: artifactId, steps, requests: measured.rows, body: measured.body }, input);
     },
     review(action: unknown) {
       const item = action as { type?: string; id?: number } | null;
@@ -375,6 +372,7 @@ export function browserDemonstration(options: {
           const requestIndex = measured.rows.findIndex(row => row.id === item.id);
           if (requestIndex < 0) return false;
           measured.rows.splice(requestIndex, 1);
+          measured.removeBody(item.id);
         }
         reviewRevision++;
       } else return false;
@@ -387,7 +385,11 @@ export function browserDemonstration(options: {
       if (item?.type === 'start' && !recording && typeof item.pictures === 'boolean' && typeof item.network === 'boolean') {
         invalidate();
         reviewRevision++;
-        if (!steps.length && !measured.rows.length) recordingId++;
+        reference = undefined;
+        if (!steps.length && !measured.rows.length) {
+          recordingId++;
+          artifactId = undefined;
+        }
         recording = true;
         lastPage = undefined;
         nextVisit = 'page';
@@ -400,7 +402,7 @@ export function browserDemonstration(options: {
         stopping = true;
         const expected = ++controlOperation;
         resetPictures();
-        await flushGuest();
+        await Promise.all([flushGuest(), observed.drain()]);
         if (expected !== controlOperation || !recording) return false;
         if (action === 'stop') stop();
         else {

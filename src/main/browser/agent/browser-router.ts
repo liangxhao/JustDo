@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { describeBrowserCapabilities, isBrowserEmbeddedAction } from '../../../../plugins/extensions/browser-control/browserToolContract.js';
-import { type BrowserControlView, type BrowserTarget, webAddress } from '../../../shared/browser/browser.js';
+import { type BrowserControlView, type BrowserTarget, defaultBrowserProfile, webAddress } from '../../../shared/browser/browser.js';
 import { browserEmulationDevices } from './browser-emulation.js';
 import type { BrowserToolResult, DeviceAnswer, DeviceJob } from '../../../shared/protocol.js';
 
@@ -34,8 +34,8 @@ const connectionUnavailable = (error: unknown) =>
   error instanceof Error && 'code' in error && error.code === 'BROWSER_CONNECTION_UNAVAILABLE';
 
 export function browserRouter(options: {
-  embedded: BrowserDriver & { tabStatus?(): { tabCount: number; running: boolean } };
-  background?: BrowserDriver & { tabStatus?(runId: string): { tabCount: number; running: boolean } };
+  embedded: BrowserDriver & { profileNames?(): string[]; tabStatus?(profile?: string): { tabCount: number; running: boolean } };
+  background?: BrowserDriver & { tabStatus?(runId: string, profile?: string): { tabCount: number; running: boolean } };
   chrome: BrowserDriver & { state(): BrowserControlView['chrome'] };
   daily?: BrowserDriver & { state(): { connected: boolean } };
   launchChrome?(address?: string): Promise<boolean>;
@@ -146,10 +146,11 @@ export function browserRouter(options: {
   async function prepare(input: unknown, job: DeviceJob): Promise<Proposal | { text: string }> {
     if (!options.enabled() || sessionId !== job.sessionId) throw stale();
     const { browser: hint, headless, ...command } = (input ?? {}) as Record<string, unknown>;
-    if (command.action !== 'status' && command.action !== 'doctor' && (switching || active))
+    const diagnosis = command.action === 'status' || command.action === 'doctor';
+    if (!diagnosis && (switching || active))
       throw failure('BROWSER_BUSY', 'Wait for the browser operation or target switch to finish.');
     if (command.action === 'launch') {
-      if (hint !== 'chrome' || !options.launchChrome)
+      if (hint !== 'chrome' || command.profile !== undefined || !options.launchChrome)
         throw failure('BROWSER_TARGET_UNAVAILABLE', 'Specify Chrome to start the system browser.');
       const suppliedAddress = command.targetUrl ?? command.url;
       const address = webAddress(suppliedAddress);
@@ -160,32 +161,50 @@ export function browserRouter(options: {
       return { id, path: 'Google Chrome', content: options.launchDescription?.(address) ?? 'Start Google Chrome.' };
     }
     let route = routeFor(job, hint, headless, command);
-    if (command.action === 'status' || command.action === 'doctor') {
+    if (route.target === 'embedded' && !options.embeddedAllowed()) {
+      if (!diagnosis) throw failure('BROWSER_EMBEDDED_DISABLED', 'Built-in browser control is disabled in settings.');
+      return { text: JSON.stringify({ browser: route.target, switching, available: false }) };
+    }
+    const profileNames = route.target === 'embedded' ? options.embedded.profileNames?.() ?? [defaultBrowserProfile] : [];
+    const profile = command.profile ?? defaultBrowserProfile;
+    if (route.target === 'embedded' && (typeof profile !== 'string' || !profileNames.includes(profile)))
+      throw failure('BROWSER_NOT_DISPATCHED', 'Browser profile not found. Use profiles to list available profiles.');
+    if (route.target === 'chrome' && command.profile !== undefined)
+      throw failure('BROWSER_UNSUPPORTED_ACTION', 'Profiles are available in the built-in browser.');
+    if (diagnosis) {
       const chrome = options.chrome.state();
       const connection = route.target === 'embedded' ? undefined : route.driver === 'extension' ? 'extension' : 'cdp';
       const connected = connection === 'extension' ? chrome.connected : options.daily?.state().connected ?? false;
       return { text: JSON.stringify({
         browser: route.target, switching,
-        available: connection === 'cdp' ? !!options.daily : connection ? connected : options.embeddedAllowed() && !!drivers[route.driver],
+        available: connection === 'cdp' ? !!options.daily : connection ? connected : !!drivers[route.driver],
         ...(connection && { connection, connected, ...(connection === 'extension' && job.source !== 'schedule' && { pageShared: !!chrome.page }) }),
         ...(route.target === 'embedded' && {
-          headless: route.driver === 'background',
+          profile, headless: route.driver === 'background',
           emulationDevices: browserEmulationDevices,
-          ...(route.driver === 'background' ? options.background?.tabStatus?.(job.runId) : options.embedded.tabStatus?.()),
+          ...(route.driver === 'background' ? options.background?.tabStatus?.(job.runId, String(profile)) :
+            options.embedded.tabStatus?.(String(profile))),
         }),
         capabilities: describeBrowserCapabilities(route.target, connection, route.target === 'embedded' || chrome.screenshot === true),
       }) };
     }
+    const embeddedObservation = (command.action === 'snapshot' || command.action === 'text') &&
+      [command.frame, command.interactive, command.urls, command.limit, command.ref].some(value => value !== undefined);
+    const embeddedWait = command.action === 'wait' &&
+      [command.url, command.loadState, command.timeMs, command.selectorState].some(value => value !== undefined);
     if (route.target !== 'embedded' &&
-        (isBrowserEmbeddedAction(command.action) || command.action === 'resize' || command.action === 'clickCoords' || command.action === 'batch'))
+        (isBrowserEmbeddedAction(command.action) || command.action === 'resize' || command.action === 'clickCoords' ||
+          command.action === 'batch' || (command.action === 'screenshot' && command.fullPage === true) ||
+          embeddedObservation || embeddedWait))
       throw failure('BROWSER_UNSUPPORTED_ACTION', 'Select the built-in browser for this browser action.');
     if (command.action === 'profiles') {
-      const status = options.embedded.tabStatus?.() ?? { running: false, tabCount: 0 };
-      return { text: JSON.stringify({ ok: true, defaultProfile: 'embedded',
-        profiles: [{ name: 'embedded', isDefault: true, ...status }] }) };
+      return { text: JSON.stringify({ ok: true, defaultProfile: defaultBrowserProfile,
+        profiles: profileNames.map(name => ({
+          name, isDefault: name === defaultBrowserProfile,
+          ...(route.driver === 'background' ? options.background?.tabStatus?.(job.runId, name) ?? { running: false, tabCount: 0 }
+            : options.embedded.tabStatus?.(name) ?? { running: false, tabCount: 0 }),
+        })) }) };
     }
-    if (route.target === 'embedded' && !options.embeddedAllowed())
-      throw failure('BROWSER_EMBEDDED_DISABLED', 'Built-in browser control is disabled in settings.');
     const revision = version;
     const pageRevision = () => route.driver === 'embedded' ? embeddedRevision : route.driver === 'extension' ? chromeRevision : 0;
     let pageVersion = pageRevision();

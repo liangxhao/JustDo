@@ -1,14 +1,17 @@
 import type { WebContents } from 'electron';
+import { isBrowserAuthenticationAuthority } from '../authentication/browserTransportRequests.js';
 
 import type { DiagnosticAction } from './browser-tools.js';
 
 const recordLimit = 60;
 const pendingLimit = 128;
+const idleWindowMs = 500;
 type FinishDetails = Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails;
 type ConsoleRecord = { level: string; message: string; url?: string };
 type RequestRecord = { method: string; url: string; resourceType: string; status?: number; error?: string };
 
 function safeUrl(value: string) {
+  if (isBrowserAuthenticationAuthority(value)) return;
   const url = URL.parse(value);
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
   return (url.origin + url.pathname).slice(0, 512);
@@ -27,15 +30,18 @@ function append<T>(rows: T[], row: T) {
 }
 
 export function browserDiagnostics() {
-  const pending = new Map<number, { page: WebContents; generation: object; record: RequestRecord }>();
+  const pending = new Map<number, { page: WebContents; generation: object; record?: RequestRecord }>();
   const documents = new WeakMap<WebContents, {
     generation: object;
     console: ConsoleRecord[];
     requests: RequestRecord[];
+    lastNetworkActivity: number;
+    lostRequest: boolean;
   }>();
 
   function reset(page: WebContents) {
-    documents.set(page, { generation: {}, console: [], requests: [] });
+    documents.set(page, { generation: {}, console: [], requests: [], lastNetworkActivity: performance.now(), lostRequest: false });
+    for (const [id, entry] of pending) if (entry.page === page) pending.delete(id);
   }
 
   return {
@@ -53,15 +59,21 @@ export function browserDiagnostics() {
     },
     begin(page: WebContents, details: Electron.OnBeforeRequestListenerDetails) {
       const document = documents.get(page);
-      const url = safeUrl(details.url);
-      if (!document || !url) return;
+      const url = details.resourceType === 'subFrame' ? undefined : safeUrl(details.url);
+      if (!document || (!url && details.resourceType !== 'subFrame')) return;
+      document.lastNetworkActivity = performance.now();
       if (pending.size >= pendingLimit && !pending.has(details.id)) {
         const first = pending.keys().next();
-        if (!first.done) pending.delete(first.value);
+        if (!first.done) {
+          const retired = pending.get(first.value)!;
+          const owner = documents.get(retired.page);
+          if (owner?.generation === retired.generation) owner.lostRequest = true;
+          pending.delete(first.value);
+        }
       }
       pending.set(details.id, {
         page, generation: document.generation,
-        record: { method: details.method, url, resourceType: details.resourceType },
+        ...(url && { record: { method: details.method, url, resourceType: details.resourceType } }),
       });
     },
     finish(details: FinishDetails) {
@@ -70,8 +82,16 @@ export function browserDiagnostics() {
       pending.delete(details.id);
       const document = documents.get(entry.page);
       if (document?.generation !== entry.generation) return;
+      document.lastNetworkActivity = performance.now();
+      if (!entry.record || isBrowserAuthenticationAuthority(details.url)) return;
       const outcome = 'statusCode' in details ? { status: details.statusCode } : { error: safeMessage(details.error) };
       append(document.requests, { ...entry.record, ...outcome });
+    },
+    idle(page: WebContents) {
+      const document = documents.get(page);
+      if (!document || document.lostRequest || performance.now() - document.lastNetworkActivity < idleWindowMs) return false;
+      for (const entry of pending.values()) if (entry.page === page && entry.generation === document.generation) return false;
+      return true;
     },
     read(page: WebContents, action: DiagnosticAction, limit: number) {
       const document = documents.get(page);

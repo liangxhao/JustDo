@@ -85,7 +85,7 @@ export function connectChromeControl(options: {
   }
 
   const background = createBackgroundBrowser({
-    profile: options.embedded.profile, language: options.language, maxTabs: options.maxTabs, workspaceFor: options.workspaceFor,
+    profile: options.embedded.prepareProfile, language: options.language, maxTabs: options.maxTabs, workspaceFor: options.workspaceFor,
     address: options.embedded.safeTarget, proxyCredentials: options.embedded.proxyCredentials,
   });
 

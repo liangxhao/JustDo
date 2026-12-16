@@ -2,7 +2,10 @@ import {
   constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync,
   type BigIntStats,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
+
+import { previewAssetMime } from '../../../shared/preview/file-preview.js';
+import { sameFileVersion, type PreviewFileLease } from '../../storage/preview-file.js';
 
 interface DirectoryIdentity { path: string; info: BigIntStats }
 
@@ -22,6 +25,14 @@ export interface BrowserWorkspaceInputs {
   resolve(): string[];
 }
 
+export interface BrowserWorkspacePage {
+  path: string;
+  mime: 'text/html' | 'application/xhtml+xml';
+  document: PreviewFileLease;
+  admit(): void;
+  resource(path: string): PreviewFileLease | undefined;
+}
+
 type BrowserWorkspaceErrorCode = 'BROWSER_FILE_UNAVAILABLE' | 'BROWSER_FILE_CONTEXT_CHANGED' |
   'BROWSER_FILE_EXISTS' | 'BROWSER_FILE_READ_ONLY' | 'BROWSER_FILE_BAD_PATH';
 
@@ -32,6 +43,7 @@ class BrowserWorkspaceError extends Error {
 interface WorkspaceOptions {
   workspace: string;
   current(): boolean;
+  workspaceCurrent?(): boolean;
   canWrite: boolean;
 }
 
@@ -162,6 +174,55 @@ export function createBrowserWorkspaceFiles(options: WorkspaceOptions) {
     });
   }
 
+  function preparePage(path: string) {
+    return fileOperation(() => {
+      const parts = pathParts(path);
+      const name = parts.join('/');
+      const mime = previewAssetMime(name);
+      const workspaceCurrent = options.workspaceCurrent;
+      if (!workspaceCurrent || (mime !== 'text/html' && mime !== 'application/xhtml+xml')) {
+        throw new BrowserWorkspaceError('BROWSER_FILE_BAD_PATH', 'Choose an HTML file in the current workspace.');
+      }
+      const connected: () => boolean = workspaceCurrent;
+      const root = workspaceRoot();
+      function lease(components: string[]): PreviewFileLease {
+        checkDirectory(root);
+        const file = join(root.path, ...components);
+        const parents = directories(root, components);
+        const info = regular(file);
+        return {
+          file, info, connected,
+          current() {
+            if (!connected()) return false;
+            try {
+              for (const parent of parents) checkDirectory(parent);
+              return sameFileVersion(info, regular(file));
+            } catch { return false; }
+          },
+        };
+      }
+      const document = lease(parts);
+      function admit() {
+        checkCurrent();
+        if (!document.current()) throw changed();
+      }
+      return {
+        path: name,
+        authorize(): BrowserWorkspacePage {
+          admit();
+          return {
+            path: name, mime, document, admit,
+            resource(relativePath) {
+              if (!connected()) return;
+              try { return lease(pathParts(relativePath)); }
+              catch { return; }
+            },
+          };
+        },
+      };
+    });
+  }
+
   function prepareOutput(path: string | undefined, defaultName: string): BrowserWorkspaceOutput {
     return fileOperation(() => {
       if (!options.canWrite) {
@@ -177,18 +238,22 @@ export function createBrowserWorkspaceFiles(options: WorkspaceOptions) {
         stage: () => fileOperation(() => {
           checkDirectories(originalParents);
           if (existing(destination)) throw destinationExists();
-          const finalParents = directories(root, parts, true);
-          checkDirectories(finalParents);
-          const folder = directory(mkdtempSync(join(dirname(destination), '.browser-artifact-')));
+          // Staging under the nearest known parent keeps unpublished directory
+          // trees out of the workspace if the operation is revoked.
+          const folder = directory(mkdtempSync(join(originalParents.at(-1)!.path, '.browser-artifact-')));
           const file = join(folder.path, 'content');
           let disposed = false;
           let published = false;
+          let finalParents: DirectoryIdentity[] | undefined;
 
           function checkPublish() {
-            checkDirectories(finalParents);
+            checkDirectories(originalParents);
             checkDirectory(folder);
+            const info = regular(file);
+            finalParents ??= directories(root, parts, true);
+            checkDirectories(finalParents);
             if (existing(destination)) throw destinationExists();
-            return regular(file);
+            return info;
           }
 
           return {
@@ -224,5 +289,34 @@ export function createBrowserWorkspaceFiles(options: WorkspaceOptions) {
     });
   }
 
-  return { prepareInputs, prepareOutput };
+  function reserveOutputDirectory(path: string) {
+    return fileOperation(() => {
+      if (!options.canWrite) {
+        throw new BrowserWorkspaceError('BROWSER_FILE_READ_ONLY', 'The browser output requires workspace write access.');
+      }
+      const root = workspaceRoot();
+      const parts = pathParts(path);
+      const parents = directories(root, parts, true);
+      checkDirectories(parents);
+      const destination = join(root.path, ...parts);
+      mkdirSync(destination);
+      const reserved = directory(destination);
+      return {
+        prepare(name: string) {
+          return fileOperation(() => {
+            checkDirectory(reserved);
+            return prepareOutput(parts.join('/') + '/' + name, name);
+          });
+        },
+        discardIfEmpty() {
+          try {
+            checkDirectory(reserved);
+            rmdirSync(reserved.path);
+          } catch { /* Keep a replaced directory or any files already published. */ }
+        },
+      };
+    });
+  }
+
+  return { prepareInputs, prepareOutput, preparePage, reserveOutputDirectory };
 }

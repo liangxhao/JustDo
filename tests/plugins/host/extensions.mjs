@@ -26,7 +26,8 @@ const output = await build({
   stdin: {
     contents: "export * from './src/host/plugins/extensions.ts';export * from './src/node/plugins/bundle.ts';" +
       "export * from './src/node/plugins/mcp.ts';export * from './src/host/plugins/mcp-history.ts';" +
-      "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';",
+      "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';" +
+      "export { installBrowser } from './plugins/extensions/browser-control/index.ts';",
     resolveDir: repo,
   },
   write: false, bundle: true, platform: 'node', format: 'esm', packages: 'external',
@@ -38,7 +39,7 @@ const hook = registerHooks({
   },
 });
 const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView,
-  installLocalSkills, mountCreatorInspection } = await import(url);
+  installBrowser, installLocalSkills, mountCreatorInspection } = await import(url);
 hook.deregister();
 
 async function fixture(t) {
@@ -118,6 +119,49 @@ test('the bundled browser skill loads through the native skill tool', async t =>
 
   assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
   assert.equal((await ctx.tools.get('skill').execute({ name }, { signal })).content, content);
+});
+
+test('Browser Control exposes typed table and current-control reads to the native tool', async t => {
+  const { ctx } = await fixture(t);
+  const dispatched = [];
+  installBrowser(ctx, async command => { dispatched.push(JSON.parse(JSON.stringify(command))); return '{}'; });
+  const browser = ctx.tools.get('browser');
+  const call = args => browser.execute(args, { signal, arguments: args, callId: randomUUID() });
+  const readTable = { action: 'table', selector: '#report', frame: '#frame', limit: 3, maxChars: 120 };
+  const readReference = { action: 'text', ref: '00000000-0000-0000-0000-000000000000.2' };
+  await call(readTable);
+  await call(readReference);
+  assert.deepEqual(dispatched, [readTable, readReference]);
+  await assert.rejects(call({ ...readTable, browser: 'chrome' }), /built-in browser/);
+  await assert.rejects(call({ ...readReference, frame: '#other' }), /without a selector or frame/);
+  await assert.rejects(call({ ...readTable, fn: '() => document.body' }));
+  assert.equal(dispatched.length, 2);
+});
+
+test('Browser Control sends only a single JavaScript evaluation over the requested visible scope', async t => {
+  const { ctx } = await fixture(t);
+  const dispatched = [];
+  installBrowser(ctx, async command => { dispatched.push(JSON.parse(JSON.stringify(command))); return '{}'; });
+  const browser = ctx.tools.get('browser');
+  const call = args => browser.execute(args, { signal, arguments: args, callId: randomUUID() });
+  const request = { kind: 'evaluate', fn: 'data => data.tables.length', data: 'table', selector: '#report' };
+  await call({ action: 'act', request, targetId: 'table-tab' });
+  assert.deepEqual(dispatched, [{ action: 'evaluate', fn: request.fn, data: 'table', selector: '#report', targetId: 'table-tab' }]);
+  await assert.rejects(call({ action: 'act', browser: 'chrome', request }), /built-in browser/);
+  await assert.rejects(call({ action: 'act', request: { kind: 'batch', actions: [request] } }));
+  await assert.rejects(call({ action: 'act', request: { ...request, data: 'accessibility', frame: '#other', frameOrigin: 'https://example.test' } }));
+  await assert.rejects(call({ action: 'act', request: { ...request, fn: ' '.repeat(4001) + request.fn } }), /source limit/);
+  assert.equal(dispatched.length, 1);
+});
+
+test('Browser Control forwards explicit Enter with the approved type action', async t => {
+  const { ctx } = await fixture(t);
+  let dispatched;
+  installBrowser(ctx, async command => { dispatched = JSON.parse(JSON.stringify(command)); return '{}'; });
+  const ref = '00000000-0000-0000-0000-000000000000.2';
+  const args = { action: 'act', request: { kind: 'type', ref, text: 'new search', submit: true } };
+  await ctx.tools.get('browser').execute(args, { signal, arguments: args, callId: randomUUID() });
+  assert.deepEqual(dispatched, { action: 'type', ref, text: 'new search', submit: true });
 });
 
 test('Creator loads the official dsh-doc skill and exposes scoped read-only runtime inventory', async t => {

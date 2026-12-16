@@ -137,3 +137,13 @@ span.browser-chrome-test-success:empty { display: none; }
 .browser-chrome-extra-settings { padding: 0 0 12px 24px; font-size: 12px; line-height: 20px; }
 .browser-chrome-extra-settings .browser-settings-row { padding-inline: 0; }
 .browser-chrome-cdp-details ol { margin: 4px 0 0; padding-inline-start: 20px; list-style: decimal; }
+.browser-profile-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.browser-profile-new input {
+  box-sizing: border-box;
+  width: min(180px, 100%);
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--surface);
+}

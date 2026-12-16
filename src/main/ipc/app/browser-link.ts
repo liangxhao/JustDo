@@ -1,10 +1,10 @@
 import { shell } from 'electron';
 
-import { browserLinkAddress } from '../../../shared/browser/browser-link.js';
+import { browserLinkAddress, mailLinkAddress } from '../../../shared/browser/browser-link.js';
 import { launchChrome } from '../../chrome/chrome-launch.js';
 
 export async function openSystemBrowserLink(input: unknown) {
-  const address = browserLinkAddress(input);
+  const address = browserLinkAddress(input) ?? mailLinkAddress(input);
   if (!address) return false;
   try {
     await shell.openExternal(address);

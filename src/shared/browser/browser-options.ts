@@ -28,6 +28,7 @@ export interface BrowserOptionReply {
   cancelled?: true;
   zoomFactor?: number;
   previewImage?: string;
+  printFromPdfToolbar?: true;
   failedCategories?: BrowserClearCategory[];
 }
 

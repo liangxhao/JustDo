@@ -35,17 +35,29 @@ export const browser: BrowserBridge = {
     end: (id, revision) => ipcRenderer.invoke(AnnotationChannel.End, id, revision),
   },
   imports: {
-    importFile: (tabId, url, kind, revision) => ipcRenderer.invoke(BrowserImportChannel.Import, { tabId, url, kind, revision }),
+    importFile: (tabId, url, kind, revision, sourceId) => ipcRenderer.invoke(BrowserImportChannel.Import, { tabId, url, kind, revision, sourceId }),
+    historySources: (tabId, url, revision) => ipcRenderer.invoke(BrowserImportChannel.HistorySources, { tabId, url, revision }),
+    openPasswordManager: (tabId, url, revision) => ipcRenderer.invoke(BrowserImportChannel.OpenPasswordManager, { tabId, url, revision }),
     savedLogins: (tabId, url, revision) => ipcRenderer.invoke(BrowserImportChannel.Accounts, { tabId, url, revision }),
     fillLogin: (tabId, url, id, revision) => ipcRenderer.invoke(BrowserImportChannel.Fill, { tabId, url, id, revision }),
   },
   state: () => ipcRenderer.invoke(BrowserChannel.State),
+  chooseProfile: (name, create) => ipcRenderer.invoke(BrowserChannel.Profile, name, create),
   open: url => ipcRenderer.invoke(BrowserChannel.Open, url),
+  duplicate: id => ipcRenderer.invoke(BrowserChannel.Duplicate, id),
   navigate: (url, id) => ipcRenderer.invoke(BrowserChannel.Navigate, url, id),
   action: (action, id) => ipcRenderer.invoke(BrowserChannel.Action, action, id),
   layout: (id, bounds) => ipcRenderer.invoke(BrowserChannel.Layout, id, bounds),
+  answerHttpAuth: answer => ipcRenderer.invoke(BrowserChannel.HttpAuthAnswer, answer),
   history: (url, action) => ipcRenderer.invoke(BrowserChannel.History, url, action),
   listHistory: () => ipcRenderer.invoke(BrowserChannel.HistoryList),
+  suggestAddress: query => ipcRenderer.invoke(BrowserChannel.HistoryList, query),
+  readAddressClipboard: () => ipcRenderer.invoke(BrowserChannel.AddressPaste),
+  onFocusAddress(listener) {
+    const focus = (_event: Electron.IpcRendererEvent, id: string) => listener(id);
+    ipcRenderer.on(BrowserChannel.FocusAddress, focus);
+    return () => { ipcRenderer.removeListener(BrowserChannel.FocusAddress, focus); };
+  },
   removeHistory: urls => ipcRenderer.invoke(BrowserChannel.HistoryRemove, urls),
   historyFavicon: url => ipcRenderer.invoke(BrowserChannel.HistoryFavicon, url),
   download: (id, action) => ipcRenderer.invoke(BrowserChannel.Download, id, action),
@@ -54,6 +66,9 @@ export const browser: BrowserBridge = {
   demonstration: (id, action) => ipcRenderer.invoke(BrowserChannel.Demonstration, id, action),
   reviewRecording: (source, action) => ipcRenderer.invoke(BrowserChannel.RecordingReview, source, action),
   exportRecording: (source, selection) => ipcRenderer.invoke(BrowserChannel.RecordingExport, source, selection),
+  recordingBody: (source, row, direction) => ipcRenderer.invoke(BrowserChannel.RecordingBody, source, { row, direction }),
+  openRecordingRevision: (sessionId, reference, messageId) => ipcRenderer.invoke(BrowserChannel.RecordingOpen, sessionId,
+    messageId === undefined ? reference : { reference, messageId }),
   picture: (source, step) => ipcRenderer.invoke(BrowserChannel.Picture, source, step),
   pictures: (source, steps) => ipcRenderer.invoke(BrowserChannel.Pictures, source, steps),
   subscribe(listener) {

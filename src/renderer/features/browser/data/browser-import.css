@@ -5,3 +5,6 @@
 .browser-import-dialog h3 { margin-top: 4px; }
 .browser-import-dialog section button, .browser-import-dialog li button { flex: none; margin-top: 8px; border: 1px solid var(--border); }
 .browser-import-dialog li bdi { min-width: 0; overflow-wrap: anywhere; }
+
+.browser-import-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.browser-import-actions select { flex: 1; min-width: 10rem; max-width: 100%; }

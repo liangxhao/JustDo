@@ -12,8 +12,8 @@ import { withJsonFile } from '../../storage/replace-file.js';
 
 export class ProxyLoadError extends Error {}
 
-async function updateBrowserSessions(config: ProxyConfig) {
-  await applyBrowserProxy(config);
+async function updateBrowserSessions(config: ProxyConfig, browserDirectory: string) {
+  await applyBrowserProxy(config, browserDirectory);
   await applyPreviewImageProxy(config);
 }
 
@@ -82,7 +82,7 @@ async function systemRoute(target: string): Promise<string> {
   }
 }
 
-export async function loadProxySettings(workspace: string) {
+export async function loadProxySettings(workspace: string, browserDirectory: string) {
   const file = resolve(workspace, 'proxy.json');
   let settings: Record<ProxyScope, Stored>;
   try {
@@ -106,7 +106,7 @@ export async function loadProxySettings(workspace: string) {
   try {
     token = authorization(settings.application);
     applyApplicationProxy(describe(settings.application), systemRoute, token);
-    await updateBrowserSessions(unlock('browser', settings.browser));
+    await updateBrowserSessions(unlock('browser', settings.browser), browserDirectory);
   } catch (error) {
     throw new ProxyLoadError(file, { cause: error });
   }
@@ -144,10 +144,10 @@ export async function loadProxySettings(workspace: string) {
           const committed = { ...settings, [scope]: next };
           const nextToken = scope === 'application' ? authorization(next) : undefined;
           try {
-            if (scope === 'browser') await updateBrowserSessions(unlock(scope, next));
+            if (scope === 'browser') await updateBrowserSessions(unlock(scope, next), browserDirectory);
             await save(committed);
           } catch (error) {
-            if (scope === 'browser') await updateBrowserSessions(unlock(scope, before));
+            if (scope === 'browser') await updateBrowserSessions(unlock(scope, before), browserDirectory);
             throw error;
           }
           settings = committed;

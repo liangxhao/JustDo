@@ -12,7 +12,9 @@ import { DrawioCanvas } from '../../../plugins/extensions/drawio/app';
 import { DrawioIcon } from '../../../plugins/extensions/drawio/icon';
 import { browserLinkAddress } from '@shared/browser/browser-link.js';
 import { useBrowserControl } from '@/features/browser/BrowserControl';
-import { webAddress } from '@shared/browser/browser.js';
+import { type BrowserOpenTarget, type RecordingOpenedRevision, webAddress } from '@shared/browser/browser.js';
+import { localHtmlAddress } from '@shared/browser/local-html.js';
+import { browserRecordingReference } from '@shared/browser/recording-reference.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
 import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
@@ -71,6 +73,7 @@ const labels = {
       '中午好，接下来的事我们一起理一理', '下午好，今天想一起做点什么？', '晚上好，今天过得怎么样？'],
     draft: '分配一个任务或提问任何问题', send: '发送消息', stop: '停止', stopping: '正在停止', stopped: '已停止',
     starting: '正在启动', reconnect: '重新连接会话', loading: '正在连接会话…', failed: '操作未完成，请检查运行状态。',
+    recordingUnavailable: '找不到此消息中的录制版本或其原始工作目录。',
     startupFailed: '会话引擎未能就绪。请重启应用，或查看数据目录中的 logs。',
     messageActionFailed: '更新消息失败。', retainedEdit: '已保留编辑内容，可复制取回。', dismiss: '关闭',
     drawing: '打开画布', diagrams: '对话中的图表', diagram: '图表',
@@ -97,6 +100,7 @@ const labels = {
       'Hello, let’s sort out what comes next.', 'Good afternoon, what shall we work on?', 'Good evening, how was your day?'],
     draft: 'Assign a task or ask a question', send: 'Send message', stop: 'Stop', stopping: 'Stopping', stopped: 'Stopped',
     starting: 'Starting', reconnect: 'Reconnect to chat', loading: 'Connecting…', failed: 'Action incomplete. Check the runtime status.',
+    recordingUnavailable: 'Could not open this recording revision from its original working folder.',
     startupFailed: 'The conversation engine is unavailable. Restart the app or check the logs in the data directory.',
     messageActionFailed: 'Could not update the message.', retainedEdit: 'Your edited text is available to copy.', dismiss: 'Dismiss',
     drawing: 'Open diagram', diagrams: 'Diagrams in this chat', diagram: 'Diagram',
@@ -140,7 +144,8 @@ export function Desktop() {
   const deliveryOpenGeneration = useRef(0);
   const cancelDeliveryOpen = useCallback(() => { deliveryOpenGeneration.current++; }, []);
   const [summaryRequest, requestSummaryTab] = useState<{ sessionId: string; tab: SummaryTab }>();
-  const [browserRequest, openBrowserPage] = useState<{ sessionId: string; url: string }>();
+  const [browserRequest, openBrowserPage] = useState<{ sessionId: string; target: BrowserOpenTarget }>();
+  const [recordingRequest, openRecordingReview] = useState<{ workspace?: string; revision: RecordingOpenedRevision }>();
   const [canvas, draw] = useState<{ key: number; diagram?: Diagram }>();
   const [failed, fail] = useState(false);
   const [notice, setNotice] = useState('');
@@ -489,13 +494,16 @@ export function Desktop() {
     anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
 
-  function openEmbeddedPage(input: string) {
-    const url = webAddress(input);
-    if (!url || url.length > 4096 || !sessionId) return;
+  function showEmbeddedPage(target: BrowserOpenTarget) {
+    if (!sessionId) return;
     deliveryOpenGeneration.current++;
     setPage('chat');
     showWorkspace(true);
-    openBrowserPage({ sessionId, url });
+    openBrowserPage({ sessionId, target });
+  }
+  function openEmbeddedPage(input: string) {
+    const url = webAddress(input) ?? localHtmlAddress(input);
+    if (url && url.length <= 4096) showEmbeddedPage(url);
   }
 
   function revealConversationFile(request: WorkspaceFileRequest & { review?: true }) {
@@ -503,11 +511,26 @@ export function Desktop() {
     openFile({ sessionId, ...request });
   }
 
-  function openConversationFile(path: string, review?: true) {
+  function openConversationFile(path: string, review?: true, navigationSuffix?: string, messageId?: string) {
+    const generation = ++deliveryOpenGeneration.current;
+    if (!review && browserRecordingReference(path)) {
+      if (!sessionId || (!messageId && !workspacePath)) return;
+      setNotice('');
+      void api.browser.openRecordingRevision(sessionId, path, messageId).catch(() => null).then(revision => {
+        if (generation !== deliveryOpenGeneration.current) return;
+        if (revision) {
+          openRecordingReview({ workspace: workspacePath, revision });
+          showWorkspace(true);
+        } else if (revision === null) setNotice(t.recordingUnavailable);
+      });
+      return;
+    }
     if (!workspacePath) return;
-    deliveryOpenGeneration.current++;
-    if (!review && externalHtmlAction && filePreviewKind(path) === 'html') {
-      void api.files.open(workspacePath, path, externalHtmlAction).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+    if (!review && filePreviewKind(path) === 'html') {
+      if (externalHtmlAction)
+        void api.files.open(workspacePath, path, externalHtmlAction, navigationSuffix).catch(() => false)
+          .then(ok => { if (!ok) setNotice(t.failed); });
+      else showEmbeddedPage({ workspace: workspacePath, localHtml: path, navigationSuffix });
       return;
     }
     revealConversationFile({ path, review });
@@ -523,6 +546,10 @@ export function Desktop() {
     if (!externalAction) {
       if (defaultFileApp(state?.apps, path, drawEnabled)) {
         revealConversationFile({ path });
+        return;
+      }
+      if (kind === 'html') {
+        showEmbeddedPage({ workspace: workspacePath, localHtml: path });
         return;
       }
       if (kind && (kind !== 'drawio' || drawEnabled)) {
@@ -680,7 +707,8 @@ export function Desktop() {
             }
             const review = action?.dataset.reviewPath;
             const path = review ?? action?.dataset.filePath;
-            if (path) openConversationFile(path, review ? true : undefined);
+            const messageId = action?.closest<HTMLElement>('.chat-group--user[data-message-id]')?.dataset.messageId;
+            if (path) openConversationFile(path, review ? true : undefined, action?.dataset.fileSuffix, messageId);
           }}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
             <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
@@ -826,6 +854,9 @@ export function Desktop() {
         onOpenSummaryFile={openDeliveryFile}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
         onBrowserOpened={source => openBrowserPage(current => current === source ? undefined : current)}
+        recordingRequest={recordingRequest?.workspace === workspacePath &&
+          recordingRequest?.revision.source.sessionId === sessionId ? recordingRequest.revision : undefined}
+        onRecordingOpened={revision => openRecordingReview(current => current?.revision === revision ? undefined : current)}
         visible={showingChat && !settings && !restarting} hidden={!workspace || restarting} onReveal={() => showWorkspace(true)}
         onHide={() => {
           hideWorkspace();

@@ -9,7 +9,7 @@ import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js/lib/common';
 import { useLanguage } from '@/services/i18n';
 import { getSavedPreferences, usePreferences } from '@/services/rendererPreferences';
-import { browserLinkAddress } from '@shared/browser/browser-link.js';
+import { browserLinkAddress, localHtmlNavigationSuffix } from '@shared/browser/browser-link.js';
 
 export const WebLinkScope = createContext(false);
 
@@ -65,17 +65,23 @@ md.use(texmath, {
 });
 // Remote links are inert unless the containing chat explicitly handles a user click.
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
-function pathButton(path: string) {
+function pathButton(path: string, suffix?: string) {
   const safe = md.utils.escapeHtml(path);
-  return '<button type="button" data-file-path="' + safe + '" title="' + safe + '">';
+  return '<button type="button" data-file-path="' + safe + '" title="' + safe + '"' +
+    (suffix ? ' data-file-suffix="' + md.utils.escapeHtml(suffix) + '"' : '') + '>';
 }
 md.renderer.rules.link_open = (tokens, i, _options, env) => {
   const url = tokens[i].attrGet('href') ?? '';
   let path: string | undefined;
-  try { path = relativeFile(env.workspace, decodeURIComponent(url)); } catch { /* Invalid URL. */ }
+  let suffix: string | undefined;
+  try {
+    const html = /^([^?#]+\.(?:html?|xhtml))([?#].*)$/iu.exec(url);
+    suffix = localHtmlNavigationSuffix(html?.[2]);
+    path = relativeFile(env.workspace, decodeURIComponent(suffix && html ? html[1] : url));
+  } catch { /* Invalid URL. */ }
   const address = env.webLinks && browserLinkAddress(url);
   env.link = path || address ? 'button' : 'span';
-  if (path) return pathButton(path);
+  if (path) return pathButton(path, suffix);
   if (address) {
     const safe = md.utils.escapeHtml(address);
     return '<button type="button" data-web-url="' + safe + '" title="' + safe + '">';

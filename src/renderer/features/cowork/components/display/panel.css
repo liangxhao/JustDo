@@ -52,6 +52,10 @@
 .panel-tab-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .panel-tab-icon > *, .panel-tools svg { width: 16px; height: 16px; }
 .panel-tab-select bdi, .panel-tab-list bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-tab-rename { width: 100%; min-width: 0; padding: 2px 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised); font-size: 12px; }
+.panel-tab-muted, .panel-tab-reference { display: inline-flex; flex: none; }
+.panel-tab-reference { color: var(--text-secondary); }
+.panel-tab-muted svg, .panel-tab-reference svg { width: 14px; height: 14px; }
 .panel-tab-close, .panel-tab-action, .panel-window-action {
   display: grid;
   place-items: center;
@@ -94,6 +98,7 @@
 .panel-tab-context button { padding-inline: 10px; gap: 12px; font-size: 14px; }
 .panel-tab-context button:disabled { opacity: .4; }
 .panel-tab-context svg { width: 16px; height: 16px; flex: none; }
+.panel-tab-context hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--border); }
 .panel-content { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .panel-pages { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .panel-file-toolbar:empty, .panel-file-tree:empty { display: none; }

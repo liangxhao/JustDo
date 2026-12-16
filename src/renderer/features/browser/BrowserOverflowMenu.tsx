@@ -20,6 +20,7 @@ const labels = {
     open: '更多浏览器选项', menu: '浏览器菜单', find: '在页面中查找', query: '输入查找内容', previous: '上一个匹配项',
     next: '下一个匹配项', closeFind: '关闭查找', print: '打印', zoom: '缩放', zoomOut: '缩小', zoomIn: '放大',
     zoomReset: '恢复默认缩放', tools: '开发者工具', screenshot: '截取屏幕截图', saved: '网页截图已保存',
+    printFromPdfToolbar: '请使用 PDF 查看器工具栏中的打印按钮。',
     import: '导入 Cookie 和密码', downloads: '下载', history: '历史记录', clear: '清除浏览数据', settings: '浏览器设置',
     logins: '填入已保存的密码', recording: '录制设置',
     cancel: '取消', erase: '删除数据', cleared: '已清除所选浏览数据', failed: '操作未完成，请重试。',
@@ -31,6 +32,7 @@ const labels = {
     open: 'More browser options', menu: 'Browser menu', find: 'Find in page', query: 'Find text', previous: 'Previous match',
     next: 'Next match', closeFind: 'Close find', print: 'Print', zoom: 'Zoom', zoomOut: 'Zoom out', zoomIn: 'Zoom in',
     zoomReset: 'Reset zoom', tools: 'Developer tools', screenshot: 'Take screenshot', saved: 'Page screenshot saved',
+    printFromPdfToolbar: 'Use the print button in the PDF viewer toolbar.',
     import: 'Import cookies and passwords', downloads: 'Downloads', history: 'History', clear: 'Clear browsing data', settings: 'Browser settings',
     logins: 'Fill saved login', recording: 'Recording settings',
     cancel: 'Cancel', erase: 'Delete data', cleared: 'Selected browsing data cleared', failed: 'The action could not be completed. Try again.',
@@ -234,6 +236,7 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
     const reply = await window.harness.browser.options.command({ ...target, ...request }).catch(() => undefined);
     if (tracked.current !== key || revision !== sequence.current) return;
     if (!reply?.ok && !reply?.cancelled) report({ key, message: t.failed, error: true });
+    else if (reply?.printFromPdfToolbar) report({ key, message: t.printFromPdfToolbar });
     else if (reply?.zoomFactor !== undefined) {
       setZoom(reply.zoomFactor);
       if (request.type === BrowserOption.Zoom && request.factor !== undefined && reply.zoomFactor !== zoom && menu && !menu.docked)
@@ -309,7 +312,8 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
     {shown === 'find' && target && <BrowserFindBar key={key} t={t} target={target} close={closePanel} />}
     {shown === 'clear' && target && key && <ClearBrowserData t={t} target={target} close={closePanel}
       done={() => { closePanel(); report({ key, message: t.cleared }); }} />}
-    {shown === 'import' && target && <BrowserImportDialog {...target} bridge={window.harness.browser.imports} close={closePanel} />}
+    {shown === 'import' && target && <BrowserImportDialog {...target} profile={state?.tabs.find(tab => tab.id === target.tabId)?.profile}
+      bridge={window.harness.browser.imports} close={closePanel} />}
     {shown === 'logins' && target && <BrowserLoginFillDialog {...target} bridge={window.harness.browser.imports} close={closePanel} />}
     {key && feedback?.key === key && <p className="browser-option-feedback" role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
     {menuNode}

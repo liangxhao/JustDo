@@ -5,7 +5,8 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-import type { BrowserExchange, BrowserRecording, BrowserStep, RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
+import type { BrowserExchange, BrowserRecording, BrowserStep, RecordingOpenedRevision, RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
+import type { RecordingBody, RecordingBodyDirection } from '@shared/browser/recording-network.js';
 import { RecordingAction, type BrowserRecordingTarget } from '@shared/browser/browser-recording-guest.js';
 import { MAX_ATTACHMENTS, type SelectedAttachment } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
@@ -14,7 +15,9 @@ import './browser-recording-review.css';
 
 const labels = {
   zh: {
-    review: '操作演示', subtitle: '整理操作步骤，交给助手参考', title: '演示标题', titlePlaceholder: '为这段操作起个名字',
+    review: '操作演示', subtitle: '整理操作步骤，交给助手参考', historySubtitle: '已发送的录制版本',
+    externalSubtitle: '其他目录中的录制版本，只读查看',
+    title: '演示标题', titlePlaceholder: '为这段操作起个名字',
     note: '演示说明', notePlaceholder: '希望助手学会什么？（选填）', stepNote: '步骤说明', stepNotePlaceholder: '补充这一步的意图或注意事项…',
     close: '关闭预览', discard: '丢弃演示', remove: '移除', add: '添加到会话', privacy: '隐私检查',
     privacyHelp: '添加前检查步骤、截图和网络明细。截图和网络明细需要单独勾选。',
@@ -34,15 +37,25 @@ const labels = {
     includePictures: '我已检查截图，作为图片附件添加', includeRequests: '添加所选网络请求明细', useRequest: '包含请求',
     usePicture: '包含截图', choosePictures: (count: number) => `已选 ${count} 张截图，最多 ${MAX_ATTACHMENTS} 张。请在步骤中选择。`,
     moreRequests: '查看更多请求',
-    saveToWorkspace: '在工作目录保存录制详情', recordingFile: '录制详情文件', recordingCount: '条操作记录',
-    limitedRequests: '未加入输入框的请求', inlineLimit: '直接加入输入框时最多包含 80 条请求。',
+    requestBody: '请求正文', responseBody: '响应正文', readingBody: '正在读取正文…', empty: '还没有记录任何操作。',
+    bodyStates: {
+      empty: '没有正文。', unavailable: '正文不可用。', protected: '已隐藏敏感或跨源正文。',
+      unsupported: '此正文格式超出采集范围。', 'too-large': '正文超出采集容量。',
+    },
+    saveToWorkspace: '在工作目录保存录制详情', openRecording: '查看录制', recordingCount: '条操作记录',
+    saveRevision: '保存新版本', revisionSaved: '已保存版本', discardEdits: '放弃编辑',
+    exportDev: '导出 JustDo 格式', exportedDev: '已导出 JustDo 录制',
+    detailsUnavailable: '网络详情文件不可用，已保留操作步骤。',
+    detailsNeedWorkspace: '需要可写工作目录才能随消息添加网络详情文件。',
     exportFailed: '录制详情保存失败。请确认工作目录可写后重试。',
     lengthExceeded: '演示文字超过 64,000 字符。请减少将加入输入框的内容。',
-    empty: '还没有记录任何操作。', sendHint: '添加后可在输入框继续编辑', failed: '操作未完成，请重试。',
+    sendHint: '添加后可在输入框继续编辑', failed: '操作未完成，请重试。',
     imageFailed: '未能添加截图。请检查会话和附件剩余名额。',
   },
   en: {
-    review: 'Browser demonstration', subtitle: 'Refine the steps for your assistant', title: 'Demonstration title',
+    review: 'Browser demonstration', subtitle: 'Refine the steps for your assistant', historySubtitle: 'Recording sent with this message',
+    externalSubtitle: 'Read-only recording from another folder',
+    title: 'Demonstration title',
     titlePlaceholder: 'Name this demonstration', note: 'Demonstration notes', notePlaceholder: 'What should the assistant learn? (optional)',
     stepNote: 'Step notes', stepNotePlaceholder: 'Add intent or a helpful note…', close: 'Close preview', discard: 'Discard demonstration',
     remove: 'Remove', add: 'Add to conversation', privacy: 'Privacy review',
@@ -64,17 +77,24 @@ const labels = {
     usePicture: 'Include screenshot', choosePictures: (count: number) =>
       `${count} of ${MAX_ATTACHMENTS} screenshot slots selected. Select screenshots in the steps.`,
     moreRequests: 'Show more requests',
-    saveToWorkspace: 'Save recording details to the working folder', recordingFile: 'Recording details file', recordingCount: 'recorded actions',
-    limitedRequests: 'Requests omitted from the composer', inlineLimit: 'The composer accepts up to 80 inline requests.',
+    requestBody: 'Request body', responseBody: 'Response body', readingBody: 'Loading body…', empty: 'No actions were recorded.',
+    bodyStates: {
+      empty: 'No body.', unavailable: 'The body is unavailable.', protected: 'Sensitive or cross-origin body hidden.',
+      unsupported: 'The body format is outside the capture scope.', 'too-large': 'The body exceeds the capture limit.',
+    },
+    saveToWorkspace: 'Save recording details to the working folder', openRecording: 'View recording', recordingCount: 'recorded actions',
+    saveRevision: 'Save new revision', revisionSaved: 'Revision saved', discardEdits: 'Discard edits',
+    exportDev: 'Export JustDo format', exportedDev: 'JustDo recording exported',
+    detailsUnavailable: 'The network details file is unavailable. The recorded steps are included.',
+    detailsNeedWorkspace: 'A writable working folder is required to attach network details to a message.',
     exportFailed: 'Could not save recording details. Check that the working folder is writable and try again.',
     lengthExceeded: 'The demonstration exceeds 64,000 characters. Reduce what will be added to the composer.',
-    empty: 'No actions were recorded.', sendHint: 'Keep editing in the message composer after adding', failed: 'The action did not complete. Try again.',
+    sendHint: 'Keep editing in the message composer after adding', failed: 'The action did not complete. Try again.',
     imageFailed: 'Unable to add screenshots. Check the conversation and available attachment slots.',
   },
 };
 
 type Copy = typeof labels.en | typeof labels.zh;
-const inlineRequestLimit = 80;
 const inlineTextLimit = 64_000;
 const actionIcons: Partial<Record<BrowserStep['kind'], typeof GlobeAltIcon>> = {
   page: ArrowTopRightOnSquareIcon, click: CursorArrowRaysIcon, scroll: ArrowsUpDownIcon,
@@ -185,9 +205,38 @@ function requestLabel(row: BrowserExchange, t: Copy, steps?: readonly BrowserSte
     row.milliseconds + ' ms'].filter(Boolean).join(' · ');
 }
 
-function RequestList({ rows, t, busy, excluded, select, remove }: {
-  rows: BrowserExchange[]; t: Copy; busy: boolean; excluded: ReadonlySet<number>;
+type ReadBody = (row: number, direction: RecordingBodyDirection) => Promise<RecordingBody | undefined>;
+
+function RequestBody({ row, t, read }: { row: BrowserExchange; t: Copy; read: ReadBody }) {
+  const [direction, choose] = useState<RecordingBodyDirection>();
+  const [body, setBody] = useState<{ direction: RecordingBodyDirection; value: RecordingBody }>();
+  const bodyState = direction && row.bodies?.[direction];
+  useEffect(() => {
+    if (!direction || bodyState !== 'saved') return;
+    let active = true;
+    void read(row.id, direction).catch(() => undefined).then(value => {
+      if (active) setBody({ direction, value: value ?? { state: 'unavailable' } });
+    });
+    return () => { active = false; };
+  }, [bodyState, direction, read, row.id]);
+  if (!row.bodies) return null;
+  const loaded = body?.direction === direction ? body?.value : undefined;
+  return <div className="recording-request-bodies">
+    {(['request', 'response'] as const).map(item => row.bodies?.[item] &&
+      <button key={item} className="recording-button" type="button" aria-expanded={direction === item} onClick={() => {
+        setBody(undefined);
+        choose(value => value === item ? undefined : item);
+      }}>{item === 'request' ? t.requestBody : t.responseBody}</button>)}
+    {bodyState === 'saved' ? loaded?.state === 'saved' ? <pre>{loaded.text}</pre>
+      : <p role="status">{loaded ? t.bodyStates[loaded.state] : t.readingBody}</p>
+      : bodyState && <p role="status">{t.bodyStates[bodyState]}</p>}
+  </div>;
+}
+
+function RequestList({ rows, t, busy, excluded, select, remove, readBody, readOnly }: {
+  rows: BrowserExchange[]; t: Copy; busy: boolean; excluded: ReadonlySet<number>; readOnly: boolean;
   select(id: number, include: boolean): void; remove(id: number): void;
+  readBody?: ReadBody;
 }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(40);
@@ -198,13 +247,14 @@ function RequestList({ rows, t, busy, excluded, select, remove }: {
     {open && <>
       <ul className="recording-network-list">
         {rows.slice(0, limit).map(row => <li className="recording-network-request" key={row.id} data-request={row.id}>
-          <input type="checkbox" aria-label={t.useRequest + ' · ' + row.method + ' · ' + (row.address || row.id)}
-            disabled={busy} checked={!excluded.has(row.id)} onChange={event => select(row.id, event.currentTarget.checked)} />
+          {!readOnly && <input type="checkbox" aria-label={t.useRequest + ' · ' + row.method + ' · ' + (row.address || row.id)}
+            disabled={busy} checked={!excluded.has(row.id)} onChange={event => select(row.id, event.currentTarget.checked)} />}
           <strong>{row.method}</strong>
           <span>{requestLabel(row, t)}</span>
-          <button type="button" className="recording-icon-button" data-remove-evidence={row.id}
+          {!readOnly && <button type="button" className="recording-icon-button" data-remove-evidence={row.id}
             aria-label={t.remove + ' ' + t.requests + ' ' + row.method} title={t.remove}
-            disabled={busy} onClick={() => remove(row.id)}><TrashIcon aria-hidden="true" /></button>
+            disabled={busy} onClick={() => remove(row.id)}><TrashIcon aria-hidden="true" /></button>}
+          {readBody && <RequestBody row={row} t={t} read={readBody} />}
         </li>)}
       </ul>
       {rows.length > limit && <button type="button" className="recording-button recording-network-more"
@@ -235,28 +285,35 @@ function Screenshot({ row, image, label, removeLabel, inline, busy, view, remove
   </figure>;
 }
 
-export function BrowserRecordingReview({ recording, act, preview, attach, exportRecording, onDraft, onClose }: {
+export function BrowserRecordingReview({ recording, initialRevision, readOnly = false, act, preview, attach,
+  exportRecording, readBody, onDraft, onClose }: {
   recording: BrowserRecording;
+  initialRevision?: Pick<RecordingOpenedRevision, 'title' | 'note' | 'reference' | 'external'>;
+  readOnly?: boolean;
   act(action: RecordingReviewAction): Promise<boolean>;
   preview(step: number): Promise<string | undefined>;
   attach(steps: number[]): Promise<SelectedAttachment[] | undefined>;
   exportRecording?(selection: RecordingReviewExport): Promise<string | undefined>;
+  readBody?: ReadBody;
   onDraft: DemoDraft;
   onClose(): void;
 }) {
   const t = labels[useLanguage()];
   const steps = recording.recording ? [] : recording.steps;
   const requests = recording.recording ? [] : recording.requests;
-  const [title, setTitle] = useState('');
-  const [note, setNote] = useState('');
-  const [stepNotes, setStepNotes] = useState<Record<number, string>>({});
+  const [title, setTitle] = useState(initialRevision?.title ?? '');
+  const [note, setNote] = useState(initialRevision?.note ?? '');
+  const [stepNotes, setStepNotes] = useState<Record<number, string>>(() =>
+    Object.fromEntries(recording.steps.flatMap(step => step.note ? [[step.id, step.note]] : [])));
   const [editedValues, setEditedValues] = useState<Record<number, string>>({});
   const [showPrivacy, setShowPrivacy] = useState(false);
   const [includePictures, setIncludePictures] = useState(false);
   const [pictureIds, setPictureIds] = useState<ReadonlySet<number>>(() => new Set());
-  const [includeRequests, setIncludeRequests] = useState(false);
+  const [includeRequests, setIncludeRequests] = useState(!!initialRevision && recording.requests.length > 0);
   const [excludedRequests, setExcludedRequests] = useState<ReadonlySet<number>>(() => new Set());
   const [writeDetails, setWriteDetails] = useState(false);
+  const [revisionReference, setRevisionReference] = useState(initialRevision?.reference);
+  const [devExportReference, setDevExportReference] = useState<string>();
   const [previews, setPreviews] = useState<Record<number, string | undefined>>({});
   const [largePreview, setLargePreview] = useState<string>();
   const [error, setError] = useState<'action' | 'image' | 'export' | 'length'>();
@@ -284,7 +341,8 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
   const stepIds = new Set(standalone.map(step => step.id));
   const chosen = standalone.filter(step => step.kind !== 'picture' || approvedIds.has(step.id));
   const chosenRequests = includeRequests ? requests.filter(row => !excludedRequests.has(row.id)) : [];
-  const keepDetails = !!exportRecording && writeDetails;
+  const keepDetails = !!exportRecording && (writeDetails || includeRequests);
+  const visibleReference = revisionReference ?? recording.reference;
   const picturesByStep = new Map<number, BrowserStep[]>();
   for (const shot of shots) {
     if (shot.captureFor === undefined || !sourceIds.has(shot.captureFor)) continue;
@@ -427,16 +485,12 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
       if (stepNote) lines.push('   ' + stepNote);
     }
     if (reference) {
-      lines.push(t.recordingFile + ' · ' + reference);
+      const link = '[' + t.openRecording + '](./' + reference + ')';
+      lines.push(link);
       const full = lines.join('\n');
       return full.length > inlineTextLimit ? [
-        ...titleAndNotes().lines, chosen.length + ' ' + t.recordingCount, t.recordingFile + ' · ' + reference,
+        ...titleAndNotes().lines, chosen.length + ' ' + t.recordingCount, link,
       ].join('\n') : full;
-    }
-    if (chosenRequests.length) {
-      lines.push(t.requests, ...chosenRequests.slice(0, inlineRequestLimit).map(row =>
-        row.method + ' · ' + requestLabel(row, t, row.step !== undefined && Object.hasOwn(editedValues, row.step) ? undefined : chosen)));
-      if (chosenRequests.length > inlineRequestLimit) lines.push(t.limitedRequests + ' · ' + (chosenRequests.length - inlineRequestLimit));
     }
     return lines.join('\n');
   }
@@ -464,8 +518,8 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
 
   async function add() {
     if (operation.current || busy) return;
-    const inline = keepDetails ? undefined : draftText();
-    if (inline && inline.length > inlineTextLimit) { setError('length'); return; }
+    const inline = draftText();
+    if (!keepDetails && inline.length > inlineTextLimit) { setError('length'); return; }
     recordingResumed.current = false;
     operation.current = true;
     setOperating(true);
@@ -481,9 +535,11 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
       if (keepDetails && exportRecording) {
         reference = await exportRecording(reviewExport()).catch(() => undefined);
         if (!mounted.current || recordingResumed.current) return;
-        if (!reference) { setError('export'); return; }
+        if (!reference && !chosen.length) { setError('export'); return; }
       }
-      onDraft(inline ?? draftText(reference), images);
+      const message = reference ? draftText(reference) : inline + (keepDetails ? '\n' + t.detailsUnavailable : '');
+      if (message.length > inlineTextLimit) { setError('length'); return; }
+      onDraft(message, images);
       added = true;
       onClose();
     } finally {
@@ -494,13 +550,34 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
   }
 
   const removeRow = (id: number) => void remove(id);
+  async function saveRevision(format?: RecordingReviewExport['format']) {
+    if (operation.current || busy || !exportRecording) return;
+    const selection = reviewExport();
+    if (!selection.steps.length && !selection.requests.length) return;
+    recordingResumed.current = false;
+    operation.current = true;
+    setOperating(true);
+    setError(undefined);
+    try {
+      const reference = await exportRecording(format ? { ...selection, format } : selection).catch(() => undefined);
+      if (!mounted.current || recordingResumed.current) return;
+      if (!reference) setError('export');
+      else if (format === 'dev') setDevExportReference(reference);
+      else setRevisionReference(reference);
+    } finally {
+      operation.current = false;
+      if (mounted.current) setOperating(false);
+    }
+  }
   if (recording.recording) return null;
   return <section id="browser-recording-review" role="tabpanel" aria-label={t.review} aria-busy={busy}
     className="recording-editor">
     <header className="recording-editor-header">
       <div className="recording-heading-row">
         <span className="recording-brand-icon"><VideoCameraIcon aria-hidden="true" /></span>
-        <div className="recording-heading"><h2>{t.review}</h2><p>{t.subtitle}</p></div>
+        <div className="recording-heading"><h2>{t.review}</h2>
+          <p>{initialRevision?.external ? t.externalSubtitle : readOnly ? t.historySubtitle : t.subtitle}</p>
+        </div>
         <button type="button" id="browser-close-recording-review" className="recording-icon-button"
           aria-label={t.close} title={t.close} onClick={onClose}><XMarkIcon aria-hidden="true" /></button>
       </div>
@@ -508,21 +585,21 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
         <span className="recording-count"><DocumentTextIcon aria-hidden="true" />
           {t.steps} · {standalone.length}{requests.length > 0 && ' · ' + t.requests + ' ' + requests.length}
         </span>
-        <button type="button" className="recording-help" aria-expanded={showPrivacy} aria-controls={privacyId}
+        {!readOnly && <button type="button" className="recording-help" aria-expanded={showPrivacy} aria-controls={privacyId}
           onClick={() => setShowPrivacy(open => !open)}>
           <ShieldCheckIcon aria-hidden="true" />{t.privacy}<ChevronDownIcon aria-hidden="true" />
-        </button>
+        </button>}
       </div>
       <p id={privacyId} className="recording-help-content" hidden={!showPrivacy}>{t.privacyHelp}</p>
     </header>
     <div className="recording-editor-scroll">
       <div className="recording-metadata">
         <label><span>{t.title}</span><input id="browser-recording-title" className="recording-title-input"
-          maxLength={160} disabled={busy} value={title} onChange={event => setTitle(event.target.value)} placeholder={t.titlePlaceholder} /></label>
-        <textarea id="browser-recording-note" aria-label={t.note} rows={2} maxLength={2000}
-          disabled={busy} value={note} onChange={event => setNote(event.target.value)} placeholder={t.notePlaceholder} />
+          maxLength={160} disabled={busy} readOnly={readOnly} value={title} onChange={event => setTitle(event.target.value)} placeholder={t.titlePlaceholder} /></label>
+        {(!readOnly || note) && <textarea id="browser-recording-note" aria-label={t.note} rows={2} maxLength={2000}
+          disabled={busy} readOnly={readOnly} value={note} onChange={event => setNote(event.target.value)} placeholder={t.notePlaceholder} />}
       </div>
-      {standalone.length > 0 && <div className="recording-section-label"><span>{t.steps}</span><span>{t.edit}</span></div>}
+      {standalone.length > 0 && <div className="recording-section-label"><span>{t.steps}</span>{!readOnly && <span>{t.edit}</span>}</div>}
       <ol className="recording-steps">
         {standalone.map((step, index) => {
           const Icon = actionIcons[step.kind] ?? CursorArrowRaysIcon;
@@ -538,9 +615,9 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
                 <span className="recording-action-label"><Icon aria-hidden="true" />{stepLabel(step, t)}</span>
                 <h3 title={heading}>{heading}</h3>
               </div>
-              <button type="button" className="recording-button recording-button--danger recording-delete-step"
+              {!readOnly && <button type="button" className="recording-button recording-button--danger recording-delete-step"
                 title={t.remove} aria-label={t.remove + ' ' + (index + 1)} data-remove-evidence={step.id}
-                disabled={busy} onClick={() => removeRow(step.id)}><TrashIcon aria-hidden="true" /><span>{t.remove}</span></button>
+                disabled={busy} onClick={() => removeRow(step.id)}><TrashIcon aria-hidden="true" /><span>{t.remove}</span></button>}
             </div>
             <div className="recording-step-body">
               <div className="recording-step-content">
@@ -550,7 +627,7 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
                 {step.sensitive ? <p className="recording-protected"><ShieldCheckIcon aria-hidden="true" />{t.protectedField}</p> :
                   value !== undefined && <label className="recording-step-value">
                     <span>{step.kind === RecordingAction.Input ? t.inputValue : t.value}</span>
-                    {step.kind === RecordingAction.Input ? <textarea rows={2} maxLength={2000} value={value}
+                    {step.kind === RecordingAction.Input && !readOnly ? <textarea rows={2} maxLength={2000} value={value}
                       aria-label={t.inputValue + ' ' + (index + 1)} data-recording-step-value={step.id} disabled={busy}
                       onChange={event => editValue(step, event.currentTarget.value)} /> : <output>{value}</output>}
                   </label>}
@@ -570,14 +647,14 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
                   !busy && <p className="recording-protected">
                   <PhotoIcon aria-hidden="true" />{t.imageUnavailable}
                 </p>}
-                <label className="recording-step-note"><ChatBubbleLeftEllipsisIcon aria-hidden="true" />
+                {(!readOnly || stepNotes[step.id]) && <label className="recording-step-note"><ChatBubbleLeftEllipsisIcon aria-hidden="true" />
                   <input aria-label={t.stepNote + ' ' + (index + 1)} data-recording-step-note={step.id} maxLength={2000} disabled={busy}
-                    value={stepNotes[step.id] ?? ''} placeholder={t.stepNotePlaceholder}
+                    value={stepNotes[step.id] ?? ''} readOnly={readOnly} placeholder={t.stepNotePlaceholder}
                     onChange={event => {
                       const value = event.currentTarget.value;
                       setStepNotes(current => ({ ...current, [step.id]: value }));
                     }} />
-                </label>
+                </label>}
               </div>
               {!!available.length && <div className="recording-step-images">
                 {available.map((shot, imageIndex) => {
@@ -591,38 +668,48 @@ export function BrowserRecordingReview({ recording, act, preview, attach, export
                 })}
               </div>}
             </div>
-            <RequestList rows={requestGroups.get(step.id) ?? []} t={t} busy={busy} excluded={excludedRequests}
+            <RequestList rows={requestGroups.get(step.id) ?? []} t={t} busy={busy} excluded={excludedRequests} readBody={readBody} readOnly={readOnly}
               select={selectRequest} remove={removeRow} />
           </li>;
         })}
       </ol>
-      <RequestList rows={requestGroups.get(undefined) ?? []} t={t} busy={busy} excluded={excludedRequests}
+      <RequestList rows={requestGroups.get(undefined) ?? []} t={t} busy={busy} excluded={excludedRequests} readBody={readBody} readOnly={readOnly}
         select={selectRequest} remove={removeRow} />
       {!standalone.length && !requests.length && <div className="recording-empty"><DocumentTextIcon aria-hidden="true" /><p>{t.empty}</p></div>}
     </div>
     <footer className="recording-editor-footer">
-      {shots.length > 0 || requests.length > 0 || exportRecording ? <div className="recording-consent">
+      {!readOnly && (shots.length > 0 || requests.length > 0 || exportRecording ? <div className="recording-consent">
         {shots.length > 0 && <label><input type="checkbox" id="browser-include-pictures" checked={includePictures}
           disabled={!availableShots.length || busy} onChange={event => togglePictures(event.target.checked)} />{t.includePictures}</label>}
         {includePictures && <span role="status" id="browser-picture-selection-count">{t.choosePictures(approvedShots.length)}</span>}
-        {requests.length > 0 && <label><input type="checkbox" id="browser-include-requests" checked={includeRequests}
-          disabled={busy} onChange={event => setIncludeRequests(event.target.checked)} />{t.includeRequests}</label>}
+        {requests.length > 0 && <label><input type="checkbox" id="browser-include-requests" checked={includeRequests && !!exportRecording}
+          disabled={busy || !exportRecording} onChange={event => setIncludeRequests(event.target.checked)} />{t.includeRequests}</label>}
         {exportRecording && <label><input type="checkbox" id="browser-save-details" checked={writeDetails}
           disabled={busy} onChange={event => setWriteDetails(event.target.checked)} />{t.saveToWorkspace}</label>}
-        {!keepDetails && chosenRequests.length > inlineRequestLimit && <span>{t.inlineLimit}</span>}
-      </div> : <span className="recording-footer-hint"><CheckIcon aria-hidden="true" />{t.sendHint}</span>}
+        {requests.length > 0 && !exportRecording && <span>{t.detailsNeedWorkspace}</span>}
+      </div> : <span className="recording-footer-hint"><CheckIcon aria-hidden="true" />{t.sendHint}</span>)}
       {error && <p className="recording-review-error" role="alert">{
         error === 'length' ? t.lengthExceeded : error === 'export' ? t.exportFailed : error === 'image' ? t.imageFailed : t.failed
       }</p>}
-      <div className="recording-footer-actions">
+      {visibleReference && <p className="recording-revision-reference" role="status">
+        {t.revisionSaved} · <code>{visibleReference}</code>
+      </p>}
+      {devExportReference && <p className="recording-revision-reference" role="status">
+        {t.exportedDev} · <code>{devExportReference}</code>
+      </p>}
+      {!readOnly && <div className="recording-footer-actions">
         <button type="button" id="browser-clear-demo" className="recording-button recording-button--danger"
           disabled={busy || (!steps.length && !requests.length)} onClick={() => void remove()}>
-          <TrashIcon aria-hidden="true" />{t.discard}
+          <TrashIcon aria-hidden="true" />{initialRevision ? t.discardEdits : t.discard}
         </button>
+        {exportRecording && <button type="button" id="browser-save-recording-revision" className="recording-button"
+          disabled={busy || (!chosen.length && !chosenRequests.length)} onClick={() => void saveRevision()}>{t.saveRevision}</button>}
+        {exportRecording && <button type="button" id="browser-export-recording-dev" className="recording-button"
+          disabled={busy || (!chosen.length && !chosenRequests.length)} onClick={() => void saveRevision('dev')}>{t.exportDev}</button>}
         <button type="button" id="browser-add-demo" className="recording-button recording-button--primary"
-          disabled={busy || (includePictures && !approvedShots.length) || (!chosen.length && !chosenRequests.length)}
+          disabled={busy || (includePictures && !approvedShots.length) || (!chosen.length && !(keepDetails && chosenRequests.length))}
           onClick={() => void add()}><ArrowRightIcon aria-hidden="true" />{t.add}</button>
-      </div>
+      </div>}
     </footer>
     {largePreview && <dialog ref={imageDialog} className="recording-picture-dialog" aria-label={t.picture}
       onClose={() => setLargePreview(undefined)}>

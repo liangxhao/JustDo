@@ -307,6 +307,7 @@ export type Command =
   | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
+  | { type: 'recordingReference'; sessionId: string; messageId: string; reference: string }
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }

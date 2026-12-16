@@ -6,6 +6,8 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { stagePython } from '../runtime/python.mjs';
+import { BROWSER_AUTHENTICATION_BUILD_FILE } from '../../src/shared/browser/browserAuthentication.ts';
+import { browserAuthenticationAlias, browserAuthenticationRelay, verifyBrowserAuthenticationBuild } from './browser-authentication.mjs';
 import { installer, metadata, product, root, sha256 } from './product.mjs';
 import { hostPackages, stageNotices, stageTerminal } from './runtime.mjs';
 
@@ -24,17 +26,23 @@ function execute(program, args) {
 
 function manifest(stage, packages) {
   // Include from the build inputs directly. Never recurse over user files on uninstall.
-  let longest = 0;
-  const files = [];
-  const remove = [];
-  const directories = new Set();
   const quote = value => value.replaceAll('$', () => '$$');
+  const executable = product + '.exe';
+  const files = [
+    'SetOutPath "$INSTDIR"',
+    'File "' + quote(join(stage, 'payload', executable)) + '"',
+    '!insertmacro WriteBrowserAuthenticationAlias',
+  ];
+  const remove = [];
+  let longest = Math.max(executable.length, browserAuthenticationAlias.length);
+  const directories = new Set();
   function visit(source, dir, dependency) {
     const items = readdirSync(source, { withFileTypes: true });
     const children = [];
     files.push('SetOutPath "$INSTDIR\\' + quote(dir) + '"');
     for (let folder = dir; folder !== '.' && !directories.has(folder); folder = dirname(folder)) directories.add(folder);
     for (const item of items) {
+      if (dir === '.' && item.name === executable) continue;
       if (dependency && (item.name === 'node_modules' || /(\.map|\.d\.[cm]?ts)$/i.test(item.name))) continue;
       const path = join(dir, item.name);
       if (item.isSymbolicLink()) throw new Error('Cannot package link ' + path);
@@ -69,8 +77,11 @@ async function packageWindows(stage) {
   const executable = join(payload, product + '.exe');
   const srcIcon = resolve(root, 'resources/icons/logo.png');
   const { name, version, description, main, type, author, license } = metadata;
+  verifyBrowserAuthenticationBuild(resolve(root, 'dist'));
   cpSync(electron, payload, { recursive: true, filter: file => basename(file) !== 'default_app.asar' });
   renameSync(join(payload, 'electron.exe'), executable);
+  if (browserAuthenticationAlias && readdirSync(payload).some(entry => entry.toLowerCase() === browserAuthenticationAlias))
+    throw new Error('Browser authentication executable conflicts with a Windows runtime file');
   execute(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
     '-NoProfile', '-NonInteractive', '-File', join(import.meta.dirname, 'icon.ps1'),
     '-Source', srcIcon, '-Output', icon,
@@ -87,9 +98,12 @@ async function packageWindows(stage) {
   cpSync(srcIcon, join(app, 'resources/icons/logo.png'));
   cpSync(resolve(root, 'LICENSE'), join(app, 'LICENSE'));
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name, version, productName: product, description, main, type, author, license }));
-  for (const file of ['main.cjs', 'preload.cjs', 'browser-recording-guest.cjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs', 'renderer', 'drawio',
-    'chrome-extension', 'chrome-native']) {
+  for (const file of ['main.cjs', 'preload.cjs', 'browser-recording-guest.cjs', 'browser-script-worker.mjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs', 'renderer', 'drawio',
+    'chrome-extension', 'chrome-native', BROWSER_AUTHENTICATION_BUILD_FILE]) {
     cpSync(resolve(root, 'dist', file), join(app, 'dist', file), { recursive: true });
+  }
+  if (browserAuthenticationAlias) {
+    cpSync(resolve(root, 'src/main/browser/authentication/browserTransportRelay.cjs'), join(payload, browserAuthenticationRelay));
   }
   const packages = await hostPackages(app);
   stageTerminal(app);
@@ -99,6 +113,7 @@ async function packageWindows(stage) {
   execute(makensis, [
     '/V2', '/INPUTCHARSET', 'UTF8', '/DPRODUCT=' + product, '/DVERSION=' + version,
     '/DPUBLISHER=' + author.name, '/DAPPID=com.' + product.toLowerCase() + '.app', '/DSTAGE=' + stage, '/DMAXROOT=' + maxPath,
+    '/DAUTHENTICATION_ALIAS=' + browserAuthenticationAlias,
     join(import.meta.dirname, 'installer.nsi'),
   ]);
   const digest = sha256(readFileSync(output));

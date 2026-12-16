@@ -1,19 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { type BrowserWindow, dialog, safeStorage, type Session, type WebContents } from 'electron';
+import { type BrowserWindow, dialog, safeStorage, type WebContents } from 'electron';
 
-import { BrowserImportChannel, BrowserImportKind, type BrowserImportResult, type BrowserSavedLogin } from '../../../shared/browser/browser-import.js';
+import { BrowserImportChannel, BrowserImportKind, type BrowserHistorySource, type BrowserImportResult, type BrowserSavedLogin } from '../../../shared/browser/browser-import.js';
 import { webAddress } from '../../../shared/browser/browser.js';
+import { launchChrome } from '../../chrome/chrome-launch.js';
 import { isLoopback } from '../../providers/profile.js';
 import { writeDocument } from '../../storage/replace-file.js';
+import { readChromiumHistory } from './browser-history-import.js';
+import { listBrowserHistorySources, readInstalledBrowserHistory } from './browser-history-sources.js';
 
-interface Target { id: string; web: WebContents; document: string; revision: number }
+type HistoryRows = Awaited<ReturnType<typeof readChromiumHistory>>;
+
+interface Target { id: string; profile: string; web: WebContents; document: string; revision: number }
 interface Context {
   win: BrowserWindow;
   listen(channel: string, handler: (input: unknown) => unknown): void;
-  browserDirectory: string;
-  browserSession: Session;
+  credentialDirectory(profile: string): string;
+  profiles(): string[];
+  importHistory(rows: HistoryRows, current: () => boolean): Promise<number>;
   current(): Target | undefined;
   language(): string;
 }
@@ -22,6 +28,7 @@ interface Credential { origin: string; username: string; password: string }
 interface SavedCredential { id: string; origin: string; encrypted: string }
 
 const maxInputBytes = 1024 * 1024;
+const maxHistoryBytes = 64 * maxInputBytes;
 const maxVaultBytes = 4 * maxInputBytes;
 const maxRows = 500;
 const storageFile = 'browser-logins.json';
@@ -35,23 +42,27 @@ function object(value: unknown) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
 }
 
-async function readText(filename: string, limit: number) {
+async function readBytes(filename: string, limit: number) {
   const file = await open(filename, 'r');
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > limit) throw new Error('Invalid browser import file');
-    const buffer = Buffer.allocUnsafe(limit + 1);
+    const buffer = Buffer.allocUnsafe(stat.size + 1);
     let offset = 0;
     while (offset < buffer.length) {
       const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, null);
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    if (offset > limit) throw new Error('Browser import file is too large');
-    return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset));
+    if (offset > stat.size) throw new Error('Browser import file changed while reading');
+    return buffer.subarray(0, offset);
   } finally {
     await file.close();
   }
+}
+
+async function readText(filename: string, limit: number) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await readBytes(filename, limit));
 }
 
 function csv(input: string) {
@@ -228,7 +239,7 @@ function fillFields(locationHref: string, timeOrigin: number, origin: string, us
   };
   const passwords = [...document.querySelectorAll<HTMLInputElement>('input[type=password]')]
     .filter(field => visible(field) && field.autocomplete !== 'new-password');
-  if (passwords.length !== 1) return false;
+  if (passwords.length !== 1 || passwords[0].value) return false;
   const [field] = passwords;
   const form = field.form;
   if (!form || new URL(form.action, location.href).origin !== origin) return false;
@@ -236,19 +247,20 @@ function fillFields(locationHref: string, timeOrigin: number, origin: string, us
     .filter(input => ['text', 'email', 'tel'].includes(input.type) && visible(input) &&
       !!(input.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING));
   const account = candidates.find(input => input.autocomplete === 'username') ?? candidates.at(-1);
-  if (username && !account) return false;
+  if ((username && !account) || (account?.value && account.value !== username)) return false;
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
   if (!set) return false;
-  if (account && username) set.call(account, username);
+  const fillAccount = account && username && !account.value ? account : undefined;
+  if (fillAccount) set.call(fillAccount, username);
   set.call(field, password);
-  for (const input of [account, field]) {
+  for (const input of [fillAccount, field]) {
     if (input) input.dispatchEvent(new Event('input', { bubbles: true }));
   }
   return true;
 }
 
-export function connectBrowserImport({ win, listen, browserDirectory, browserSession, current, language }: Context) {
-  const file = resolve(browserDirectory, storageFile);
+export function connectBrowserImport({ win, listen, credentialDirectory, profiles, importHistory, current, language }: Context) {
+  const vault = (profile: string) => resolve(credentialDirectory(profile), storageFile);
   let picking = false;
   let filling = false;
   let saving = false;
@@ -264,10 +276,10 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
       return !!now && now.id === target.id && now.web === target.web && now.document === target.document &&
         now.revision === target.revision && !win.isDestroyed() && !target.web.isDestroyed() && target.web.getURL() === url;
     };
-    return { data, url, target, valid };
+    return { data, url, target, valid, file: vault(target.profile) };
   }
 
-  async function savePasswords(input: string, valid: () => boolean): Promise<BrowserImportResult> {
+  async function savePasswords(file: string, input: string, valid: () => boolean): Promise<BrowserImportResult> {
     if (!secureStorage() || saving) return empty('unavailable');
     saving = true;
     try {
@@ -285,28 +297,59 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
     }
   }
 
+  async function importHistorySnapshot(data: Uint8Array, valid: () => boolean, journal?: Uint8Array): Promise<BrowserImportResult> {
+    const rows = await readChromiumHistory(data, journal);
+    if (!valid()) return empty('unavailable');
+    const imported = await importHistory(rows, valid);
+    return { status: 'complete', imported, skipped: rows.length - imported };
+  }
+
+  listen(BrowserImportChannel.HistorySources, async (input): Promise<BrowserHistorySource[]> => {
+    const owner = claim(input);
+    if (!owner) return [];
+    const sources = await listBrowserHistorySources();
+    return owner.valid() ? sources : [];
+  });
+  listen(BrowserImportChannel.OpenPasswordManager, input => {
+    const owner = claim(input);
+    return owner ? launchChrome('chrome://password-manager/settings') : false;
+  });
+
   listen(BrowserImportChannel.Import, async (input): Promise<BrowserImportResult> => {
     const owner = claim(input);
     const kind = owner?.data.kind;
-    if (!owner || picking || (kind !== BrowserImportKind.Passwords && kind !== BrowserImportKind.Cookies))
+    if (!owner || picking || (kind !== BrowserImportKind.Passwords && kind !== BrowserImportKind.Cookies &&
+      kind !== BrowserImportKind.History))
       return empty('unavailable');
+    const { sourceId } = owner.data;
+    const history = kind === BrowserImportKind.History;
+    if (sourceId !== undefined && (!history || typeof sourceId !== 'string' || sourceId.length > 64))
+      return empty('invalid');
     picking = true;
     try {
       const passwords = kind === BrowserImportKind.Passwords;
+      if (typeof sourceId === 'string') {
+        const source = await readInstalledBrowserHistory(sourceId);
+        if (!source || !owner.valid()) return empty('unavailable');
+        return await importHistorySnapshot(source.data, owner.valid, source.journal);
+      }
       if (passwords && !secureStorage()) return empty('unavailable');
       const selected = await dialog.showOpenDialog(win, {
-        title: language() === 'zh' ? (passwords ? '选择密码导出文件' : '选择 Cookie 导出文件') :
-          (passwords ? 'Choose a password export' : 'Choose a cookie export'),
-        filters: passwords ? [{ name: 'CSV', extensions: ['csv'] }] : [{ name: 'JSON', extensions: ['json'] }],
+        title: language() === 'zh' ?
+          (history ? '选择 Chromium History 文件' : passwords ? '选择密码导出文件' : '选择 Cookie 导出文件') :
+          (history ? 'Choose the Chromium History file' : passwords ? 'Choose a password export' : 'Choose a cookie export'),
+        ...(history ? {} : { filters: passwords ? [{ name: 'CSV', extensions: ['csv'] }] : [{ name: 'JSON', extensions: ['json'] }] }),
         properties: ['openFile', 'dontAddToRecent'],
       });
       if (selected.canceled) return empty('canceled');
       const [selectedFile] = selected.filePaths;
       if (!selectedFile || !owner.valid()) return empty('unavailable');
+      if (history) return await importHistorySnapshot(await readBytes(selectedFile, maxHistoryBytes), owner.valid);
       const source = await readText(selectedFile, maxInputBytes);
       if (!owner.valid()) return empty('unavailable');
-      if (passwords) return await savePasswords(source, owner.valid);
+      if (passwords) return await savePasswords(owner.file, source, owner.valid);
       const { entries, skipped } = parseBrowserCookies(source, owner.url);
+      const browserSession = owner.target.web.session;
       let imported = 0;
       for (const cookie of entries) {
         if (!owner.valid()) break;
@@ -314,7 +357,7 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
       }
       return { status: 'complete', imported, skipped: skipped + entries.length - imported };
     } catch {
-      return empty('invalid');
+      return empty(sourceId === undefined ? 'invalid' : 'unavailable');
     } finally {
       picking = false;
     }
@@ -324,7 +367,7 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
     const origin = loginOrigin(owner?.url);
     if (!owner || !origin || !secureStorage()) return [];
     try {
-      const records = await loadCredentials(file);
+      const records = await loadCredentials(owner.file);
       if (!owner.valid()) return [];
       return records.flatMap((row): BrowserSavedLogin[] => {
         const login = row.origin === origin ? decrypt(row) : undefined;
@@ -338,7 +381,7 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
     if (!owner || !origin || typeof owner.data.id !== 'string' || !secureStorage() || saving || filling) return false;
     filling = true;
     try {
-      const records = await loadCredentials(file);
+      const records = await loadCredentials(owner.file);
       const row = records.find(record => record.origin === origin && record.id === owner.data.id);
       const login = row && decrypt(row);
       const web = owner.target.web;
@@ -352,10 +395,44 @@ export function connectBrowserImport({ win, listen, browserDirectory, browserSes
     finally { filling = false; }
   });
   return {
+    async offerPassword(profile: string, data: unknown, current: () => boolean, signal: AbortSignal) {
+      const login = parseCredential(data);
+      if (!login || !secureStorage() || saving || picking || filling || !current() || signal.aborted) return;
+      saving = true;
+      try {
+        const file = vault(profile);
+        const records = await loadCredentials(file);
+        if (!current() || signal.aborted) return;
+        const unchanged = records.some(entry => {
+          if (entry.origin !== login.origin) return false;
+          const existing = decrypt(entry);
+          return existing?.username === login.username && existing.password === login.password;
+        });
+        if (unchanged) return;
+        const zh = language() === 'zh';
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question', title: zh ? '浏览器登录资料' : 'Browser sign-in',
+          message: zh ? '保存此网站的登录密码？' : 'Save the password for this website?',
+          detail: login.origin, buttons: zh ? ['保存', '取消'] : ['Save', 'Cancel'],
+          defaultId: 1, cancelId: 1, noLink: true, signal,
+        });
+        if (response !== 0 || !current() || signal.aborted) return;
+        const result = updateRecords(records, [login]);
+        const content = JSON.stringify(result.records);
+        if (result.imported && Buffer.byteLength(content) <= maxVaultBytes)
+          await writeDocument(file, content, () => current() && !signal.aborted);
+      } catch {
+        // A failed browser credential offer must not expose form data or interrupt sign-in.
+      } finally {
+        saving = false;
+      }
+    },
     async clearPasswords() {
       if (saving || picking || filling) throw new Error('Browser logins are in use');
       saving = true;
-      try { await writeDocument(file, '[]'); }
+      try {
+        for (const file of new Set(profiles().map(vault))) await writeDocument(file, '[]');
+      }
       finally { saving = false; }
     },
   };

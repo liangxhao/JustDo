@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { verifyPythonRuntime } from '../runtime/python.mjs';
+import { browserAuthenticationAlias, browserAuthenticationRelay, verifyBrowserAuthenticationBuild } from './browser-authentication.mjs';
 import { installer, product, root, sha256 } from './product.mjs';
 
 async function wait(label, probe, timeout = 40000) {
@@ -177,6 +178,15 @@ async function verify() {
   const options = { env, windowsVerbatimArguments: true, windowsHide: true, timeout: 240000 };
   const args = ['/S', '/EXTRACT', '/D=' + target];
   execFileSync(installer, args, options);
+  verifyBrowserAuthenticationBuild(join(app, 'dist'));
+  assert.equal(existsSync(join(target, browserAuthenticationRelay)), !!browserAuthenticationAlias);
+  if (browserAuthenticationAlias) {
+    assert.equal(sha256(readFileSync(join(target, browserAuthenticationRelay))),
+      sha256(readFileSync(join(root, 'src/main/browser/authentication/browserTransportRelay.cjs'))),
+      'Browser authentication relay must match the source shipped by the installer');
+    assert.equal(sha256(readFileSync(join(target, browserAuthenticationAlias))), sha256(readFileSync(join(target, product + '.exe'))),
+      'Browser authentication executable must match the installed desktop executable');
+  }
   assert.ok(!existsSync(join(app, 'dist/verify.cjs')));
   const chromeDevTools = 'resources/app/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js';
   for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE', 'resources/python-win/LICENSE.txt',
@@ -185,7 +195,8 @@ async function verify() {
     'resources/app/dist/chrome-extension/popup.html', 'resources/app/dist/chrome-extension/popup.js',
     'resources/app/dist/chrome-extension/options.html', 'resources/app/dist/chrome-extension/options.js',
     'resources/app/dist/chrome-extension/icon.png',
-    'resources/app/dist/chrome-native/BrowserControlHost.exe', 'resources/app/dist/browser-recording-guest.cjs', chromeDevTools]) {
+    'resources/app/dist/chrome-native/BrowserControlHost.exe', 'resources/app/dist/browser-recording-guest.cjs',
+    'resources/app/dist/browser-script-worker.mjs', chromeDevTools]) {
     assert.ok(existsSync(join(target, file)), 'Missing ' + file);
   }
   const cua = join(app, 'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64');
@@ -200,9 +211,14 @@ async function verify() {
     "import '@deepseek-ai/dsh-cua-windows';",
     "import { resolveRgPath } from '@deepseek-ai/dsh-util-ripgrep';",
     "import { execFileSync } from 'node:child_process';",
+    "import { once } from 'node:events';",
+    "import { Worker } from 'node:worker_threads';",
     "const icon = await sharp('resources/icons/logo.png').resize(16).png().toBuffer();",
     "if (!icon.length) throw new Error('Missing native image support');",
     "if (!execFileSync(await resolveRgPath(), ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }).startsWith('ripgrep ')) throw new Error('Missing bundled file search');",
+    "const worker = new Worker('./dist/browser-script-worker.mjs', { env: {}, execArgv: [], workerData: { source: '({ number }) => number * 2', input: '{\"number\":21}' } });",
+    "const [result] = await once(worker, 'message');",
+    "if (result.status !== 'ok' || result.json !== '42') throw new Error('Missing bundled browser script runtime');",
   ].join('\n');
   execFileSync(join(target, 'resources/node/node.exe'), ['--input-type=module', '-e', probe], {
     cwd: app, env, windowsHide: true, timeout: 30000,
@@ -211,7 +227,7 @@ async function verify() {
     cwd: app, env: { ...env, CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1' },
     windowsHide: true, timeout: 10000, encoding: 'utf8',
   }), /--autoConnect/);
-  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider, MCP and ripgrep loaded');
+  console.info('[PackagingVerify] Bundled Node, native image codec, Windows CUA provider, MCP, ripgrep and browser script runtime loaded');
   verifyPythonRuntime(join(target, 'resources/python-win'), env);
   console.info('[PackagingVerify] Bundled Python commands, pip and document libraries loaded');
   execFileSync(join(target, 'resources/node/node.exe'), [join(app, 'dist/sandbox-check.mjs')], {
@@ -272,6 +288,7 @@ async function verify() {
   const uninstaller = join(target, 'Uninstall.exe');
   execFileSync(uninstaller, ['/S'], { env, windowsHide: true, timeout: 180000 });
   await wait('manifest uninstall', () => !existsSync(uninstaller) && !existsSync(join(target, 'resources')), 240000);
+  if (browserAuthenticationAlias) assert.ok(!existsSync(join(target, browserAuthenticationAlias)));
   assert.equal(readFileSync(sentinel, 'utf8'), 'keep');
   unlinkSync(sentinel);
   rmdirSync(target);

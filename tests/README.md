@@ -17,5 +17,6 @@
 - `npm test` 构建应用并运行 Electron 验收。入口为 `tooling/run.ts`，模型和网络用例使用本机测试服务。
 - `npm run test:workspace` 在 Node 下运行 `package.json` 列出的用例。Chromium 代理用例需要 Electron，HTTPS 用例需要 OpenSSL。
 - `npm run test:live` 通过同一个 Electron 入口使用应用设置中已保存的本机回环模型，检查两轮真实对话与上下文恢复。
+- `node --test tests/browser/browser-transport-requests.mjs tests/browser/browser-authentication-smoke.mjs` 验证认证请求范围。后一个用例在 Windows 上使用 Electron 和 OpenSSL 的临时证书验证实际通道。
 
 截图、测试会话与导出文件写入 `build/tests/`。

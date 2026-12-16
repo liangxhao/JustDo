@@ -17,6 +17,7 @@ import { replaceFileSync } from '../node/storage/replacement.js';
 import { MessageProjection, project } from './session/projection.js';
 import { readUsage, reportedContextUsage, reportedUsage } from './session/usage.js';
 import { isUsageDays } from '../shared/app/application-settings.js';
+import { mentionsBrowserRecording } from '../shared/browser/recording-reference.js';
 import { createRuntime } from './runtime.js';
 import { computerUseTool } from './execution/computer-use.js';
 import { configureProxy } from './providers/proxy.js';
@@ -1215,6 +1216,16 @@ function dispatch(command: HostCommand) {
         if (!current() || !entries.includes(target)) return reply(false);
         reply(true, { document });
       }).catch(() => reply(false));
+      return;
+    }
+    case 'recordingReference': {
+      if (!handle || command.sessionId !== state.sessionId || state.status === Status.Starting) return reply(false);
+      const session = handle.agent.session;
+      void session.readEvents().then(events => reply(!closing && session === handle?.agent.session &&
+        command.sessionId === state.sessionId && state.status !== Status.Starting && events.some(event =>
+          event.type === 'user/message' && event.data.id === command.messageId && event.data.source.kind === 'user' &&
+          event.data.content.some(block => block.type === 'text' && mentionsBrowserRecording(block.text, command.reference)))))
+        .catch(() => reply(false));
       return;
     }
     case 'preview': {

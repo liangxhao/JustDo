@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempDisposableSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { app, BaseWindow, BrowserWindow, dialog, nativeImage, session, shell, WebContentsView } from 'electron';
+import { app, BaseWindow, BrowserWindow, clipboard, dialog, nativeImage, session, shell, WebContentsView } from 'electron';
 
 import { acquireBrowserDebugger } from '../../src/main/browser/agent/browser-debugger.js';
-import { clickBrowserCoordinates } from '../../src/main/browser/agent/browser-pointer.js';
+import { readBrowserDownloadHistory } from '../../src/main/browser/downloads/browser-download-history.js';
 import type { BrowserState } from '../../src/shared/browser/browser.js';
 import { BrowserRecordingGuestChannel, type BrowserRecordingGuestReady } from '../../src/shared/browser/browser-recording-guest.js';
+import { browserRecordingDirectory } from '../../src/shared/browser/recording-reference.js';
 import type { ScheduleDocument, ScheduleDraft } from '../../src/shared/cowork/schedules.js';
 import type { ProxyConfig } from '../../src/shared/network/proxy.js';
 import { dragPanel, showLauncher } from '../workspace-window/panel.js';
@@ -25,12 +26,75 @@ interface Harness {
   capture(name: string): Promise<void>;
 }
 
-async function waitFor(label: string, ready: () => boolean) {
+async function waitFor(label: string, ready: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 5000;
-  while (!ready()) {
+  while (!await ready()) {
     if (Date.now() > deadline) throw new Error('Timeout during ' + label);
     await delay(40);
   }
+}
+
+async function verifyAddressBar({ run, click, check }: Harness, view: WebContentsView, url: string) {
+  const host = new URL(url).host;
+  const address = JSON.stringify(url);
+  const title = '项目资料 /1';
+  const revision = () => run<number>('window.harness.browser.state().then(state => state.documentRevision)');
+  await check('the idle address displays its host', `q('#browser-url').value === ${JSON.stringify(host)}`);
+  await check('the browser records the visited address and title',
+    `(await window.harness.browser.suggestAddress(${JSON.stringify(title)})).some(entry => entry.url === ${address} &&
+      entry.title === ${JSON.stringify(title)})`);
+  await waitFor('browser page available for its address shortcut', () => view.getVisible());
+  let captured = false;
+  view.webContents.emit('before-input-event', { preventDefault() { captured = true; } }, {
+    type: 'keyDown', key: 'l', control: true, alt: false, shift: false, meta: false, isAutoRepeat: false,
+  });
+  assert.equal(captured, true);
+  await check('the browser address shortcut reveals and selects the complete address', `
+    document.activeElement === q('#browser-url') && q('#browser-url').value === ${address} && q('#browser-url').selectionStart === 0 &&
+      q('#browser-url').selectionEnd === ${url.length}`);
+  const before = await revision();
+  await run(`(() => {
+    const field = q('#browser-url');
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input('#browser-url', ${JSON.stringify(title)});
+  })()`);
+  await check('the address input reflects composition text',
+    `q('#browser-url').value === ${JSON.stringify(title)} && document.activeElement === q('#browser-url')`);
+  await run("q('#browser-url').form.requestSubmit()");
+  assert.equal(await revision(), before);
+  assert.ok(await run("!q('.browser-address-suggestions')"));
+  await run(`q('#browser-url').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: ${JSON.stringify(title)} }))`);
+  await check('history suggests the visited page by its title',
+    `q('.browser-address-suggestions [role=option]')?.textContent.includes(${address})`);
+  await waitFor('suggestions leave the browser visible below the list', () => view.getVisible() && view.getBounds().height > 0);
+  await run("q('#browser-url').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
+  await check('keyboard selects a history result', "q('.browser-address-suggestions [aria-selected=true]')");
+  await run("q('#browser-url').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+  await check('history selection navigates without sending the words to a search engine',
+    `q('#browser-url').title === ${address} && !q('.browser-address-suggestions') &&
+      (await window.harness.browser.state()).documentRevision > ${before}`);
+  await waitFor('native page returns after choosing a suggestion', () => view.getVisible());
+  const beforePaste = await revision();
+  await run(`(() => {
+    const field = q('#browser-url');
+    const bounds = field.getBoundingClientRect();
+    field.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2,
+      clientX: bounds.left + 6, clientY: bounds.bottom + 2 }));
+  })()`);
+  await check('address menu restores editing actions', "q('.browser-address-menu [data-address-action=paste-go]:enabled')");
+  await waitFor('the native page cannot obscure the address menu', () => !view.getVisible());
+  const read = clipboard.readText;
+  clipboard.readText = () => url;
+  try {
+    await click('[data-address-action=paste-go]');
+    await check('paste-and-go navigates using the entered address', `!q('.browser-address-menu') &&
+      (await window.harness.browser.state()).documentRevision > ${beforePaste}`);
+  } finally {
+    clipboard.readText = read;
+  }
+  await check('address returns to the compact host', `q('#browser-url').value === ${JSON.stringify(host)} &&
+    q('#browser-url').title === ${address} && !(await window.harness.browser.state()).loading`);
+  await waitFor('the same browser view is restored after using the address menu', () => view.getVisible());
 }
 
 async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow, origin: string) {
@@ -102,14 +166,20 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
   const target = 'http://portal.invalid/proxy';
   const password = randomUUID();
   const basic = 'Basic ' + Buffer.from('browser:' + password).toString('base64');
+  const sitePassword = randomUUID();
+  const siteBasic = 'Basic ' + Buffer.from('fixture-site:' + sitePassword).toString('base64');
+  const sitePath = 'site-login/auth';
   let challenges = 0;
   let siteChallenges = 0;
+  let siteAuthenticated = 0;
   let leaked = false;
   let proxied = 0;
+  let interruptFirstVisit = false;
   let legacyIconAvailable = false;
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const favicon = 'data:image/png;base64,' + png;
   const server = createServer((req, res) => {
+    if (interruptFirstVisit && req.url === '/1') return req.socket.destroy();
     if (req.url?.startsWith('/search?')) searches.push(new URL(req.url, 'http://127.0.0.1').searchParams.get('q'));
     if (req.url === '/fixture-download') {
       downloadRequests++;
@@ -126,9 +196,20 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(Buffer.from(png, 'base64'));
       return;
     }
-    if (req.url === '/site-login') {
+    if (req.url === '/site-auth-redirect') {
+      res.writeHead(302, { location: '/' + sitePath }).end();
+      return;
+    }
+    if (req.url === '/' + sitePath) {
+      leaked ||= !!req.headers['proxy-authorization'] ||
+        (!!req.headers.authorization && req.headers.authorization !== siteBasic);
+      if (req.headers.authorization === siteBasic) {
+        siteAuthenticated++;
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+          .end('<title>Site authentication accepted</title>');
+        return;
+      }
       siteChallenges++;
-      leaked ||= !!(req.headers.authorization || req.headers['proxy-authorization']);
       res.writeHead(401, { 'www-authenticate': 'Basic realm="site"' }).end();
       return;
     }
@@ -156,11 +237,11 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     const first = '[data-recent-url="' + base + '1"]';
     const state = () => run<BrowserState>('window.harness.browser.state()');
     const loaded = (id: number) => check('browser page ' + id,
-      "q('#browser-url')?.value === '" + base + id + "' && (await window.harness.browser.state()).title === '项目资料 /" + id +
+      "q('#browser-url')?.title === '" + base + id + "' && (await window.harness.browser.state()).title === '项目资料 /" + id +
       "' && !(await window.harness.browser.state()).loading");
     const windows = BrowserWindow.getAllWindows();
-    const network = session.fromPartition('embedded-browser');
-    assert.equal(network.isPersistent(), false);
+    const network = session.fromPath(resolve(browserDirectory, 'profile'));
+    assert.equal(network.isPersistent(), true);
     const chooseMode = (mode: string) => run("(() => { const select=q('#browser-proxy-mode'); select.value='" + mode +
       "'; select.dispatchEvent(new Event('change',{bubbles:true})); })()");
     const openProxy = async () => {
@@ -196,11 +277,28 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     assert.equal(await network.resolveProxy('http://skip.invalid/'), 'DIRECT');
     assert.equal(await network.resolveProxy('https://host.lan.invalid/'), 'DIRECT');
     // The same host and port acting as a website must not receive proxy credentials.
-    await run("input('#launch-url','" + base + "site-login')");
+    await run("input('#launch-url','" + base + "site-auth-redirect')");
     await click('#launch-go');
-    await waitFor('site challenges the browser', () => siteChallenges > 0);
-    await check('site authentication declined', "q('#panel-close') && !(await window.harness.browser.state()).loading");
+    await check('redirected HTTP challenge opens website login', "q('#browser-http-auth[open] input[name=username]')");
     assert.equal(siteChallenges, 1);
+    assert.ok(!leaked);
+    const firstChallenge = await run<BrowserState>('window.harness.browser.state()');
+    assert.ok(firstChallenge.httpAuth && firstChallenge.activeId);
+    assert.equal(firstChallenge.httpAuth.origin, new URL(base).origin);
+    assert.equal(firstChallenge.httpAuth.realm, 'site');
+    const previousAuth = firstChallenge.httpAuth.id;
+    await run(`window.harness.browser.navigate(${JSON.stringify(base + sitePath)}, ${JSON.stringify(firstChallenge.activeId)})`);
+    await check('reloading invalidates the previous site authentication', `q('#browser-http-auth[open]') &&
+      (await window.harness.browser.state()).httpAuth?.id !== ${JSON.stringify(previousAuth)}`);
+    assert.equal(await run(`window.harness.browser.answerHttpAuth(${JSON.stringify({
+      id: previousAuth, username: 'stale', password: randomUUID(),
+    })})`), false);
+    await run(`(input('#browser-http-auth input[name=username]', 'fixture-site'),
+      input('#browser-http-auth input[name=password]', ${JSON.stringify(sitePassword)}))`);
+    await click('#browser-http-auth-submit');
+    await waitFor('site accepts only user-supplied credentials', () => siteAuthenticated === 1);
+    await check('successful website sign-in dismisses the prompt', "!q('#browser-http-auth[open]') && " +
+      "(await window.harness.browser.state()).title === 'Site authentication accepted'");
     assert.ok(!leaked);
     await click('#panel-close');
     await check('closing the only browser tab hides the workspace', "!q('[data-testid=right-workspace]')");
@@ -264,6 +362,18 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     const firstTab = '[data-browser-tab="' + firstId + '"] [data-panel-tab]';
     await check('the web tab displays the site image', `q('${firstTab} .site-favicon')?.naturalWidth === 1 &&
       q('${firstTab} .site-favicon').src === ${JSON.stringify(favicon)}`);
+    await verifyAddressBar({ run, click, check, capture }, view, base + '1');
+    interruptFirstVisit = true;
+    await click('#browser-reload');
+    await check('load failure shows a safe Chromium error and retry', `
+      q('#browser-retry:enabled') && /^ERR_[A-Z0-9_]+$/.test(q('.browser-load-error code')?.textContent) &&
+      (await window.harness.browser.state()).error === 'load'
+    `);
+    assert.equal(view.getVisible(), false);
+    interruptFirstVisit = false;
+    await click('#browser-retry');
+    await loaded(1);
+    await check('retry clears the browser load error', "!q('.browser-load-error') && !(await window.harness.browser.state()).errorCode");
     const changeLimit = async (limit: number) => {
       await click('#nav-settings');
       await check('browser settings navigation', "q('#settings-browser')");
@@ -275,17 +385,60 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#close-settings');
     };
     await waitFor('browser has a viewport', () => view.getVisible() && view.getBounds().width > 0 && view.getBounds().height > 0);
-    await run(`(() => {
-      const tab = q(${JSON.stringify(firstTab)});
+    const openTabMenu = (selector: string) => run(`(() => {
+      const tab = q(${JSON.stringify(selector)});
       const bounds = tab.getBoundingClientRect();
       tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
         clientX: bounds.left + 8, clientY: bounds.bottom - 4, button: 2 }));
     })()`);
+    await openTabMenu(firstTab);
     await check('browser tab menu opens', "q('.panel-tab-context [data-tab-action=close]')?.checkVisibility()");
+    assert.deepEqual(await run(`[...q('.panel-tab-context').querySelectorAll('[data-tab-action]')].map(item => item.dataset.tabAction)`),
+      ['new-right', 'reload', 'duplicate', 'copy-url', 'open-external', 'rename', 'toggle-mute', 'close', 'close-others', 'close-right']);
+    await capture('desktop-browser-tab-menu.png');
     await waitFor('native page does not overlay its tab menu', () => !view.getVisible());
     await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
     await check('escape closes the browser tab menu', "!q('.panel-tab-context')");
     await waitFor('same native page restored after dismissing tab menu', () => view.getVisible() && view.webContents === page);
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=rename]');
+    await check('browser tab can be renamed inline', "q('.panel-tab-rename') === document.activeElement");
+    await run(`(() => {
+      const title = q('.panel-tab-rename');
+      title.value = '验收网页标签';
+      title.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    })()`);
+    await check('custom tab title is shown', `q(${JSON.stringify(firstTab)}).textContent.includes('验收网页标签')`);
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=toggle-mute]');
+    await waitFor('tab stays muted after menu closes', () => view.getVisible() && page.isAudioMuted());
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=toggle-mute]');
+    await waitFor('unmuting the selected tab restores audio', () => view.getVisible() && !page.isAudioMuted());
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=new-right]');
+    await check('blank tab is inserted to the right', `q(${JSON.stringify(firstTab)}).parentElement.nextElementSibling?.dataset.tabId.startsWith('home:') &&
+      q('#launch-url') === document.activeElement`);
+    await click('#panel-close');
+    await check('closing blank tab restores original page', `q(${JSON.stringify(firstTab)})?.getAttribute('aria-selected') === 'true'`);
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=duplicate]');
+    await check('duplicated page opens on the right', `(() => {
+      const original = q(${JSON.stringify(firstTab)}).parentElement;
+      const copy = original.nextElementSibling;
+      return copy?.dataset.browserTab && copy.querySelector('[aria-selected=true]');
+    })()`);
+    const duplicated = await state();
+    assert.notEqual(duplicated.activeId, firstId);
+    assert.equal(duplicated.url, base + '1');
+    let reloaded = false;
+    page.once('did-finish-load', () => { reloaded = true; });
+    await openTabMenu(firstTab);
+    await click('[data-tab-action=reload]');
+    await waitFor('reload targets the inactive original page', () => reloaded);
+    assert.equal((await state()).activeId, duplicated.activeId);
+    await click('#panel-close');
+    await waitFor('original tab returns with its prior viewport', () => view.getVisible() && !page.isLoadingMainFrame());
     assert.equal(await page.executeJavaScript('typeof window.harness + typeof require + typeof process'), 'undefinedundefinedundefined');
     const owner = windows.find(item => item.contentView.children.includes(view));
     assert.ok(owner);
@@ -398,6 +551,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     });
     await page.executeJavaScript(download, true);
     await check('file downloaded to isolated profile', "(await window.harness.browser.state()).downloads.some(item => item.filename === 'fixture.txt' && item.status === 'completed' && item.received === 24)");
+    const downloadHistory = resolve(browserDirectory, 'browser-download-history.json');
+    await waitFor('completed download is committed to history', () =>
+      [...readBrowserDownloadHistory(downloadHistory).values()].some(entry =>
+        entry.view.filename === 'fixture.txt' && entry.view.status === 'completed' && !!entry.path));
     assert.equal((await saveOptions).defaultPath, resolve(downloadDirectory, 'fixture.txt'));
     await openOptions();
     await click('#browser-download-button');
@@ -423,6 +580,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       assert.equal(readFileSync(revealed).length, 24);
       await click(savedDownload + ' [data-record-action=delete]');
       await check('deleting a download record removes it from the list', "!q('" + savedDownload + "') && !(await window.harness.browser.state()).downloads.length");
+      assert.equal(readBrowserDownloadHistory(downloadHistory).size, 0);
       assert.equal(readFileSync(revealed).length, 24);
     } finally {
       shell.showItemInFolder = showItemInFolder;
@@ -464,11 +622,18 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     }
     await check('recorded current page', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'page')");
     assert.equal(await run("window.harness.browser.demonstration('" + firstId + "', 'capture')"), false);
-    const recordingPage = { page, current: () => view.getVisible() };
     assert.equal(await page.executeJavaScript("document.elementFromPoint(12, 12)?.id"), 'recording-sample');
-    // Target the guest renderer directly and still require a trusted DOM click.
-    await clickBrowserCoordinates(recordingPage, { x: 12, y: 12 });
-    assert.equal(await page.executeJavaScript("document.getElementById('recording-sample').dataset.trustedClick"), 'true');
+    // Allocate the native guest surface before routing a trusted Chromium pointer gesture.
+    page.focus();
+    await page.capturePage();
+    const pointer = acquireBrowserDebugger(page);
+    const button = { x: 12, y: 12, button: 'left', clickCount: 1 };
+    try {
+      await pointer.session.sendCommand('Input.dispatchMouseEvent', { ...button, type: 'mousePressed', buttons: 1 });
+      await pointer.session.sendCommand('Input.dispatchMouseEvent', { ...button, type: 'mouseReleased', buttons: 0 });
+    } finally { pointer.release(); }
+    await waitFor('page receives the trusted recording click', () => page.executeJavaScript(
+      "document.getElementById('recording-sample').dataset.trustedClick === 'true'"));
     await check('recorded visible button', "(await window.harness.browser.state()).demonstration.steps.some(step => step.kind === 'click' && step.text === '演示按钮')");
     await page.executeJavaScript(`(() => {
       const fields = document.createElement('div');
@@ -482,8 +647,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     })()`);
     const keyboard = acquireBrowserDebugger(page);
     try {
-      for (const [y, text] of [[62, 'office paper'], [90, 'fixture-private']] as const) {
-        await clickBrowserCoordinates(recordingPage, { x: 20, y });
+      for (const [id, text] of [['ordinary-note', 'office paper'], ['auth-fixture', 'fixture-private']] as const) {
+        await page.executeJavaScript('document.getElementById(' + JSON.stringify(id) + ').focus()');
         await keyboard.session.sendCommand('Input.insertText', { text });
       }
     } finally {
@@ -598,7 +763,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       url: beforeReload.url, revision: beforeReload.documentRevision, type: 'zoom', factor: 1.4 })}).then(result => result.ok)`), false);
     await check('committed browser history follows navigation order', `
       JSON.stringify((await window.harness.browser.state()).recent.filter(item =>
-        item.url.startsWith(${JSON.stringify(base)}) && item.url !== ${JSON.stringify(base + 'site-login')}).map(item => item.url)) ===
+        item.url.startsWith(${JSON.stringify(base)}) && item.url !== ${JSON.stringify(base + sitePath)}).map(item => item.url)) ===
         ${JSON.stringify(JSON.stringify([base + '2', base + '1']))}`);
     await click('#nav-settings');
     await check('browser settings overlay', "q('#model-settings[open]')");
@@ -734,6 +899,10 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       JSON.stringify(provider) + "; select.dispatchEvent(new Event('change', { bubbles: true })); })()");
     const presetRequests: URL[] = [];
     // Exercise the actual embedded navigation and result loading without going online.
+    const resolveHost = network.resolveHost;
+    network.resolveHost = (hostname, options) => /^(?:www\.baidu\.com|www\.google\.com)$/.test(hostname)
+      ? Promise.resolve({ endpoints: [{ address: '127.0.0.1', family: 'ipv4' }] })
+      : resolveHost.call(network, hostname, options);
     network.protocol.handle('https', request => {
       const url = new URL(request.url);
       if (url.pathname === '/favicon.ico')
@@ -751,7 +920,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       assert.deepEqual(searches, []);
       await capture('desktop-browser-search-engines.png');
       await click('#launch-search-choices [data-search-provider=baidu]');
-      await check('Baidu results opened in the embedded browser', "q('#browser-url')?.value.startsWith('https://www.baidu.com/s?') && " +
+      await check('Baidu results opened in the embedded browser', "q('#browser-url')?.title.startsWith('https://www.baidu.com/s?') && " +
         "(await window.harness.browser.state()).title === '搜索结果'");
       assert.equal(presetRequests.length, 1);
       assert.equal(presetRequests[0].origin, 'https://www.baidu.com');
@@ -767,7 +936,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#close-settings');
       await run("input('#browser-url','26')");
       await click('#browser-go');
-      await check('Google search in existing tab', "q('#browser-url')?.value === 'https://www.google.com/search?q=26' && " +
+      await check('Google search in existing tab', "q('#browser-url')?.title === 'https://www.google.com/search?q=26' && " +
         "(await window.harness.browser.state()).title === '搜索结果'");
       assert.equal(presetRequests.length, 2);
       assert.equal(presetRequests[1].href, 'https://www.google.com/search?q=26');
@@ -778,6 +947,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await showLauncher({ run, click, check });
     } finally {
       network.protocol.unhandle('https');
+      network.resolveHost = resolveHost;
     }
 
     await openProxy();
@@ -799,13 +969,13 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await run(`input('#launch-url', ${JSON.stringify(term)})`);
     await check('search query typed in the launcher', "q('#launch-go:enabled')");
     await click('#launch-go');
-    await check('launcher search renders through embedded browser', "q('#browser-url')?.value.startsWith('" + base +
+    await check('launcher search renders through embedded browser', "q('#browser-url')?.title.startsWith('" + base +
       "search?') && !(await window.harness.browser.state()).loading");
     const searchTab = (await state()).activeId;
     await run("input('#browser-url','138')");
     await check('number typed in the existing tab', "q('#browser-url').value === '138'");
     await click('#browser-go');
-    await check('existing tab searches a bare number', "q('#browser-url')?.value.endsWith('q=138') && " +
+    await check('existing tab searches a bare number', "q('#browser-url')?.title.endsWith('q=138') && " +
       "!(await window.harness.browser.state()).loading");
     assert.equal((await state()).activeId, searchTab);
     assert.deepEqual(searches, [term, '138']);
@@ -863,6 +1033,16 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     if (req.url) requestedPaths.add(req.url);
     if (req.url === '/first') await delay(1000);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    if (req.url === '/embedded-tool-review') {
+      return res.end('<!doctype html><input id="text" aria-label="报表筛选" />' +
+        '<button id="show" type="button" onclick="document.getElementById(&quot;result&quot;).textContent=' +
+        'document.getElementById(&quot;text&quot;).value">查看报表</button><output id="result"></output>' +
+        '<form action="/embedded-tool-review" onsubmit="event.preventDefault(); const out=event.target.querySelector(&quot;output&quot;);' +
+        'out.value=event.target.stock.value + &quot;:&quot; + event.submitter.id;out.dataset.count=Number(out.dataset.count || 0)+1">' +
+        '<input name="stock" size="8" aria-label="库存搜索" /><button id="submit-stock" type="submit">确认</button><output></output></form>' +
+        '<table id="report-grid"><tr><th>项目</th><th>数量</th></tr><tr><td>样本</td><td>2</td></tr></table>' +
+        '<button style="position:absolute;top:400px">下方控件</button>');
+    }
     res.end('<!doctype html><title>工具验收</title><p>核对库存</p><p hidden>hidden-marker</p>' +
       '<label for="q">检索词</label><input id="q" value="unshared-marker">' +
       '<button id="apply">执行查询</button><output id="result"></output>' +
@@ -1052,6 +1232,11 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       !q('#pending-approval') && (await ${control}.state(${JSON.stringify(previous)})).effective === 'chrome'`);
     assert.equal(requestedPaths.has('/cancel-on-switch'), false);
     assert.equal(page.getURL(), site + '/approved');
+    await send('browser-test ' + JSON.stringify({ name: 'browser', args: { action: 'act', browser: 'embedded',
+      request: { kind: 'evaluate', fn: 'data => data.text' },
+    } }));
+    await revoked();
+    await check('disabled embedded control rejects script evaluation before approval', "!q('#pending-approval')");
     await run(`${control}.setEmbeddedAllowed(true)`);
     await check('enabled built-in control restores the default route', `(await ${control}.state(${JSON.stringify(previous)})).effective === 'embedded'`);
     await waitFor('original native page retained after both target switches', () => view.getVisible() && view.webContents === page);
@@ -1069,6 +1254,27 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     assert.equal(first.url, site + '/approved');
     const scopedText = JSON.parse(await toolRequest({ action: 'text', selector: 'p', targetId: first.targetId }, '可见文字'));
     assert.equal(scopedText.text, '核对库存');
+    await page.executeJavaScript(`{
+      const pane = document.createElement('section');
+      pane.id = 'tool-scroll-pane';
+      pane.style.cssText = 'position:fixed;top:8px;right:8px;width:140px;height:64px;overflow:auto;background:white;z-index:20';
+      pane.innerHTML = '<div style="height:250px"></div><button>定位库存</button>';
+      document.body.append(pane);
+      pane.scrollTop = pane.scrollHeight;
+    }`);
+    try {
+      const scrolledSnapshot = JSON.parse(await toolRequest({ action: 'snapshot', query: '定位库存', targetId: first.targetId }, '定位库存'));
+      const stockButton = scrolledSnapshot.controls.find((control: { label: string; ref: string }) => control.label === '定位库存');
+      assert.ok(stockButton);
+      await page.executeJavaScript('document.querySelector("#tool-scroll-pane").scrollTop = 0');
+      const scrolled = JSON.parse(await toolRequest({ action: 'act', request: {
+        kind: 'scrollIntoView', ref: stockButton.ref, targetId: first.targetId,
+      } }, '定位库存'));
+      assert.deepEqual(scrolled, { inViewport: true });
+      assert.ok(await page.executeJavaScript('document.querySelector("#tool-scroll-pane").scrollTop > 0'));
+    } finally {
+      await page.executeJavaScript('document.querySelector("#tool-scroll-pane")?.remove()');
+    }
     const queried = JSON.parse(await toolRequest({ action: 'snapshot', query: '检索词', targetId: first.targetId }, '检索词'));
     assert.equal(queried.controls.length, 1);
     assert.equal(queried.controls[0].label, '检索词');
@@ -1107,6 +1313,77 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     assert.match(requests, /tool-diagnostic"/);
     assert.doesNotMatch(requests, /fixture-private/);
 
+    const frameOrigin = 'http://localhost:' + endpoint.port;
+    const frameUrl = frameOrigin + '/embedded-tool-review';
+    await page.executeJavaScript(`new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.id = 'report-tool-frame';
+      frame.style.cssText = 'position:fixed;left:8px;top:110px;width:250px;height:220px;z-index:8';
+      frame.onload = resolve;
+      frame.src = ${JSON.stringify(frameUrl)};
+      document.body.append(frame);
+    })`);
+    const frame = page.mainFrame.frames.find(candidate => candidate.url === frameUrl);
+    assert.ok(frame, 'Expected the separately targeted report frame');
+    try {
+      const frameTarget = { frame: '#report-tool-frame', frameOrigin, targetId: first.targetId };
+      const filled = JSON.parse(await toolRequest({ action: 'act',
+        request: { kind: 'frameFill', ...frameTarget, label: '报表筛选', text: '已核对' },
+      }, '报表筛选'));
+      assert.deepEqual(filled, { action: 'fill', status: 'dispatched' });
+      const clicked = JSON.parse(await toolRequest({ action: 'act',
+        request: { kind: 'frameClick', ...frameTarget, label: '查看报表' },
+      }, '查看报表'));
+      assert.deepEqual(clicked, { action: 'click', status: 'dispatched' });
+      assert.equal(await frame.executeJavaScript('document.querySelector("#result").textContent'), '已核对');
+      await page.executeJavaScript(`new Promise(resolve => {
+        const sameOriginFrame = document.querySelector('#report-tool-frame');
+        sameOriginFrame.onload = resolve;
+        sameOriginFrame.src = ${JSON.stringify(site + '/embedded-tool-review')};
+      })`);
+      const table = JSON.parse(await toolRequest({ action: 'table', frame: '#report-tool-frame',
+        selector: '#report-grid', targetId: first.targetId }, '表格'));
+      assert.deepEqual(table.tables[0].rows, [
+        [{ text: '项目', header: 'column' }, { text: '数量', header: 'column' }],
+        [{ text: '样本' }, { text: '2' }],
+      ]);
+      const accessibleSource = 'data => data.accessibility.map(item => item.name)';
+      const accessible = JSON.parse(await toolRequest({ action: 'act', request: {
+        kind: 'evaluate', data: 'accessibility', fn: accessibleSource, frame: '#report-tool-frame', targetId: first.targetId,
+      } }, accessibleSource));
+      assert.ok(accessible.result.includes('查看报表'));
+      assert.ok(!accessible.result.includes('下方控件'));
+      const importedForm = page.mainFrame.frames.find(candidate => candidate.url === site + '/embedded-tool-review');
+      assert.ok(importedForm);
+      const scoped = JSON.parse(await toolRequest({ action: 'snapshot', frame: '#report-tool-frame', targetId: first.targetId }, '同源框架'));
+      const stockField = scoped.controls.find((control: { label: string; ref: string }) => control.label === '库存搜索');
+      assert.ok(stockField);
+      const reported = JSON.parse(await toolRequest({ action: 'act', request: {
+        kind: 'type', ref: stockField.ref, text: '42', submit: true, targetId: first.targetId,
+      } }, '随后按 Enter'));
+      assert.deepEqual(reported, { typed: true, enterDispatched: true, submitRequested: true });
+      assert.equal(await importedForm.executeJavaScript('document.querySelector("form output").value'), '42:submit-stock');
+      assert.equal(await importedForm.executeJavaScript('document.querySelector("form output").dataset.count'), '1');
+      await propose('type', { ref: stockField.ref, text: 'changed', submit: true, targetId: first.targetId }, '随后按 Enter');
+      await importedForm.executeJavaScript(`{
+        const previous = document.getElementById('submit-stock');
+        previous.replaceWith(previous.cloneNode(true));
+      }`);
+      await finish(true, false);
+      assert.equal(await importedForm.executeJavaScript('document.querySelector("input[name=stock]").value'), '42');
+      const dataScope = { data: 'table', frame: '#report-tool-frame', selector: '#report-grid', targetId: first.targetId };
+      const source = 'data => {\n  const [, row] = data.tables[0].rows;\n  return { count: Number(row[1].text), dom: typeof document, network: typeof fetch };\n}';
+      const computed = JSON.parse(await toolRequest({ action: 'act', request: {
+        kind: 'evaluate', fn: source, ...dataScope,
+      } }, source));
+      assert.deepEqual(computed, { result: { count: 2, dom: 'undefined', network: 'undefined' } });
+      const deniedSource = 'data => "denied evaluation sentinel"';
+      await propose('evaluate', { fn: deniedSource, ...dataScope }, deniedSource);
+      assert.doesNotMatch(await finish(false), /denied evaluation sentinel/);
+    } finally {
+      await page.executeJavaScript('document.querySelector("#report-tool-frame")?.remove()');
+    }
+
     const openedTab = JSON.parse(await toolRequest({ action: 'open', targetUrl: site + '/new-tool-tab' }, '/new-tool-tab'));
     assert.equal(openedTab.opened, true);
     assert.notEqual(openedTab.targetId, first.targetId);
@@ -1140,7 +1417,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       "(await window.harness.state()).sessionId !== " + JSON.stringify(previous));
     await run("input('#launch-url','" + site + "/fresh')");
     await click('#launch-go');
-    await check('new page opened independently', "q('#prompt:enabled') && q('#browser-url')?.value === '" + site + "/fresh' && " +
+    await check('new page opened independently', "q('#prompt:enabled') && q('#browser-url')?.title === '" + site + "/fresh' && " +
       "(await window.harness.browser.state()).tabs.length === 1");
     await waitFor('previous conversation page destroyed', () => page.isDestroyed());
     await click('#panel-close');
@@ -1151,6 +1428,8 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
   }
 }
 export async function verifyBrowserFileTools({ run, click, check, send, reply }: ToolHarness, workspace: string) {
+  const outside = mkdtempDisposableSync(resolve(workspace, '..', 'external-recording-'));
+  let externalRevision: string;
   let downloadRequests = 0;
   const offered = 'download from the approved browser page';
   const inputName = 'browser-upload-fixture.txt';
@@ -1248,22 +1527,125 @@ export async function verifyBrowserFileTools({ run, click, check, send, reply }:
     await click('#browser-add-demo');
     await check('recording review yields a workspace file reference', "q('#prompt').value.includes('.agent-tasks/browser-recordings/rec-') && !q('#browser-recording-review')");
     const prompt = await run<string>("q('#prompt').value");
-    const artifact = prompt.match(/\.agent-tasks\/browser-recordings\/rec-[a-f0-9-]+\.json/)?.[0];
+    const artifact = prompt.match(/\.agent-tasks\/browser-recordings\/rec-[a-f0-9-]{36}\/revisions\/rev-[a-f0-9]{64}\.json/)?.[0];
     assert.ok(artifact);
     const stored = JSON.parse(readFileSync(resolve(workspace, artifact), 'utf8'));
     assert.equal(stored.title, '工作目录演示');
     assert.deepEqual(stored.requests, []);
-    assert.ok(stored.steps.some((step: import('../../src/shared/browser/browser.js').BrowserStep) => step.kind === 'page'));
-    await run("input('#prompt','')");
+    assert.ok(stored.stepIndex.some((step: { kind: string }) => step.kind === 'page'));
+    await click('#send button:enabled');
+    await reply(++turn);
+    const historyLink = '.chat-group--user button[data-file-path=' + JSON.stringify(artifact) + ']';
+    await check('sent recording has an open link', `q(${JSON.stringify(historyLink)})?.textContent === '查看录制'`);
+
+    const openDialog = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(workspace, artifact)] });
+    let nextReference: string;
+    try {
+      await click('#browser-more');
+      await check('browser recording settings available for opening revisions', "q('#browser-option-recording:enabled')");
+      await click('#browser-option-recording');
+      await click('#browser-open-recording');
+      await check('saved workspace revision opens in the review editor', `
+        q('#browser-recording-title')?.value === '工作目录演示' &&
+        q('.recording-revision-reference code')?.textContent === ${JSON.stringify(artifact)}
+      `);
+      await run("input('#browser-recording-title','更新录制版本')");
+      await click('#browser-save-recording-revision');
+      await check('saved edits publish a new immutable revision',
+        `q('.recording-revision-reference code')?.textContent !== ${JSON.stringify(artifact)} &&
+          !q('#browser-recording-review [role=alert]')`);
+      nextReference = await run<string>("q('.recording-revision-reference code')?.textContent");
+      assert.equal(JSON.parse(readFileSync(resolve(workspace, nextReference), 'utf8')).title, '更新录制版本');
+      assert.equal(JSON.parse(readFileSync(resolve(workspace, artifact), 'utf8')).title, '工作目录演示');
+      await click('#browser-export-recording-dev:enabled');
+      await check('review exports a JustDo revision beside the native revision',
+        "Array.from(document.querySelectorAll('.recording-revision-reference code')).length === 2");
+      const portable = await run<string>("Array.from(document.querySelectorAll('.recording-revision-reference code')).at(-1)?.textContent");
+      assert.match(portable, /rec-[a-z0-9]{10}\/revisions\/rev-[a-f0-9]{12}\.json$/u);
+      await click('#browser-close-recording-review');
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(workspace, portable)] });
+      await click('#browser-more');
+      await click('#browser-option-recording');
+      await click('#browser-open-recording');
+      await check('the picker opens the exported JustDo revision for review', `
+        q('#browser-recording-title')?.value === '更新录制版本' &&
+        q('#browser-save-recording-revision:enabled') &&
+        q('.recording-revision-reference code')?.textContent === ${JSON.stringify(portable)}
+      `);
+      await click('#browser-close-recording-review');
+
+      cpSync(resolve(workspace, browserRecordingDirectory), resolve(outside.path, browserRecordingDirectory), { recursive: true });
+      externalRevision = resolve(outside.path, artifact);
+      const direct = await run(`window.harness.state().then(({ sessionId }) =>
+        window.harness.browser.openRecordingRevision(sessionId, ${JSON.stringify(externalRevision)}))`);
+      assert.equal(direct, null);
+      for (const [reference, title] of [[artifact, '工作目录演示'], [portable, '更新录制版本']]) {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [resolve(outside.path, reference)] });
+        await click('#browser-more');
+        await click('#browser-option-recording');
+        await click('#browser-open-recording');
+        await check('the picker opens an external revision without changing the current workspace', `
+          (await window.harness.modelInfo()).workspace === ${JSON.stringify(workspace)} &&
+          q('#browser-recording-title')?.value === ${JSON.stringify(title)} && q('#browser-recording-title')?.readOnly &&
+          q('#browser-recording-review')?.textContent.includes('其他目录中的录制版本') &&
+          !q('#browser-save-recording-revision, #browser-export-recording-dev, #browser-add-demo, [data-remove-evidence]')
+        `);
+        await click('#browser-close-recording-review');
+      }
+    } finally { dialog.showOpenDialog = openDialog; }
+
+    const latest = await run<string>(`window.harness.state().then(async ({ sessionId }) => {
+      const older = window.harness.browser.openRecordingRevision(sessionId, ${JSON.stringify(nextReference)});
+      const newest = window.harness.browser.openRecordingRevision(sessionId, ${JSON.stringify(artifact)});
+      return (await Promise.all([older, newest]))[1]?.reference;
+    })`);
+    assert.equal(latest, artifact);
+    const copiedReference = await run(`window.harness.state().then(({ sessionId }) => {
+      const messageId = q(${JSON.stringify(historyLink)})?.closest('[data-message-id]')?.dataset.messageId;
+      return window.harness.browser.openRecordingRevision(sessionId, ${JSON.stringify(nextReference)}, messageId);
+    })`);
+    assert.equal(copiedReference, null);
+    await click(historyLink);
+    await check('the message opens its exact recording revision read-only', `
+      q('#browser-recording-title')?.value === '工作目录演示' && q('#browser-recording-title')?.readOnly &&
+      q('.recording-revision-reference code')?.textContent === ${JSON.stringify(artifact)} &&
+      !q('#browser-save-recording-revision, #browser-add-demo, [data-remove-evidence]')
+    `);
+    const forged = await run(`window.harness.state().then(({ sessionId }) =>
+      window.harness.browser.openRecordingRevision(sessionId, ${JSON.stringify('../' + artifact)}))`);
+    assert.equal(forged, null);
+    await click('#browser-close-recording-review');
+
+    const report = 'browser-tool-report.html';
+    writeFileSync(resolve(workspace, report), '<!doctype html><title>Workspace report</title>' +
+      '<p>Report rendered from the current workspace</p><label><input id="ready" type="checkbox" checked>Ready</label>');
+    await approve({ action: 'openFile', path: report }, report, () => assert.ok(!page.isDestroyed()), false);
+    assert.equal((await run<BrowserState>('window.harness.browser.state()')).activeId, targetId);
+    const preview = await approve({ action: 'openFile', path: report }, report);
+    assert.equal(preview.ready, true);
+    assert.equal(preview.path, report);
+    const contents = await approve({ action: 'snapshot', targetId: preview.targetId }, '可见文字');
+    assert.match(contents.text, /Report rendered from the current workspace/);
+    const readiness = await approve({ action: 'act', targetId: preview.targetId,
+      request: { kind: 'wait', selector: '#ready', selectorState: 'checked' } }, 'checked');
+    assert.deepEqual(readiness, { matched: true });
 
     await click('#chat-workspace');
     await click('#disconnect-workspace');
     await check('browser file test releases the workspace and its page',
       "q('#prompt:enabled') && !(await window.harness.modelInfo()).workspace");
     await waitFor('previous browser workspace guest is released', () => page.isDestroyed());
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [externalRevision] });
+    try {
+      const selected = await run<{ title: string; readOnly?: true; external?: true }>(`window.harness.state().then(({ sessionId }) =>
+        window.harness.browser.openRecordingRevision(sessionId))`);
+      assert.deepEqual([selected.title, selected.readOnly, selected.external], ['工作目录演示', true, true]);
+    } finally { dialog.showOpenDialog = openDialog; }
   } finally {
     server.close();
     server.closeAllConnections();
+    outside.remove();
   }
 }
 
@@ -1434,6 +1816,12 @@ async function verifyEvidence({ run, click, check, capture }: Harness, page: Ele
     q('[data-panel-tab=recording][aria-selected=true]') && q('[data-recording-requests]') && q('[data-step=picture] img')?.naturalWidth > 0 &&
     q('#browser-include-pictures:enabled') && !q('#browser-recording-settings[open]')
   `);
+  const canSaveEvidence = await run<boolean>("!!q('#browser-save-details:enabled')");
+  if (canSaveEvidence) {
+    await check('network recording publishes an initial reviewable revision', "q('.recording-revision-reference code')?.textContent.includes('/revisions/rev-')");
+  } else {
+    await check('network recording without a writable workspace does not publish', "!q('.recording-revision-reference') && q('#browser-include-requests:disabled')");
+  }
   await request(page, 'PUT');
   assert.equal((await state()).requests.length, 2);
   const extra = (await state()).requests.find(row => row.method === 'DELETE');
@@ -1452,10 +1840,12 @@ async function verifyEvidence({ run, click, check, capture }: Harness, page: Ele
   await check('five images require explicit individual selection',
     "document.querySelectorAll('[data-select-picture]').length === 5 && !q('[data-select-picture]:checked')");
   await click('[data-select-picture]');
-  await click('#browser-include-requests');
+  if (canSaveEvidence) await click('#browser-include-requests');
   await capture('desktop-browser-review.png');
   await click('#browser-add-demo');
-  await check('attach only reviewed image and request', "q('#prompt')?.value.includes('POST') && q('[data-attachments=draft] img')?.naturalWidth > 0");
+  await check('attach only reviewed image and a workspace reference when available',
+    `!q('#prompt')?.value.includes('POST') && q('[data-attachments=draft] img')?.naturalWidth > 0 &&
+      q('#prompt')?.value.includes('/revisions/rev-') === ${canSaveEvidence}`);
   assert.equal(await run("document.querySelectorAll('[data-attachments=draft] img').length"), 1);
   assert.ok(!await run<boolean>("q('#prompt').value.includes('" + sensitive + "')"));
   await click('[data-attachments=draft] [data-remove]');

@@ -8,6 +8,7 @@ import { app, type BrowserWindow, shell } from 'electron';
 
 import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
 import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
+import { localHtmlNavigationSuffix } from '../../../shared/browser/browser-link.js';
 import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../../../shared/preview/file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../../../shared/preview/files.js';
 import { connectFilePreviewAssets, type PreviewFileLease, sameFileVersion } from './file-preview-assets.js';
@@ -404,7 +405,7 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
     return assets.layout(url, bounds, Boolean(selection(selected)));
   });
   listen(FileChannel.Open, async (input, selected) => {
-    const { path, action } = (input ?? {}) as { path?: unknown; action?: unknown };
+    const { path, action, navigationSuffix } = (input ?? {}) as { path?: unknown; action?: unknown; navigationSuffix?: unknown };
     if (action !== 'default' && action !== 'reveal' && action !== 'choose' && action !== 'chrome') return false;
     const context = selection(selected);
     const parts = safeParts(path, action === 'reveal');
@@ -419,6 +420,14 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
         return true;
       }
       if (!info.isFile()) return false;
+      if (navigationSuffix !== undefined) {
+        const suffix = localHtmlNavigationSuffix(navigationSuffix);
+        if (!suffix || filePreviewKind(file) !== 'html' || (action !== 'default' && action !== 'chrome')) return false;
+        const address = new URL(suffix, pathToFileURL(file)).href;
+        if (action === 'chrome') return launchChrome(address);
+        await shell.openExternal(address);
+        return true;
+      }
       if (action === 'default') return (await shell.openPath(file)) === '';
       if (action === 'chrome') return filePreviewKind(file) === 'html' && launchChrome(pathToFileURL(file).href);
       if (process.platform !== 'win32') return false;

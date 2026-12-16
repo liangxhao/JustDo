@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { browserRecordingReference } from '@shared/browser/recording-reference.js';
 
 export const FileScope = createContext<string | undefined>(undefined);
 
@@ -12,6 +13,7 @@ export function relativeFile(root: string | undefined, input: string, lineRefere
   const prefix = path.slice(0, base.length);
   if (prefix === base || (/^[A-Z]:/i.test(base) && prefix.toLowerCase() === base.toLowerCase())) path = path.slice(base.length);
   path = path.replace(/^\.\//, '');
+  if (browserRecordingReference(path)) return path;
   if (path.split('/').some(part => !part || part.startsWith('.') || /[\p{Cc}<>:"|?*]/u.test(part))) return;
   return path;
 }

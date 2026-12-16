@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { findOpenSSL } from '../tooling/openssl.mjs';
 
 const repo = resolve(import.meta.dirname, '../..');
 function temporary(t) {
@@ -20,7 +21,7 @@ function temporary(t) {
   return folder.path;
 }
 
-test('Chromium PAC resolves distinct HTTP paths for Main and the Host within an isolated partition', async t => {
+test('Chromium PAC isolates Main and Host routes and the embedded browser retains its own site data', async t => {
   if (process.platform === 'linux' && (process.getuid() === 0 || !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)))
     return t.skip('Run Electron as a non-root user with a display or xvfb-run.');
   const marker = join(repo, 'node_modules/electron/path.txt');
@@ -34,20 +35,14 @@ test('Chromium PAC resolves distinct HTTP paths for Main and the Host within an 
   });
   const env = { ...process.env, NETWORK_TEST_NODE: process.execPath };
   delete env.ELECTRON_RUN_AS_NODE;
-  const result = spawnSync(electron, [join(outdir, 'main.cjs'), '--user-data-dir=' + outdir,
-    '--disable-background-networking', '--disable-gpu'], {
-    env, encoding: 'utf8', windowsHide: true, timeout: 30000,
-  });
-  assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
-});
-
-function findOpenSSL() {
-  const paths = ['openssl'];
-  if (process.platform === 'win32' && process.env.ProgramFiles) {
-    for (const folder of ['usr', 'mingw64']) paths.push(join(process.env.ProgramFiles, 'Git', folder, 'bin', 'openssl.exe'));
+  for (const extra of [[], ['--check-browser-profile']]) {
+    const result = spawnSync(electron, [join(outdir, 'main.cjs'), '--user-data-dir=' + outdir,
+      '--disable-background-networking', '--disable-gpu', ...extra], {
+      env, encoding: 'utf8', windowsHide: true, timeout: 30000,
+    });
+    assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
   }
-  return paths.find(file => spawnSync(file, ['version'], { windowsHide: true, stdio: 'ignore' }).status === 0);
-}
+});
 
 // Short-lived test roots live under build/ and are never imported into an OS store.
 function issueCertificates(openssl, cwd) {

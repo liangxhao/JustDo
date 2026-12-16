@@ -1,0 +1,16 @@
+.browser-http-auth.model-settings {
+  width: min(420px, calc(100vw - 32px));
+  overflow: auto;
+  padding: 20px;
+}
+
+.browser-http-auth::backdrop { background: rgb(0 0 0 / 55%); backdrop-filter: blur(2px); }
+.browser-http-auth header { display: flex; align-items: flex-start; gap: 12px; }
+.browser-http-auth header div { flex: 1; min-width: 0; }
+.browser-http-auth p { overflow-wrap: anywhere; }
+.browser-http-auth header p { margin-top: 2px; }
+.browser-http-auth-icon { color: var(--primary); background: var(--surface-raised); border-radius: 12px; padding: 8px; }
+.browser-http-auth-icon svg { display: block; width: 20px; height: 20px; }
+.browser-http-auth header button { padding: 6px; }
+.browser-http-auth header button svg { display: block; width: 16px; height: 16px; }
+.browser-http-auth label { display: block; margin-top: 12px; }

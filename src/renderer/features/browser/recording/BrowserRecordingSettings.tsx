@@ -15,12 +15,13 @@ const labels = {
     pictures: '允许截取关键画面',
     picturesHelp: `录制时自动截取关键步骤，也可手动截取当前可见网页，最多保留 ${demoLimit.pictures} 张。`,
     network: '记录网络请求明细',
-    networkHelp: `记录最多 ${demoLimit.requests} 条前台网页请求的地址、方法、状态和耗时，地址会过滤敏感内容。`,
+    networkHelp: `记录最多 ${demoLimit.requests} 条前台网页请求和经过过滤的同源 JSON 或表单正文。停止时会在可写工作目录保存审阅版本。`,
     cancel: '取消',
     start: '开始录制',
     resume: '继续录制',
     busy: '正在开始录制…',
     error: '无法开始录制，请确认当前网页可用后重试。',
+    openSaved: '打开录制版本', openFailed: '无法打开录制版本。请选择一个有效的本应用或 JustDo 录制版本文件。',
   },
   en: {
     title: 'Recording settings',
@@ -28,26 +29,28 @@ const labels = {
     pictures: 'Allow screenshots',
     picturesHelp: `Automatically capture key steps or take a screenshot of the visible page, up to ${demoLimit.pictures} images.`,
     network: 'Record network details',
-    networkHelp: `Record sanitized addresses, methods, statuses, and duration for up to ${demoLimit.requests} requests from the active page.`,
+    networkHelp: `Record up to ${demoLimit.requests} requests and sanitized same-origin JSON or form bodies. Stopping saves a review revision in a writable working folder.`,
     cancel: 'Cancel',
     start: 'Start recording',
     resume: 'Continue recording',
     busy: 'Starting recording…',
     error: 'Could not start recording. Check the active page and try again.',
+    openSaved: 'Open recording revision', openFailed: 'Could not open the recording. Select a valid revision file from this app or JustDo.',
   },
 };
 
-export function BrowserRecordingSettings({ append, onStart, onClose }: {
+export function BrowserRecordingSettings({ append, onStart, onClose, onOpenSaved }: {
   append: boolean;
   onStart(options: RecordingOptions): Promise<boolean>;
   onClose(): void;
+  onOpenSaved?(): Promise<'opened' | 'cancelled' | 'failed'>;
 }) {
   const t = labels[useLanguage()];
   const dialog = useRef<HTMLDialogElement>(null);
   const [pictures, setPictures] = useState(false);
   const [network, setNetwork] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<'start' | 'open'>();
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -58,12 +61,24 @@ export function BrowserRecordingSettings({ append, onStart, onClose }: {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
-    setFailed(false);
+    setFailed(undefined);
     const started = await onStart({ pictures, network }).catch(() => false);
     if (started) dialog.current?.close();
     else {
       setBusy(false);
-      setFailed(true);
+      setFailed('start');
+    }
+  }
+
+  async function openSaved() {
+    if (busy || !onOpenSaved) return;
+    setBusy(true);
+    setFailed(undefined);
+    const result = await onOpenSaved().catch(() => 'failed' as const);
+    if (result === 'opened') dialog.current?.close();
+    else {
+      setBusy(false);
+      if (result === 'failed') setFailed('open');
     }
   }
 
@@ -100,8 +115,10 @@ export function BrowserRecordingSettings({ append, onStart, onClose }: {
             onChange={event => setNetwork(event.currentTarget.checked)} />
         </label>
       </fieldset>
-      {failed && <p role="alert">{t.error}</p>}
+      {failed && <p role="alert">{failed === 'open' ? t.openFailed : t.error}</p>}
       <footer>
+        {onOpenSaved && <button type="button" id="browser-open-recording" disabled={busy}
+          onClick={() => void openSaved()}>{t.openSaved}</button>}
         <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t.cancel}</button>
         <button type="submit" id="browser-start-demonstration" disabled={busy}>{busy ? t.busy : append ? t.resume : t.start}</button>
       </footer>

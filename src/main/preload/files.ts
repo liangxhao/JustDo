@@ -10,7 +10,8 @@ export const files: FilesBridge = {
   preview: (workspace, path) => ipcRenderer.invoke(FileChannel.Preview, path, workspace),
   previewImage: (workspace, path, source) => ipcRenderer.invoke(FileChannel.PreviewImage, { path, source }, workspace),
   layout: async (workspace, url, bounds) => (await ipcRenderer.invoke(FileChannel.PreviewLayout, { url, bounds }, workspace)) === true,
-  open: async (workspace, path, action) => (await ipcRenderer.invoke(FileChannel.Open, { path, action }, workspace)) === true,
+  open: async (workspace, path, action, navigationSuffix) =>
+    (await ipcRenderer.invoke(FileChannel.Open, { path, action, navigationSuffix }, workspace)) === true,
   dragDelivery: async (sessionId, workspace, path) => (await ipcRenderer.invoke(FileChannel.DragDelivery, { sessionId, path }, workspace)) === true,
   review: workspace => ipcRenderer.invoke(FileChannel.Review, '', workspace),
   change: async (workspace, edit) => (await ipcRenderer.invoke(FileChannel.Change, edit, workspace)) === true,

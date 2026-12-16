@@ -59,6 +59,8 @@ test('browser artifacts preserve a later-created destination and discard cancell
   const stage = approval.stage();
   const target = join(workspace, approval.path);
   writeFileSync(stage.file, 'browser bytes');
+  assert.equal(existsSync(join(workspace, 'reports')), false);
+  mkdirSync(join(workspace, 'reports'));
   writeFileSync(target, 'another action');
   assert.throws(() => stage.publish(), { code: 'BROWSER_FILE_EXISTS' });
   stage.dispose();

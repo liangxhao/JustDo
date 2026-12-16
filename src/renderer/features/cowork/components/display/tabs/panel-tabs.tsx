@@ -1,4 +1,7 @@
-import { CheckIcon, ChevronDownIcon, PlusIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import {
+  ArrowPathIcon, ArrowTopRightOnSquareIcon, CheckIcon, ChevronDownIcon, DocumentDuplicateIcon, LinkIcon, PencilIcon,
+  PlusIcon, SpeakerWaveIcon, SpeakerXMarkIcon, XMarkIcon,
+} from '@heroicons/react/24/outline';
 import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -9,11 +12,17 @@ const labels = {
     workspace: '内容预览', tabs: '所有标签页', menu: '标签页菜单', close: '关闭',
     others: '关闭其他标签页', right: '关闭右侧标签页', hide: '关闭侧边栏',
     expand: '全屏显示', restore: '退出全屏显示',
+    newRight: '在右侧打开新标签页', reload: '重新加载页面', duplicate: '复制标签页', copyUrl: '复制 URL',
+    openExternal: '在外部浏览器中打开', rename: '重命名', renameInput: '重命名标签页',
+    mute: '将标签页静音', unmute: '取消标签页静音', muted: '标签页已静音',
   },
   en: {
     workspace: 'Content preview', tabs: 'All tabs', menu: 'Tab menu', close: 'Close',
     others: 'Close other tabs', right: 'Close tabs to the right', hide: 'Close sidebar',
     expand: 'Fill workspace', restore: 'Restore sidebar size',
+    newRight: 'New tab to the right', reload: 'Reload', duplicate: 'Duplicate tab', copyUrl: 'Copy URL',
+    openExternal: 'Open in external browser', rename: 'Rename', renameInput: 'Rename tab',
+    mute: 'Mute tab', unmute: 'Unmute tab', muted: 'Tab muted',
   },
 };
 
@@ -21,10 +30,23 @@ export interface WorkspaceTab {
   id: string;
   title: string;
   detail?: string;
+  closeLabel?: string;
+  reference?: boolean;
   icon: ReactNode;
   tool?: string;
   filePath?: string;
   browserId?: string;
+  browserActions?: {
+    canAdd: boolean;
+    muted: boolean;
+    newRight(): void;
+    reload(): Promise<void>;
+    duplicate(): Promise<void>;
+    copyUrl(): Promise<void>;
+    openExternal(): Promise<boolean>;
+    rename(title: string): Promise<void>;
+    toggleMute(): Promise<void>;
+  };
   select(): boolean | void;
   close?(): boolean | void | Promise<boolean | void>;
 }
@@ -105,8 +127,10 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
   const listButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const context = useRef<HTMLDivElement>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
   const [available, setAvailable] = useState(0);
   const [menu, setMenu] = useState<TabMenu>();
+  const [renaming, setRenaming] = useState<string>();
   const overflow = tabs.length * minTabWidth > available && available > 0;
   const width = Math.max(minTabWidth, Math.min(maxTabWidth,
     Math.floor((available - (overflow ? listWidth : 0)) / Math.max(1, tabs.length))));
@@ -114,6 +138,11 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
   const showList = visible && menu?.kind === 'list' && overflow;
   const menuIndex = menu?.kind === 'context' ? tabs.findIndex(tab => tab.id === menu.id) : -1;
   const showContext = visible && menuIndex >= 0;
+
+  useLayoutEffect(() => {
+    renameInput.current?.focus({ preventScroll: true });
+    renameInput.current?.select();
+  }, [renaming]);
 
   useLayoutEffect(() => {
     const node = cluster.current!;
@@ -203,10 +232,22 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
   }
 
   const closeItems = menuIndex < 0 ? [] : [
-    { action: 'close', label: t.close, tabs: [tabs[menuIndex]] },
+    { action: 'close', label: tabs[menuIndex].closeLabel ?? t.close, tabs: [tabs[menuIndex]] },
     { action: 'close-others', label: t.others, tabs: tabs.filter((_, index) => index !== menuIndex) },
     { action: 'close-right', label: t.right, tabs: tabs.slice(menuIndex + 1) },
   ];
+  const menuTab = tabs[menuIndex];
+  const browser = menuTab?.browserActions;
+  const browserItems = browser ? [
+    { action: 'new-right', label: t.newRight, Icon: PlusIcon, invoke: browser.newRight, unavailable: !browser.canAdd },
+    { action: 'reload', label: t.reload, Icon: ArrowPathIcon, invoke: browser.reload },
+    { action: 'duplicate', label: t.duplicate, Icon: DocumentDuplicateIcon, invoke: browser.duplicate, unavailable: !browser.canAdd },
+    { action: 'copy-url', label: t.copyUrl, Icon: LinkIcon, invoke: browser.copyUrl },
+    { action: 'open-external', label: t.openExternal, Icon: ArrowTopRightOnSquareIcon, invoke: browser.openExternal },
+    { action: 'rename', label: t.rename, Icon: PencilIcon, invoke: () => setRenaming(menuTab.id) },
+    { action: 'toggle-mute', label: browser.muted ? t.unmute : t.mute,
+      Icon: browser.muted ? SpeakerWaveIcon : SpeakerXMarkIcon, invoke: browser.toggleMute },
+  ] : [];
 
   return <header className="panel-tabs" data-has-tabs={tabs.length > 0}>
     <div className="panel-tab-cluster" ref={cluster}>
@@ -233,12 +274,37 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
               setMenu({ kind: 'context', id: tab.id, x: pointer ? event.clientX : bounds.left,
                 y: pointer ? event.clientY : bounds.bottom });
             }}>
-            <button type="button" className="panel-tab-select" role="tab" data-panel-tab={tab.tool}
-              aria-selected={active} tabIndex={tab.id === focusTab ? 0 : -1} title={tab.detail ?? tab.title} onClick={tab.select}>
+            {renaming === tab.id && tab.browserActions ? <input ref={renameInput} className="panel-tab-rename"
+              aria-label={t.renameInput} defaultValue={tab.title} maxLength={180}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setRenaming(undefined);
+                  restoreTabFocus(tab.id);
+                }
+              }}
+              onBlur={event => {
+                const title = event.currentTarget.value.trim();
+                setRenaming(undefined);
+                if (title !== tab.title) void tab.browserActions?.rename(title).catch(() => {});
+                restoreTabFocus(tab.id);
+              }} /> : <button type="button" className="panel-tab-select" role="tab" data-panel-tab={tab.tool}
+              aria-selected={active} tabIndex={tab.id === focusTab ? 0 : -1}
+              title={tab.reference ? tab.title : tab.detail ?? tab.title} onClick={tab.select}>
               <span className="panel-tab-icon" aria-hidden="true">{tab.icon}</span><bdi>{tab.title}</bdi>
-            </button>
+              {tab.reference && <span className="panel-tab-reference" role="img" aria-label={tab.detail} title={tab.detail}>
+                <WorkspaceSidebarIcon />
+              </span>}
+              {tab.browserActions?.muted && <span className="panel-tab-muted" role="img" aria-label={t.muted} title={t.muted}>
+                <SpeakerXMarkIcon />
+              </span>}
+            </button>}
             {tab.close && <button type="button" className="panel-tab-close" id={active ? 'panel-close' : undefined}
-              aria-label={t.close + ': ' + tab.title} title={t.close} onClick={event => {
+              aria-label={(tab.closeLabel ?? t.close) + ': ' + tab.title} title={tab.closeLabel ?? t.close} onClick={event => {
                 const restore = document.activeElement === event.currentTarget;
                 void Promise.resolve(closeTabs([tab.id])).then(closed => {
                   if (restore) restoreTabFocus(closed === false ? tab.id : undefined);
@@ -279,6 +345,15 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
           setMenu(undefined);
           restoreTabFocus(tabs[menuIndex].id);
         })}>
+        {browserItems.map(item => <button key={item.action} type="button" role="menuitem" tabIndex={-1}
+          data-tab-action={item.action} disabled={disabled || item.unavailable} onClick={() => {
+            setMenu(undefined);
+            void Promise.resolve(item.invoke()).then(() => {
+              if (item.action !== 'rename' && item.action !== 'new-right')
+                restoreTabFocus(item.action === 'duplicate' ? undefined : menuTab.id);
+            }, () => restoreTabFocus(menuTab.id));
+          }}><item.Icon aria-hidden="true" /><span>{item.label}</span></button>)}
+        {!!browserItems.length && <hr role="separator" />}
         {closeItems.map(item => {
           const ids = item.tabs.filter(tab => tab.close).map(tab => tab.id);
           return <button key={item.action} type="button" role="menuitem" tabIndex={-1}

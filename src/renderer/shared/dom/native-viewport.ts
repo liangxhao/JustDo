@@ -1,13 +1,15 @@
 const viewportOverlayAttributes = ['open', 'aria-modal', 'hidden', 'data-workspace-picker-bounds', 'data-question-window-bounds',
-  'data-session-menu-bounds', 'data-group-menu-bounds'];
+  'data-session-menu-bounds', 'data-group-menu-bounds', 'data-app-allow-fullscreen'];
 
-const menus = '.file-tree-menu, .panel-tab-list, .composer-model-menu, #workspace-picker, ' +
+const menus = '.file-tree-menu, .panel-tab-list, .composer-model-menu, .browser-address-dismiss, .chat-find-bar, #workspace-picker, ' +
   '.session-menu, .group-context-menu, [data-question-window]';
 const overlays = 'dialog, [aria-modal], ' + menus;
 
 // Native child views render above HTML. Hide them for modal dialogs and overlapping menus.
-export function covered(bounds: DOMRect) {
-  if (document.querySelector('dialog[open], [aria-modal=true]:not(dialog, [hidden])')) return true;
+export function covered(bounds: DOMRect, owner?: Element) {
+  for (const modal of document.querySelectorAll('dialog[open], [aria-modal=true]:not(dialog, [hidden])')) {
+    if (!owner || !modal.contains(owner)) return true;
+  }
   for (const element of document.querySelectorAll(menus)) {
     if (element.matches('.file-tree-menu:not(:popover-open), .panel-tab-list[hidden]')) continue;
     const menu = element.getBoundingClientRect();

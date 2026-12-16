@@ -2,8 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { BrowserWindow, type Session, type WebContents } from 'electron';
 
-import { webAddress } from '../../../shared/browser/browser.js';
+import { defaultBrowserProfile, isBrowserProfileName } from '../../../shared/browser/browser.js';
 import type { DeviceJob } from '../../../shared/protocol.js';
+import { registerBrowserAuthenticationPage } from '../authentication/browserTransportRequests.js';
+import { browserFrameNavigation } from '../browser-navigation.js';
+import { embeddedBrowserAddress } from '../browser-network-policy.js';
+import { holdBrowserProfile } from '../data/browser-profile-usage.js';
+import { bindBrowserWorkspacePreview, ownedWorkspaceBrowserAddress, prepareBrowserWorkspacePreview,
+  unbindBrowserWorkspacePreview, workspacePreviewNavigation, type WorkspaceBrowserPreview } from '../preview/workspace-html.js';
 import { browserDiagnostics } from './browser-diagnostics.js';
 import { browserTools, type BrowserWorkspaceFor } from './browser-tools.js';
 import { claimBrowserFileDownload } from './browser-file-operations.js';
@@ -15,6 +21,7 @@ interface TaskTab {
   contentsId: number;
   loading: boolean;
   failed: boolean;
+  preview?: WorkspaceBrowserPreview;
 }
 
 const loadTimeout = 9000;
@@ -25,15 +32,15 @@ const unconfirmed = () => Object.assign(new Error('The background page did not c
 
 /** Hidden tabs borrow the browser profile. Each task retains exclusive ownership of its windows and approvals. */
 export function createBackgroundBrowser(options: {
-  profile(): Session;
+  profile(name: string): Session | Promise<Session>;
   language(): string;
   maxTabs(): number;
   workspaceFor?: BrowserWorkspaceFor;
   address?(value: unknown): string | undefined;
   proxyCredentials?(info: Electron.AuthInfo): { id: symbol; username: string; password: string } | undefined;
 }) {
-  const address = options.address ?? webAddress;
-  const runs = new Map<string, ReturnType<typeof createRun>>();
+  const address = options.address ?? embeddedBrowserAddress;
+  const runs = new Map<string, Map<string, ReturnType<typeof createRun>>>();
   const tickets = new Map<string, ReturnType<typeof createRun>>();
   const pages = new Map<number, WebContents>();
   const privatePages = new WeakSet<WebContents>();
@@ -45,16 +52,18 @@ export function createBackgroundBrowser(options: {
     if (privatePages.has(page) && !claimBrowserFileDownload(event, item, page)) event.preventDefault();
   }
 
-  function createRun(sessionId: string) {
+  function createRun(sessionId: string, profileName: string, profile: Session, totalTabs: () => number) {
     const tabs = new Map<string, TaskTab>();
     let active: TaskTab | undefined;
     let live = true;
     let started = false;
 
+    const pageAddress = (page: WebContents) => ownedWorkspaceBrowserAddress(page, page.getURL()) ?? address(page.getURL());
+
     function summary(tab: TaskTab) {
-      const url = address(tab.page.getURL()) ?? '';
+      const url = pageAddress(tab.page) ?? '';
       const title = url ? tab.page.getTitle().replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 180) || new URL(url).host : '';
-      return { targetId: tab.id, url, title };
+      return { targetId: tab.id, profile: profileName, url, title };
     }
 
     function uses(tab: TaskTab) {
@@ -63,13 +72,14 @@ export function createBackgroundBrowser(options: {
 
     function current() {
       if (active && uses(active) && !active.loading && !active.failed &&
-          !active.page.isLoadingMainFrame() && address(active.page.getURL())) return active.page;
+          !active.page.isLoadingMainFrame() && pageAddress(active.page)) return active.page;
     }
 
     function remove(tab: TaskTab) {
       if (tabs.get(tab.id) !== tab) return;
       tabs.delete(tab.id);
       pages.delete(tab.contentsId);
+      if (tab.preview) unbindBrowserWorkspacePreview(tab.page);
       if (active === tab) {
         active = [...tabs.values()].at(-1);
         tools.invalidate();
@@ -77,23 +87,36 @@ export function createBackgroundBrowser(options: {
       if (!tab.window.isDestroyed()) tab.window.destroy();
     }
 
-    function createTab(profile: Session) {
-      if (!downloadGuards.has(profile)) {
-        profile.on('will-download', denyDownload);
-        downloadGuards.add(profile);
+    function createTab(profile: Session, preview?: WorkspaceBrowserPreview) {
+      const releaseProfile = preview ? undefined : holdBrowserProfile(profile, 'background');
+      if (!preview && !releaseProfile) {
+        throw Object.assign(new Error('Browser data is being cleared. Retry after it finishes.'), { code: 'BROWSER_NOT_DISPATCHED' });
       }
-      const window = new BrowserWindow({
-        show: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
-        width: 1280, height: 800, useContentSize: true,
-        webPreferences: {
-          session: profile, sandbox: true, contextIsolation: true, nodeIntegration: false,
-          webSecurity: true, backgroundThrottling: false, offscreen: true, disableDialogs: true,
-          navigateOnDragDrop: false,
-        },
-      });
+      let window: BrowserWindow;
+      try {
+        if (!preview && !downloadGuards.has(profile)) {
+          profile.on('will-download', denyDownload);
+          downloadGuards.add(profile);
+        }
+        window = new BrowserWindow({
+          show: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
+          width: 1280, height: 800, useContentSize: true,
+          webPreferences: {
+            session: preview?.partition ?? profile, sandbox: true, contextIsolation: true, nodeIntegration: false,
+            webSecurity: true, backgroundThrottling: false, offscreen: true, disableDialogs: true, plugins: true,
+            navigateOnDragDrop: false,
+          },
+        });
+      } catch (error) {
+        releaseProfile?.();
+        throw error;
+      }
       const page = window.webContents;
-      const tab = { id: randomUUID(), window, page, contentsId: page.id, loading: false, failed: false };
+      if (releaseProfile) page.once('destroyed', releaseProfile);
+      const tab: TaskTab = { id: randomUUID(), window, page, contentsId: page.id, loading: false, failed: false, preview };
       tabs.set(tab.id, tab);
+      if (preview) bindBrowserWorkspacePreview(page, preview);
+      else registerBrowserAuthenticationPage(page, () => uses(tab));
       pages.set(tab.contentsId, page);
       privatePages.add(page);
       active = tab;
@@ -101,8 +124,15 @@ export function createBackgroundBrowser(options: {
       diagnostics.bind(page);
       page.setAudioMuted(true);
       page.setWindowOpenHandler(() => ({ action: 'deny' }));
-      page.on('will-frame-navigate', event => { if (!uses(tab) || !webAddress(event.url)) event.preventDefault(); });
-      page.on('will-redirect', event => { if (!uses(tab) || !webAddress(event.url)) event.preventDefault(); });
+      function allowNavigation(event: Electron.Event & {
+        url: string; isMainFrame: boolean; frame: Electron.WebFrameMain | null;
+      }) {
+        const permitted = preview ? workspacePreviewNavigation(page, event.url, event.isMainFrame) :
+          browserFrameNavigation(event.url, event.isMainFrame, event.frame);
+        if (!uses(tab) || !permitted) event.preventDefault();
+      }
+      page.on('will-frame-navigate', allowNavigation);
+      page.on('will-redirect', allowNavigation);
       page.on('will-prevent-unload', event => event.preventDefault());
       let answered: symbol | undefined;
       page.on('login', (event, _details, info, reply) => {
@@ -119,7 +149,7 @@ export function createBackgroundBrowser(options: {
           tab.failed = false;
           diagnostics.reset(page);
         }
-        if (tab === active) tools.invalidate(true);
+        if (tab === active) tools.invalidate(true, event.isSameDocument);
       });
       page.on('did-stop-loading', () => { tab.loading = false; });
       page.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
@@ -165,16 +195,16 @@ export function createBackgroundBrowser(options: {
       }
     }
 
-    async function open(url: string) {
-      if (!live || tabs.size >= options.maxTabs()) return;
-      const tab = createTab(options.profile());
+    async function open(url: string, preview?: WorkspaceBrowserPreview) {
+      if (!live || totalTabs() >= options.maxTabs()) return;
+      const tab = createTab(profile, preview);
       started = true;
       return load(tab, url);
     }
 
     const tools = browserTools({
       testing: false, background: true, workspaceFor: options.workspaceFor, get zh() { return options.language() === 'zh'; },
-      address, current,
+      address, pageAddress, current,
       currentTab: () => active && uses(active) ? summary(active) : undefined,
       tabs: () => [...tabs.values()].filter(uses).map(summary),
       canUseTabs: () => live,
@@ -185,8 +215,16 @@ export function createBackgroundBrowser(options: {
         return JSON.stringify({ ...tab, opened: true });
       },
       openTab: open,
+      async openWorkspacePage(grant) {
+        const preview = await prepareBrowserWorkspacePreview(grant);
+        grant.admit();
+        return open(preview.url, preview);
+      },
       async navigate(url) {
         if (!active) return;
+        if (active.preview) {
+          throw Object.assign(new Error('Open external destinations in a new tab.'), { code: 'BROWSER_NOT_DISPATCHED' });
+        }
         const tab = await load(active, url);
         if (!tab.ready) throw unconfirmed();
         return tab;
@@ -209,9 +247,10 @@ export function createBackgroundBrowser(options: {
         for (const tab of tabs.values()) remove(tab);
       },
       diagnostics: diagnostics.read,
+      networkIdle: diagnostics.idle,
     });
     return {
-      sessionId, tools, status: () => ({ tabCount: tabs.size, running: started }),
+      sessionId, tools, ownsTarget: (id: string) => tabs.has(id), status: () => ({ tabCount: tabs.size, running: started }),
       dispose() {
         live = false;
         tools.invalidate();
@@ -221,11 +260,12 @@ export function createBackgroundBrowser(options: {
   }
 
   function finishRun(runId: string) {
-    const run = runs.get(runId);
-    if (!run) return;
+    const profiles = runs.get(runId);
+    if (!profiles) return;
     runs.delete(runId);
-    for (const [ticket, owner] of tickets) if (owner === run) tickets.delete(ticket);
-    run.dispose();
+    const owners = new Set(profiles.values());
+    for (const [ticket, owner] of tickets) if (owners.has(owner)) tickets.delete(ticket);
+    for (const run of owners) run.dispose();
   }
 
   function invalidate() {
@@ -234,12 +274,25 @@ export function createBackgroundBrowser(options: {
 
   return {
     async prepare(input: unknown, job: DeviceJob) {
-      if (disposed) throw unavailable();
-      const run = runs.get(job.runId) ?? createRun(job.sessionId);
-      if (run.sessionId !== job.sessionId) throw unavailable();
-      runs.set(job.runId, run);
-      const proposal = await run.tools.prepare(input, job);
-      if (runs.get(job.runId) !== run) throw unavailable();
+      if (disposed || !input || typeof input !== 'object' || Array.isArray(input)) throw unavailable();
+      const { profile: profileName = defaultBrowserProfile, ...request } = input as Record<string, unknown>;
+      if (!isBrowserProfileName(profileName)) throw unavailable();
+      const scope = runs.get(job.runId) ?? new Map<string, ReturnType<typeof createRun>>();
+      runs.set(job.runId, scope);
+      let run = scope.get(profileName);
+      if (!run) {
+        let profile: Session;
+        try { profile = await options.profile(profileName); }
+        catch { throw unavailable(); }
+        if (disposed || runs.get(job.runId) !== scope) throw unavailable();
+        run = scope.get(profileName) ?? createRun(job.sessionId, profileName, profile,
+          () => [...scope.values()].reduce((total, entry) => total + entry.status().tabCount, 0));
+        scope.set(profileName, run);
+      }
+      if (run.sessionId !== job.sessionId || (typeof request.targetId === 'string' && !run.ownsTarget(request.targetId)))
+        throw unavailable();
+      const proposal = await run.tools.prepare(request, job);
+      if (runs.get(job.runId) !== scope) throw unavailable();
       tickets.set(proposal.id, run);
       const label = options.language() === 'zh' ? '后台浏览器' : 'Background browser';
       return { ...proposal, path: label + ' · ' + proposal.path };
@@ -255,7 +308,14 @@ export function createBackgroundBrowser(options: {
       tickets.delete(ticket);
     },
     finishRun, invalidate,
-    tabStatus(runId: string) { return runs.get(runId)?.status() ?? { tabCount: 0, running: false }; },
+    tabStatus(runId: string, profile?: string) {
+      const scope = runs.get(runId);
+      const entries = profile === undefined ? [...scope?.values() ?? []] : [scope?.get(profile)];
+      return entries.reduce((status, entry) => {
+        const next = entry?.status();
+        return { tabCount: status.tabCount + (next?.tabCount ?? 0), running: status.running || !!next?.running };
+      }, { tabCount: 0, running: false });
+    },
     requestStarted(details: Electron.OnBeforeRequestListenerDetails) {
       const page = details.webContentsId === undefined ? undefined : pages.get(details.webContentsId);
       if (page) diagnostics.begin(page, details);

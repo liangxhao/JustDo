@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
 import { app, session } from 'electron';
+import { browserProfile } from '../../src/main/browser/browser-profile.js';
 import { loadProxySettings } from '../../src/main/core/network/proxy.js';
 import type { ProxyLookup } from '../../src/node/network/proxy.js';
 
@@ -15,6 +16,18 @@ app.setPath('userData', __dirname);
 app.setPath('sessionData', __dirname);
 async function check() {
   await app.whenReady();
+  const browserDirectory = join(__dirname, 'browser');
+  const profile = browserProfile(browserDirectory);
+  const cookieUrl = 'https://browser-profile.invalid/';
+  if (process.argv.includes('--check-browser-profile')) {
+    const stored = await profile.cookies.get({ url: cookieUrl, name: 'fixture' });
+    assert.equal(stored[0]?.value, 'retained');
+    assert.deepEqual(await session.defaultSession.cookies.get({ url: cookieUrl, name: 'fixture' }), []);
+    return;
+  }
+  assert.equal(profile.getStoragePath(), join(browserDirectory, 'profile'));
+  assert.match(profile.getUserAgent(), /Chrome\/[\d.]+/);
+  assert.doesNotMatch(profile.getUserAgent(), /Electron\//);
   const partition = session.fromPartition('application-proxy');
   const visited: string[] = [];
   const servers = ['first', 'second'].map(name => createServer((req, res) => {
@@ -44,7 +57,7 @@ async function check() {
     assert.equal(await partition.resolveProxy('https://routing.invalid/other?query'), second);
 
     writeFileSync(join(__dirname, 'proxy.json'), JSON.stringify({ application: { mode: 'system' }, browser: { mode: 'direct' } }));
-    const proxies = await loadProxySettings(__dirname);
+    const proxies = await loadProxySettings(__dirname, browserDirectory);
     assert.equal(await (await fetch(service + '/models?query#ignored')).text(), 'first');
     const targets: unknown[] = [];
     const child = fork(join(__dirname, 'host.cjs'), [], {
@@ -58,6 +71,9 @@ async function check() {
     assert.equal(status, 0);
     assert.deepEqual(targets, [service + '/chat']);
     assert.deepEqual(visited, [service + '/models?query', service + '/chat?request=1']);
+    await profile.cookies.set({ url: cookieUrl, name: 'fixture', value: 'retained',
+      expirationDate: Date.now() / 1000 + 3600, secure: true });
+    await profile.cookies.flushStore();
   } finally {
     for (const server of servers) {
       server.closeAllConnections();

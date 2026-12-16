@@ -38,8 +38,8 @@ function findFileInput(inspect: typeof pageTask, task: PageTask, ref: string) {
   } };
   const registry = world.browserTargets;
   if (registry?.scope !== task.scope || registry.document !== document) return null;
-  const node = registry.references.get(ref)?.node;
-  return node instanceof HTMLInputElement && node.isConnected && node.ownerDocument === document &&
+  const node = registry.references.get(ref)?.node as HTMLInputElement | undefined;
+  return node?.localName === 'input' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && node.isConnected &&
     node.type === 'file' && !node.matches(':disabled') && !node.webkitdirectory ? node : null;
 }
 
@@ -75,7 +75,7 @@ export async function resolveBrowserFileInputReference(session: Debugger, frameI
     const task: PageTask = {
       id: randomUUID(), scope: reference.scope, url: reference.url,
       request: { action: 'click', ref: reference.ref },
-      approved: false, workspaceFiles: true, fileInput: {}, expires: Date.now() + 5000,
+      approved: false, workspaceFiles: true, extendedObservation: true, fileInput: {}, expires: Date.now() + 5000,
       testing: reference.testing, background: reference.background,
     };
     const expression = '(' + findFileInput.toString() + ')(' + inspectSource + ', ' +

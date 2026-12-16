@@ -5,11 +5,14 @@ import {
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { type ModelInfo, type PanelApp, type SelectedAttachment, Status } from '@shared/protocol.js';
-import type { RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
+import type { BrowserOpenTarget, RecordingOpenedRevision, RecordingReviewAction, RecordingReviewExport } from '@shared/browser/browser.js';
+import { localHtmlAddress, nativeHtmlInput } from '@shared/browser/local-html.js';
+import type { RecordingBodyDirection } from '@shared/browser/recording-network.js';
 import { defaultShortcuts, keyBinding } from '@shared/app/shortcuts.js';
 import type { Diagram } from '../../../../../../plugins/extensions/drawio/contracts.js';
 import { usePreferences } from '@/services/rendererPreferences';
-import { AddressBar, BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from '@/features/browser/BrowserPanel';
+import { BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from '@/features/browser/BrowserPanel';
+import { AddressBar } from '@/features/browser/BrowserAddressBar';
 import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
 import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
@@ -69,14 +72,22 @@ function replaceInOrder(order: string[], previous: string, next: string) {
     order.includes(next) ? order : [...order, next];
 }
 
+function insertTab(order: string[], next: string, after?: string) {
+  const remaining = order.filter(id => id !== next);
+  const index = after === undefined ? -1 : remaining.indexOf(after);
+  return index < 0 ? [...remaining, next] : remaining.toSpliced(index + 1, 0, next);
+}
+
 interface Props {
   fileRequest?: WorkspaceFileRequest & { review?: true };
   onFileOpened(): void;
   summaryRequest?: SummaryTab;
   onSummaryOpened(): void;
   onOpenSummaryFile(path: string): void;
-  browserRequest?: { url: string };
-  onBrowserOpened(request: { url: string }): void;
+  browserRequest?: { target: BrowserOpenTarget };
+  onBrowserOpened(request: { target: BrowserOpenTarget }): void;
+  recordingRequest?: RecordingOpenedRevision;
+  onRecordingOpened(revision: RecordingOpenedRevision): void;
   state: Snapshot;
   sessionId: string;
   model: ModelInfo;
@@ -150,7 +161,7 @@ const releasePages = () => window.harness.browser.action('dispose').then(() => t
 
 export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onDraw, onOpenDiagram, onPlugins,
   drawing, onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
-  onOpenSummaryFile, browserRequest, onBrowserOpened,
+  onOpenSummaryFile, browserRequest, onBrowserOpened, recordingRequest, onRecordingOpened,
   onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
   const { shortcuts, browserTabLimit } = usePreferences();
@@ -158,16 +169,46 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const revealedBrowserTab = useRef<string>(undefined);
   const [active, setActive] = useState<Page>(firstHome);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [openedRevision, setOpenedRevision] = useState<{ workspace: string | undefined; revision: RecordingOpenedRevision }>();
+  const savedReview = openedRevision?.workspace === model.workspace && openedRevision?.revision.source.sessionId === sessionId
+    ? openedRevision.revision : undefined;
+  const showingReview = reviewOpen && (!openedRevision || !!savedReview);
+  const reviewData = savedReview?.recording ?? browser?.demonstration;
+  const savedSource = savedReview?.source;
+  const currentReviewScope = useRef<symbol>();
+  useLayoutEffect(() => {
+    currentReviewScope.current = Symbol();
+    return () => { currentReviewScope.current = undefined; };
+  }, [sessionId, model.workspace]);
+  useLayoutEffect(() => {
+    if (!openedRevision || savedReview) return;
+    setOpenedRevision(undefined);
+    setReviewOpen(false);
+  }, [openedRevision, savedReview]);
   const recordingId = browser?.demonstration.id ?? 0;
-  const recording = browser?.demonstration.recording;
-  const reviewRecording = useCallback((action: RecordingReviewAction) =>
-    window.harness.browser.reviewRecording({ sessionId, recordingId }, action).catch(() => false), [sessionId, recordingId]);
-  const previewRecording = useCallback((step: number) =>
-    window.harness.browser.picture({ sessionId, recordingId }, step).catch(() => undefined), [sessionId, recordingId]);
-  const attachRecording = useCallback((steps: number[]) =>
-    window.harness.browser.pictures({ sessionId, recordingId }, steps).catch(() => undefined), [sessionId, recordingId]);
+  const recording = !savedReview && browser?.demonstration.recording;
+  const reviewRecording = useCallback(async (action: RecordingReviewAction) => {
+    if (!savedSource) return window.harness.browser.reviewRecording({ sessionId, recordingId }, action).catch(() => false);
+    if (savedReview?.readOnly) return false;
+    if (action === 'clear') return true;
+    setOpenedRevision(current => {
+      if (!current || current.revision.source !== savedSource) return current;
+      const { revision } = current;
+      const steps = revision.recording.steps.filter(step => step.id !== action.id && step.relatedStep !== action.id);
+      const requests = revision.recording.requests.filter(row => row.id !== action.id);
+      return { ...current, revision: { ...revision, recording: { ...revision.recording, steps, requests } } };
+    });
+    return true;
+  }, [savedReview?.readOnly, savedSource, sessionId, recordingId]);
+  const previewRecording = useCallback((step: number) => savedSource ? Promise.resolve(undefined) :
+    window.harness.browser.picture({ sessionId, recordingId }, step).catch(() => undefined), [savedSource, sessionId, recordingId]);
+  const attachRecording = useCallback((steps: number[]) => savedSource ? Promise.resolve(undefined) :
+    window.harness.browser.pictures({ sessionId, recordingId }, steps).catch(() => undefined), [savedSource, sessionId, recordingId]);
   const exportRecording = useCallback((selection: RecordingReviewExport) =>
-    window.harness.browser.exportRecording({ sessionId, recordingId }, selection).catch(() => undefined), [sessionId, recordingId]);
+    window.harness.browser.exportRecording(savedSource ?? { sessionId, recordingId }, selection).catch(() => undefined),
+  [savedSource, sessionId, recordingId]);
+  const readRecordingBody = useCallback((row: number, direction: RecordingBodyDirection) =>
+    window.harness.browser.recordingBody(savedSource ?? { sessionId, recordingId }, row, direction), [savedSource, sessionId, recordingId]);
   const [homes, setHomes] = useState<HomeTab[]>([firstHome]);
   const homeSequence = useRef(1);
   const [order, setOrder] = useState<string[]>([firstHome]);
@@ -222,6 +263,18 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   const resizeCleanup = useRef<() => void>();
   const [workbenchWidth, setWorkbenchWidth] = useState(0);
   const root = useRef<HTMLElement>(null);
+  const showRecording = useCallback((revision?: RecordingOpenedRevision) => {
+    onWorkspaceNavigation();
+    setOpenedRevision(revision ? { workspace: model.workspace, revision } : undefined);
+    setReviewOpen(true);
+    setActive('recording');
+    requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-panel-tab=recording]')?.focus());
+  }, [model.workspace, onWorkspaceNavigation]);
+  useLayoutEffect(() => {
+    if (!visible || hidden || !recordingRequest) return;
+    showRecording(recordingRequest);
+    onRecordingOpened(recordingRequest);
+  }, [recordingRequest, visible, hidden, showRecording, onRecordingOpened]);
   const mounted = useRef(false);
   const [browserFailed, setBrowserFailed] = useState(false);
   const [capacityWarning, showCapacityWarning] = useState(false);
@@ -266,11 +319,11 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   };
   const canAddHome = homes.length + (browser?.tabs.length ?? 0) < browserTabLimit;
   useEffect(() => { if (canAddHome) showCapacityWarning(false); }, [canAddHome]);
-  const openHome = useCallback(() => {
+  const openHome = useCallback((after?: string) => {
     if (!canAddHome) { showCapacityWarning(true); return; }
     const id: HomeTab = `home:${++homeSequence.current}`;
     setHomes(current => [...current, id]);
-    setOrder(current => [...current, id]);
+    setOrder(current => insertTab(current, id, after));
     setActive(id);
     requestAnimationFrame(() => root.current?.querySelector<HTMLInputElement>('#launch-url')?.focus());
   }, [canAddHome]);
@@ -327,7 +380,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [visible, hidden, model.model, onReveal, shortcuts, open, openHome, onWorkspaceNavigation]);
-  const navigate = useCallback(async (url: string) => {
+  const navigate = useCallback(async (target: BrowserOpenTarget) => {
     const source = activePage.current;
     if (navigation.current.has(source)) return;
     if (!isHome(source) && !canAddHome) { showCapacityWarning(true); return; }
@@ -340,8 +393,12 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         if (!await pagesReleased) { if (mounted.current) setBrowserFailed(true); return; }
       }
       if (!mounted.current) return;
-      const id = await window.harness.browser.open(url);
-      if (!id || !mounted.current) return;
+      const id = await window.harness.browser.open(target);
+      if (!mounted.current) return;
+      if (!id) {
+        if (typeof target !== 'string' || localHtmlAddress(target) || nativeHtmlInput(target)) setBrowserFailed(true);
+        return;
+      }
       if (isHome(source)) replaceHome(source, 'browser:' + id);
       if (activePage.current === source) setActive('browser');
     } catch {
@@ -353,7 +410,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   useEffect(() => {
     if (!browserRequest || !visible || hidden) return;
     onBrowserOpened(browserRequest);
-    void navigate(browserRequest.url);
+    void navigate(browserRequest.target);
   }, [browserRequest, visible, hidden, navigate, onBrowserOpened]);
 
   const navigateFromLauncher = (url: string) => {
@@ -419,17 +476,39 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     id: 'drawio', title: 'Draw.io', tool: 'drawio', icon: <DrawioIcon />,
     select: () => setActive('drawio'), close: drawing.close,
   });
-  if (reviewOpen && (!recording || active === 'recording')) descriptors.push({
+  if (showingReview && (!recording || active === 'recording')) descriptors.push({
     id: 'recording', tool: 'recording', title: t.recording, icon: <VideoCameraIcon />,
-    select: () => setActive('recording'), close: () => setReviewOpen(false),
+    select: () => setActive('recording'), close: () => { setReviewOpen(false); setOpenedRevision(undefined); },
   });
   for (const site of browser?.tabs ?? []) {
-    const title = site.title || new URL(site.url).host || t.browser;
+    const id = 'browser:' + site.id;
+    const title = site.customTitle || site.title || new URL(site.url).host || t.browser;
     descriptors.push({
-      id: 'browser:' + site.id, browserId: site.id, tool: 'browser', icon: <BrowserSiteIcon faviconUrl={site.faviconUrl} />,
+      id, browserId: site.id, tool: 'browser', icon: <BrowserSiteIcon faviconUrl={site.faviconUrl} url={site.url} />,
       title, detail: title + '\n' + site.url,
       select: () => { void window.harness.browser.action('select', site.id); setActive('browser'); },
       close: () => window.harness.browser.action('close', site.id),
+      browserActions: {
+        canAdd: canAddHome,
+        muted: !!site.muted,
+        newRight: () => { onWorkspaceNavigation(); openHome(id); },
+        reload: () => window.harness.browser.action('reload', site.id),
+        duplicate: async () => {
+          if (!canAddHome) return;
+          onWorkspaceNavigation();
+          const current = activePage.current;
+          const copy = await window.harness.browser.duplicate(site.id);
+          if (!copy || !mounted.current) return;
+          setOrder(order => insertTab(order, 'browser:' + copy, id));
+          if (activePage.current === current) setActive('browser');
+        },
+        copyUrl: () => navigator.clipboard.writeText(site.url),
+        openExternal: () => localHtmlAddress(site.url)
+          ? window.harness.browser.action('open-local-external', site.id)
+          : window.harness.openSystemBrowserLink(site.url),
+        rename: title => window.harness.browser.action({ type: 'rename', title }, site.id),
+        toggleMute: () => window.harness.browser.action({ type: 'mute', muted: !site.muted }, site.id),
+      },
     });
   }
   for (const tab of tabs) {
@@ -559,20 +638,26 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         </div>}
         {!!browser?.tabs.length && <div className="panel-page" data-tool="browser" hidden={page !== 'browser'}>
           <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'} sessionId={state.sessionId} control={browserControl}
-            onRecordingReview={() => {
-              onWorkspaceNavigation();
-              setReviewOpen(true);
-              setActive('recording');
-              requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('[data-panel-tab=recording]')?.focus());
-            }}
+            onRecordingReview={() => showRecording()}
+            onOpenRecording={sessionId ? async () => {
+              const scope = currentReviewScope.current;
+              const opened = await window.harness.browser.openRecordingRevision(sessionId).catch(() => null);
+              if (!scope || currentReviewScope.current !== scope) return 'cancelled';
+              if (!opened) return opened === null ? 'failed' : 'cancelled';
+              showRecording(opened);
+              return 'opened';
+            } : undefined}
             onSettings={onBrowserSettings} onDraft={(value, images) => {
               maximize(false);
               onDraft(value, images);
             }} />
         </div>}
-        {reviewOpen && browser && <div className="panel-page" data-tool="recording" hidden={page !== 'recording' || recording}>
-          <BrowserRecordingReview key={recordingId} recording={browser.demonstration} act={reviewRecording}
-            exportRecording={model.workspace && model.execution?.workspaceAccess !== 'read' ? exportRecording : undefined}
+        {showingReview && reviewData && <div className="panel-page" data-tool="recording" hidden={page !== 'recording' || recording}>
+          <BrowserRecordingReview key={savedSource?.revisionToken ?? recordingId}
+            recording={reviewData} initialRevision={savedReview}
+            readOnly={savedReview?.readOnly} act={reviewRecording}
+            exportRecording={!savedReview?.readOnly && model.workspace && model.execution?.workspaceAccess !== 'read' ? exportRecording : undefined}
+            readBody={readRecordingBody}
             preview={previewRecording} attach={attachRecording} onClose={() => { onWorkspaceNavigation(); void closeTabs(['recording']); }}
             onDraft={(value, images) => { maximize(false); onDraft(value, images); void reviewRecording('clear'); }} />
         </div>}

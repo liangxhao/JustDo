@@ -47,6 +47,7 @@ export function writeDocument(filename: string, content: string | Uint8Array, cu
   return ordered(filename, () => commit(filename, content, current));
 }
 
-export function withJsonFile<T>(filename: string, operation: (save: (value: unknown) => Promise<void>) => Promise<T>) {
-  return ordered(filename, () => operation(value => commit(filename, JSON.stringify(value))));
+export function withJsonFile<T>(filename: string,
+  operation: (save: (value: unknown, current?: () => boolean) => Promise<void>) => Promise<T>) {
+  return ordered(filename, () => operation((value, current) => commit(filename, JSON.stringify(value), current)));
 }

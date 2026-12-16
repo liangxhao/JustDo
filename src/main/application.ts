@@ -29,6 +29,8 @@ import { flushFileWrites, replaceFile, writeDocument } from './storage/replace-f
 import { sessionGroups } from './ipc/cowork/groups.js';
 import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../shared/browser/browser-link.js';
 import { connectBrowser } from './browser/browser.js';
+import { prepareBrowserAuthenticationTransport, stopBrowserAuthenticationTransport } from './browser/authentication/browserAuthenticationTransport.js';
+import { browserRecordingOrigins, browserRecordingRoot } from './browser/recording/browser-recording-origins.js';
 import { connectChromeControl } from './browser/agent/chrome-control.js';
 import { createBrowserWorkspaceFiles } from './browser/agent/browser-workspace-files.js';
 import type { BrowserWorkspaceFor } from './browser/agent/browser-tools.js';
@@ -401,13 +403,22 @@ async function connectRenderer() {
     if (!workspace || !identity || workspaceSession !== job.sessionId || !child?.connected || !jobs.isCurrent(job))
       throw Object.assign(new Error('Select a workspace in the current conversation before using browser file actions.'),
         { code: 'BROWSER_FILE_UNAVAILABLE' });
+    const workspaceCurrent = () => !closing && !switching && host === child && child.connected &&
+      workspaceSession === job.sessionId && identity === workspaceIdentity() && models.workspace === workspace;
     return createBrowserWorkspaceFiles({
-      workspace,
-      current: () => !closing && !switching && host === child && identity === workspaceIdentity() &&
-        models.workspace === workspace && jobs.isCurrent(job) && current(),
+      workspace, workspaceCurrent,
+      current: () => workspaceCurrent() && jobs.isCurrent(job) && current(),
       canWrite: jobs.canWriteWorkspace(job) && models.info().execution?.workspaceAccess !== 'read',
     });
   };
+  const recordingOrigins = browserRecordingOrigins(layout.browser);
+  function recordingSession(sessionId: string, current: () => boolean) {
+    const child = host;
+    const identity = workspaceIdentity();
+    if (switching || closing || !child?.connected || !identity || workspaceSession !== sessionId) return;
+    return { child, current: () => !switching && !closing && child === host && child.connected &&
+      workspaceIdentity() === identity && current() };
+  }
   const browser = connectBrowser(win, listen, layout.browser, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
@@ -416,17 +427,34 @@ async function connectRenderer() {
     }, () => control.embeddedChanged(), {
       started: details => control.backgroundNetwork.started(details),
       finished: details => control.backgroundNetwork.finished(details),
-    }, workspaceFor, (sessionId, current) => {
-      const workspace = models.workspace;
-      const identity = workspaceIdentity();
-      const child = host;
-      if (!workspace || !identity || workspaceSession !== sessionId || !child?.connected) return;
-      const canWrite = () => models.info().execution?.workspaceAccess !== 'read';
-      return createBrowserWorkspaceFiles({
-        workspace, canWrite: canWrite(),
-        current: () => !closing && !switching && host === child && child.connected && identity === workspaceIdentity() &&
-          models.workspace === workspace && canWrite() && current(),
-      });
+    }, workspaceFor, {
+      scope: (sessionId, current) => recordingSession(sessionId, current)?.current,
+      workspace(sessionId, current, write) {
+        const workspace = models.workspace;
+        const session = recordingSession(sessionId, current);
+        if (!workspace || !session) return;
+        const canWrite = () => models.info().execution?.workspaceAccess !== 'read';
+        const valid = () => session.current() && models.workspace === workspace && (!write || canWrite());
+        const profile = write && models.partition(false);
+        const origin = profile && browserRecordingRoot(workspace);
+        return { root: workspace, current: valid, files: createBrowserWorkspaceFiles({ workspace, canWrite: canWrite(), current: valid }),
+          ...(profile && origin && { remember: (reference: string) =>
+            recordingOrigins.remember({ profile, sessionId, reference }, origin, valid) }) };
+      },
+      async history(sessionId, messageId, reference, current) {
+        const session = recordingSession(sessionId, current);
+        const profile = models.partition(false);
+        if (!session || !profile) return null;
+        const origin = await recordingOrigins.original({ profile, sessionId, reference }, session.current, async () => {
+          try { await request(session.child, { type: 'recordingReference', sessionId, messageId, reference }); return true; }
+          catch { return false; }
+        });
+        return origin ? { root: origin.workspace, current: origin.current,
+          files: createBrowserWorkspaceFiles({ workspace: origin.workspace, canWrite: false, current: origin.current }) } : origin;
+      },
+    }, async (workspace, path) => {
+      const lease = await files.access(workspace, path);
+      return lease?.current() ? lease.file : undefined;
     });
   const control = connectChromeControl({
     win, listen, embedded: browser, browserDirectory: layout.browser, workspaceFor,
@@ -440,7 +468,10 @@ async function connectRenderer() {
     withdraw: ticket => jobs.withdraw(ticket),
   });
   syncBrowser = id => { browser.sync(id); control.sync(id); };
-  disposeBrowserControl = control.dispose;
+  disposeBrowserControl = async () => {
+    try { await control.dispose(); }
+    finally { await browser.flushProfile(); }
+  };
   listen(BrowserLinkChannel, openSystemBrowserLink);
   listen(ChromeBrowserLinkChannel, openChromeBrowserLink);
   jobs = deviceJobs(control, drawingControl(win, listen, () => preferences.language()));
@@ -865,7 +896,9 @@ async function quit(code: number) {
   extensions?.cancelAuthorization();
   editor?.close();
   try {
-    await Promise.all([shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.()]);
+    await Promise.all([
+      shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(),
+    ]);
   } finally {
     app.exit(code);
   }
@@ -929,9 +962,10 @@ async function start(test?: DesktopTest) {
       win.focus();
     }
   });
+  await prepareBrowserAuthenticationTransport();
   await app.whenReady();
   trustSystemCertificates();
-  proxies = await loadProxySettings(layout.settings);
+  proxies = await loadProxySettings(layout.settings, layout.browser);
   commandSandbox = await loadCommandSandbox(layout.settings, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
   runtimeSettings = await loadRuntimeSettings(layout.settings);
   outboundHeaders = await loadOutboundHeaders(layout.settings);
