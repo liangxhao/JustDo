@@ -5,12 +5,14 @@ import path from 'node:path';
 import type { AuthProfile } from '../../../../shared/app/auth';
 import { HTTP_HEADER_VALUE_PATTERN } from '../../../../shared/plugins/outboundHeaderPolicy';
 import type { AuthenticatedLogin, CredentialUpdate } from './loginSdkAdapter';
+import { isMtokenExpired, parseMtokenExpiry } from './mtokenExpiry';
 
 const MAX_FILE_BYTES = 256 * 1024;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const UNSAFE_VALUE = /[\u0000-\u001f\u007f]/;
 const RESERVED_HEADERS = new Set([
   'mtoken',
+  'mtokenexpiresat',
   'x-user-account',
   'x-access-jwt',
   'authorization',
@@ -37,6 +39,7 @@ export type StoredLogin = Readonly<{
   credentialVersion: string;
   profile: AuthProfile;
   mtoken: string;
+  mtokenExpiresAt?: number;
   cookie?: string;
   values: Record<string, unknown>;
 }>;
@@ -60,6 +63,12 @@ function avatarUrl(value: unknown): string | undefined {
   }
 }
 
+function requireFutureMtokenExpiry(value: unknown): number {
+  const timestamp = parseMtokenExpiry(value);
+  if (timestamp === undefined || isMtokenExpired(timestamp)) throw new LoginStorageError();
+  return timestamp;
+}
+
 function inspect(values: Record<string, unknown>): StoredLogin {
   const mtoken = requiredString(values.mtoken, 32_768);
   const account = requiredString(values['X-User-Account'], 512);
@@ -73,6 +82,7 @@ function inspect(values: Record<string, unknown>): StoredLogin {
   const avatar = avatarUrl(values.avatarUrl);
   const rawCookie = values['X-Cookie'];
   const cookie = typeof rawCookie === 'string' && !UNSAFE_VALUE.test(rawCookie) ? rawCookie.trim() : '';
+  const mtokenExpiresAt = parseMtokenExpiry(values.mtokenExpiresAt);
   return {
     identity: createHash('sha256')
       .update(JSON.stringify([mtoken, account]))
@@ -80,6 +90,7 @@ function inspect(values: Record<string, unknown>): StoredLogin {
     credentialVersion: createHash('sha256').update(JSON.stringify(values)).digest('hex'),
     profile: { account, displayName, ...(avatar ? { avatarUrl: avatar } : {}) },
     mtoken,
+    ...(mtokenExpiresAt !== undefined ? { mtokenExpiresAt } : {}),
     ...(cookie ? { cookie } : {}),
     values,
   };
@@ -135,6 +146,7 @@ export class LoginUserInfoStore {
       'X-User-Account': requiredString(session.account, 512),
       loginTime: new Date().toISOString(),
     };
+    if (session.mtokenExpiresAt !== undefined) values.mtokenExpiresAt = requireFutureMtokenExpiry(session.mtokenExpiresAt);
     applyHeaders(values, session.headerValues);
     if (session.displayName !== undefined) {
       if (typeof session.displayName !== 'string' || session.displayName.length > 512)
@@ -156,7 +168,11 @@ export class LoginUserInfoStore {
     delete values['X-ACCESS-JWT'];
     // Drop retired metadata when updating an older login file.
     delete values.cookieExpiresAt;
-    if (update.mtoken !== undefined) values.mtoken = requiredString(update.mtoken, 32_768);
+    if (update.mtoken !== undefined) {
+      values.mtoken = requiredString(update.mtoken, 32_768);
+      if (values.mtoken !== current.mtoken) delete values.mtokenExpiresAt;
+    }
+    if (update.mtokenExpiresAt !== undefined) values.mtokenExpiresAt = requireFutureMtokenExpiry(update.mtokenExpiresAt);
     applyHeaders(values, update.headerValues);
     return this.write(values);
   }

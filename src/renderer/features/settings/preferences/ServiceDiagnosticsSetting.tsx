@@ -82,6 +82,7 @@ const reasonLabels = new Map([
   ['login-invalid-fields', 'serviceDiagnosticsLoginUnavailable'],
   ['login-invalid-json', 'serviceDiagnosticsLoginUnavailable'],
   ['login-missing', 'serviceDiagnosticsLoginUnavailable'],
+  ['login-expired', 'serviceDiagnosticsLoginUnavailable'],
   ['login-read-failed', 'serviceDiagnosticsLoginUnavailable'],
   ['login-suspended', 'serviceDiagnosticsLoginUnavailable'],
   ['login-too-large', 'serviceDiagnosticsLoginUnavailable'],

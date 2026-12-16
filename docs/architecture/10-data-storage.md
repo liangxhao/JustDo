@@ -91,12 +91,12 @@ MCP 配置变更跨越 `mcp_servers` 与原生配置应用，不能用数据库�
 
 账号模板不新增 SQLite 表或 Redux slice。LoginUserInfoStore 使用统一路径解析器，在
 `<appData>/<productName>/<directoryName>/<userInfoFileName>` 原子保存 mtoken、账号、工具 Header 值、
-可选显示资料和 Cookie 过期时间；默认与 userData 同目录，隔离开发 userData 下则不移动该文件。
+可选显示资料和 mtoken 的重新登录期限。默认与 userData 同目录，隔离开发 userData 下则不移动该文件。
 
 目录名与用户信息文件名由 `src/config/loginStorage.ts` 的 `LOGIN_STORAGE_CONFIG` 分别
 配置，实际名称以构建配置为准；更改后不自动迁移或回退读取旧文件。
 历史迁移及中断恢复均排除 `directoryName` 配置的整个登录目录，保留原位及其中的所有文件。
-Cookie 更新合并当前文件而保留长期 mtoken；账号替换先删除旧文件并完成退出刷新，
+Cookie 更新合并当前文件而保留长期 mtoken 和期限，mtoken 轮换时一并更新期限。账号替换先删除旧文件并完成退出刷新，
 退出只删除用户信息文件，保留目录及其他文件。
 
 SDK 派生 JWT 不回写，继续由原有私有凭据快照与 SecretRef 管理。

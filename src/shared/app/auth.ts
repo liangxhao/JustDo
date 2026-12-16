@@ -60,6 +60,8 @@ export type AuthState = Readonly<{
   loginPhase: (typeof AuthLoginPhase)[keyof typeof AuthLoginPhase] | null;
   syncStatus: (typeof AuthSyncStatus)[keyof typeof AuthSyncStatus];
   profile: AuthProfile | null;
+  /** Display-only initial after verified expiry; the account itself is signed out. */
+  expiredAvatarInitial: string | null;
   errorCode: AuthErrorCode | null;
 }>;
 
@@ -86,5 +88,6 @@ export const INITIAL_AUTH_STATE: AuthState = {
   loginPhase: null,
   syncStatus: AuthSyncStatus.Idle,
   profile: null,
+  expiredAvatarInitial: null,
   errorCode: null,
 };

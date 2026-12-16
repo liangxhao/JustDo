@@ -32,6 +32,7 @@ export const BuiltinModelAuthDiagnosticReason = {
   LoginTooLarge: 'login-too-large',
   LoginInvalidJson: 'login-invalid-json',
   LoginInvalidFields: 'login-invalid-fields',
+  LoginExpired: 'login-expired',
   LoginReadFailed: 'login-read-failed',
   LoginSuspended: 'login-suspended',
   UrlInvalid: 'url-invalid',

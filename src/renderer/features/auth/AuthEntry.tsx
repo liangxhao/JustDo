@@ -1,17 +1,14 @@
-/// <reference lib="es2022.intl" />
-
 import './AuthEntry.css';
 
 import { ArrowRightEndOnRectangleIcon, ArrowRightStartOnRectangleIcon, UserIcon } from '@heroicons/react/24/outline';
 import { AuthErrorCode, AuthLoginPhase, AuthOperation, AuthStatus, AuthSyncStatus } from '@shared/app/auth';
+import { getAuthAvatarInitial } from '@shared/app/authAvatar';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { i18nService } from '@/services/i18n';
 
 import { useAuth } from './useAuth';
-
-const accountNameSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 const ERROR_KEYS: Record<AuthErrorCode, string> = {
   [AuthErrorCode.SdkUnavailable]: 'authSdkUnavailable',
@@ -35,8 +32,11 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
   const [menuPosition, setMenuPosition] = useState({ left: 0, top: 0 });
   const busy = loading || state.operation !== AuthOperation.Idle;
   const hasAccount = state.status !== AuthStatus.SignedOut;
+  const expired = state.expiredAvatarInitial !== null;
+  const expiryPrompt = expired ? i18nService.t('authSessionExpired') : undefined;
   const syncFailed = state.syncStatus === AuthSyncStatus.Failed;
-  const hasMenu = hasAccount || syncFailed;
+  const hasMenu = !expired && (hasAccount || syncFailed);
+  const menuOpen = hasMenu && open;
   const signingOut = state.operation === AuthOperation.Logout;
   const loginPhase = state.status === AuthStatus.SignedIn ? null : state.loginPhase;
   const accountPendingLabel = loading
@@ -45,15 +45,16 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
       ? i18nService.t('authSigningOut')
       : null;
   const completingLogin = loginPhase === AuthLoginPhase.Completing;
-  const showSpinner = Boolean(accountPendingLabel) || completingLogin;
+  const showSpinner = !expired && (Boolean(accountPendingLabel) || completingLogin);
   const progressMessage = accountPendingLabel ?? (loginPhase
     ? i18nService.t(completingLogin ? 'authSigningIn' : 'authAwaitingLogin')
     : undefined);
-  const showLoginText = compact && !hasMenu && !showSpinner;
+  const showLoginText = compact && !expired && !hasMenu && !showSpinner;
   const accountName = state.profile?.displayName.trim() || state.profile?.account.trim() || '';
-  const label = accountPendingLabel ?? (accountName || i18nService.t(hasMenu ? 'authAccountMenu' : 'authLogin'));
-  const initial = accountNameSegmenter.segment(accountName)[Symbol.iterator]().next()
-    .value?.segment;
+  const entryLabel = i18nService.t(hasMenu ? 'authAccountMenu' : 'authLogin');
+  const label = accountPendingLabel ?? expiryPrompt ?? (accountName || entryLabel);
+  const accessibleLabel = (expired ? progressMessage ?? expiryPrompt : accountPendingLabel) ?? entryLabel;
+  const initial = state.expiredAvatarInitial ?? getAuthAvatarInitial(accountName);
   const subtitle = state.syncStatus === AuthSyncStatus.Pending
     ? 'authSyncPending'
     : state.status === AuthStatus.LocalCredentials
@@ -62,6 +63,11 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
 
   useEffect(() => {
     if (!open) return;
+    if (!hasMenu) {
+      setOpen(false);
+      if (document.activeElement === document.body) button.current?.focus();
+      return;
+    }
     const clickOutside = (event: MouseEvent) => {
       if (
         event.target instanceof Node &&
@@ -85,10 +91,10 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
       document.removeEventListener('mousedown', clickOutside);
       document.removeEventListener('keydown', keydown);
     };
-  }, [open]);
+  }, [hasMenu, open]);
 
   useEffect(() => {
-    if (!open || !compact) return;
+    if (!menuOpen || !compact) return;
     const updatePosition = () => {
       const avatar = button.current?.getBoundingClientRect();
       if (!avatar) return;
@@ -106,7 +112,7 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
       window.removeEventListener('resize', updatePosition);
       document.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, compact, busy, errorCode, hasAccount, state.syncStatus]);
+  }, [menuOpen, compact, busy, errorCode, hasAccount, state.syncStatus]);
 
   const runAccountAction = async (action: typeof login, closeMenu = true) => {
     if (closeMenu) setOpen(false);
@@ -118,7 +124,13 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
     }
   };
 
-  const panel = open ? (
+  const handleEntryClick = () => {
+    if (busy) return;
+    if (hasMenu) setOpen(value => !value);
+    else void runAccountAction(login);
+  };
+
+  const panel = menuOpen ? (
     <div
       id={menuId}
       ref={menu}
@@ -191,13 +203,15 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
         type="button"
         className={`auth-entry-button flex min-w-0 items-center text-secondary transition-colors hover:bg-surface hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${compact ? 'h-9 w-9 justify-center rounded-xl' : 'w-full gap-2 rounded-lg px-2 py-2 text-left'}`}
         data-login-phase={loginPhase ?? undefined}
-        disabled={busy}
+        data-expired={expired || undefined}
+        disabled={busy && !expired}
+        aria-disabled={busy && expired ? true : undefined}
         aria-busy={progressMessage ? true : undefined}
-        aria-label={accountPendingLabel ?? i18nService.t(hasMenu ? 'authAccountMenu' : 'authLogin')}
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        title={progressMessage ?? (hasAccount ? `${label} · ${i18nService.t(subtitle)}` : label)}
-        onClick={hasMenu ? () => setOpen(value => !value) : () => void runAccountAction(login)}
+        aria-label={accessibleLabel}
+        aria-expanded={hasMenu ? menuOpen : undefined}
+        aria-controls={menuOpen ? menuId : undefined}
+        title={expired ? undefined : progressMessage ?? (hasAccount ? `${label} · ${i18nService.t(subtitle)}` : label)}
+        onClick={handleEntryClick}
       >
         {showSpinner ? (
           <span
@@ -207,30 +221,39 @@ export default function AuthEntry({ compact = false }: { compact?: boolean }) {
             <span className="auth-entry-button__spinner" />
             {signingOut && <ArrowRightStartOnRectangleIcon className="h-3 w-3 text-primary" />}
           </span>
-        ) : hasAccount ? (
+        ) : hasAccount || expired ? (
           <span
             aria-hidden="true"
             className={`auth-entry-button__avatar inline-flex shrink-0 items-center justify-center rounded-full font-semibold leading-none ${compact ? 'h-6 w-6 text-xs' : 'h-7 w-7 text-sm'}`}
           >
-            {initial ?? <UserIcon className="h-3.5 w-3.5" />}
+            {initial || <UserIcon className="h-3.5 w-3.5" />}
+            {expired && <span className="auth-entry-button__expiry-mark">!</span>}
           </span>
         ) : !showLoginText ? (
           <ArrowRightEndOnRectangleIcon aria-hidden="true" className="h-7 w-7 shrink-0" />
         ) : null}
-        <span className={compact && (hasMenu || showSpinner) ? 'sr-only' : 'min-w-0'}>
+        <span className={compact && (hasMenu || showSpinner || expired) ? 'sr-only' : 'min-w-0'}>
           <span
             className={`block truncate ${showLoginText ? 'text-xs font-normal leading-4' : 'text-sm font-medium'}`}
-            title={label}
+            title={expired ? undefined : label}
           >
             {label}
           </span>
-          {!accountPendingLabel && (hasAccount || busy) && (
+          {!accountPendingLabel && (hasAccount || progressMessage) && (
             <span className={compact ? 'sr-only' : 'block truncate text-xs text-secondary'}>
               {progressMessage ?? i18nService.t(subtitle)}
             </span>
           )}
         </span>
       </button>
+      {!busy && expiryPrompt && (
+        <span
+          role="tooltip"
+          className={`auth-entry-expiry-tooltip z-[100] rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs text-foreground shadow-xl ${compact ? 'auth-entry-expiry-tooltip--rail' : ''}`}
+        >
+          {expiryPrompt}
+        </span>
+      )}
       <span role="status" className="sr-only">
         {progressMessage}
       </span>

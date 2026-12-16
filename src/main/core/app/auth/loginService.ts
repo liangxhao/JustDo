@@ -11,17 +11,21 @@ import {
   AuthSyncStatus,
   INITIAL_AUTH_STATE,
 } from '../../../../shared/app/auth';
+import { getAuthAvatarInitial } from '../../../../shared/app/authAvatar';
 import { BuiltinModelAuthDiagnosticReason } from '../../../providers/builtinModelAuthDiagnostics';
 import { requiresBuiltinModelUserAction } from '../../../providers/builtinModelTokenExchange';
 import { getOutboundCookieBinding } from '../../network/outboundHeaderPolicyConfig';
 import {
   type CredentialUpdate,
+  LOGIN_SDK_SESSION_EXPIRED,
   type LoginSdkAdapter,
+  type LoginSdkRefreshResult,
   type LoginSdkRestoreResult,
   LoginSdkRestoreStatus,
   LoginSdkStatus,
 } from './loginSdkAdapter';
 import { isValidLoginCookie, LoginStorageError, LoginUserInfoStore, type StoredLogin } from './loginUserInfoStore';
+import { isMtokenExpired } from './mtokenExpiry';
 
 const COOKIE_REFRESH_MIN_INTERVAL_MS = 1_000;
 const SDK_REQUEST_TIMEOUT_MS = 15_000;
@@ -68,8 +72,8 @@ function remainingRenewalTime(renewal: CookieRenewal): number {
 
 async function waitForCookieRenewal(
   controller: AbortController,
-  refresh: (signal: AbortSignal) => Promise<CredentialUpdate>,
-): Promise<CredentialUpdate> {
+  refresh: (signal: AbortSignal) => Promise<LoginSdkRefreshResult>,
+): Promise<LoginSdkRefreshResult> {
   const { signal } = controller;
   const timeOut = () => controller.abort(new DOMException('Cookie renewal timed out.', 'TimeoutError'));
   const deadline = performance.now() + SDK_REQUEST_TIMEOUT_MS;
@@ -107,6 +111,10 @@ export class LoginService {
   private cookieRenewalPaused = true;
   private cookieRenewalTimer: ReturnType<typeof setTimeout> | null = null;
   private cookieRenewalRequest: { controller: AbortController | null } | null = null;
+  private mtokenExpiresAt: number | undefined;
+  private sdkExpiredVersion: string | null = null;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private expiryRetryAt: number | null = null;
   private disposed = false;
   private readonly lifetime = new AbortController();
 
@@ -114,6 +122,7 @@ export class LoginService {
     const login = dependencies.store.read();
     this.identity = login?.identity ?? null;
     this.credentialVersion = login?.credentialVersion ?? null;
+    this.mtokenExpiresAt = login?.mtokenExpiresAt;
     this.state = {
       ...INITIAL_AUTH_STATE,
       sdkAvailable: dependencies.adapter.available,
@@ -126,6 +135,12 @@ export class LoginService {
     return this.state;
   }
 
+  /** Run before startup publishes headers or loads the model catalog. */
+  async prepareMtokenExpiryAtStartup(): Promise<void> {
+    if (isMtokenExpired(this.mtokenExpiresAt)) await this.checkLoginExpiry(true);
+    else this.armExpiryTimer();
+  }
+
   /** Only an SDK-confirmed session can renew its Cookie. */
   async restoreSdkSession(): Promise<void> {
     const { adapter, store } = this.dependencies;
@@ -135,6 +150,7 @@ export class LoginService {
       this.sessionRestore ||
       status !== AuthStatus.LocalCredentials ||
       operation !== AuthOperation.Idle ||
+      this.sdkExpiredVersion !== null ||
       !adapter.available ||
       !adapter.restoreSession
     )
@@ -150,6 +166,11 @@ export class LoginService {
       while (!controller.signal.aborted && generation === this.generation) {
         const before = store.read();
         if (!before || before.identity !== identity) return;
+        const lease = this.captureCredentialLease();
+        if (isMtokenExpired(before.mtokenExpiresAt)) {
+          if (this.expiryRetryAt === null) await this.checkLoginExpiry();
+          return;
+        }
         const signal = AbortSignal.any([
           controller.signal,
           AbortSignal.timeout(SDK_REQUEST_TIMEOUT_MS),
@@ -169,6 +190,10 @@ export class LoginService {
         const retryable = signal.aborted ||
           (typeof result === 'object' && result?.status === LoginSdkRestoreStatus.Retryable);
         if (!retryable) {
+          if (result === LOGIN_SDK_SESSION_EXPIRED) {
+            if (lease && this.matchesCredentialLease(lease, before)) await this.expireSession(lease);
+            return;
+          }
           const confirmed = result;
           if (!confirmed || (confirmed !== true && confirmed.status !== LoginSdkRestoreStatus.Recovered)) return;
           const retryWithLatestCredentials = await this.enqueue(async () => {
@@ -228,7 +253,9 @@ export class LoginService {
     if (!this.dependencies.adapter.available) {
       return Promise.resolve(this.failure(AuthErrorCode.SdkUnavailable));
     }
+    const expiryTimerWasArmed = this.expiryTimer !== null;
     this.pauseCookieRenewal();
+    this.cancelExpiryTimer();
     const generation = ++this.generation;
     this.cancelSessionRestore();
     const controller = new AbortController();
@@ -240,6 +267,9 @@ export class LoginService {
     const promise = this.runLogin(generation, controller).finally(() => {
       if (this.loginAttempt?.controller === controller) {
         this.loginAttempt = null;
+        if (this.expiryTimer === null && (expiryTimerWasArmed || this.expiryRetryAt === null)) {
+          this.armExpiryTimer();
+        }
         this.scheduleCookieRenewal(this.dependencies.store.read());
         if (this.sessionRestoreInterrupted) void this.restoreSdkSession();
       }
@@ -257,12 +287,17 @@ export class LoginService {
     const generation = ++this.generation;
     this.cancelSessionRestore();
     this.pauseCookieRenewal();
+    this.cancelExpiryTimer();
     this.loginAttempt?.controller.abort();
     this.loginAttempt = null;
     return generation;
   }
 
-  private async runLogout(generation: number): Promise<AuthActionResult> {
+  private async runLogout(
+    generation: number,
+    expiredAvatarInitial: string | null = null,
+    beforeStartup = false,
+  ): Promise<AuthActionResult> {
     if (this.disposed || generation !== this.generation)
       return this.failure(AuthErrorCode.SessionChanged);
     this.setState({ operation: AuthOperation.Logout, errorCode: null });
@@ -270,13 +305,31 @@ export class LoginService {
       this.dependencies.store.clear();
     } catch {
       this.setState({ operation: AuthOperation.Idle });
-      this.scheduleCookieRenewal(this.dependencies.store.read());
-      if (this.sessionRestoreInterrupted) void this.restoreSdkSession();
+      if (this.isLoginExpired()) {
+        if (this.cookieRenewal) this.dependencies.onCookieRefreshFailed?.(this.cookieRenewal.cookieBinding);
+        this.cookieRenewal = null;
+        if (this.expiryRetryAt === null) {
+          this.expiryRetryAt = Date.now() + SDK_RETRY_INITIAL_MS;
+          this.armExpiryTimer();
+        }
+      } else {
+        this.armExpiryTimer();
+        this.scheduleCookieRenewal(this.dependencies.store.read());
+        if (expiredAvatarInitial === null && this.sessionRestoreInterrupted) void this.restoreSdkSession();
+      }
       return this.failure(AuthErrorCode.StorageFailed);
     }
-    this.applyLogin(null, AuthStatus.SignedOut);
-    // Local revocation starts synchronously; Gateway acknowledgement has its own status.
-    void this.sync(null);
+    this.applyLogin(null, AuthStatus.SignedOut, expiredAvatarInitial);
+    if (!beforeStartup) {
+      // Local revocation starts synchronously; Gateway acknowledgement has its own status.
+      void this.sync(null);
+    }
+    const completion = this.finishSdkLogout(generation);
+    // Startup publishes services from the cleaned file while the SDK clears its own state.
+    return beforeStartup ? this.success() : completion;
+  }
+
+  private async finishSdkLogout(generation: number): Promise<AuthActionResult> {
     let sdkCleared = true;
     try {
       await this.dependencies.adapter.logout?.({
@@ -285,6 +338,7 @@ export class LoginService {
     } catch {
       sdkCleared = false;
     }
+    if (this.disposed || generation !== this.generation) return this.failure(AuthErrorCode.SessionChanged);
     this.setState({ operation: AuthOperation.Idle });
     return sdkCleared ? this.success() : this.failure(AuthErrorCode.LogoutFailed);
   }
@@ -292,7 +346,7 @@ export class LoginService {
   retrySync(): Promise<AuthActionResult> {
     const generation = this.generation;
     return this.enqueue(async () => {
-      if (this.disposed || generation !== this.generation || this.loginAttempt) {
+      if (this.disposed || generation !== this.generation || this.loginAttempt || this.isLoginExpired()) {
         return this.failure(AuthErrorCode.SessionChanged);
       }
       const login = this.dependencies.store.read();
@@ -347,6 +401,7 @@ export class LoginService {
         else console.warn(message);
         return result;
       };
+      if (this.isLoginExpired()) return report(this.failure(AuthErrorCode.SessionChanged));
       const current = this.dependencies.store.read();
       if (!this.matchesCredentialLease(lease, current)) {
         return report(this.failure(AuthErrorCode.SessionChanged));
@@ -369,8 +424,7 @@ export class LoginService {
       const outboundCookieChanged =
         (typeof previousCookie === 'string' ? previousCookie.trim() : '') !==
         (typeof nextCookie === 'string' ? nextCookie.trim() : '');
-      this.identity = next.identity;
-      this.credentialVersion = next.credentialVersion;
+      this.trackCredentials(next);
       if (renewal || outboundCookieChanged) this.cookieRenewal = null;
       this.scheduleCookieRenewal(next);
       if (next.identity !== current.identity) {
@@ -395,11 +449,58 @@ export class LoginService {
   /** A verified SDK expiry event may invalidate only the session that produced it. */
   expireSession(lease: AuthCredentialLease): Promise<AuthActionResult> {
     return this.enqueue(async () => {
-      if (!this.matchesCredentialLease(lease, this.dependencies.store.read())) {
+      const login = this.dependencies.store.read();
+      if (!this.matchesCredentialLease(lease, login)) {
         return this.failure(AuthErrorCode.SessionChanged);
       }
-      return this.runLogout(this.beginLogout());
+      this.sdkExpiredVersion = login.credentialVersion;
+      return this.expireLogin(login);
     });
+  }
+
+  private expireLogin(login: StoredLogin, beforeStartup = false): Promise<AuthActionResult> {
+    const accountName = login.profile.displayName.trim() || login.profile.account;
+    return this.runLogout(this.beginLogout(), getAuthAvatarInitial(accountName), beforeStartup);
+  }
+
+  private isLoginExpired(): boolean {
+    return this.sdkExpiredVersion !== null || isMtokenExpired(this.mtokenExpiresAt);
+  }
+
+  private checkLoginExpiry(beforeStartup = false): Promise<void> {
+    const generation = this.generation;
+    return this.enqueue(async () => {
+      if (this.disposed || generation !== this.generation || this.loginAttempt) return;
+      if (!this.isLoginExpired()) {
+        this.armExpiryTimer();
+        return;
+      }
+      const lease = this.captureCredentialLease();
+      if (!lease) return;
+      const login = this.dependencies.store.read();
+      if (!this.matchesCredentialLease(lease, login)) return;
+      if (this.isLoginExpired()) await this.expireLogin(login, beforeStartup);
+      else this.armExpiryTimer();
+    });
+  }
+
+  private armExpiryTimer(): void {
+    this.cancelExpiryTimer();
+    const expiresAt = this.sdkExpiredVersion === null ? this.mtokenExpiresAt : Date.now();
+    if (this.disposed || expiresAt === undefined) return;
+    const deadline = Math.max(expiresAt, this.expiryRetryAt ?? 0);
+    const delayMs = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, deadline - Date.now()));
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = null;
+      if (Date.now() < deadline) this.armExpiryTimer();
+      else void this.checkLoginExpiry();
+    }, delayMs);
+    this.expiryTimer.unref();
+  }
+
+  private cancelExpiryTimer(): void {
+    if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
+    this.expiryTimer = null;
   }
 
   dispose(): void {
@@ -407,6 +508,7 @@ export class LoginService {
     this.disposed = true;
     this.generation += 1;
     this.cancelSessionRestore();
+    this.cancelExpiryTimer();
     this.cookieRenewal = null;
     this.pauseCookieRenewal();
     this.loginAttempt?.controller.abort();
@@ -419,6 +521,12 @@ export class LoginService {
   }
 
   onSystemResume(): void {
+    if (this.expiryTimer !== null) {
+      this.armExpiryTimer();
+    } else if (this.expiryRetryAt !== null && this.state.operation === AuthOperation.Idle) {
+      this.expiryRetryAt = null;
+      this.armExpiryTimer();
+    }
     this.armCookieRenewal();
   }
 
@@ -443,7 +551,7 @@ export class LoginService {
       !adapter.available || !adapter.refreshCredentials || !lease || !this.matchesCredentialLease(lease, login)
     ) return;
 
-    if (!login.cookie) return;
+    if (!login.cookie || this.isLoginExpired()) return;
     const intervalMs = LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs;
     if (!Number.isSafeInteger(intervalMs) || intervalMs < COOKIE_REFRESH_MIN_INTERVAL_MS) return;
     const now = Date.now();
@@ -475,7 +583,23 @@ export class LoginService {
     this.cookieRenewalTimer.unref();
   }
 
+  private deferCookieRenewal(renewal: CookieRenewal): number {
+    const delayMs = renewal.retryDelayMs;
+    renewal.refreshAt = Date.now() + delayMs;
+    renewal.monotonicRefreshAt = performance.now() + delayMs;
+    renewal.retryDelayMs = Math.min(SDK_RETRY_MAX_MS, delayMs * 2);
+    return delayMs;
+  }
+
   private async renewCookie(renewal: CookieRenewal, timerLateMs: number): Promise<void> {
+    if (this.isLoginExpired()) {
+      await this.checkLoginExpiry();
+      if (!this.cookieRenewalPaused && this.cookieRenewal === renewal) {
+        this.deferCookieRenewal(renewal);
+        this.armCookieRenewal();
+      }
+      return;
+    }
     const adapter = this.dependencies.adapter;
     const refresh = adapter.refreshCredentials;
     const available = adapter.available && !!refresh;
@@ -501,6 +625,11 @@ export class LoginService {
         outcome = AuthErrorCode.SessionChanged;
         return;
       }
+      if (refreshed === LOGIN_SDK_SESSION_EXPIRED) {
+        const result = await this.expireSession(renewal.lease);
+        outcome = result.success ? LOGIN_SDK_SESSION_EXPIRED : result.errorCode;
+        return;
+      }
       const headers = refreshed?.headerValues;
       if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
         outcome = 'invalid-cookie';
@@ -514,7 +643,7 @@ export class LoginService {
       }
       const result = await this.commitCredentials(
         renewal.lease,
-        { mtoken: refreshed.mtoken, headerValues },
+        { mtoken: refreshed.mtoken, mtokenExpiresAt: refreshed.mtokenExpiresAt, headerValues },
         renewal,
       );
       outcome = result.success ? 'success' : result.errorCode;
@@ -535,10 +664,7 @@ export class LoginService {
             this.cookieRenewal = null;
             this.cookieRenewalPaused = true;
           } else {
-            retryDelayMs = renewal.retryDelayMs;
-            renewal.refreshAt = Date.now() + retryDelayMs;
-            renewal.monotonicRefreshAt = performance.now() + retryDelayMs;
-            renewal.retryDelayMs = Math.min(SDK_RETRY_MAX_MS, retryDelayMs * 2);
+            retryDelayMs = this.deferCookieRenewal(renewal);
           }
         }
         this.armCookieRenewal();
@@ -596,7 +722,7 @@ export class LoginService {
         } else {
           // An explicit logout may still be clearing the previous account's model catalog.
           try {
-            await this.dependencies.waitForLogoutCatalog?.();
+            await this.waitForPreviousLogoutCatalog(generation);
           } catch {
             if (generation !== this.generation || controller.signal.aborted) {
               return this.failure(AuthErrorCode.SessionChanged);
@@ -628,6 +754,18 @@ export class LoginService {
     }
   }
 
+  private async waitForPreviousLogoutCatalog(generation: number): Promise<void> {
+    const { waitForLogoutCatalog } = this.dependencies;
+    try {
+      await waitForLogoutCatalog?.();
+    } catch (error) {
+      if (generation !== this.generation || this.state.expiredAvatarInitial === null) throw error;
+      // The expired avatar goes directly to sign-in, so retry failed catalog cleanup here.
+      await this.sync(null);
+      await waitForLogoutCatalog?.();
+    }
+  }
+
   private async sync(login: StoredLogin | null, cookieRefreshed = false): Promise<boolean> {
     const attempt = ++this.syncAttempt;
     this.setState({ syncStatus: AuthSyncStatus.Pending });
@@ -656,19 +794,35 @@ export class LoginService {
     }
   }
 
-  private applyLogin(login: StoredLogin | null, status: AuthState['status']): void {
+  private applyLogin(login: StoredLogin | null, status: AuthState['status'], expiredAvatarInitial: string | null = null): void {
     this.sessionRestoreInterrupted = false;
     // A cleared identity releases a canceled SDK request even if it never settles.
     if (!login) {
       this.cookieRenewal = null;
       this.cookieRenewalRequest = null;
     }
-    this.identity = login?.identity ?? null;
-    this.credentialVersion = login?.credentialVersion ?? null;
+    this.trackCredentials(login);
     this.setState({
       status: login ? status : AuthStatus.SignedOut,
       profile: login?.profile ?? null,
+      expiredAvatarInitial,
     });
+  }
+
+  private trackCredentials(login: StoredLogin | null): void {
+    const identity = login?.identity ?? null;
+    const version = login?.credentialVersion ?? null;
+    const expiresAt = login?.mtokenExpiresAt;
+    const deadlineChanged = this.identity !== identity || this.mtokenExpiresAt !== expiresAt;
+    const replacedExpiredVersion = this.sdkExpiredVersion !== null && this.sdkExpiredVersion !== version;
+    this.identity = identity;
+    this.credentialVersion = version;
+    if (replacedExpiredVersion) this.sdkExpiredVersion = null;
+    if (deadlineChanged || replacedExpiredVersion) {
+      this.mtokenExpiresAt = expiresAt;
+      this.expiryRetryAt = null;
+      this.armExpiryTimer();
+    }
   }
 
   private publishHeaders(login: StoredLogin, cookieRefreshed = false): void {

@@ -51,9 +51,9 @@ const jwt = (account = 'user-1', seconds = 300, clockSkewSeconds = 0) => {
     iss: 'https://issuer.test', aud: 'justdo-litellm', sub: account, iat: now, exp: now + seconds, jti: `fixture-${now}`,
   }), 'signature'].join('.');
 };
-const login = (account = 'user-1', mtoken = 'mtoken-fixture') => {
+const login = (account = 'user-1', mtoken = 'mtoken-fixture', mtokenExpiresAt?: number) => {
   fs.writeFileSync(path.join(directory, 'user_info.json'), JSON.stringify({
-    mtoken, 'X-User-Account': account, 'X-Cookie': 'cookie-fixture',
+    mtoken, 'X-User-Account': account, 'X-Cookie': 'cookie-fixture', mtokenExpiresAt,
   }));
 };
 const success = (overrides: Record<string, unknown> = {}) => new Response(JSON.stringify({
@@ -109,6 +109,17 @@ test('uses a development API key without login or token exchange', async () => {
   });
   expect(diagnostic).toEqual({ status: 'skipped', reason: 'api-key-mode' });
   expect(getActiveBuiltinModelCredential()).toBe(credential);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('does not exchange a known-expired mtoken that remains in the login file', async () => {
+  login('user-1', 'mtoken-fixture', Date.now());
+  const { fetch, service } = setup();
+
+  await expect(service.refresh()).resolves.toBeNull();
+  await expect(service.testExchange(new AbortController().signal)).resolves.toEqual({
+    status: 'skipped', reason: BuiltinModelAuthDiagnosticReason.LoginExpired,
+  });
   expect(fetch).not.toHaveBeenCalled();
 });
 

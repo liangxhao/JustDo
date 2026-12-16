@@ -17,6 +17,7 @@ export const authTranslations = {
     authSyncFailed: '账号状态已保存，服务更新未完成，请重试。',
     authLogoutFailed: '已退出本地账号，但登录组件的会话清理未完成。',
     authSessionChanged: '账号状态已变化，请重新操作。',
+    authSessionExpired: '登录已过期，请重新登录',
     authUnavailable: '账号暂不可用，请重试。',
   },
   en: {
@@ -39,6 +40,7 @@ export const authTranslations = {
     authLogoutFailed:
       'The local account is signed out, but the sign-in component could not clear its session.',
     authSessionChanged: 'The account has changed. Please try again.',
+    authSessionExpired: 'Your sign-in has expired. Please sign in again.',
     authUnavailable: 'Account unavailable. Please retry.',
   },
 };

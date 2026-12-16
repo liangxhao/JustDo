@@ -6,6 +6,8 @@ import type { AuthProfile } from '../../../../shared/app/auth';
 export type AuthenticatedLogin = Readonly<{
   account: string;
   mtoken: string;
+  /** Trusted absolute deadline after which this account must sign in again. */
+  mtokenExpiresAt?: number | string;
   displayName?: string;
   avatarUrl?: string;
   headerValues?: Readonly<Record<string, string>>;
@@ -22,6 +24,7 @@ export type LoginSdkResult =
 
 export type CredentialUpdate = Readonly<{
   mtoken?: string;
+  mtokenExpiresAt?: number | string;
   headerValues?: Readonly<Record<string, string>>;
 }>;
 
@@ -30,10 +33,16 @@ export const LoginSdkRestoreStatus = {
   Recovered: 'recovered',
 } as const;
 
+/** Return only after the identity service confirms the account must sign in again. */
+export const LOGIN_SDK_SESSION_EXPIRED = 'expired';
+
 export type LoginSdkRestoreResult =
   | boolean
+  | typeof LOGIN_SDK_SESSION_EXPIRED
   | Readonly<{ status: typeof LoginSdkRestoreStatus.Retryable }>
   | Readonly<{ status: typeof LoginSdkRestoreStatus.Recovered; account: string; cookie: string }>;
+
+export type LoginSdkRefreshResult = CredentialUpdate | typeof LOGIN_SDK_SESSION_EXPIRED;
 
 export interface LoginSdkAdapter {
   readonly available: boolean;
@@ -48,7 +57,7 @@ export interface LoginSdkAdapter {
   }) => Promise<LoginSdkRestoreResult>;
   logout?: (options: { signal: AbortSignal }) => Promise<void>;
   /** Opt into Main scheduling. Settle on abort and return X-Cookie in headerValues. */
-  refreshCredentials?: (options: { signal: AbortSignal }) => Promise<CredentialUpdate>;
+  refreshCredentials?: (options: { signal: AbortSignal }) => Promise<LoginSdkRefreshResult>;
   /** Remove session listeners and stop SDK-owned renewal when the app shuts down. */
   dispose?: () => void;
 }

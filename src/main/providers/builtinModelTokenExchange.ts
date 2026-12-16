@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import type { BuiltinModelAuthConfig } from '../../config/builtinModelAuth';
 import { type ServiceDiagnosticResult, ServiceDiagnosticStatus } from '../../shared/app/serviceDiagnostics';
 import { type BuiltinModelAuthIssue, BuiltinModelRefreshErrorCode } from '../../shared/providers/builtinModels';
+import { isMtokenExpired, parseMtokenExpiry } from '../core/app/auth/mtokenExpiry';
 import { getMacAddress } from '../core/network/macAddress';
 import { ResponseLimitError } from '../core/network/responseLimitError';
 import {
@@ -132,6 +133,10 @@ const readLogin = (
       ? value['X-User-Account'].trim() : '';
     if (!mtoken || mtoken.length > 32_768 || !account || account.length > 512) {
       onUnavailable?.(BuiltinModelAuthDiagnosticReason.LoginInvalidFields);
+      return null;
+    }
+    if (isMtokenExpired(parseMtokenExpiry(value.mtokenExpiresAt))) {
+      onUnavailable?.(BuiltinModelAuthDiagnosticReason.LoginExpired);
       return null;
     }
     return { mtoken, account, identity: createHash('sha256').update(JSON.stringify([mtoken, account])).digest('hex') };

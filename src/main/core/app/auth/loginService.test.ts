@@ -20,7 +20,9 @@ import {
 import {
   type AuthenticatedLogin,
   type CredentialUpdate,
+  LOGIN_SDK_SESSION_EXPIRED,
   type LoginSdkAdapter,
+  type LoginSdkRefreshResult,
   type LoginSdkRestoreResult,
   LoginSdkRestoreStatus,
   type LoginSdkResult,
@@ -886,6 +888,7 @@ test('queued expiry rechecks the file before deleting credentials replaced after
   context.store.writeLogin({ account: 'bob', mtoken: 'bob-token' });
   expect((await expiry).errorCode).toBe(AuthErrorCode.SessionChanged);
   expect(context.store.read()?.profile.account).toBe('bob');
+  expect(context.service.getState().expiredAvatarInitial).toBeNull();
   expect(context.onLogoutCommitted).not.toHaveBeenCalled();
 });
 
@@ -895,10 +898,352 @@ test('a current verified expiry clears credentials and applies logout exactly on
   const lease = context.service.captureCredentialLease()!;
   expect((await context.service.expireSession(lease)).success).toBe(true);
   expect(context.store.read()).toBeNull();
-  expect(context.service.getState().status).toBe(AuthStatus.SignedOut);
+  expect(context.service.getState()).toMatchObject({
+    status: AuthStatus.SignedOut,
+    profile: null,
+    expiredAvatarInitial: 'A',
+  });
   expect(context.onLogoutCommitted).toHaveBeenCalledTimes(1);
   expect((await context.service.expireSession(lease)).errorCode).toBe(AuthErrorCode.SessionChanged);
   expect(context.onLogoutCommitted).toHaveBeenCalledTimes(1);
+});
+
+test('an expired account keeps its avatar through canceled and failed sign-in until new credentials commit', async () => {
+  const login = vi.fn<LoginSdkAdapter['login']>()
+    .mockResolvedValueOnce({ status: 'canceled' })
+    .mockRejectedValueOnce(new Error('Sign-in failed'))
+    .mockResolvedValueOnce({ status: 'authenticated', session });
+  const context = setup({ seedStore: seedLogin, login });
+  await context.service.expireSession(context.service.captureCredentialLease()!);
+
+  expect(await context.service.login()).toMatchObject({
+    canceled: true,
+    state: { expiredAvatarInitial: 'A' },
+  });
+  expect(await context.service.login()).toMatchObject({
+    errorCode: AuthErrorCode.LoginFailed,
+    state: { expiredAvatarInitial: 'A' },
+  });
+  expect(context.store.read()).toBeNull();
+
+  expect(await context.service.login()).toMatchObject({
+    success: true,
+    state: { status: AuthStatus.SignedIn, expiredAvatarInitial: null },
+  });
+  expect(context.store.read()?.profile.account).toBe(session.account);
+});
+
+test('startup verification can report a confirmed expiry of the saved session', async () => {
+  const context = setup({
+    seedStore: seedLogin,
+    restoreSession: async (): Promise<LoginSdkRestoreResult> => LOGIN_SDK_SESSION_EXPIRED,
+  });
+
+  await context.service.restoreSdkSession();
+
+  expect(context.service.getState()).toMatchObject({ status: AuthStatus.SignedOut, expiredAvatarInitial: 'A' });
+  expect(context.store.read()).toBeNull();
+  expect(context.onLogoutCommitted).toHaveBeenCalledOnce();
+});
+
+const MTOKEN_EXPIRY_TEST_TIME = Date.parse('2026-12-16T00:00:00Z');
+
+test.each([
+  MTOKEN_EXPIRY_TEST_TIME,
+  MTOKEN_EXPIRY_TEST_TIME / 1_000,
+  '2026-12-16T08:00:00+08:00',
+])('startup clears an expired imported mtoken before initializing dependent services (%s)', async mtokenExpiresAt => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const context = setup({
+    available: false,
+    seedStore: (store, file) => {
+      fs.writeFileSync(file, JSON.stringify({ ...seedLogin(store).values, mtokenExpiresAt }));
+    },
+  });
+
+  await context.service.prepareMtokenExpiryAtStartup();
+
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState()).toMatchObject({
+    status: AuthStatus.SignedOut, operation: AuthOperation.Idle, expiredAvatarInitial: 'A',
+  });
+  expect(context.onLogoutCommitted).not.toHaveBeenCalled();
+});
+
+test('startup expiry lets the SDK clear its session without delaying the local credential check', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const sdkCleanup = Promise.withResolvers<void>();
+  const logout = vi.fn(() => sdkCleanup.promise);
+  const context = setup({
+    logout,
+    seedStore: (store, file) => {
+      fs.writeFileSync(file, JSON.stringify({ ...seedLogin(store).values, mtokenExpiresAt: Date.now() }));
+    },
+  });
+
+  await context.service.prepareMtokenExpiryAtStartup();
+  expect(context.store.read()).toBeNull();
+  expect(logout).toHaveBeenCalledOnce();
+  expect(context.onLogoutCommitted).not.toHaveBeenCalled();
+
+  sdkCleanup.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(context.service.getState()).toMatchObject({ operation: AuthOperation.Idle, expiredAvatarInitial: 'A' });
+});
+
+test('an invalid calendar date in the imported deadline preserves legacy SDK verification', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const restoreSession = vi.fn(async () => true);
+  const context = setup({
+    restoreSession,
+    seedStore: (store, file) => {
+      fs.writeFileSync(file, JSON.stringify({
+        ...seedLogin(store).values, mtokenExpiresAt: '2026-02-30T00:00:00Z',
+      }));
+    },
+  });
+
+  await context.service.prepareMtokenExpiryAtStartup();
+  await context.service.restoreSdkSession();
+
+  expect(restoreSession).toHaveBeenCalledOnce();
+  expect(context.store.read()?.profile.account).toBe(session.account);
+  expect(context.service.getState()).toMatchObject({ status: AuthStatus.SignedIn, expiredAvatarInitial: null });
+});
+
+test('a long mtoken lifetime expires on its deadline without an available SDK', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const lifetimeMs = 30 * 24 * 60 * 60_000;
+  const context = setup({
+    available: false,
+    seedStore: store => store.writeLogin({ ...session, mtokenExpiresAt: MTOKEN_EXPIRY_TEST_TIME + lifetimeMs }),
+  });
+  const read = vi.spyOn(context.store, 'read');
+  await context.service.prepareMtokenExpiryAtStartup();
+
+  await vi.advanceTimersByTimeAsync(lifetimeMs - 1);
+  expect(read).not.toHaveBeenCalled();
+  expect(context.service.getState().profile?.account).toBe(session.account);
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(read).toHaveBeenCalledOnce();
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+  expect(context.onLogoutCommitted).toHaveBeenCalledOnce();
+});
+
+test('system resume checks a saved mtoken deadline elapsed during sleep', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const context = setup({
+    seedStore: store => store.writeLogin({ ...session, mtokenExpiresAt: MTOKEN_EXPIRY_TEST_TIME + 10_000 }),
+  });
+  const read = vi.spyOn(context.store, 'read');
+  await context.service.prepareMtokenExpiryAtStartup();
+
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME + 11_000);
+  context.service.onSystemResume();
+  expect(read).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+  expect(context.store.read()).toBeNull();
+});
+
+test('canceling a login after the saved mtoken deadline clears it before retrying SDK restoration', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const pendingRestore = Promise.withResolvers<LoginSdkRestoreResult>();
+  const pendingLogin = Promise.withResolvers<LoginSdkResult>();
+  const restoreSession = vi.fn(() => pendingRestore.promise);
+  const context = setup({
+    restoreSession,
+    login: () => pendingLogin.promise,
+    seedStore: store => store.writeLogin({ ...session, mtokenExpiresAt: Date.now() + 1_000 }),
+  });
+  await context.service.prepareMtokenExpiryAtStartup();
+  const restoration = context.service.restoreSdkSession();
+  const login = context.service.login();
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  pendingLogin.resolve({ status: 'canceled' });
+  await login;
+  await vi.advanceTimersByTimeAsync(0);
+  pendingRestore.resolve(false);
+  await restoration;
+
+  expect(restoreSession).toHaveBeenCalledOnce();
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+});
+
+test('Cookie updates retain the deadline and a rotated mtoken without a deadline expires only by SDK evidence', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const mtokenExpiresAt = MTOKEN_EXPIRY_TEST_TIME + 10_000;
+  const context = setup({
+    login: async () => ({ status: 'authenticated', session: { ...session, mtokenExpiresAt } }),
+  });
+  await context.service.login();
+  expect(context.store.read()?.mtokenExpiresAt).toBe(mtokenExpiresAt);
+  expect(JSON.stringify(context.service.getState())).not.toContain('mtokenExpiresAt');
+
+  await context.service.updateCredentials(context.service.captureCredentialLease()!, {
+    headerValues: { 'X-Cookie': 'updated' },
+  });
+  expect(context.store.read()?.mtokenExpiresAt).toBe(mtokenExpiresAt);
+  await context.service.updateCredentials(context.service.captureCredentialLease()!, { mtoken: 'new-mtoken' });
+  await vi.advanceTimersByTimeAsync(10_000);
+
+  expect(context.store.read()?.values).not.toHaveProperty('mtokenExpiresAt');
+  expect(context.store.read()?.mtoken).toBe('new-mtoken');
+  expect(context.onLogoutCommitted).not.toHaveBeenCalled();
+});
+
+test('automatic renewal replaces the clock deadline together with the mtoken', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const renewalAt = MTOKEN_EXPIRY_TEST_TIME + LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs;
+  const context = setup({
+    login: async () => ({ status: 'authenticated', session: { ...session, mtokenExpiresAt: renewalAt + 1_000 } }),
+    refreshCredentials: async () => ({
+      mtoken: 'new-mtoken', mtokenExpiresAt: renewalAt + 2_000, headerValues: { 'X-Cookie': 'updated' },
+    }),
+  });
+  await context.service.login();
+
+  await vi.advanceTimersByTimeAsync(LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs + 1_000);
+  expect(context.store.read()).toMatchObject({ mtoken: 'new-mtoken', mtokenExpiresAt: renewalAt + 2_000 });
+  expect(context.service.getState().expiredAvatarInitial).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+});
+
+test('Cookie renewal skips an elapsed mtoken deadline even when its timer fires first', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const renewalAt = MTOKEN_EXPIRY_TEST_TIME + LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs;
+  const mtokenExpiresAt = renewalAt + 24 * 60 * 60_000;
+  const refreshCredentials = vi.fn(async () => ({ headerValues: { 'X-Cookie': 'updated' } }));
+  const context = setup({
+    login: async () => ({ status: 'authenticated', session: { ...session, mtokenExpiresAt } }),
+    refreshCredentials,
+  });
+  await context.service.login();
+
+  await vi.advanceTimersByTimeAsync(LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs - 1);
+  vi.setSystemTime(mtokenExpiresAt + 1_000);
+  await vi.advanceTimersByTimeAsync(2);
+
+  expect(refreshCredentials).not.toHaveBeenCalled();
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+});
+
+test('the previous mtoken timer leaves a directly replaced login file alone', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const context = setup({
+    seedStore: store => store.writeLogin({ ...session, mtokenExpiresAt: MTOKEN_EXPIRY_TEST_TIME + 1_000 }),
+  });
+  await context.service.prepareMtokenExpiryAtStartup();
+  context.store.writeLogin({ ...session, mtokenExpiresAt: MTOKEN_EXPIRY_TEST_TIME + 10_000 });
+
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(context.store.read()?.mtokenExpiresAt).toBe(MTOKEN_EXPIRY_TEST_TIME + 10_000);
+  expect(context.service.getState().expiredAvatarInitial).toBeNull();
+  expect(context.onLogoutCommitted).not.toHaveBeenCalled();
+});
+
+test('a locked expired login file gets one delayed retry and is checked again on resume', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(MTOKEN_EXPIRY_TEST_TIME);
+  const context = setup({
+    seedStore: store => store.writeLogin({ ...session, mtokenExpiresAt: MTOKEN_EXPIRY_TEST_TIME + 1_000 }),
+    login: async () => ({ status: 'canceled' }),
+  });
+  const failToClear = () => { throw new Error('File locked'); };
+  const clear = vi.spyOn(context.store, 'clear').mockImplementationOnce(failToClear).mockImplementationOnce(failToClear);
+  await context.service.prepareMtokenExpiryAtStartup();
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(context.service.getState().errorCode).toBe(AuthErrorCode.StorageFailed);
+  expect((await context.service.login()).canceled).toBe(true);
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(clear).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(clear).toHaveBeenCalledTimes(2);
+  expect(context.store.read()).not.toBeNull();
+
+  context.service.onSystemResume();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clear).toHaveBeenCalledTimes(3);
+  expect(context.store.read()).toBeNull();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+});
+
+test('automatic Cookie renewal can report confirmed session expiry instead of scheduling another renewal', async () => {
+  vi.useFakeTimers();
+  const refreshCredentials = vi.fn(async (): Promise<LoginSdkRefreshResult> => LOGIN_SDK_SESSION_EXPIRED);
+  const context = setup({ refreshCredentials });
+  await context.service.login();
+
+  await vi.advanceTimersByTimeAsync(LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs * 2);
+
+  expect(refreshCredentials).toHaveBeenCalledOnce();
+  expect(context.service.getState()).toMatchObject({ status: AuthStatus.SignedOut, expiredAvatarInitial: 'A' });
+  expect(context.store.read()).toBeNull();
+  expect(context.onLogoutCommitted).toHaveBeenCalledOnce();
+});
+
+test('a credential removal failure after SDK expiry retries local cleanup without renewing again', async () => {
+  vi.useFakeTimers();
+  const refreshCredentials = vi.fn(async (): Promise<LoginSdkRefreshResult> => LOGIN_SDK_SESSION_EXPIRED);
+  const onCookieRefreshFailed = vi.fn();
+  const context = setup({ refreshCredentials, onCookieRefreshFailed });
+  vi.spyOn(context.store, 'clear').mockImplementationOnce(() => { throw new Error('File locked'); });
+  await context.service.login();
+
+  await vi.advanceTimersByTimeAsync(LOGIN_STORAGE_CONFIG.cookieRefreshIntervalMs + 4_999);
+  expect(refreshCredentials).toHaveBeenCalledOnce();
+  expect(onCookieRefreshFailed).toHaveBeenCalledOnce();
+  expect(context.service.getState().errorCode).toBe(AuthErrorCode.StorageFailed);
+  expect(await context.service.updateCredentials(context.service.captureCredentialLease()!, {
+    headerValues: { 'X-Cookie': 'replacement-cookie' },
+  })).toMatchObject({ success: false, errorCode: AuthErrorCode.SessionChanged });
+  expect(await context.service.retrySync()).toMatchObject({ success: false, errorCode: AuthErrorCode.SessionChanged });
+  expect(context.store.read()?.cookie).toBe(session.headerValues?.['X-Cookie']);
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refreshCredentials).toHaveBeenCalledOnce();
+  expect(context.service.getState().expiredAvatarInitial).toBe('A');
+  expect(context.store.read()).toBeNull();
+});
+
+test('sign-in from the expired avatar retries a failed logout catalog cleanup before committing credentials', async () => {
+  const catalogFailure = new Error('Catalog cleanup failed');
+  const waitForLogoutCatalog = vi.fn<() => Promise<void>>().mockRejectedValue(catalogFailure);
+  const context = setup({ seedStore: seedLogin, waitForLogoutCatalog });
+  context.onLogoutCommitted.mockRejectedValueOnce(catalogFailure).mockImplementationOnce(async () => {
+    expect(context.store.read()).toBeNull();
+    waitForLogoutCatalog.mockResolvedValue(undefined);
+  });
+  await context.service.expireSession(context.service.captureCredentialLease()!);
+
+  expect(await context.service.login()).toMatchObject({
+    success: true,
+    state: { status: AuthStatus.SignedIn, expiredAvatarInitial: null },
+  });
+  expect(context.onLogoutCommitted).toHaveBeenCalledTimes(2);
+  expect(context.store.read()?.profile.account).toBe(session.account);
 });
 
 test('late renewal and expiry cannot overwrite or remove manually replaced credentials', async () => {
@@ -927,7 +1272,7 @@ test('an atomic write failure does not publish login or call the refresh hook', 
 
 test('invalid SDK credentials cannot clear an existing identity or write a derived JWT', async () => {
   const context = setup({ seedStore: seedLogin });
-  for (const name of ['X-ACCESS-JWT', 'userName', 'avatarUrl', 'loginTime', 'cookieExpiresAt']) {
+  for (const name of ['X-ACCESS-JWT', 'userName', 'avatarUrl', 'loginTime', 'cookieExpiresAt', 'mtokenExpiresAt']) {
     context.adapter.login = async () => ({
       status: 'authenticated',
       session: { ...session, headerValues: { [name]: 'forbidden-header-value' } },

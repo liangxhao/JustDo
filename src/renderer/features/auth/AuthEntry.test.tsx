@@ -396,6 +396,69 @@ test('Escape closes the account panel and restores focus to the avatar', async (
   expect(document.activeElement).toBe(button);
 });
 
+test('a live expiry closes the account menu and makes the avatar a direct sign-in action', async () => {
+  const context = setup({ ...imported, status: AuthStatus.SignedIn });
+  render(<AuthEntry compact />);
+  const avatar = await screen.findByRole('button', { name: 'authAccountMenu' });
+  fireEvent.click(avatar);
+  expect(screen.getByRole('region', { name: 'authAccountMenu' })).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'authLogout' }));
+
+  const expired: AuthState = { ...INITIAL_AUTH_STATE, revision: 4, expiredAvatarInitial: 'A' };
+  vi.mocked(context.api.login).mockResolvedValueOnce({ success: true, canceled: true, state: expired });
+  act(() => context.send({ ...expired, revision: 3, operation: AuthOperation.Logout }));
+
+  expect(screen.queryByRole('region')).toBeNull();
+  expect(document.activeElement).toBe(avatar);
+  expect(avatar.querySelector('.auth-entry-button__avatar')?.textContent).toBe('A!');
+  expect(avatar.getAttribute('aria-disabled')).toBe('true');
+  expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+
+  act(() => context.send(expired));
+  expect(screen.getByRole('button', { name: 'authSessionExpired' })).toBe(avatar);
+  expect(screen.getByRole('tooltip', { hidden: true }).textContent).toBe('authSessionExpired');
+  fireEvent.click(avatar);
+  expect(context.api.login).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('region')).toBeNull();
+});
+
+test('the expiry badge remains during reauthentication and on failure, then clears at sign-in commit', async () => {
+  const expired: AuthState = { ...INITIAL_AUTH_STATE, revision: 1, expiredAvatarInitial: 'A' };
+  const context = setup(expired);
+  const attemptedLogin = Promise.withResolvers<AuthActionResult>();
+  vi.mocked(context.api.login).mockReturnValueOnce(attemptedLogin.promise);
+  const dispatch = vi.spyOn(window, 'dispatchEvent');
+  render(<AuthEntry compact />);
+  const avatar = await screen.findByRole('button', { name: 'authSessionExpired' });
+  fireEvent.click(avatar);
+
+  act(() => context.send({
+    ...expired, revision: 2, operation: AuthOperation.Login, loginPhase: AuthLoginPhase.Completing,
+  }));
+  expect(avatar.textContent).toContain('A!');
+  expect(avatar.getAttribute('aria-disabled')).toBe('true');
+  expect(screen.getByRole('status').textContent).toBe('authSigningIn');
+  fireEvent.click(avatar);
+  expect(context.api.login).toHaveBeenCalledOnce();
+
+  await act(async () => attemptedLogin.resolve({
+    success: false,
+    errorCode: AuthErrorCode.LoginFailed,
+    state: { ...expired, revision: 3 },
+  }));
+  expect(dispatch).toHaveBeenCalledWith(toastFor('authLoginFailed'));
+  expect(screen.getByRole('button', { name: 'authSessionExpired' }).textContent).toContain('A!');
+
+  vi.mocked(context.api.login).mockResolvedValueOnce({
+    success: true,
+    state: { ...imported, revision: 4, status: AuthStatus.SignedIn },
+  });
+  fireEvent.click(avatar);
+  const signedIn = await screen.findByRole('button', { name: 'authAccountMenu' });
+  expect(signedIn.querySelector('.auth-entry-button__avatar')?.textContent).toBe('A');
+  expect(screen.queryByRole('region')).toBeNull();
+});
+
 test('the compact avatar opens a portal beside the rail and keeps account actions usable', async () => {
   const { api } = setup(imported);
   const { container } = render(<AuthEntry compact />);

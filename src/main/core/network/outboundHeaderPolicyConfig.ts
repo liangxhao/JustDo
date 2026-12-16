@@ -17,6 +17,7 @@ import {
   HTTP_HEADER_VALUE_PATTERN, type OutboundHeaderEntry, parseOutboundHeaderObject,
 } from '../../../shared/plugins/outboundHeaderPolicy';
 import { USER_DATA_DIRECTORY_NAME } from '../../../shared/productMetadata';
+import { isMtokenExpired, parseMtokenExpiry } from '../app/auth/mtokenExpiry';
 
 export type {
   OutboundHeaderPolicyConfig,
@@ -35,6 +36,7 @@ const POLICY_CONFIG_RELATIVE_PATH = path.join(
 );
 const POLICY_CONFIG_README_FILE_NAME = 'config.README.md';
 const EMPTY_HEADER_VALUE = '';
+const EMPTY_LOGIN_HEADER_VALUES: Readonly<Record<string, string>> = Object.freeze({});
 const UNSAFE_HEADER_VALUE_PATTERN = /[\u0000-\u001f\u007f]/;
 const POLICY_CONFIG_README_CONTENT = `# config.json
 
@@ -97,6 +99,7 @@ Example:
 `;
 
 let cachedOutboundHeaderValues: Readonly<Record<string, string>> | null = null;
+let cachedMtokenExpiresAt: number | undefined;
 let outboundHeaderValuesRevision = 0;
 let cachedOutboundHeaderPolicyConfig = PREDEFINED_OUTBOUND_HEADER_POLICY_CONFIG;
 let cachedCookieBinding: string | null = null;
@@ -315,16 +318,18 @@ export const publishOutboundHeaderUserInfoCache = (
   sourceKeys: readonly string[] = collectOutboundHeaderSourceKeys(cachedOutboundHeaderPolicyConfig.groups),
   { cookieRefreshed = false }: { cookieRefreshed?: boolean } = {},
 ): Readonly<Record<string, string>> => {
+  cachedMtokenExpiresAt = parseMtokenExpiry(userInfo.mtokenExpiresAt);
+  const values = isMtokenExpired(cachedMtokenExpiresAt) ? EMPTY_LOGIN_HEADER_VALUES : userInfo;
   cachedOutboundHeaderValues = Object.freeze(
     Object.fromEntries(
       sourceKeys.map(key => [
         key,
-        Object.hasOwn(userInfo, key) ? normalizeHeaderValue(userInfo[key]) : EMPTY_HEADER_VALUE,
+        Object.hasOwn(values, key) ? normalizeHeaderValue(values[key]) : EMPTY_HEADER_VALUE,
       ]),
     ),
   );
   if (cookieRefreshed || sourceKeys.includes('X-Cookie')) {
-    const binding = getOutboundCookieBinding(userInfo);
+    const binding = getOutboundCookieBinding(values);
     if (binding !== cachedCookieBinding) cookieRefreshStatus = OutboundCookieRefreshStatus.Unconfirmed;
     cachedCookieBinding = binding;
     if (cookieRefreshed && binding) cookieRefreshStatus = OutboundCookieRefreshStatus.Confirmed;
@@ -351,21 +356,21 @@ export const activateOutboundHeaderPolicyConfig = (
   return updateOutboundHeaderUserInfoCache(userInfoPath);
 };
 
+/** Reads the published runtime values without initializing the cache from disk. */
+export const getCachedOutboundHeaderUserInfo = (): Readonly<Record<string, string>> | null =>
+  isMtokenExpired(cachedMtokenExpiresAt) ? EMPTY_LOGIN_HEADER_VALUES : cachedOutboundHeaderValues;
+
 export const getOutboundHeaderUserInfo = (
   userInfoPath?: string,
   sourceKeys?: readonly string[],
 ): Readonly<Record<string, string>> => {
   return (
-    cachedOutboundHeaderValues ??
+    getCachedOutboundHeaderUserInfo() ??
     updateOutboundHeaderUserInfoCache(
       userInfoPath ?? resolveOutboundHeaderUserInfoPath(),
       sourceKeys,
     )
   );
 };
-
-/** Reads the published runtime values without initializing the cache from disk. */
-export const getCachedOutboundHeaderUserInfo = (): Readonly<Record<string, string>> | null =>
-  cachedOutboundHeaderValues;
 
 export const getOutboundHeaderValuesRevision = (): number => outboundHeaderValuesRevision;

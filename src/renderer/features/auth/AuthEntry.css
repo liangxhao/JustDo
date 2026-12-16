@@ -7,7 +7,8 @@
   opacity: 0.6;
 }
 
-.auth-entry-button[data-login-phase='dialog'] {
+.auth-entry-button[data-login-phase='dialog'],
+.auth-entry-button[data-expired][data-login-phase='completing'] {
   animation: auth-dialog-pulse 1.8s ease-in-out infinite;
 }
 
@@ -19,6 +20,58 @@
   );
   color: var(--justdo-foreground);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--justdo-primary) 25%, transparent);
+}
+
+.auth-entry-button[data-expired] .auth-entry-button__avatar {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--justdo-foreground) 16%, var(--justdo-surface)),
+    color-mix(in srgb, var(--justdo-foreground) 8%, var(--justdo-surface))
+  );
+  box-shadow: inset 0 0 0 1px var(--justdo-border);
+}
+
+.auth-entry-button__expiry-mark {
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--justdo-warning);
+  color: #322008;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  outline: 2px solid var(--shell-chrome-bg, var(--justdo-surface));
+}
+
+.auth-entry-button:is(:hover, [aria-busy='true']) .auth-entry-button__expiry-mark {
+  outline-color: var(--justdo-surface);
+}
+
+.auth-entry-expiry-tooltip {
+  position: absolute;
+  inset-block-end: calc(100% + 8px);
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 68px));
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.auth-entry-expiry-tooltip--rail {
+  inset-block-start: 50%;
+  inset-block-end: auto;
+  inset-inline-start: calc(100% + 8px);
+  transform: translateY(-50%);
+}
+
+.auth-entry-button:is(:hover, :focus-visible) + .auth-entry-expiry-tooltip {
+  visibility: visible;
 }
 
 .auth-entry-button__spinner {
@@ -40,7 +93,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .auth-entry-button[data-login-phase='dialog'] {
+  .auth-entry-button[data-login-phase='dialog'],
+  .auth-entry-button[data-expired][data-login-phase='completing'] {
     animation: auth-dialog-pulse 1.8s ease-in-out infinite;
   }
 

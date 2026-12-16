@@ -25,7 +25,10 @@ const result = await loginService.updateCredentials(lease, update);
 
 只有 SDK 已确认该租约对应的登录会话失效时，才调用 `expireSession(lease)`；
 旧账号的迟到失效事件不能清除新账号。单次网络错误不等于身份失效。
+Main 调度的启动恢复和续期可直接返回 `loginSdkAdapter.ts` 导出的 `LOGIN_SDK_SESSION_EXPIRED`，由 Main 使用请求前的租约执行同一流程。
+清理成功后，现有账号入口会提示重新登录。
 `mtoken` 轮换会重新进入模型认证；仅 Cookie 更新保留 mtoken，不重新执行完整登录。
+`CredentialUpdate.mtokenExpiresAt` 可以随 mtoken 一起提交。手工导入的登录文件也支持这个字段，格式和触发时机见[mtoken 到期时间](../features/account/login-sdk-template.md#mtoken-到期时间)。
 Main 调度的实现位于 `src/main/core/app/auth/loginService.ts`，真实 SDK 的续期请求接入同目录的
 `loginSdkAdapter.ts`。具体行为见[自动续期约定](../features/account/login-sdk-template.md#main-自动续期)。
 

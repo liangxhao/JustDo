@@ -15,6 +15,10 @@
 登录成功或导入本地账号后，入口显示 24px 的主题色渐变圆形徽标，按 grapheme 提取用户名首个可见字符；
 用户名为空时使用账号首字符，
 不使用 SDK 的头像图片。已登录点击徽标打开账号菜单，可退出或重试服务更新。
+账号会话经身份服务确认失效或达到 mtoken 的重新登录期限，并清理本地凭据后，头像保留上一个账号的首字符，
+底色转为中性灰，右下角显示常驻的琥珀色感叹号。
+悬停或用键盘聚焦头像时显示「登录已过期，请重新登录」。点击头像直接发起登录。登录进行中、取消或失败时保留角标，
+新登录凭据提交成功后恢复正常头像。
 点击“退出登录”时收起账号菜单，入口显示退出图标与旋转加载环。本地凭据删除并启动撤销后，SDK 会话清理与
 Gateway 模型同步并行。SDK 会话清理完成后恢复“登录”，后台服务同步失败时可手动打开账号菜单重试。
 登录弹窗由 SDK 适配器拥有。当前仓库没有真实登录 SDK，默认适配器明确返回不可用，
@@ -58,6 +62,8 @@ Main 注入现有 `refreshAfterLogin`、`refreshAfterLogout` 和请求头值刷�
 | 服务 `idle/pending/completed/failed` | 独立的后续同步阶段；completed 仅表示已有入口正常返回   |
 
 模型凭据、目录和运行时可用性继续由各自模块判断。
+确认失效后，账号状态为 `signed-out`，`profile` 为空，`expiredAvatarInitial` 仅向界面提供头像首字符。
+此提醒仅保留在当前 Main 进程内。重启后按保存的登录文件恢复账号状态。
 登录操作通过现有账号状态通知附带 `loginPhase`。`dialog` 从发起 SDK 弹窗开始，
 `completing` 从 SDK 确认提交并隐藏弹窗开始，或在未收到该通知时从 SDK 返回已验证身份开始。
 账号提交、取消或失败时清除该阶段，账号提交后的服务同步由 `syncStatus` 表示。
@@ -92,18 +98,20 @@ AbortSignal，旧结果也不能写入。显式退出释放账号操作后，后
   - `true` 表示 SDK 已确认当前账号的会话。
   - `{ status: 'retryable' }` 表示暂时无法确认，例如 421、暂时性 5xx 或网络断连。Main 会重试。
   - `false` 结束本轮恢复，保留本地账号与凭据。用于已明确无法恢复的会话。
+  - `LOGIN_SDK_SESSION_EXPIRED` 表示身份服务已确认当前账号会话失效且必须重新登录。Main 核对恢复请求对应的凭据租约后清理会话。
   - `{ status: 'recovered', account, cookie }` 表示 SDK 用 mtoken 换得 Cookie，并确认它属于 `profile.account`。
     `account` 来自可信换证结果，或使用新 Cookie 查询并核验的身份。Main 复核账号和请求前的文件版本后原子提交。
 - `logout({ signal })`：可选；清理 SDK 自己的会话/远端会话。本地凭据清理由产品负责。
 - `refreshCredentials({ signal })`：可选；提供后由 Main 调度。调用 SDK 的续期能力，在 `headerValues` 中返回 `X-Cookie`，
-  取消时应结束请求，凭据提交由 Main 负责。SDK 自行调度时不提供此方法，使用下文的租约接口提交。
+  或在身份服务确认必须重新登录时返回 `LOGIN_SDK_SESSION_EXPIRED`。取消时应结束请求，凭据提交由 Main 负责。
+  SDK 自行调度时不提供此方法，使用下文的租约接口提交。
 - `dispose()`：可选；应用退出时取消 SDK 自己的续期任务并移除会话监听器。
 
 ### SDK 结果与设备标识
 
-SDK session 必须提供 `account` 与长期 `mtoken`，可提供 `displayName`、HTTP(S) `avatarUrl`、
+SDK session 必须提供 `account` 与长期 `mtoken`，可提供 `mtokenExpiresAt`、`displayName`、HTTP(S) `avatarUrl`、
 `headerValues`（Cookie 使用 `X-Cookie` 源字段）。产品映射为
-`X-User-Account`、`mtoken`、`userName`、`avatarUrl` 和对应 Header 字段，并记录 loginTime。
+`X-User-Account`、`mtoken`、`mtokenExpiresAt`、`userName`、`avatarUrl` 和对应 Header 字段，并记录 loginTime。
 Header 值不允许控制字符；SDK 不能通过 headerValues 覆盖账号、mtoken、Authorization、派生 JWT 或登录元数据。
 如果 SDK 只能在 Renderer 运行，后续开发者必须在 Main 交换或验证其结果；不得新增接受
 `loggedIn: true` 或任意凭据对象即启用模型的接口。
@@ -113,6 +121,22 @@ SDK 登录需要设备标识时，应与模型换证共用 Main 的 `src/main/co
 不保存设备 ID 文件，也不在 Renderer 或 shared 中读取系统网卡。
 
 ## Cookie 与 mtoken 更新
+
+### mtoken 到期时间
+
+登录结果、`CredentialUpdate` 或手工导入的 `user_info.json` 可以提供可选字段 `mtokenExpiresAt`。
+填写身份服务认可的重新登录期限。到达该时刻，应用会清理会话并提示重新登录。
+支持数字 Unix 毫秒（如 `1800000000000`）、10 位数字 Unix 秒，以及含秒且带时区的 ISO 8601 时间
+（如 `2027-01-15T08:00:00+08:00`）。SDK 通过同名属性提交该字段，应用统一保存为 Unix 毫秒。
+如果 mtoken 到期后当前 Cookie 仍可维持会话，则省略此字段，由身份服务验证是否需要重新登录。
+
+Main 在启动发布出站请求头、加载内置模型目录前检查已保存的期限，运行中按期限安排检查，系统唤醒时重新计算。
+提交清理前重新比较当前时间并核对账号租约及磁盘版本。缺失或无法解析的导入值按未知期限处理，继续使用 SDK 的结果判断。
+Main 使用一个到期定时器，在真正执行清理前读取文件。到期后停止使用缓存的账号请求头，跳过 Cookie 续期和新的内置模型换证。
+手工修改的文件在下次启动时读取，运行中由 SDK 使用租约提交更新。仅更新 Cookie 时保留期限，mtoken 变更时使用随新值提供的期限，
+未提供就清除旧期限。SDK 提交的期限须有效且仍在未来。
+
+### SDK 续期与失效确认
 
 Cookie、长期 mtoken 与模型 JWT 分别管理。JWT 由已有模型凭据监控器续期，Cookie 由登录 SDK 刷新。
 每次自动续期开始前，`LoginService` 捕获 credential lease，收到 SDK 结果后使用同一个租约提交。
@@ -129,8 +153,12 @@ Cookie 更新合并当前文件并保留 mtoken、账号和其他工具字段。
 mtoken 改变则重新执行完整登录刷新以换取新 JWT。lease 同时绑定账号 generation、mtoken/账号身份
 和完整文件内容的版本散列（仅 Main 可见）。退出、重新登录、Cookie 提交、mtoken 轮换或文件内容
 被外部更新会使旧 lease 失效；每次续期须重新捕获，过时的结果不改文件或界面。
-SDK 确认会话失效时可调用 `expireSession(lease)`；队列执行时会重新检查 lease 和磁盘版本后才删除
-凭据，避免清理等待期间替换的文件。不能把一次网络失败当成退出。
+由 Main 调度的 SDK 启动恢复或续期可以从 `loginSdkAdapter.ts` 导入并返回 `LOGIN_SDK_SESSION_EXPIRED`。
+SDK 自行调度时，只有身份服务确认必须重新登录，才把请求前捕获的租约交给 Main 的 `expireSession(lease)`。
+队列执行时会重新检查租约和磁盘版本。过时结果不会清除后来写入的凭据。清理成功后复用账号退出的请求头和模型撤销流程，
+界面通过现有 `AuthState` 通知收到过期提醒。网络失败、未确认的恢复结果和内置模型 JWT 失效各自沿用现有处理流程。
+凭据文件清理失败时返回 `storage-failed`，仍保留当前账号显示。Main 撤下相关 Cookie 确认标记，延迟重试一次文件清理，
+其后在系统唤醒时重新检查已确认的会话失效结果。清理重试沿用同一个到期定时器。
 
 ### 启动恢复
 
@@ -196,6 +224,6 @@ Main 单行日志 `[LoginService] Cookie renewal` 记录两个时钟中较早到
 自动测试覆盖 SDK 缺失、手工导入、取消、原子写入失败、登录后刷新失败与重试、退出清理失败、
 账号替换、重复点击、迟到回调、启动恢复退避与取消、同账号 Cookie 恢复、Cookie 固定周期续期、唤醒补查、退出失败后的续期恢复、
 Cookie 保留 mtoken、mtoken 轮换、过时 lease、应用销毁、
-状态脱敏、IPC 来源限制、界面 revision 竞态和登录阶段切换。真实 SDK 接入后另验弹窗父子关系、
+状态脱敏、IPC 来源限制、界面 revision 竞态、登录阶段切换和过期头像的重新登录行为。真实 SDK 接入后另验弹窗父子关系、
 提交并隐藏弹窗时的阶段通知、远端身份验证、
 abort 清理、会话恢复、续期周期与休眠唤醒调度。现阶段不承诺真实服务已联调。

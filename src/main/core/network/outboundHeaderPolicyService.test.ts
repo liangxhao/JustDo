@@ -70,6 +70,31 @@ test('injects login headers only within an explicitly configured LiteLLM URL bou
   expect(applyMainProcessOutboundHeaderPolicy('https://untrusted.example/v1/chat/completions', {}, source)).toEqual({});
 });
 
+test('stops serving cached or newly read headers when the mtoken expires', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'outbound-expiry-'));
+  tempDirectories.push(directory);
+  const userInfoPath = path.join(directory, 'user_info.json');
+  const mtokenExpiresAt = Date.now() + 60_000;
+  fs.writeFileSync(userInfoPath, JSON.stringify({
+    'X-User-Account': 'user-fixture', 'X-Cookie': 'cookie-fixture', mtoken: 'mtoken-fixture',
+    mtokenExpiresAt,
+  }));
+
+  const keys = ['X-User-Account', 'X-Cookie'];
+  expect(updateOutboundHeaderUserInfoCache(userInfoPath, keys)).toEqual({
+    'X-User-Account': 'user-fixture', 'X-Cookie': 'cookie-fixture',
+  });
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(mtokenExpiresAt);
+  try {
+    expect(getOutboundHeaderUserInfo()).toEqual({});
+    expect(updateOutboundHeaderUserInfoCache(userInfoPath, keys)).toEqual({
+      'X-User-Account': '', 'X-Cookie': '',
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test('does not duplicate a default group written by an older version', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-effective-policy-'));
   tempDirectories.push(directory);

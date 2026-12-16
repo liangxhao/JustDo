@@ -3143,6 +3143,8 @@ if (agentBridgeArgv) {
     initialization.reportActivity(AppInitializationActivity.Network);
     await applySystemProxyPreference(appConfig);
     if (appShutdown.isQuitting()) return;
+    await getLoginService().prepareMtokenExpiryAtStartup();
+    if (appShutdown.isQuitting()) return;
     mainWindow = null;
     registerContentSecurityPolicy({
       isDev,
