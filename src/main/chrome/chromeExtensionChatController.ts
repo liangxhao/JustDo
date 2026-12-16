@@ -961,6 +961,11 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     });
   }
 
+  readThreadStatus(sessionId: string): ChromeExtensionThread['status'] | undefined {
+    const [summary] = this.deps.getStore().readSessionSummaries([sessionId]);
+    return summary?.source === CoworkSessionSource.ChromeExtension ? summary.status : undefined;
+  }
+
   async readManagedImage(sessionId: string, source: string): Promise<string> {
     this.requireChromeSession(sessionId);
     const runtime = this.deps.getRuntime();

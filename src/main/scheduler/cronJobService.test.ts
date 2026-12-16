@@ -726,6 +726,32 @@ describe('scheduled task agent assignment', () => {
     }
   });
 
+  test('discards a completed job read from a retired poll after polling resumes', async () => {
+    const older = Promise.withResolvers<{ jobs: typeof gatewayJob[]; hasMore: true; nextOffset: number }>();
+    const newer = Promise.withResolvers<{ jobs: typeof gatewayJob[] }>();
+    const request = vi.fn().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const onJobsPolled = vi.fn().mockResolvedValue(undefined);
+    const service = new CronJobService({
+      getGatewayClient: () => ({ request }) as never,
+      ensureGatewayReady: vi.fn(),
+      onJobsPolled,
+    });
+
+    service.startPolling();
+    service.stopPolling();
+    service.startPolling();
+    try {
+      older.resolve({ jobs: [{ ...gatewayJob, name: 'Older' }], hasMore: true, nextOffset: 200 });
+      newer.resolve({ jobs: [{ ...gatewayJob, name: 'Current' }] });
+      await vi.waitFor(() => expect(onJobsPolled).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ name: 'Current' }),
+      ]));
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      service.stopPolling();
+    }
+  });
+
   test('reads every cron.list page without mutating task ownership', async () => {
     const first = { ...gatewayJob, id: 'job-1', agentId: 'main' };
     const second = { ...gatewayJob, id: 'job-201', agentId: 'research' };

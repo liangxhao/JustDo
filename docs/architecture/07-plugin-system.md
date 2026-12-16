@@ -482,6 +482,11 @@ Renderer 技能服务保留在途开关，同一技能的相同意图复用请�
 
 用户 MCP 保存在 `mcp_servers`。启停更新 `enabled`，编辑更新该条记录，删除移除该条记录。Main 通过配置同步生成原生 `mcp.servers`。列表刷新及其他配置同步前可按名称导入新增的原生条目。
 
+会话级 MCP 沿用 OpenClaw 的连接寿命，实际调用过的服务可能保留连接及其 stdio 进程。
+原生 `mcp.sessionIdleTtlMs` 为正值时才启用空闲回收，由 Gateway 的共享调度器检查有时限的
+会话运行时。回收后下次使用会重新连接。依赖连接内状态或在工具返回后继续执行的服务，
+应先核对其连接要求再启用该选项。产品配置同步保留用户设置的时限及 `$include` 来源。
+
 受管配置固定写入 `commands.mcp: false`，关闭聊天中的 `/mcp show|get|set|unset` 配置管理命令；此开关不禁用 MCP server 连接、工具调用或插件页的 MCP 管理功能。
 
 随包 CLI 的 `openclaw mcp list` 和 `openclaw mcp show [name]` 同时读取显式 `mcp.servers` 和原生发现的已启用扩展服务。显式同名配置优先，显式停用项保留。`--json` 沿用按服务名称索引的对象，`show <name> --json` 返回单个服务对象。两条命令复用原生脱敏。扩展发现沿用 OpenClaw 的工作区归属，无法确认工作区时仅查询共享来源，并在 stderr 说明范围。具名 `show` 可以直接读取已保存的显式配置。连接测试由各自入口执行。[原生兼容补丁](../../scripts/patches/v2026.12.10/056-mcp-list-extension-servers.cjs)
@@ -527,6 +532,16 @@ MCP 的传输支持状态使用原生清单的 `unsupported` 标记；`hasStdioT
 
 probe/readResource 在 Main 使用真实 transport。HTTP/SSE probe 保持流式响应、禁止自动重定向并使用网络策略；stdio command/env 属于执行输入，敏感值不能进入 UI 诊断或日志。
 Windows 上，自建 stdio MCP 的测试和资源读取复用 Gateway 的内置 Python 环境构造函数，将内置解释器及其脚本目录加入子进程 `PATH`，再应用连接显式配置的环境变量。
+自建 stdio 测试和资源读取丢弃 stderr，避免服务因无人读取而阻塞，并等待 SDK 已开始的关闭完成后返回。
+Windows 安装了随包运行时时，Main 继续使用同一 MCP 客户端，通过按需启动的随包 Node
+把 stdio 交给原生 Windows Job 进程所有者。参数与环境变量经私有 IPC 交给该辅助进程，
+服务配置的环境变量只传给目标服务。协议帧沿用原生大小上限。连接关闭时等待 Job 确认
+进程树退出，辅助进程随后退出。
+绝对路径的 `.exe` 和 `.com` 由 Job 直接启动。其他命令在同一 Job 内短时运行 Node 适配器，
+沿用 SDK 的命令解析和参数转义，启动参数由私有描述符传递。
+操作之间无需维持辅助进程，也无需启动 Gateway。
+连接和探测请求各有超时。测试的工具、资源和提示目录共用 12 秒分页预算，每类目录最多收集
+128 页、16,384 项或 10 MiB。重复游标或超限时丢弃该类不完整目录，其余目录独立返回。
 
 扩展通过应用自带的 `npm` 或 `npx` 启动 stdio MCP 时，连接测试和会话工具发现均使用随包 `.npmrc` 作为 npm 用户配置的默认值。服务设置的 `NPM_CONFIG_USERCONFIG` 和 npm 命令行 `--userconfig` 保持优先。Windows Gateway 优先查找应用生成的 npm 启动脚本，并通过同一 `PATH` 直接解析随包的 `node.exe`。
 

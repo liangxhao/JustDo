@@ -15,6 +15,7 @@ function fixture() {
   const disposeQuestions = vi.fn();
   const api: ChromeExtensionChatApi = {
     listSessions: () => [thread], startThread: async () => thread,
+    readThreadStatus: id => id === thread.id ? thread.status : undefined,
     getMessages: async () => [], getComposerOptions: async () => ({ models: [], permissionMode: 'ask' }),
     getThreadRuntimeStatus: async () => ({ known: true, running: false }),
     getTurnState: async () => null, consumeTurnError: () => undefined,

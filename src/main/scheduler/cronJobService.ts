@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { BrowserWindow } from 'electron';
 
 import type {
@@ -761,7 +763,7 @@ export class CronJobService {
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private lastKnownStates: Map<string, string> = new Map();
   private polling = false;
-  private pollOnceInProgress = false;
+  private activePoll?: symbol;
   private firstPollDone = false;
   private taskMutationTails = new Map<string, Promise<void>>();
   private pendingStatusReads = new Map<string, symbol>();
@@ -798,23 +800,26 @@ export class CronJobService {
     this.lastKnownStates.clear();
     this.taskMutationTails.clear();
     this.pendingStatusReads.clear();
-    this.pollOnceInProgress = false;
+    this.activePoll = undefined;
     this.firstPollDone = false;
   }
 
   private async pollOnce(): Promise<void> {
-    if (!this.polling || this.pollOnceInProgress) return;
-    this.pollOnceInProgress = true;
+    if (!this.polling || this.activePoll) return;
+    const poll = Symbol();
+    this.activePoll = poll;
 
     try {
       const client = this.getGatewayClient();
       if (!client) return;
 
-      const jobs = (await this.listAllGatewayJobs(client)).map(mapGatewayJob);
+      const nativeJobs = await this.listAllGatewayJobs(client, () => this.activePoll === poll);
+      if (this.activePoll !== poll) return;
+      const jobs = nativeJobs.map(mapGatewayJob);
 
       const knownIdsBeforePoll = new Set(this.lastKnownStates.keys());
       for (const job of jobs) {
-        const stateHash = JSON.stringify(job);
+        const stateHash = createHash('sha256').update(JSON.stringify(job)).digest('hex');
         const previousHash = this.lastKnownStates.get(job.id);
         if (previousHash !== stateHash) {
           this.lastKnownStates.set(job.id, stateHash);
@@ -825,6 +830,7 @@ export class CronJobService {
       }
 
       await this.onJobsPolled(jobs);
+      if (this.activePoll !== poll) return;
 
       const currentIds = new Set(jobs.map(job => job.id));
       const taskSetChanged =
@@ -841,9 +847,9 @@ export class CronJobService {
         this.emitFullRefresh();
       }
     } catch (error) {
-      console.warn('[CronJobService] Polling error:', error);
+      if (this.activePoll === poll) console.warn('[CronJobService] Polling error:', error);
     } finally {
-      this.pollOnceInProgress = false;
+      if (this.activePoll === poll) this.activePoll = undefined;
     }
   }
 
@@ -958,7 +964,7 @@ export class CronJobService {
     }
   }
 
-  private async listAllGatewayJobs(client: GatewayClientLike): Promise<GatewayJob[]> {
+  private async listAllGatewayJobs(client: GatewayClientLike, isCurrent?: () => boolean): Promise<GatewayJob[]> {
     const jobs: GatewayJob[] = [];
     const seenIds = new Set<string>();
     let offset = 0;
@@ -972,6 +978,7 @@ export class CronJobService {
         offset,
         includeDeliveryPreviews: false,
       });
+      if (isCurrent?.() === false) return [];
       if (
         snapshotRevision !== undefined &&
         result.snapshotRevision !== undefined &&

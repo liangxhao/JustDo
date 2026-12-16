@@ -103,6 +103,26 @@ describe('OpenClaw launcher keep-alive', () => {
     }
   });
 
+  it('skips Gateway startup after its inherited IPC pipe has closed', async () => {
+    const launcherPath = createLauncher();
+    const directory = path.dirname(launcherPath);
+    const disconnectPreload = path.join(directory, 'disconnect-parent.cjs');
+    fs.writeFileSync(disconnectPreload, 'process.disconnect();\n');
+    const child = spawn(process.execPath, [
+      '--require', disconnectPreload, '--require', ensureGatewayShutdownPreload(directory),
+      launcherPath, 'gateway',
+    ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    let output = '';
+    child.stdout!.on('data', chunk => { output += chunk; });
+
+    try {
+      await expect(once(child, 'close', { signal: AbortSignal.timeout(3_000) })).resolves.toEqual([0, null]);
+      expect(output).toBe('');
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  });
+
   it('allows one-shot CLI commands to exit normally', () => {
     const launcherPath = createLauncher();
 

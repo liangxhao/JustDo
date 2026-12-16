@@ -120,8 +120,38 @@ npm test
 
 `productName` 来自 `package.json`；隔离开发会话使用独立数据目录。Gateway 摘要会省略部分事件，缺少记录不能证明事件未发生；终端重定向文件只是控制台捕获。
 
+Main 逐行接收 Gateway 的 stdout 和 stderr。单行最多 65,536 个 UTF-16 码元，超限行以固定标记替代，
+到下一个换行后继续记录。超长的原生重载记录仍按固定前缀识别事件，配置生效沿用原生回执与核对流程。
+stdout 按运行保留高频传输流首尾，最多暂存 128 个运行。超过容量时先写出
+最早暂存的尾条，防止结束事件缺失时累积诊断内容。
+
 `cowork.log` 的新记录每条占一行，消息和附加字段中的换行写为 `\r`、`\n`，
 可用 `rg` 按标签或字段查找整条记录。
+
+### Windows 长时间运行后的内存排查
+
+安装版的 OpenClaw Gateway 和部分工具或 MCP 服务以 `node.exe` 运行。开发时还会有
+Vite 的 Node 进程。在故障电脑正常使用时和出现卡顿时各执行一次以下只读采样，
+保留时间、进程 ID、父进程 ID、进程创建时间、工作集和私有提交内存。
+
+```powershell
+Get-Date -Format o
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -Property Name,ProcessId,ParentProcessId,CreationDate,WorkingSetSize,PrivatePageCount |
+  Sort-Object PrivatePageCount -Descending |
+  Select-Object ProcessId,ParentProcessId,CreationDate,
+    @{n='WorkingSetMiB';e={[math]::Round($_.WorkingSetSize / 1MB)}},
+    @{n='PrivateCommitMiB';e={[math]::Round($_.PrivatePageCount / 1MB)}} |
+  Format-Table -AutoSize | Out-String -Width 160
+```
+
+用 Main 日志的 `gateway process spawned` 识别本次 Gateway PID。结合父 PID 与创建时间，
+观察同一 Gateway 的直接 Node 子进程是否持续累积。其他父进程可按 PID 在任务管理器的
+“详细信息”中查找，再用“打开文件所在的位置”核对归属。
+分享排查数据时保留上表与故障时间即可，命令行可能含有凭据。
+关窗口会将安装版留在托盘，需要立即释放应用内存时，先保存工作并等正在执行的任务结束，
+再从托盘菜单退出或重启应用。设置中的引擎重启通常复用原 Gateway 进程。
+
+### 日志采集与保留
 
 收到用户日志后，需要分享小体积认证证据时，可运行
 [`collect-model-auth-evidence.ps1`](../scripts/diagnostics/collect-model-auth-evidence.ps1)：

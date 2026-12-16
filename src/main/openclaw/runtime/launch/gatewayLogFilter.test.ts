@@ -1,10 +1,43 @@
 import { describe, expect, it } from 'vitest';
 
-import { GatewayStdoutLogFilter } from './gatewayLogFilter';
+import { GatewayLogLines, GatewayStdoutLogFilter } from './gatewayLogFilter';
+
+const captureStdout = () => {
+  const filter = new GatewayStdoutLogFilter();
+  const lines: string[] = [];
+  const emit = (line: string) => lines.push(line);
+  return {
+    push(chunk: Buffer | string) {
+      filter.push(chunk, emit);
+      return lines.splice(0).join('');
+    },
+    flush() {
+      filter.flush(emit);
+      return lines.splice(0).join('');
+    },
+  };
+};
+
+describe('GatewayLogLines', () => {
+  it('omits oversized fragmented lines and resumes at the following newline', () => {
+    const lines = new GatewayLogLines();
+    const output: string[] = [];
+    const emit = (line: string) => output.push(line);
+
+    lines.push('x'.repeat(40_000), emit);
+    lines.push('x'.repeat(40_000), emit);
+    lines.push('untrusted continuation\r\nnext record\nfinal record', emit);
+    lines.flush(emit);
+
+    expect(output).toEqual([
+      '[GatewayLog] Oversized output line omitted.\n', 'next record\n', 'final record',
+    ]);
+  });
+});
 
 describe('GatewayStdoutLogFilter', () => {
   it('keeps only the first and last thinking event for a run', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const first = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
     const middle = '[ws] → event agent run=run-1 stream=thinking aseq=3\n';
     const last = '[ws] → event agent run=run-1 stream=thinking aseq=28\n';
@@ -16,7 +49,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps only the first and last item event for a run', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const timestamp = '2026-07-21T19:17:38.972+08:00 ';
     const prefix =
       `${timestamp}[ws] → event agent seq=per-client clients=2 ` +
@@ -33,7 +66,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('does not let unrelated logs split a buffered stream', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const first = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
     const last = '[ws] → event agent run=run-1 stream=thinking aseq=28\n';
     const diagnostic = '[diagnostic] heartbeat: active=1\n';
@@ -43,7 +76,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('does not duplicate a single stream event when the run ends', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const only = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
     const lifecycle = '[ws] → event agent run=run-1 stream=lifecycle phase=end\n';
 
@@ -52,15 +85,23 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('handles log lines split across stdout chunks', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const line = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
 
     expect(filter.push(line.slice(0, 25))).toBe('');
     expect(filter.push(line.slice(25))).toBe(line);
   });
 
+  it('decodes a split UTF-8 transport marker before filtering', () => {
+    const filter = captureStdout();
+    const tick = Buffer.from('[ws] → event tick seq=broadcast clients=2\n');
+
+    expect(filter.push(tick.subarray(0, 6))).toBe('');
+    expect(filter.push(tick.subarray(6))).toBe('');
+  });
+
   it('filters timestamped transport events containing ANSI color sequences', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const timestamp = '2026-07-16T17:21:42.895+08:00 ';
     const first =
       `${timestamp}\u001b[35m[ws]\u001b[0m → event agent seq=per-client clients=3 ` +
@@ -88,7 +129,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps a bounded assistant text preview', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const first = '[ws] → event agent run=run-1 stream=assistant aseq=71 text=好\n';
     const middle = '[ws] → event agent run=run-1 stream=assistant aseq=72 text=好的\n';
     const last = '[ws] → event agent run=run-1 stream=assistant aseq=86 text=好的。\n';
@@ -102,7 +143,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('buffers interleaved runs independently', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const mainFirst = '[ws] → event agent run=main-run stream=assistant aseq=2 text=主\n';
     const titleFirst = '[ws] → event agent run=title-run stream=assistant aseq=2 text=标\n';
     const mainLast = '[ws] → event agent run=main-run stream=assistant aseq=20 text=主会话\n';
@@ -122,8 +163,38 @@ describe('GatewayStdoutLogFilter', () => {
     );
   });
 
-  it('flushes thinking before assistant starts for the same run', () => {
+  it('flushes older stream tails when interrupted runs accumulate', () => {
+    const filter = captureStdout();
+    const event = (run: number, sequence: number) =>
+      `[ws] → event agent run=run-${run} stream=assistant aseq=${sequence}\n`;
+    let streamed = '';
+
+    for (let run = 0; run < 256; run += 1) {
+      streamed += filter.push(event(run, 1) + event(run, 2));
+    }
+
+    expect(streamed).toContain(event(0, 2));
+    expect(streamed).not.toContain(event(255, 2));
+    const remaining = filter.flush();
+    expect(remaining).not.toContain(event(0, 2));
+    expect(remaining).toContain(event(255, 2));
+  });
+
+  it('keeps buffered stream tails on their own lines after an unterminated record', () => {
     const filter = new GatewayStdoutLogFilter();
+    const lines: string[] = [];
+    const emit = (line: string) => lines.push(line);
+    const first = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
+    const last = '[ws] → event agent run=run-1 stream=thinking aseq=28\n';
+
+    filter.push(first + last + 'final diagnostic', emit);
+    filter.flush(emit);
+
+    expect(lines).toEqual([first, 'final diagnostic', last]);
+  });
+
+  it('flushes thinking before assistant starts for the same run', () => {
+    const filter = captureStdout();
     const thinkingFirst = '[ws] → event agent run=run-1 stream=thinking aseq=2\n';
     const thinkingLast = '[ws] → event agent run=run-1 stream=thinking aseq=23\n';
     const assistantFirst = '[ws] → event agent run=run-1 stream=assistant aseq=29 text=你\n';
@@ -136,7 +207,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps a bounded thinking preview when the runtime provides text', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const text = '思'.repeat(100);
     const first = `[ws] → event agent run=run-1 stream=thinking aseq=2 text=${text}\n`;
 
@@ -146,7 +217,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('discards droppable chat and task events and periodic health broadcasts', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
 
     expect(
       filter.push(
@@ -159,14 +230,14 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps non-droppable task events', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const task = '[ws] → event task seq=per-client clients=1\n';
 
     expect(filter.push(task)).toBe(task);
   });
 
   it('discards routine event-loop health runs across stdout chunks and on flush', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const timestamp = '2026-10-05T10:37:50.805+08:00 ';
     const line = `${timestamp}\u001b[35m[scheduler]\u001b[0m running event-loop-health\r\n`;
 
@@ -177,7 +248,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps scheduler failures, health warnings, and other job runs', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const diagnostics =
       '[scheduler] event-loop-health failed: sample unavailable\n' +
       '[gateway] event loop degraded: event_loop_delay\n' +
@@ -190,14 +261,14 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps diagnostics with Windows line endings intact', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const failure = '[scheduler] event-loop-health failed: sample unavailable\r\n';
 
     expect(filter.push('[scheduler] running event-loop-health\r\n' + failure)).toBe(failure);
   });
 
   it('keeps successful and failed polling responses for frequency diagnostics', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const success = '[ws] ⇄ res ✓ sessions.list 95ms id=request-1\n';
     const failure = '[ws] ⇄ res ✗ sessions.list error=unavailable id=request-2\n';
 
@@ -205,7 +276,7 @@ describe('GatewayStdoutLogFilter', () => {
   });
 
   it('keeps plugin summaries while discarding per-plugin loading lines', () => {
-    const filter = new GatewayStdoutLogFilter();
+    const filter = captureStdout();
     const loading = '[plugins] loading browser from C:\\runtime\\browser\\index.js\n';
     const summary = '[plugins] loaded 4 plugin(s) (4 attempted) in 30.9ms\n';
 

@@ -16,7 +16,7 @@ const OPENCLAW_GATEWAY_SHUTDOWN_SOURCE =
   `if (process.argv[2] === 'gateway' && _browserWebFetch) {\n` +
   `  Object.defineProperty(process, Symbol.for('app.web-fetch-browser-proxy'), { value: true });\n` +
   `}\n` +
-  `if (process.argv[2] === 'gateway' && process.channel) {\n` +
+  `if (process.argv[2] === 'gateway' && process.send) {\n` +
   `  let stopping = false;\n` +
   `  const shutdown = () => {\n` +
   `    if (stopping) return;\n` +
@@ -28,7 +28,8 @@ const OPENCLAW_GATEWAY_SHUTDOWN_SOURCE =
   `    if (message === '${OPENCLAW_GATEWAY_SHUTDOWN_MESSAGE}') shutdown();\n` +
   `  });\n` +
   `  process.once('disconnect', shutdown);\n` +
-  `  process.channel.unref();\n` +
+  `  process.channel?.unref();\n` +
+  `  if (!process.connected) shutdown();\n` +
   `}\n`;
 
 export function ensureGatewayShutdownPreload(directory: string): string {

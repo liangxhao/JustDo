@@ -18,12 +18,28 @@ import {
 type RelayPairing = Awaited<ReturnType<typeof readChromeExtensionPairing>>;
 
 const RELAY_START_TIMEOUT_MS = 8_000;
+const RELAY_STOP_GRACE_MS = 2_000;
 const RELAY_STOP_TIMEOUT_MS = 3_000;
+
+// Bind only the Main-owned launch to its IPC lifetime. The bundled relay still
+// manages its own listener, native idle exit and installation supersession.
+const relayParentLifetime = `data:text/javascript,${encodeURIComponent(`
+  if (process.send) {
+    if (!process.connected) process.exit(0);
+    process.once('disconnect', () => {
+      if (process.listenerCount('SIGTERM') === 0) process.exit(0);
+      setTimeout(() => process.exit(1), ${RELAY_STOP_GRACE_MS}).unref();
+      process.emit('SIGTERM', 'SIGTERM');
+    });
+    process.channel?.unref();
+  }
+`)}`;
 
 interface OwnedRelay {
   child: ChildProcess;
   exited: Promise<void>;
   port: number;
+  stopping?: Promise<void>;
 }
 
 const portUrl = (value: unknown): string | undefined => {
@@ -64,10 +80,15 @@ export class ChromeExtensionRelay {
     this.lifetime.abort();
     await this.stopOwned();
     if (this.pending) {
-      await Promise.race([
-        this.pending.catch((): void => {}),
-        delay(RELAY_STOP_TIMEOUT_MS, undefined, { ref: false }),
-      ]);
+      const wait = new AbortController();
+      try {
+        await Promise.race([
+          this.pending.catch((): void => {}),
+          delay(RELAY_STOP_TIMEOUT_MS, undefined, { ref: false, signal: wait.signal }),
+        ]);
+      } finally {
+        wait.abort();
+      }
     }
   }
 
@@ -89,10 +110,11 @@ export class ChromeExtensionRelay {
   }
 
   private async ensureRelay(cli: OpenClawCliEnvironment, port: number, signal: AbortSignal): Promise<void> {
-    if (this.owned && this.owned.port !== port) await this.stopOwned();
+    if (this.owned && (this.owned.stopping || this.owned.port !== port)) await this.stopOwned();
     signal.throwIfAborted();
     if (this.owned) return;
     const child = spawn(requireOpenClawCliExecutable(cli.env), [
+      '--import', relayParentLifetime,
       path.join(chromeRelayRuntimeDirectory(cli.runtimeRoot), 'relay-daemon-entry.js'),
       '--port', String(port),
     ], {
@@ -103,12 +125,15 @@ export class ChromeExtensionRelay {
         NO_COLOR: '1',
         FORCE_COLOR: '0',
       },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'ignore', 'ipc'],
       windowsHide: true,
     });
+    // A failed signal can emit 'error' against an existing child. The child
+    // still belongs to Main until exit or a failed spawn's close.
+    child.on('error', () => {});
     const exited = new Promise<void>(resolve => {
-      child.once('error', () => resolve());
       child.once('exit', () => resolve());
+      child.once('close', () => resolve());
     });
     const instance = { child, exited, port };
     this.owned = instance;
@@ -147,8 +172,31 @@ export class ChromeExtensionRelay {
   private async stopOwned(): Promise<void> {
     const instance = this.owned;
     if (!instance) return;
-    this.owned = undefined;
-    if (instance.child.exitCode === null && instance.child.signalCode === null) instance.child.kill();
-    await Promise.race([instance.exited, delay(RELAY_STOP_TIMEOUT_MS, undefined, { ref: false })]);
+    instance.stopping ??= this.retireRelay(instance);
+    await instance.stopping;
+  }
+
+  private async retireRelay({ child, exited }: OwnedRelay): Promise<void> {
+    if (child.connected) {
+      try { child.disconnect(); }
+      catch { /* The fallback still waits for the owned child to exit. */ }
+    }
+    const force = setTimeout(() => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      try { child.kill('SIGKILL'); }
+      catch { /* A failed request does not retire the child. */ }
+    }, RELAY_STOP_GRACE_MS);
+    force.unref();
+    const wait = new AbortController();
+    try {
+      const retired = await Promise.race([
+        exited.then(() => true),
+        delay(RELAY_STOP_TIMEOUT_MS, false, { ref: false, signal: wait.signal }),
+      ]);
+      if (!retired) throw new Error('The local Chrome extension relay has not exited.');
+    } finally {
+      clearTimeout(force);
+      wait.abort();
+    }
   }
 }

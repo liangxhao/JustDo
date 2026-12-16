@@ -6,6 +6,7 @@ import type { OpenClawEngineManager } from './openclawEngineManager';
 function harness() {
   const manager = {
     getStatus: vi.fn(() => ({ phase: 'running' })),
+    hasUnattributedGatewayConfigRestart: vi.fn(() => false),
     hasPendingGatewayLaunchEnvironmentChanges: vi.fn(() => false),
     getGatewayPort: vi.fn(() => 12345),
     getConfiguredGatewayPort: vi.fn(() => 12345),
@@ -20,6 +21,13 @@ function harness() {
 }
 
 describe('config in-process restart', () => {
+  it('keeps native restart ownership when the notice lacked usable config paths', async () => {
+    const h = harness();
+    h.manager.hasUnattributedGatewayConfigRestart.mockReturnValue(true);
+    await expect(h.restart()).resolves.toBe('pending');
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
   it('waits for a new ready marker and preserves native workload deferral', async () => {
     const h = harness();
     await expect(h.restart()).resolves.toBe('ready');

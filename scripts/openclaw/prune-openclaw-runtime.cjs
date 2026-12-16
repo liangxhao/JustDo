@@ -2,11 +2,6 @@
 
 /**
  * Clean up unnecessary files from the OpenClaw runtime to reduce package size.
- *
- * Two strategies:
- * 1. Remove unnecessary files (.map, .d.ts, README, etc.) from all packages
- * 2. Replace large packages not needed at runtime with lightweight stubs
- *    (same approach as AutoClaw — import succeeds, actual calls throw in existing try-catch)
  */
 
 const fs = require('fs');
@@ -29,7 +24,7 @@ function removeDirectory(dirPath) {
   fs.rmSync(dirPath, REMOVE_OPTIONS);
 }
 
-// ─── Strategy 1: File cleanup patterns ───
+// ─── File cleanup patterns ───
 
 const PATTERNS_TO_DELETE = [
   // Debug symbols are kept by build tooling, not needed to load native modules.
@@ -75,90 +70,6 @@ const DIRS_TO_DELETE = new Set([
   'examples',
   'coverage',
 ]);
-
-// ─── Strategy 2: Stub replacements ───
-// Packages not needed in headless gateway mode, replaced with lightweight stubs.
-// The stub allows require/import to succeed but throws when actually called.
-// Callers already have try-catch protection.
-
-// OpenClaw 2026.9.6 also uses Koffi for Windows SQLite snapshot filesystem checks.
-// Keep its loader and platform native package even in headless Gateway builds.
-const PACKAGES_TO_STUB = [];
-
-const GENERIC_STUB_INDEX_CJS = `// Stub (CJS): this package is not needed for headless gateway operation.
-module.exports = new Proxy({}, {
-  get(_, prop) {
-    if (prop === '__esModule') return false;
-    if (prop === 'default') return module.exports;
-    if (prop === 'then') return undefined;
-    return function() {
-      throw new Error(require('./package.json').name + ' is not available in this build');
-    };
-  }
-});
-`;
-
-const GENERIC_STUB_INDEX_ESM = `// Stub (ESM): this package is not needed for headless gateway operation.
-const handler = {
-  get(_, prop) {
-    if (prop === 'then') return undefined;
-    return function() {
-      throw new Error('This package is not available in this build (stub)');
-    };
-  }
-};
-const stub = new Proxy({}, handler);
-export default stub;
-export const chromium = stub;
-export const devices = stub;
-export const firefox = stub;
-export const webkit = stub;
-export const getDocument = stub;
-export const version = '0.0.0-stub';
-`;
-
-function stubPackage(pkgDir, pkgName, stats) {
-  if (!fs.existsSync(pkgDir)) return;
-
-  // Read original version for the stub package.json
-  let version = '0.0.0-stub';
-  try {
-    const origPkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
-    version = origPkg.version || version;
-  } catch {
-    /* ignore */
-  }
-
-  // Remove all contents
-  removeDirectory(pkgDir);
-  fs.mkdirSync(pkgDir, { recursive: true });
-
-  // Write dual CJS + ESM stub files
-  fs.writeFileSync(path.join(pkgDir, 'index.js'), GENERIC_STUB_INDEX_CJS, 'utf8');
-  fs.writeFileSync(path.join(pkgDir, 'index.mjs'), GENERIC_STUB_INDEX_ESM, 'utf8');
-  fs.writeFileSync(
-    path.join(pkgDir, 'package.json'),
-    JSON.stringify(
-      {
-        name: pkgName,
-        version,
-        main: 'index.js',
-        exports: {
-          '.': {
-            import: './index.mjs',
-            require: './index.js',
-            default: './index.js',
-          },
-        },
-      },
-      null,
-      2,
-    ) + '\n',
-    'utf8',
-  );
-
-  stats.stubbed.push(pkgName);
-}
 
 // ─── File cleanup ───
 
@@ -458,9 +369,6 @@ function getDirectorySize(dirPath) {
 function logSummary(stats) {
   const mbFreed = (stats.bytesFreed / 1024 / 1024).toFixed(1);
   console.log(
-    `[prune-openclaw-runtime] Stubbed: ${stats.stubbed.length > 0 ? stats.stubbed.join(', ') : 'none'}`,
-  );
-  console.log(
     `[prune-openclaw-runtime] Removed ${stats.filesRemoved} files, ${stats.dirsRemoved} dirs, ` +
       `${stats.extensionDirsRemoved} extension dirs, freed ${mbFreed} MB`,
   );
@@ -484,7 +392,6 @@ function main() {
     dirsRemoved: 0,
     extensionDirsRemoved: 0,
     bytesFreed: 0,
-    stubbed: [],
   };
 
   const nodeModulesDir = path.join(runtimeRoot, 'node_modules');
@@ -510,12 +417,7 @@ function main() {
       path.resolve(runtimeRoot, dependency.path)));
   }
 
-  // Step 1: Replace large unnecessary packages with stubs
-  for (const pkgName of PACKAGES_TO_STUB) {
-    stubPackage(path.join(nodeModulesDir, pkgName), pkgName, stats);
-  }
-
-  // Step 1b: Remove broken .bin symlinks left behind by stubbed packages
+  // Remove broken .bin links before pruning package files.
   const binDir = path.join(nodeModulesDir, '.bin');
   if (fs.existsSync(binDir)) {
     try {
@@ -533,10 +435,10 @@ function main() {
     }
   }
 
-  // Step 2: Clean unnecessary files from node_modules only
+  // Clean unnecessary files from node_modules only.
   cleanDir(nodeModulesDir, stats, { protectedDirectories });
 
-  // Step 3: Clean node_modules inside extensions (but not extension source files)
+  // Clean node_modules inside extensions and preserve extension source files.
   const extensionsDir = path.join(runtimeRoot, 'dist', 'extensions');
   if (fs.existsSync(extensionsDir)) {
     try {

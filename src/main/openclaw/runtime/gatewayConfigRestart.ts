@@ -33,6 +33,7 @@ export async function requestGatewayConfigRestart(
   requestGateway: <T>(method: string, params?: unknown) => Promise<T>,
   reason: string,
 ): Promise<(typeof GatewayConfigRestartOutcome)[keyof typeof GatewayConfigRestartOutcome]> {
+  if (manager.hasUnattributedGatewayConfigRestart()) return GatewayConfigRestartOutcome.Pending;
   if (
     manager.getStatus().phase !== 'running' ||
     manager.hasPendingGatewayLaunchEnvironmentChanges() ||

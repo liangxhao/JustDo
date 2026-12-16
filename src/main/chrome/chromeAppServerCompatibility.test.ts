@@ -22,6 +22,7 @@ function fixture() {
   const disposeStream = vi.fn();
   const api: ChromeExtensionChatApi = {
     listSessions: vi.fn(() => [chromeThread]),
+    readThreadStatus: id => id === chromeThread.id ? chromeThread.status : undefined,
     getThread: vi.fn(() => chromeThread),
     setThreadName: vi.fn((_id, name) => { chromeThread.title = name; return chromeThread; }),
     getHistory: vi.fn(async () => ({ threadId: thread.id, messages: [], runs: [], identityRevision: 'chrome-test' })),

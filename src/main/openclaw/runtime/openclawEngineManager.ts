@@ -45,12 +45,12 @@ import {
   INCLUDE_PERSONAL_SKILLS_ENV,
   WEB_FETCH_BROWSER_PROXY_ENV,
 } from './launch/gatewayLaunchArgs';
-import { GatewayStdoutLogFilter } from './launch/gatewayLogFilter';
+import { GatewayLogLines, GatewayStdoutLogFilter } from './launch/gatewayLogFilter';
 import {
-  createGatewayMemoryLogger,
   GatewayMemoryEvent,
   type GatewayMemoryLogger,
   isGatewayOutOfMemory,
+  logGatewayMemory,
 } from './launch/gatewayMemoryDiagnostics';
 import { ensureGatewayStartupPriority } from './launch/gatewayProcessPriority';
 import { GatewayProcessShutdown } from './launch/gatewayProcessShutdown';
@@ -564,6 +564,10 @@ export class OpenClawEngineManager extends EventEmitter {
 
   getGatewayConfigReloadGeneration(): number {
     return this.gatewayConfigReloadMonitor.getGeneration();
+  }
+
+  hasUnattributedGatewayConfigRestart(): boolean {
+    return this.gatewayConfigReloadMonitor.hasUnattributedRestart();
   }
 
   getGatewaySessionPreparationRevision(): string | undefined {
@@ -1152,7 +1156,6 @@ export class OpenClawEngineManager extends EventEmitter {
     const lifecycleBeforeStart = this.gatewayConfigReloadMonitor.getGatewayLifecycleGeneration();
     const executable = getElectronNodeRuntimePath();
     const launchArgs = ['--require', ensureGatewayShutdownPreload(this.baseDir), openclawEntry, ...forkArgs];
-    const sampleMemory = createGatewayMemoryLogger(runtime.root);
     let child: ChildProcess;
     try {
       child = spawn(executable, launchArgs, {
@@ -1162,7 +1165,7 @@ export class OpenClawEngineManager extends EventEmitter {
         windowsHide: true,
       });
     } catch (error) {
-      sampleMemory?.(GatewayMemoryEvent.SpawnError, { pid: null, processGeneration: null });
+      logGatewayMemory(GatewayMemoryEvent.SpawnError, { pid: null, processGeneration: null });
       if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ENOMEM') throw error;
       this.setStatus({
         phase: EnginePhase.Error,
@@ -1186,7 +1189,7 @@ export class OpenClawEngineManager extends EventEmitter {
     this.coldStartingGateway = gatewayStart;
     this.launchedGatewayEnvironmentGeneration = launchEnvironmentGeneration;
     const logMemory: GatewayMemoryLogger = (event, exit) =>
-      sampleMemory?.(event, { pid: child.pid ?? null, processGeneration }, exit);
+      logGatewayMemory(event, { pid: child.pid ?? null, processGeneration }, exit);
     const observeStderr = this.attachGatewayExitHandlers(child, logMemory);
     this.attachGatewayProcessLogs(child, observeStderr);
 
@@ -1196,7 +1199,7 @@ export class OpenClawEngineManager extends EventEmitter {
           this.status.phase === EnginePhase.Starting && !startSignal?.aborted) {
         this.startupProgress.advance(progressId, EngineStartupStage.BootstrappingGateway);
       }
-      logMemory?.(GatewayMemoryEvent.Spawn);
+      logMemory(GatewayMemoryEvent.Spawn);
       const usesStartupPriority = ensureGatewayStartupPriority(child.pid);
       console.log(
         `[OpenClaw] gateway process spawned (${elapsed()}), pid=${child.pid}, startupPriority=normal, applied=${usesStartupPriority}`,
@@ -2155,67 +2158,38 @@ export class OpenClawEngineManager extends EventEmitter {
     } catch (error) {
       console.warn(`[OpenClaw] Gateway log directory unavailable: ${JSON.stringify(redactLogText(String(error)))}`);
     }
-    const stdoutLogFilter = new GatewayStdoutLogFilter();
-    let stderrPartialLine = '';
-    const appendLog = (chunk: Buffer | string, stream: 'stdout' | 'stderr') => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString();
-      const line = `[${new Date().toISOString()}] [${stream}] ${text}`;
+    const observeOversizedLine = (prefix: string) => {
+      if (this.gatewayProcess === child) this.gatewayConfigReloadMonitor.observeOversizedLine(prefix);
+    };
+    const stdoutLogFilter = new GatewayStdoutLogFilter(observeOversizedLine);
+    const stderrLines = new GatewayLogLines(observeOversizedLine);
+    const emitLine = (output: string, stream: 'stdout' | 'stderr') => {
+      const line = output.replace(/\r?\n$/, '');
+      if (!line) return;
+      if (stream === 'stderr') observeStderr?.(line);
+      this.observeGatewayProcessLine(child, line);
       try {
-        managedLogs.append(LogKind.Gateway, this.gatewayLogPath, redactLogText(line));
+        const record = `[${new Date().toISOString()}] [${stream}] ${line}\n`;
+        managedLogs.append(LogKind.Gateway, this.gatewayLogPath, redactLogText(record));
       } catch {
         // Console forwarding below retains the record in Main's bounded fallback path.
       }
-    };
-    const emitLines = (text: string, stream: 'stdout' | 'stderr') => {
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue;
-        if (stream === 'stderr') observeStderr?.(line);
-        this.observeGatewayProcessLine(child, line);
-        appendLog(`${line}\n`, stream);
-        const renderedLine = OpenClawEngineManager.rewriteUtcTimestamps(line);
-        if (stream === 'stdout') {
-          console.log(`[OpenClaw stdout] ${renderedLine}`);
-        } else {
-          console.error(`[OpenClaw stderr] ${renderedLine}`);
-        }
+      const renderedLine = OpenClawEngineManager.rewriteUtcTimestamps(line);
+      if (stream === 'stdout') {
+        console.log(`[OpenClaw stdout] ${renderedLine}`);
+      } else {
+        console.error(`[OpenClaw stderr] ${renderedLine}`);
       }
     };
+    const emitStdoutLine = (line: string) => emitLine(line, 'stdout');
+    const emitStderrLine = (line: string) => emitLine(line, 'stderr');
 
-    child.stdout?.on('data', chunk => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString();
-      // OpenClaw's config.get schema walk logs one debug line for every path
-      // whose name looks sensitive. These are schema classifications, not
-      // leaked values or actionable warnings, and can produce hundreds of
-      // lines whenever the Control UI connects. Thinking, assistant, and item
-      // stream websocket events are similarly high-volume transport metadata,
-      // so retain only the first and last event for each run and stream.
-      // The filter also removes individual plugin loading lines while
-      // preserving load summaries and websocket polling diagnostics.
-      const filteredText = stdoutLogFilter.push(text);
-      if (!filteredText) return;
-      emitLines(filteredText, 'stdout');
-    });
-    child.stdout?.on('end', () => {
-      const tail = stdoutLogFilter.flush();
-      if (!tail) return;
-      emitLines(tail, 'stdout');
-    });
-    child.stderr?.on('data', chunk => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString();
-      const combined = stderrPartialLine + text;
-      const lastNewlineIndex = combined.lastIndexOf('\n');
-      if (lastNewlineIndex < 0) {
-        stderrPartialLine = combined;
-        return;
-      }
-      emitLines(combined.slice(0, lastNewlineIndex + 1), 'stderr');
-      stderrPartialLine = combined.slice(lastNewlineIndex + 1);
-    });
-    child.stderr?.on('end', () => {
-      if (!stderrPartialLine) return;
-      emitLines(stderrPartialLine, 'stderr');
-      stderrPartialLine = '';
-    });
+    // The stdout filter retains diagnostic summaries and keeps the first and
+    // last event for each high-volume agent stream.
+    child.stdout?.on('data', chunk => stdoutLogFilter.push(chunk, emitStdoutLine));
+    child.stdout?.on('end', () => stdoutLogFilter.flush(emitStdoutLine));
+    child.stderr?.on('data', chunk => stderrLines.push(chunk, emitStderrLine));
+    child.stderr?.on('end', () => stderrLines.flush(emitStderrLine));
   }
 
   private attachGatewayExitHandlers(child: GatewayProcess, logMemory?: GatewayMemoryLogger) {

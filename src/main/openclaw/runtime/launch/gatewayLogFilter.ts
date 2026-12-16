@@ -1,9 +1,10 @@
+import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters } from 'node:util';
 
 type BufferedAgentStream = 'assistant' | 'item' | 'thinking';
 
 type BufferedStreamState = {
-  runId: string;
+  stream: BufferedAgentStream;
   tail: string | null;
 };
 
@@ -25,18 +26,24 @@ const getBufferedAgentStream = (stream: string): BufferedAgentStream | null => {
 };
 
 const STREAM_PREVIEW_CHARS = 80;
+const MAX_BUFFERED_RUNS = 128;
+const MAX_LOG_LINE_CHARS = 64 * 1024;
+const OVERSIZED_PREFIX_CHARS = 256;
+const OVERSIZED_LOG_LINE = '[GatewayLog] Oversized output line omitted.\n';
 
 const summarizeStreamText = (line: string): string => {
   const textIndex = line.indexOf(' text=');
   if (textIndex < 0) return line;
   const newline = line.endsWith('\n') ? '\n' : '';
   const text = line.slice(textIndex + 6).replace(/\r?\n$/, '');
-  const characters = Array.from(text);
-  const preview =
-    characters.length <= STREAM_PREVIEW_CHARS
-      ? text
-      : `${characters.slice(0, STREAM_PREVIEW_CHARS).join('')}…`;
-  return `${line.slice(0, textIndex)} textChars=${characters.length} preview=${JSON.stringify(preview)}${newline}`;
+  let characters = 0;
+  let preview = '';
+  for (const character of text) {
+    if (characters < STREAM_PREVIEW_CHARS) preview += character;
+    characters += 1;
+  }
+  if (characters > STREAM_PREVIEW_CHARS) preview += '…';
+  return `${line.slice(0, textIndex)} textChars=${characters} preview=${JSON.stringify(preview)}${newline}`;
 };
 
 const isDiscardedTransportEvent = (line: string): boolean =>
@@ -48,80 +55,119 @@ const isDiscardedTransportEvent = (line: string): boolean =>
   line.includes('[ws] → event health ') ||
   /(?:^|\s)\[scheduler\] running event-loop-health\s*$/.test(line);
 
-export class GatewayStdoutLogFilter {
+export class GatewayLogLines {
+  private readonly decoder = new StringDecoder();
   private partialLine = '';
-  private bufferedStreams = new Map<string, BufferedStreamState>();
+  private discardedPrefix?: string;
 
-  push(text: string): string {
-    const combined = this.partialLine + text;
-    const lastNewlineIndex = combined.lastIndexOf('\n');
-    if (lastNewlineIndex < 0) {
-      this.partialLine = combined;
-      return '';
+  constructor(private readonly onOversizedLine?: (prefix: string) => void) {}
+
+  push(chunk: Buffer | string, emit: (line: string) => void): void {
+    const text = typeof chunk === 'string' ? this.decoder.end() + chunk : this.decoder.write(chunk);
+    let offset = 0;
+    while (offset < text.length) {
+      const newline = text.indexOf('\n', offset);
+      const end = newline === -1 ? text.length : newline + 1;
+      if (this.discardedPrefix === undefined) {
+        if (this.partialLine.length + end - offset > MAX_LOG_LINE_CHARS) {
+          this.discardedPrefix = '';
+          if (this.onOversizedLine) {
+            const prefix = this.partialLine.slice(0, OVERSIZED_PREFIX_CHARS);
+            const head = prefix + text.slice(offset, offset + OVERSIZED_PREFIX_CHARS - prefix.length);
+            // Copy before retaining so a substring view cannot keep the decoded chunk alive.
+            this.discardedPrefix = Buffer.from(head).toString();
+          }
+          this.partialLine = '';
+          emit(OVERSIZED_LOG_LINE);
+        } else {
+          this.partialLine += text.slice(offset, end);
+        }
+      }
+      if (newline !== -1) {
+        if (this.discardedPrefix === undefined) this.emitPartialLine(emit);
+        else {
+          const prefix = this.discardedPrefix;
+          this.discardedPrefix = undefined;
+          this.onOversizedLine?.(prefix);
+        }
+      }
+      offset = end;
     }
-
-    const completeText = combined.slice(0, lastNewlineIndex + 1);
-    this.partialLine = combined.slice(lastNewlineIndex + 1);
-    let output = '';
-
-    for (const line of completeText.match(/[^\n]*\n/g) ?? []) {
-      output += this.processLine(line);
-    }
-
-    return output;
   }
 
-  flush(): string {
-    const partialLine = this.partialLine;
+  flush(emit: (line: string) => void): void {
+    this.push('', emit);
+    this.emitPartialLine(emit);
+    this.discardedPrefix = undefined;
+  }
+
+  private emitPartialLine(emit: (line: string) => void): void {
+    const line = this.partialLine;
     this.partialLine = '';
-    return (partialLine ? this.processLine(partialLine) : '') + this.flushAllStreams();
+    if (line) emit(line);
+  }
+}
+
+export class GatewayStdoutLogFilter {
+  private readonly lines: GatewayLogLines;
+  private readonly bufferedStreams = new Map<string, BufferedStreamState>();
+
+  constructor(onOversizedLine?: (prefix: string) => void) {
+    this.lines = new GatewayLogLines(onOversizedLine);
   }
 
-  private processLine(line: string): string {
+  push(chunk: Buffer | string, emit: (line: string) => void): void {
+    this.lines.push(chunk, line => this.processLine(line, emit));
+  }
+
+  flush(emit: (line: string) => void): void {
+    this.lines.flush(line => this.processLine(line, emit));
+    for (const { tail } of this.bufferedStreams.values()) {
+      if (tail) emit(tail);
+    }
+    this.bufferedStreams.clear();
+  }
+
+  private processLine(line: string, emit: (line: string) => void): void {
     // OpenClaw normally disables colors when stdout is piped, but inherited
     // FORCE_COLOR settings can still insert ANSI sequences between tokens.
     // Classify and persist the visible text so terminal capabilities cannot
     // change which high-volume transport events the filter recognizes.
     const visibleLine = stripVTControlCharacters(line);
-    if (isDiscardedTransportEvent(visibleLine)) return '';
+    if (isDiscardedTransportEvent(visibleLine)) return;
 
     const agentEvent = parseAgentEvent(visibleLine);
-    if (!agentEvent) return visibleLine;
-
-    const bufferedStream = getBufferedAgentStream(agentEvent.stream);
-    if (!bufferedStream) {
-      return this.flushRunStreams(agentEvent.runId) + visibleLine;
+    if (!agentEvent) {
+      emit(visibleLine);
+      return;
     }
 
-    const key = `${agentEvent.runId}:${bufferedStream}`;
-    const summarizedLine = summarizeStreamText(visibleLine);
-    const activeState = this.bufferedStreams.get(key);
-    if (activeState) {
-      activeState.tail = summarizedLine;
-      return '';
+    const { runId, stream } = agentEvent;
+    const bufferedStream = getBufferedAgentStream(stream);
+    const activeState = this.bufferedStreams.get(runId);
+    const outputLine = bufferedStream ? summarizeStreamText(visibleLine) : visibleLine;
+    if (activeState && activeState.stream === bufferedStream) {
+      activeState.tail = outputLine;
+      return;
     }
 
-    const previousStreamTail = this.flushRunStreams(agentEvent.runId);
-    this.bufferedStreams.set(key, { runId: agentEvent.runId, tail: null });
-    return previousStreamTail + summarizedLine;
+    this.bufferedStreams.delete(runId);
+    if (activeState?.tail) emit(activeState.tail);
+    if (bufferedStream) this.rememberStream(runId, bufferedStream, emit);
+    emit(outputLine);
   }
 
-  private flushRunStreams(runId: string): string {
-    let output = '';
-    for (const [key, state] of this.bufferedStreams) {
-      if (state.runId !== runId) continue;
-      output += state.tail ?? '';
-      this.bufferedStreams.delete(key);
+  private rememberStream(runId: string, stream: BufferedAgentStream, emit: (line: string) => void): void {
+    // Interrupted runs can lack an end marker. Flush the oldest pending tail
+    // instead of keeping an extra diagnostic record for each missing marker.
+    const oldest = this.bufferedStreams.size === MAX_BUFFERED_RUNS
+      ? this.bufferedStreams.entries().next().value
+      : undefined;
+    if (oldest) {
+      const [oldestRun, { tail }] = oldest;
+      this.bufferedStreams.delete(oldestRun);
+      if (tail) emit(tail);
     }
-    return output;
-  }
-
-  private flushAllStreams(): string {
-    let output = '';
-    for (const state of this.bufferedStreams.values()) {
-      output += state.tail ?? '';
-    }
-    this.bufferedStreams.clear();
-    return output;
+    this.bufferedStreams.set(runId, { stream, tail: null });
   }
 }

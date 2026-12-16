@@ -20,6 +20,7 @@ let server: ChromeExtensionChatServer | null = null;
 
 const createApi = (): ChromeExtensionChatApi => ({
   subscribeThreadEvents: vi.fn(async () => () => {}),
+  readThreadStatus: vi.fn(id => id === 'one' ? 'idle' : undefined),
   listSessions: vi.fn(() => [
     {
       createdAt: 1_000,
@@ -994,6 +995,7 @@ describe('ChromeExtensionChatServer', () => {
 
   it('forwards the real run error in the completion notification', async () => {
     const api = createApi();
+    vi.mocked(api.readThreadStatus).mockReturnValue('error');
     vi.mocked(api.listSessions).mockReturnValue([
       {
         createdAt: 1_000,
@@ -1050,6 +1052,7 @@ describe('ChromeExtensionChatServer', () => {
 
   it('does not use an old assistant reply to complete a newly interrupted pending input', async () => {
     const api = createApi();
+    vi.mocked(api.readThreadStatus).mockReturnValue('error');
     vi.mocked(api.getTurnState).mockResolvedValue({
       id: fixtureTurnId,
       status: 'failed',
@@ -1115,6 +1118,7 @@ describe('ChromeExtensionChatServer', () => {
 
   it('does not fail a turn while Gateway still reports the runtime as active', async () => {
     const api = createApi();
+    vi.mocked(api.readThreadStatus).mockReturnValue('error');
     let runtimeReads = 0;
     vi.mocked(api.listSessions).mockReturnValue([
       {
@@ -1273,6 +1277,7 @@ describe('ChromeExtensionChatServer', () => {
 
   it('uses delta reads during a running turn instead of rebuilding every poll', async () => {
     const api = createApi();
+    vi.mocked(api.readThreadStatus).mockReturnValue('running');
     vi.mocked(api.getTurnState).mockResolvedValue({
       id: fixtureTurnId,
       status: 'inProgress',

@@ -45,7 +45,7 @@ export class McpServices {
         error: 'MCP server not found',
       };
     }
-    return probeMcpServer(server);
+    return probeMcpServer(server, () => this.deps.getManager().getRuntimeRoot());
   }
 
   readExtensionDefinition(id: string): Promise<Record<string, unknown> | null> {
@@ -60,6 +60,6 @@ export class McpServices {
     if (!server) {
       throw new Error('MCP server not found');
     }
-    return readMcpResource(server, uri);
+    return readMcpResource(server, uri, () => this.deps.getManager().getRuntimeRoot());
   }
 }

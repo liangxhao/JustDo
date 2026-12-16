@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   classifyGatewayConfigReloadPath,
+  GATEWAY_RESTART_COMPLETION_TIMEOUT_MS,
   GatewayConfigReloadMonitor,
   parseGatewayConfigReloadPaths,
 } from './gatewayConfigReloadMonitor';
@@ -283,6 +284,142 @@ describe('GatewayConfigReloadMonitor', () => {
 
     await vi.advanceTimersByTimeAsync(100);
     await expect(restartResult).resolves.toBe(false);
+  });
+
+  it('preserves an unassigned native restart without marking overlapping reloads applied', async () => {
+    vi.useFakeTimers();
+    const monitor = new GatewayConfigReloadMonitor();
+    const first = monitor.waitForReloadAfter(monitor.getGeneration(), 10);
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (agents.entries');
+    const second = monitor.waitForReloadAfter(monitor.getGeneration(), 10);
+    monitor.observeLine('[reload] config change detected; evaluating reload (models.providers.local)');
+    monitor.observeOversizedLine('[reload] config change requires gateway restart (agents.entries');
+
+    expect(monitor.hasUnattributedRestart()).toBe(true);
+    const settled = vi.fn();
+    void Promise.all([first, second]).then(settled);
+    await vi.advanceTimersByTimeAsync(GATEWAY_RESTART_COMPLETION_TIMEOUT_MS - 1);
+    expect(settled).not.toHaveBeenCalled();
+
+    monitor.observeLine('[plugin] [gateway] ready');
+    expect(monitor.hasUnattributedRestart()).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+
+    monitor.observeLine('2026-08-30T14:55:15.430+08:00 [gateway] ready');
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+    expect(monitor.hasUnattributedRestart()).toBe(false);
+  });
+
+  it('holds native restart custody when its notice arrives before detection', async () => {
+    const monitor = new GatewayConfigReloadMonitor();
+    const verify = vi.fn(async () => true);
+    const result = monitor.waitForReloadAfter(monitor.getGeneration(), 1000, verify, true);
+
+    monitor.observeOversizedLine('[reload] config change requires gateway restart (gateway.bind');
+    expect(monitor.hasUnattributedRestart()).toBe(true);
+    expect(monitor.getGeneration()).toBe(0);
+    expect(monitor.confirmGatewayReadyFromProbe(0)).toBe(false);
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (gateway.bind');
+    monitor.observeLine('[reload] config source revision 1 accepted (file)');
+
+    await expect(result).resolves.toBe(false);
+    expect(verify).not.toHaveBeenCalled();
+    expect(monitor.getSettledGeneration()).toBeUndefined();
+  });
+
+  it('releases an external oversized reload from matching after source acceptance without reporting it applied', async () => {
+    const monitor = new GatewayConfigReloadMonitor();
+    const initial = monitor.getGeneration();
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (agents.entries');
+    expect(monitor.getSettledGeneration()).toBeUndefined();
+
+    monitor.observeLine('[reload] config source revision 1 accepted (file)');
+    expect(monitor.getSettledGeneration()).toBe(initial + 1);
+    const verify = vi.fn(async () => false);
+    await expect(monitor.waitForReloadAfter(initial, 1000, verify, true)).resolves.toBe(false);
+    expect(verify).toHaveBeenCalledOnce();
+
+    const next = monitor.waitForReloadAfter(monitor.getGeneration(), 1000);
+    monitor.observeLine('[reload] config change detected; evaluating reload (models.providers.local)');
+    monitor.observeLine('[reload] config hot reload applied (models.providers.local)');
+    await expect(next).resolves.toBe(true);
+  });
+
+  it.each([
+    '[reload] config source revision 1 accepted (write)',
+    '[reload] config reload failed: sandbox unavailable',
+  ])('retires unknown paths on native settlement: %s', async settlement => {
+    vi.useFakeTimers();
+    const monitor = new GatewayConfigReloadMonitor();
+    const result = monitor.waitForReloadAfter(monitor.getGeneration(), 10);
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (agents.entries');
+    monitor.observeLine(settlement);
+
+    expect(monitor.getSettledGeneration()).toBe(monitor.getGeneration());
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(result).resolves.toBe(false);
+  });
+
+  it.each(['ready', 'exit', 'rejection'])('retires an earlier restart claim after unattributed %s', async event => {
+    const monitor = new GatewayConfigReloadMonitor();
+    const initial = monitor.getGeneration();
+    monitor.observeLine('[reload] config change detected; evaluating reload (gateway.bind)');
+    monitor.observeLine('[reload] config change requires gateway restart (gateway.bind) — restarting now');
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (gateway.bind');
+    monitor.observeOversizedLine('[reload] config change requires gateway restart (gateway.bind');
+    if (event === 'exit') monitor.observeGatewayExit();
+    else if (event === 'rejection') {
+      monitor.observeLine('[reload] gateway restart recovery emission failed; reapply the config or restart the Gateway manually');
+    }
+    monitor.observeLine('[gateway] ready');
+
+    expect(monitor.getSettledGeneration()).toBe(monitor.getGeneration());
+    await expect(monitor.waitForReloadAfter(initial)).resolves.toBe(false);
+  });
+
+  it.each(['preparation', 'recovery emission'])('releases an unassigned restart after native %s is rejected', async failure => {
+    vi.useFakeTimers();
+    const monitor = new GatewayConfigReloadMonitor();
+    const result = monitor.waitForReloadAfter(monitor.getGeneration(), 10);
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (agents.entries');
+    monitor.observeLine('[reload] config change detected; evaluating reload (models.providers.local)');
+    monitor.observeOversizedLine('[reload] config change requires gateway restart (agents.entries');
+
+    const rejection = `gateway restart ${failure} failed; reapply the config or restart the Gateway manually`;
+    monitor.observeLine('[reload] gateway restart preflight failed: error');
+    monitor.observeLine(`[plugin] [reload] ${rejection}`);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(monitor.hasUnattributedRestart()).toBe(true);
+
+    monitor.observeLine(`[reload] ${rejection}`);
+    await expect(result).resolves.toBe(false);
+    expect(monitor.hasUnattributedRestart()).toBe(false);
+    expect(monitor.getSettledGeneration()).toBe(monitor.getGeneration());
+  });
+
+  it('waits for verified source when a pending oversized change can overlap a complete notice', async () => {
+    vi.useFakeTimers();
+    const monitor = new GatewayConfigReloadMonitor();
+    const first = monitor.waitForReloadAfter(monitor.getGeneration(), 10);
+    monitor.observeOversizedLine('[reload] config change detected; evaluating reload (agents.entries');
+    const verify = vi.fn(async () => true);
+    const second = monitor.waitForReloadAfter(monitor.getGeneration(), 10, verify);
+    const settled = vi.fn();
+    void second.then(settled);
+    monitor.observeLine('[reload] config change detected; evaluating reload (models.providers.local)');
+    monitor.observeLine('[reload] config hot reload applied (models.providers.local)');
+    monitor.observeLine('[plugin] diagnostic: [reload] config change requires gateway restart (models.providers.local)');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(monitor.hasUnattributedRestart()).toBe(false);
+
+    monitor.observeLine('[reload] config source revision 2 accepted (file)');
+
+    await expect(second).resolves.toBe(true);
+    expect(verify).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(first).resolves.toBe(false);
   });
 
   it('waits for Gateway ready after OpenClaw accepts a restart-required reload', async () => {

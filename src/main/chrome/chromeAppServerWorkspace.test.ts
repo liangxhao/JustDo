@@ -22,6 +22,7 @@ function setup() {
   };
   const api: ChromeExtensionChatApi = {
     listSessions: () => [thread],
+    readThreadStatus: id => id === thread.id ? thread.status : undefined,
     getThread: () => thread,
     startThread: vi.fn(async () => thread),
     getComposerOptions: vi.fn(async () => ({

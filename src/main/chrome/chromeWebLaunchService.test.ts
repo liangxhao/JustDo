@@ -191,6 +191,29 @@ describe('webpage launch admission and persistence', () => {
     }
   });
 
+  it('applies directory visibility and Chrome ownership to exact turn observation', () => {
+    const f = fixture();
+    const visible = f.prepare().internal.threadId;
+    const custody = f.prepare({ requestId: 'request-2', clickSequence: 2 }).internal.threadId;
+    const desktop = f.prepare({ requestId: 'request-3', clickSequence: 3 }).internal.threadId;
+    f.db.prepare('UPDATE cowork_sessions SET status = ? WHERE id = ?').run('running', visible);
+    f.db.prepare('UPDATE cowork_sessions SET native_session_key = ? WHERE id = ?')
+      .run('agent:main:harness:inert-custody:room:1', custody);
+    f.db.prepare('UPDATE cowork_sessions SET source = NULL WHERE id = ?').run(desktop);
+    const listSessions = vi.spyOn(f.cowork, 'listSessions');
+    const controller = new ChromeExtensionChatController({
+      getStore: () => f.cowork,
+      getRuntime: () => null,
+      getRouter: () => null,
+      ensureEngineRunning: vi.fn(),
+    });
+
+    expect(controller.readThreadStatus(visible)).toBe('running');
+    expect(controller.readThreadStatus(custody)).toBeUndefined();
+    expect(controller.readThreadStatus(desktop)).toBeUndefined();
+    expect(listSessions).not.toHaveBeenCalled();
+  });
+
   it('requires manual sending for the connection request and honors the next click automatically', async () => {
     const f = fixture();
     const prepared = f.prepare({ connectionOnly: true, expectedPolicyRevision: f.service.sites().revision });

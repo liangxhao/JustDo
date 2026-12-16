@@ -44,6 +44,7 @@ function fixture() {
   const turn = { id: '11111111-1111-4111-8111-111111111111', status: 'unknown' as const, executionSettled: false };
   const api: ChromeExtensionChatApi = {
     listSessions: vi.fn(() => [thread]),
+    readThreadStatus: vi.fn(id => id === thread.id ? thread.status : undefined),
     startThread: vi.fn(async () => thread),
     subscribeThreadEvents: vi.fn(async () => vi.fn()),
     getMessages: vi.fn(async () => [{ role: 'user', text: 'Input' }]),
@@ -491,6 +492,27 @@ describe('browser app-server observation lifecycle', () => {
     expect(vi.getTimerCount()).toBe(1);
     expect(f.api.interruptThread).not.toHaveBeenCalled();
     expect(peer.notify).not.toHaveBeenCalled();
+  });
+
+  it('checks only the observed thread and keeps read errors distinct from a removed thread', async () => {
+    const { api, connect, turn } = fixture();
+    const peer = connect();
+    await peer.binding.turns.start({
+      threadId: 'one', input: [{ type: 'text', text: 'Input' }], chrome: { clientTurnId: turn.id },
+    });
+    vi.mocked(api.listSessions).mockClear();
+    await microtasks();
+    expect(api.readThreadStatus).toHaveBeenCalledExactlyOnceWith('one');
+    expect(api.getTurnState).toHaveBeenCalledWith('one', turn.id);
+
+    vi.mocked(api.readThreadStatus).mockImplementationOnce(() => { throw new Error('Database unavailable'); });
+    vi.mocked(api.readThreadStatus).mockReturnValue(undefined);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(api.listSessions).not.toHaveBeenCalled();
+    expect(peer.notify.mock.calls.some(([method]) => method === AppServerNotificationMethod.TurnCompleted)).toBe(false);
   });
 
   it('keeps observed items and completion behind the original start response, including a rejected duplicate', async () => {

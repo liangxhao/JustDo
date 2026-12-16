@@ -1,8 +1,10 @@
-export type GatewayConfigReloadOutcome = 'applied' | 'failed';
+import { stripVTControlCharacters } from 'node:util';
+
+type GatewayConfigReloadOutcome = 'applied' | 'failed' | 'unconfirmed';
 
 type ReloadRecord = {
   generation: number;
-  changedPaths: string[];
+  changedPaths: string[] | null;
   outcome: GatewayConfigReloadOutcome | null;
   restartAccepted: boolean;
   sourceAccepted?: true;
@@ -70,9 +72,21 @@ const RELOAD_RULES: ReloadRule[] = [
 ];
 
 export const GATEWAY_RESTART_COMPLETION_TIMEOUT_MS = 10 * 60_000;
-const GATEWAY_READY_LINE_PATTERN = /^(?:\S+\s+)?\[gateway\] ready\s*$/;
-const GATEWAY_RESTART_LINE_PATTERN = /^(?:\S+\s+)?\[gateway\] (?:received SIGUSR[12]; restarting|restart mode: in-process restart(?: \([^()\r\n]*\))?)\s*$/;
-const CONFIG_SOURCE_ACCEPTED_LINE_PATTERN = /^(?:\S+\s+)?\[reload\] config source revision \d+ accepted \(file\)\s*$/;
+const CONSOLE_TIMESTAMP_PREFIX = String.raw`^(?:(?:\d{4}-\d\d-\d\dT)?\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)? )?`;
+const GATEWAY_READY_LINE_PATTERN = new RegExp(CONSOLE_TIMESTAMP_PREFIX + String.raw`\[gateway\] ready\s*$`);
+const GATEWAY_RESTART_LINE_PATTERN = new RegExp(CONSOLE_TIMESTAMP_PREFIX + String.raw`\[gateway\] (?:received SIGUSR[12]; restarting|restart mode: in-process restart(?: \([^()\r\n]*\))?)\s*$`);
+const CONFIG_SOURCE_ACCEPTED_PATTERN = /^config source revision \d+ accepted \((file|write)\)\s*$/;
+const RELOAD_CONSOLE_PREFIX_PATTERN = new RegExp(CONSOLE_TIMESTAMP_PREFIX + String.raw`\[reload\] `);
+const RESTART_ACCEPTED_PREFIX = 'config change requires gateway restart (';
+const RESTART_REJECTED_PATTERN = /^gateway restart (?:preparation|recovery emission) failed; reapply the config or restart the Gateway manually\s*$/;
+const RELOAD_REJECTED_PATTERN = /^(?:config reload failed:|config reload skipped by writer intent \(|config (?:hot-reload|reload) disabled(?:[ (]|$)|config reload requires gateway restart; hot mode ignoring)/;
+
+const readReloadConsoleMessage = (line: string): string => {
+  if (!line.includes('[reload]')) return '';
+  const visible = stripVTControlCharacters(line);
+  const head = RELOAD_CONSOLE_PREFIX_PATTERN.exec(visible)?.[0];
+  return head ? visible.slice(head.length) : '';
+};
 
 const matchesPrefix = (configPath: string, prefix: string): boolean =>
   configPath === prefix || configPath.startsWith(`${prefix}.`);
@@ -117,6 +131,9 @@ export class GatewayConfigReloadMonitor {
   private lastGatewayExitGeneration = 0;
   private gatewayRestartPending = false;
   private gatewayReadyConfirmedByProbe = false;
+  private lastOversizedDetection = 0;
+  private observedOverflowSettlement = 0;
+  private unattributedRestart = false;
   private readonly records: ReloadRecord[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -125,9 +142,8 @@ export class GatewayConfigReloadMonitor {
   }
 
   getSettledGeneration(): number | undefined {
-    if (this.gatewayRestartPending || this.records.some(record =>
-      record.generation > this.configGenerationAtReady && record.outcome === null,
-    )) return undefined;
+    if (this.gatewayRestartPending || this.hasUnattributedRestart() ||
+        this.records.some(record => this.isPendingRecord(record))) return undefined;
     return this.generation;
   }
 
@@ -139,15 +155,21 @@ export class GatewayConfigReloadMonitor {
     return this.gatewayRestartPending;
   }
 
+  hasUnattributedRestart(): boolean {
+    return this.unattributedRestart;
+  }
+
   observeGatewayExit(): void {
     this.gatewayRestartPending = false;
     this.gatewayReadyConfirmedByProbe = false;
+    this.finishUnattributedRestart();
     this.lastGatewayExitGeneration = ++this.gatewayLifecycleGeneration;
     this.notify();
   }
 
   confirmGatewayReadyFromProbe(generationBeforeStart: number): boolean {
-    if (this.gatewayRestartPending || this.lastGatewayExitGeneration > generationBeforeStart)
+    if (this.gatewayRestartPending || this.hasUnattributedRestart() ||
+        this.lastGatewayExitGeneration > generationBeforeStart)
       return false;
     if (this.lastGatewayReadyGeneration <= generationBeforeStart) {
       this.gatewayReadyConfirmedByProbe = true;
@@ -157,30 +179,86 @@ export class GatewayConfigReloadMonitor {
   }
 
   private recordGatewayReady(): void {
+    if (!this.finishUnattributedRestart()) {
+      for (const record of this.records) {
+        if (record.restartAccepted && this.isPendingRecord(record)) record.outcome = 'applied';
+      }
+    }
     this.gatewayRestartPending = false;
     this.configGenerationAtReady = this.generation;
     this.lastGatewayReadyGeneration = ++this.gatewayLifecycleGeneration;
-    for (const record of this.records) {
-      if (!record.outcome && record.restartAccepted) {
-        record.outcome = 'applied';
-      }
-    }
     this.notify();
   }
 
+  private recordConfigChange(changedPaths: string[] | null): void {
+    const generation = ++this.generation;
+    if (changedPaths === null) this.lastOversizedDetection = generation;
+    this.records.push({
+      generation,
+      changedPaths,
+      // Detection alone can still be followed by a rejected or disabled reload.
+      outcome: null,
+      restartAccepted: false,
+    });
+    this.notify();
+  }
+
+  private recordRestartAccepted(completionPaths: string[] | null): void {
+    const record = this.findPendingRecord(completionPaths, 'restart');
+    // Native owns both immediate and workload-deferred restarts. Its next
+    // ready marker settles a matched record. Keep separate custody when the
+    // notice cannot be matched, without making another record look applied.
+    if (record) record.restartAccepted = true;
+    else this.unattributedRestart = true;
+    this.notify();
+  }
+
+  private finishUnattributedRestart(): boolean {
+    if (!this.unattributedRestart) return false;
+    this.unattributedRestart = false;
+    for (const record of this.records) {
+      if (record.restartAccepted && this.isPendingRecord(record)) record.outcome = 'unconfirmed';
+    }
+    return true;
+  }
+
+  private retireOversizedDetection(): boolean {
+    if (this.unattributedRestart ||
+        this.lastOversizedDetection <= Math.max(this.configGenerationAtReady, this.observedOverflowSettlement)) {
+      return false;
+    }
+    // Native settlement ends ambiguous path matching. It is not proof that
+    // any particular Main config write took effect.
+    this.observedOverflowSettlement = this.generation;
+    return true;
+  }
+
+  observeOversizedLine(prefix: string): void {
+    const message = readReloadConsoleMessage(prefix);
+    if (message.startsWith('config change detected; evaluating reload (')) {
+      this.recordConfigChange(null);
+    } else if (message.startsWith(RESTART_ACCEPTED_PREFIX)) {
+      this.recordRestartAccepted(null);
+    } else if (RELOAD_REJECTED_PATTERN.test(message) && this.retireOversizedDetection()) {
+      this.notify();
+    }
+  }
+
   observeLine(line: string): void {
+    const reloadMessage = readReloadConsoleMessage(line);
+    if (this.unattributedRestart && RESTART_REJECTED_PATTERN.test(reloadMessage)) {
+      this.finishUnattributedRestart();
+      this.retireOversizedDetection();
+      this.notify();
+      return;
+    }
+    if (RELOAD_REJECTED_PATTERN.test(reloadMessage) && this.retireOversizedDetection()) {
+      this.notify();
+      return;
+    }
     const changedPaths = parseGatewayConfigReloadPaths(line);
     if (changedPaths) {
-      const record: ReloadRecord = {
-        generation: ++this.generation,
-        changedPaths,
-        // Even dynamic reads publish an asynchronous native runtime snapshot.
-        // Detection alone can still be followed by a rejected/disabled reload.
-        outcome: null,
-        restartAccepted: false,
-      };
-      this.records.push(record);
-      this.notify();
+      this.recordConfigChange(changedPaths);
       return;
     }
 
@@ -189,18 +267,8 @@ export class GatewayConfigReloadMonitor {
       return;
     }
 
-    if (line.includes('config change requires gateway restart')) {
-      const record = this.findPendingRecord(
-        parseCompletionPaths(line),
-        'restart',
-      );
-      if (record) {
-        // OpenClaw owns both immediate and workload-deferred in-process
-        // restarts. Keep waiting for its next ready marker, but do not let the
-        // sync service schedule a second competing hard restart.
-        record.restartAccepted = true;
-        this.notify();
-      }
+    if (reloadMessage.startsWith(RESTART_ACCEPTED_PREFIX)) {
+      this.recordRestartAccepted(parseCompletionPaths(reloadMessage));
       return;
     }
 
@@ -224,14 +292,15 @@ export class GatewayConfigReloadMonitor {
       return;
     }
 
-    if (CONFIG_SOURCE_ACCEPTED_LINE_PATTERN.test(line)) {
+    const source = CONFIG_SOURCE_ACCEPTED_PATTERN.exec(reloadMessage)?.[1];
+    if (source) {
       const record = this.records.at(-1);
       if (record && record.generation > this.configGenerationAtReady &&
         record.outcome !== 'failed' && !record.restartAccepted && !this.gatewayRestartPending) {
         // Native snapshot-only updates can omit the hot reload completion line.
         // Source acceptance also covers unapplied writes, so request verification.
-        record.sourceAccepted = true;
-        this.notify();
+        if (source === 'file') record.sourceAccepted = true;
+        if (this.retireOversizedDetection() || source === 'file') this.notify();
       }
       return;
     }
@@ -275,6 +344,7 @@ export class GatewayConfigReloadMonitor {
       let settled = false;
       let usingCompletionTimeout = false;
       let usingRestartTimeout = false;
+      let observedUnattributedRestart = false;
       let verifyingSourceGeneration: number | undefined;
       let timer: ReturnType<typeof setTimeout>;
       const finish = (result: boolean) => {
@@ -291,8 +361,14 @@ export class GatewayConfigReloadMonitor {
       };
       const onChange = () => {
         const record = getCurrentRecord();
+        const unattributedRestart = this.hasUnattributedRestart();
+        if (observedUnattributedRestart && !unattributedRestart) {
+          finish(false);
+          return;
+        }
+        observedUnattributedRestart ||= unattributedRestart;
         if (requireVerifiedSource && (initialLifecycle !== this.gatewayLifecycleGeneration ||
-            record?.restartAccepted || this.gatewayRestartPending)) {
+            record?.restartAccepted || unattributedRestart || this.gatewayRestartPending)) {
           finish(false);
           return;
         }
@@ -301,7 +377,7 @@ export class GatewayConfigReloadMonitor {
           finish(result);
           return;
         }
-        if (!usingRestartTimeout && getCurrentRecord()?.restartAccepted) {
+        if (!usingRestartTimeout && (record?.restartAccepted || unattributedRestart)) {
           usingRestartTimeout = true;
           armTimer(GATEWAY_RESTART_COMPLETION_TIMEOUT_MS);
         } else if (!usingRestartTimeout && !usingCompletionTimeout && getCurrentRecord()) {
@@ -311,12 +387,13 @@ export class GatewayConfigReloadMonitor {
           usingCompletionTimeout = true;
           armTimer(timeoutMs);
         }
-        if (verifySourceAcceptance && record?.sourceAccepted && verifyingSourceGeneration !== record.generation &&
+        if (!unattributedRestart && verifySourceAcceptance && record?.sourceAccepted && verifyingSourceGeneration !== record.generation &&
           record.generation === this.generation && !record.restartAccepted && !this.gatewayRestartPending) {
           verifyingSourceGeneration = record.generation;
           const lifecycle = this.gatewayLifecycleGeneration;
           void verifySourceAcceptance().catch(() => false).then(applied => {
             if (settled || record.outcome === 'failed' || record.restartAccepted ||
+              this.hasUnattributedRestart() ||
               this.gatewayRestartPending || record.generation !== this.generation ||
               lifecycle !== this.gatewayLifecycleGeneration) return;
             if (requireVerifiedSource) finish(applied);
@@ -379,17 +456,25 @@ export class GatewayConfigReloadMonitor {
     });
   }
 
+  private isPendingRecord(record: ReloadRecord): boolean {
+    return record.generation > this.configGenerationAtReady && record.outcome === null &&
+      (record.restartAccepted || record.generation > this.observedOverflowSettlement);
+  }
+
   private findPendingRecord(
-    completionPaths: string[] = [],
+    completionPaths: string[] | null = [],
     expectedKind?: Exclude<GatewayConfigReloadKind, 'dynamic'>,
   ): ReloadRecord | undefined {
-    const pending = this.records.filter(candidate =>
-      candidate.generation > this.configGenerationAtReady && candidate.outcome === null,
-    );
+    const pending = this.records.filter(candidate => this.isPendingRecord(candidate));
+    // An unknown path can overlap any later completion. Only source acceptance
+    // with a verified config read can settle these changes without attribution.
+    if (completionPaths === null || pending.some(candidate => candidate.changedPaths === null)) {
+      return undefined;
+    }
     if (completionPaths.length > 0) {
       const exact = pending.find(candidate =>
         completionPaths.some(completionPath =>
-          candidate.changedPaths.some(
+          candidate.changedPaths?.some(
             changedPath =>
               changedPath === completionPath ||
               changedPath.startsWith(`${completionPath}.`) ||
@@ -403,7 +488,7 @@ export class GatewayConfigReloadMonitor {
     }
     if (expectedKind) {
       const sameKind = pending.find(candidate =>
-        candidate.changedPaths.some(
+        candidate.changedPaths?.some(
           configPath => classifyGatewayConfigReloadPath(configPath) === expectedKind,
         ),
       );

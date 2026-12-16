@@ -119,6 +119,7 @@ export interface ChromeExtensionChatApi {
     onHistoryChanged?: () => void,
   ) => Promise<() => void>;
   listSessions: (options?: ChromeExtensionThreadListOptions) => Promise<ChromeExtensionThread[]> | ChromeExtensionThread[];
+  readThreadStatus: (sessionId: string) => ChromeExtensionThread['status'] | undefined;
   getThread?: (sessionId: string) => ChromeExtensionThread;
   setThreadName?: (sessionId: string, name: string) => ChromeExtensionThread;
   getHistory?: (sessionId: string) => Promise<AppServerThreadHistory>;

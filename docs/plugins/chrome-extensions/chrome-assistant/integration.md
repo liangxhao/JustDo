@@ -34,6 +34,8 @@ Chrome 的网页自动化 relay 由 Main 管理。自动配对经 Native Messagi
 
 [运行时准备脚本](../../../../scripts/openclaw/prepare-chrome-relay.cjs)从锁定 OpenClaw 包提取配对实现，生成 `dist/chrome/relay/pair.mjs`，并复制 `relay-daemon-entry.js` 到同一目录。Main 以随包 Node 运行配对入口，再启动独立 relay，确认本机监听后交付配对结果。两个入口位于插件发现目录之外，随裁剪后的运行时交付。Chrome 侧栏聊天通过 Native Messaging 和 app-server 连接；助手操作网页由 [Browser Control](../../extensions/browser-control/README.md) 提供。
 
+同端口配对复用仍在运行的 relay。应用退出、进程间连接断开或切换配对端口时，当前 relay 通过父子 IPC 触发原生关闭。Main 在宽限期后可终止该子进程，并等待实际退出才允许启动替代实例。超过等待上限会报告失败，旧进程仍由 Main 持有，直到收到退出事件。原生 relay 保留自身的空闲退出及安装更新检测。
+
 更新 OpenClaw 时，核对配对导出、relay 启动入口、最终运行时中的两个资源，并通过桌面设置和扩展分别复验手动、自动配对及 Tab Access。上游 Chrome 扩展快照与产品 overlay 分别维护。
 
 ## 宿主职责

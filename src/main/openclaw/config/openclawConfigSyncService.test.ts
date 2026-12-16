@@ -339,6 +339,7 @@ describe('OpenClawConfigSyncService', () => {
       waitForGatewayReadyAfter: vi.fn(async () => true),
       waitForGatewayStartInProgress: vi.fn(async () => {}),
       hasPendingGatewayLaunchEnvironmentChanges: vi.fn(() => false),
+      hasUnattributedGatewayConfigRestart: vi.fn(() => false),
       canReuseGatewayNetworkEnvironment: vi.fn(() => options.reusableNetworkEnvironment ?? false),
       getGatewayPort: vi.fn(() => 18789),
       getConfiguredGatewayPort: vi.fn(() => 18789),

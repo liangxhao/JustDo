@@ -1233,18 +1233,14 @@ export class ChromeAppServerHub {
       if (!current()) return;
       state.timer = null;
       try {
-        const threads = await this.api.listSessions();
-        if (!current()) return;
-        const thread = threads.find(candidate => candidate.id === threadId);
-        state.missing = thread ? 0 : state.missing + 1;
-        if (state.missing >= 3) {
-          this.pollStates.delete(key);
+        const threadStatus = this.api.readThreadStatus(threadId);
+        if (threadStatus === undefined) {
+          state.missing += 1;
+          if (state.missing >= 3) this.pollStates.delete(key);
+          else state.timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
           return;
         }
-        if (!thread) {
-          state.timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
-          return;
-        }
+        state.missing = 0;
         const turnState = await this.api.getTurnState(threadId, turnId);
         if (!current()) return;
         const executionSettled =
@@ -1261,14 +1257,14 @@ export class ChromeAppServerHub {
         let forceFullSnapshot = true;
         if (!executionSettled) {
           const runtimeStatus = await this.api.getThreadRuntimeStatus(threadId, {
-            forceRefresh: thread.status === 'error' && !state.runtimeConfirmedActive,
+            forceRefresh: threadStatus === 'error' && !state.runtimeConfirmedActive,
           });
           if (!current()) return;
           if (turnState && !turnState.executionSettled) {
             await this.publishObservedStatus(threadId, generation, current, turnId);
             if (!current()) return;
           }
-          const runtimeRunning = runtimeStatus.known ? runtimeStatus.running : thread.status === 'running';
+          const runtimeRunning = runtimeStatus.known ? runtimeStatus.running : threadStatus === 'running';
           if (runtimeRunning) state.runtimeConfirmedActive = true;
           forceFullSnapshot = !runtimeRunning || state.polls % FULL_SNAPSHOT_POLL_INTERVAL === 0;
         }

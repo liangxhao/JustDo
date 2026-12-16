@@ -15,7 +15,7 @@ import { PRODUCT_NAME_LOWERCASE } from '../../../shared/productMetadata';
 import { t } from '../../core/i18n';
 import { managedLogs } from '../../core/logging/logMaintenance';
 import { GATEWAY_RESTART_COMPLETION_TIMEOUT_MS } from './gatewayConfigReloadMonitor';
-import { GatewayMemoryEvent, type GatewayMemoryLogger } from './launch/gatewayMemoryDiagnostics';
+import { GatewayMemoryEvent, type GatewayMemoryLogger, logGatewayMemory } from './launch/gatewayMemoryDiagnostics';
 import { OPENCLAW_GATEWAY_SHUTDOWN_MESSAGE } from './launch/openclawLauncher';
 import {
   applyOpenClawCliNetworkMode,
@@ -468,6 +468,25 @@ test('ignores lifecycle events from a superseded Gateway process', () => {
   expect(scheduleGatewayRestart).toHaveBeenCalledOnce();
   expect(manager.gatewayProcess).toBeNull();
   expect(manager.gatewayMutationUnresolved).toBe(false);
+});
+
+test.runIf(process.platform === 'win32')('logs live Windows physical-memory counters for process creation failures', () => {
+  const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  try {
+    logGatewayMemory(GatewayMemoryEvent.SpawnError, { pid: null, processGeneration: null });
+
+    const prefix = '[OpenClaw] gateway process memory ';
+    expect(info).toHaveBeenCalledOnce();
+    const [record] = info.mock.calls[0];
+    expect(record).toMatch(/^\[OpenClaw\] gateway process memory /);
+    const evidence = JSON.parse(record.slice(prefix.length));
+    expect(evidence).toMatchObject({ event: 'spawn-error', pid: null, processGeneration: null });
+    expect(evidence.hostPhysicalTotalBytes).toBeGreaterThan(0);
+    expect(evidence.hostPhysicalFreeBytes).toBeGreaterThanOrEqual(0);
+    expect(evidence.hostPhysicalFreeBytes).toBeLessThanOrEqual(evidence.hostPhysicalTotalBytes);
+  } finally {
+    info.mockRestore();
+  }
 });
 
 test.each([

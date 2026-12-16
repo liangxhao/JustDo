@@ -20,6 +20,7 @@ function fixture(operations?: Partial<Record<WebLaunchMethod, AppServerOperation
     status: 'idle', createdAt: 1, updatedAt: 1 };
   const api: ChromeExtensionChatApi = {
     listSessions: vi.fn(() => [thread]),
+    readThreadStatus: id => id === thread.id ? thread.status : undefined,
     startThread: vi.fn(async () => thread),
     subscribeThreadEvents: vi.fn(async () => vi.fn()),
     getMessages: vi.fn(async () => []),

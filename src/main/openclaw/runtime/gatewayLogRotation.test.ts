@@ -6,6 +6,7 @@ import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 
 import { LogKind, LogMaintenance, managedLogs } from '../../core/logging/logMaintenance';
+import { GatewayConfigReloadMonitor } from './gatewayConfigReloadMonitor';
 import { OpenClawEngineManager } from './openclawEngineManager';
 
 test('serializes interleaved Gateway streams across rotation and masks persisted credentials', () => {
@@ -41,5 +42,49 @@ test('serializes interleaved Gateway streams across rotation and masks persisted
   } finally {
     vi.restoreAllMocks();
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('preserves current Gateway reload notices when their path lists exceed the log frame limit', async () => {
+  const append = vi.spyOn(managedLogs, 'append').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const child = { stdout: new EventEmitter(), stderr: new EventEmitter() };
+  const oldChild = { stdout: new EventEmitter(), stderr: new EventEmitter() };
+  const monitor = new GatewayConfigReloadMonitor();
+  const manager = Object.assign(Object.create(OpenClawEngineManager.prototype), {
+    gatewayLogPath: path.join(os.tmpdir(), 'gateway.log'),
+    gatewayProcess: child,
+    gatewayConfigReloadMonitor: monitor,
+    status: { phase: 'running' },
+  }) as { attachGatewayProcessLogs: (value: typeof child) => void };
+  const largePathList = 'plugins.entries.fixture.config.example, '.repeat(2_000);
+  const detection = `13:01:02 \u001b[35m[reload]\u001b[0m config change detected; evaluating reload (${largePathList})`;
+  const completion = `[reload] config hot reload applied (${largePathList})\n`;
+  try {
+    manager.attachGatewayProcessLogs(oldChild);
+    manager.attachGatewayProcessLogs(child);
+    oldChild.stdout.emit('data', `${detection}\n`);
+    child.stdout.emit('data', `[plugin] ${detection}\n`);
+    child.stdout.emit('data', Buffer.from(detection.slice(0, 100)));
+    child.stdout.emit('data', Buffer.from(detection.slice(100)));
+    expect(monitor.getGeneration()).toBe(0);
+
+    const verify = vi.fn(async () => true);
+    const applied = monitor.waitForReloadAfter(0, 1_000, verify, true);
+    child.stdout.emit('data', Buffer.from('\n'));
+    expect(monitor.getGeneration()).toBe(1);
+    expect(monitor.getSettledGeneration()).toBeUndefined();
+    child.stdout.emit('data', Buffer.from(completion));
+    expect(monitor.getSettledGeneration()).toBeUndefined();
+    expect(verify).not.toHaveBeenCalled();
+    child.stdout.emit('data', '[reload] config source revision 2 accepted (file)\n');
+
+    await expect(applied).resolves.toBe(true);
+    expect(verify).toHaveBeenCalledOnce();
+    expect(monitor.getSettledGeneration()).toBe(1);
+    expect(append.mock.calls.some(([, , record]) => record.includes('plugins.entries.fixture'))).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
   }
 });

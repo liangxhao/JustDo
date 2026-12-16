@@ -7,12 +7,16 @@ import { beforeEach, expect, test, vi } from 'vitest';
 
 import type { McpServerRecord } from './mcpStore';
 
+type ToolPage = { tools: Array<Record<string, unknown>>; nextCursor?: string };
+
 const mocks = vi.hoisted(() => ({
   mcpProbeFetch: vi.fn(),
   stdioLaunch: vi.fn<(options: StdioServerParameters) => void>(),
+  stdioClose: vi.fn<() => Promise<void>>(),
+  connect: vi.fn<(transport: { close(): Promise<void> }) => Promise<void>>(),
   transportFetch: undefined as unknown,
   eventSourceFetch: undefined as unknown,
-  tools: [] as unknown[],
+  toolsPage: vi.fn<(cursor: string | undefined, timeout: number) => Promise<ToolPage>>(),
 }));
 
 vi.mock('electron', () => ({
@@ -27,6 +31,12 @@ vi.mock('../../core/network/mainProcessFetch', () => ({
   mainProcessMcpProbeFetch: mocks.mcpProbeFetch,
 }));
 
+vi.mock('./mcpProbeStdioTransport', () => ({
+  WindowsMcpProbeStdioTransport: class {
+    close() { return mocks.stdioClose(); }
+  },
+}));
+
 vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
   getDefaultEnvironment: () => ({ PATH: 'C:\\Windows\\System32' }),
   StdioClientTransport: class {
@@ -34,7 +44,7 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
       mocks.stdioLaunch(options);
     }
 
-    async close() {}
+    close() { return mocks.stdioClose(); }
   },
 }));
 
@@ -61,10 +71,10 @@ vi.mock('@modelcontextprotocol/sdk/client/sse.js', () => ({
 
 vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: class {
-    async connect() {}
+    connect(transport: { close(): Promise<void> }) { return mocks.connect(transport); }
     async ping() {}
-    async listTools() {
-      return { tools: mocks.tools };
+    request(request: { params?: { cursor: string } }, _schema: unknown, options: { timeout: number }) {
+      return mocks.toolsPage(request.params?.cursor, options.timeout);
     }
     async listResources() {
       return { resources: [] };
@@ -105,9 +115,11 @@ const buildServer = (transportType: McpServerRecord['transportType']): McpServer
 
 beforeEach(() => {
   mocks.stdioLaunch.mockClear();
+  mocks.stdioClose.mockReset().mockResolvedValue(undefined);
+  mocks.connect.mockReset().mockResolvedValue(undefined);
   mocks.transportFetch = undefined;
   mocks.eventSourceFetch = undefined;
-  mocks.tools = [];
+  mocks.toolsPage.mockReset().mockResolvedValue({ tools: [] });
 });
 
 test('starts a user MCP test with bundled Python ahead of the system PATH', async () => {
@@ -128,6 +140,7 @@ test('starts a user MCP test with bundled Python ahead of the system PATH', asyn
     expect(result.available).toBe(true);
     const launch = mocks.stdioLaunch.mock.calls[0]?.[0];
     expect(launch?.command).toBe('python');
+    expect(launch?.stderr).toBe('ignore');
     const pathEntries = launch?.env?.PATH?.split(';');
     expect(pathEntries?.[0]).toBe(pythonRoot);
     expect(pathEntries).toContain('C:\\Windows\\System32');
@@ -140,10 +153,91 @@ test('starts a user MCP test with bundled Python ahead of the system PATH', asyn
 });
 
 test('projects interactive capability without copying unrelated tool metadata', async () => {
-  mocks.tools = [{ name: 'diagram', _meta: { ui: { resourceUri: 'ui://diagram/view' }, unrelated: 'private' } }];
+  mocks.toolsPage.mockResolvedValueOnce({ tools: [{
+    name: 'diagram', _meta: { ui: { resourceUri: 'ui://diagram/view' }, unrelated: 'private' },
+  }], nextCursor: 'next' }).mockResolvedValueOnce({ tools: [{ name: 'diagram-export' }] });
   const result = await probeMcpServer(buildServer('http'));
   expect(result.tools[0].uiResourceUri).toBe('ui://diagram/view');
   expect(result.tools[0]._meta).toBeUndefined();
+  expect(result.tools[1].name).toBe('diagram-export');
+});
+
+test('stops requesting pages when the MCP server repeats a cursor', async () => {
+  mocks.toolsPage.mockResolvedValue({ tools: [{ name: 'diagram' }], nextCursor: 'repeat' });
+
+  const result = await probeMcpServer(buildServer('http'));
+
+  expect(result).toMatchObject({ available: true, tools: [] });
+  expect(mocks.toolsPage.mock.calls.map(([cursor]) => cursor)).toEqual([undefined, 'repeat']);
+});
+
+test('bounds a catalog of unique cursors with a shared time budget', async () => {
+  let clock = 0;
+  const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+  mocks.toolsPage.mockImplementation(async () => {
+    clock += 2500;
+    return { tools: [{ name: 'diagram' }], nextCursor: String(clock) };
+  });
+
+  try {
+    const result = await probeMcpServer(buildServer('http'));
+
+    expect(result).toMatchObject({ available: true, tools: [] });
+    expect(mocks.toolsPage.mock.calls.map(([, timeout]) => timeout)).toEqual([3000, 3000, 3000, 3000, 2000]);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+test('discards a catalog whose metadata exceeds the byte budget', async () => {
+  mocks.toolsPage.mockResolvedValueOnce({
+    tools: [{ name: 'diagram', description: 'a'.repeat(10 * 1024 * 1024) }], nextCursor: 'next',
+  });
+
+  const result = await probeMcpServer(buildServer('http'));
+
+  expect(result).toMatchObject({ available: true, tools: [] });
+  expect(mocks.toolsPage).toHaveBeenCalledOnce();
+});
+
+test('waits for the stdio close already started by the SDK on initialization failure', async () => {
+  let finishClose: (() => void) | undefined;
+  mocks.stdioClose.mockImplementationOnce(() => new Promise<void>(resolve => { finishClose = resolve; }));
+  mocks.connect.mockImplementationOnce(async transport => {
+    void transport.close();
+    throw new Error('Initialization failed');
+  });
+  const completed = vi.fn();
+
+  vi.stubGlobal('process', Object.create(process, { resourcesPath: { value: os.tmpdir() } }));
+  try {
+    const result = probeMcpServer(buildServer('stdio')).then(completed);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(mocks.stdioClose).toHaveBeenCalledOnce();
+    expect(completed).not.toHaveBeenCalled();
+    finishClose?.();
+    await result;
+    expect(completed).toHaveBeenCalledWith(expect.objectContaining({ available: false, error: 'Initialization failed' }));
+  } finally {
+    finishClose?.();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('reports a failed probe when stdio retirement cannot be confirmed', async () => {
+  mocks.stdioClose.mockRejectedValueOnce(new Error('MCP stdio process tree retirement could not be confirmed'));
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'win32' }, resourcesPath: { value: os.tmpdir() },
+  }));
+  try {
+    await expect(probeMcpServer(buildServer('stdio'), () => 'runtime-fixture')).resolves.toMatchObject({
+      available: false,
+      error: 'MCP stdio process tree retirement could not be confirmed',
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test.each(['http', 'sse'] as const)(

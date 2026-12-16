@@ -295,12 +295,12 @@ Engine 步骤或任意初始化错误视作引擎失败。启动 Gate 仅订阅�
 
 Main 为完整重启的停止/准备阶段及崩溃恢复退避阶段连续发布 restarting；原生同进程重启依据当前受管进程的重启/ready 标记发布状态。Renderer 重挂载后读取同一事实，不根据页面访问历史、错误正文或消息推测。热更新、连接重连和延后重启请求本身不等于已开始重启。失败、正常运行和显式停止清除重启展示。
 
-Windows 下 Main 通过随运行时提供的 Koffi 调用 `K32GetPerformanceInfo`。每次 Gateway
+Windows 下 Main 使用 Node 提供的系统物理内存计数。每次 Gateway
 进程启动（`spawn`）、收到仍由 Main 持有的进程的 V8 内存崩溃信息（`fatal-stderr`）和
 意外退出（`unexpected-exit`）时，在 `main-YYYY-MM-DD.log` 写一行 `[OpenClaw] gateway process memory`。
-记录包含 PID、进程代次、`committedBytes`（系统已提交内存）和 `commitLimitBytes`（系统提交上限）。
-进程创建失败时记录 `spawn-error`；采样不可用时写固定原因码，启动和恢复继续按原流程执行。
-同步创建失败未产生受管进程，PID 和进程代次为空。
+记录包含 PID、进程代次、`hostPhysicalTotalBytes`（主机物理内存总量）和
+`hostPhysicalFreeBytes`（主机空闲物理内存）。进程创建失败时记录 `spawn-error`，同步创建失败
+未产生受管进程时 PID 和进程代次为空。采样在这些事件发生时读取，无常驻计时器或采样子进程。
 读数代表 Main 观察到该事件时的状态，退出后的读数可能已经反映进程释放的内存。
 
 当前子进程 stderr 的 V8 致命内存错误与创建进程时的 `ENOMEM` 会触发内存分配失败提示。
