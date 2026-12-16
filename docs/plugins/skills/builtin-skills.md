@@ -53,11 +53,12 @@ PDF 的既有许可证保持原样，Office 三项继续使用原有 MIT-0 来�
 
 ### Skill 创建与评估
 
-- `skill-creator` 按当前原生 `skill_workshop` 的 schema 和授权修改在线技能，不直接
-  改写安装目录。普通 Workshop 修改立即生效、保存版本并可归档／恢复；个人库能力
-  仅在原生实际提供时使用，按技能 ID 与 revision 读写，更新携带 expected revision，
-  只发布用户请求的变更。个人库的 `proposal_content` 是版本正文，不是待审核提案。
-  不增加人工 apply 门槛，不引入 Claude CLI、外部评测服务或虚构的子代理计时结果。
+- `skill-creator` 按当前原生 `skill_workshop` 的 schema 和授权修改在线技能，安装目录保持只读。
+  主动提交的 Workshop 修改立即生效、保存版本并可归档／恢复。后台学习采用 `propose` 模式时，
+  用户可在技能工坊查看草稿，确认应用或丢弃。个人库能力以原生实际暴露的工具为准，
+  按技能 ID 与 revision 读写，更新携带 expected revision，`proposal_content` 携带版本正文。
+  个人库的版本发布及启用沿用原生工具合同。产品入口见[技能工坊](../../features/plugins/plugin-hub.md#技能工坊)。
+  评估流程使用包内资源，子代理耗时和 token 仅在实际观测后记录。
   测试和评估资源放在项目 `.agent-tasks/skills/<skill-name>/`。静态 reviewer 保留
   原有评分、对比和反馈流程，字体使用本地后备，XLSX 提供下载入口；不加载 SheetJS CDN。
   反馈直接下载为 JSON，不向预览服务写入。缺少实测时间或 token 数时只报告断言和定性结果。
@@ -83,5 +84,7 @@ manifest 的 `openclaw.skills` 与 `openclaw.custodianSkills` 筛选，当前分
 ## 独立使用与集成前提
 
 各技能的入口是对应目录的 `SKILL.md`；相对脚本、参考和许可文件随同分发，不能只复制提示词。宿主负责原生技能目录发布、启停、实际工具／解释器能力和审批，本文的来源表不授予执行或安装权限。原生来源技能由清单字段筛选，实际内容由兼容运行时提供，不假称存放在本库。
+
+应用受管 Gateway 和随包 CLI 也按原生优先级发现 `~/.agents/skills/` 的个人文件技能。插件页导入技能使用原生状态目录的 `skills/`，会话还可发现当前项目的技能。各来源的覆盖顺序和可执行性由 OpenClaw 判定。[发现和同名规则](../../architecture/07-plugin-system.md#4-skill身份文件与状态确认)
 
 更新来源或裁剪资源时，保留许可证及包内引用完整性，使用实际目标环境验证。这里列出的历史适配和测试范围不构成当前环境已安装全部可选依赖或重新完成验收的声明。

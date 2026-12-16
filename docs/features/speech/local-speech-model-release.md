@@ -6,9 +6,19 @@ EXE 携带 Sherpa 运行时；模型权重独立打包并上传服务，用户�
 
 ## 准备模型
 
-在仓库根目录使用 `.nvmrc` 指定的 Node.js，并先安装仓库依赖。原始归档和许可证的下载地址、
-文件名、缓存路径统一见[离线下载清单](../../offline-downloads.md#4-语音模型)；
-同时准备该清单中的本地语音引擎及其许可证。断网准备时先把文件放到 `cache/local-speech/`，保留原文件。
+在仓库根目录使用 `.nvmrc` 指定的 Node.js，并先安装仓库依赖。断网构建模型包时，先把以下归档和许可证放入仓库根目录的 `cache/local-speech/`，保留原文件。同时准备[本地语音引擎与许可证](../../offline-downloads.md#3-本地语音引擎windows-x64)。
+
+| 下载地址                                                                                                                                                    | `cache/local-speech/` 下的文件名                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [Kokoro 多语言 INT8](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2)                                | `kokoro-int8-multi-lang-v1_1.tar.bz2`                             |
+| [SenseVoice Small INT8](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2) | `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2` |
+| [SenseVoice 许可证](https://raw.githubusercontent.com/modelscope/FunASR/main/MODEL_LICENSE)                                                                 | `sensevoice-LICENSE`                                              |
+| [Whisper Base](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2)                                         | `sherpa-onnx-whisper-base.tar.bz2`                                |
+| [Whisper 许可证](https://raw.githubusercontent.com/openai/whisper/v20250625/LICENSE)                                                                        | `sherpa-onnx-whisper-base-LICENSE`                                |
+| [AISHELL3 VITS](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2)                                        | `vits-icefall-zh-aishell3.tar.bz2`                                |
+| [Icefall 许可证](https://raw.githubusercontent.com/k2-fsa/icefall/master/LICENSE)                                                                           | `vits-icefall-zh-aishell3-LICENSE`                                |
+| [Piper Lessac INT8](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium-int8.tar.bz2)                         | `vits-piper-en_US-lessac-medium-int8.tar.bz2`                     |
+| [Lessac 数据许可证](https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html)                                                      | `vits-piper-en_US-lessac-medium-int8-LICENSE`                     |
 
 ```sh
 npm run setup:local-speech-models

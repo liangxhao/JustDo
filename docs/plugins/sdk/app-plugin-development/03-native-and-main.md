@@ -83,7 +83,7 @@ onEnable(resources) {
 
 需要原生变更通知时，在 `onEnable` 中订阅 `host.onNativeEvent` 并返回取消订阅函数；参考 [Workflow Main 注册](../../../../plugins/extensions/swarm-workflow/host/app.ts)。不要只根据“收到一个事件”就信任任意 payload。
 
-普通已安装插件的启用、关闭通过当前 Gateway 热更新完成，不能以重启 Gateway 或软件代替。安装、卸载、替换 Native 二进制等包变更则由宿主统一预检并重新启动后台 Gateway，软件保持打开；`beforePackageMutation` 不能绕过这一流程。
+已安装的 App companion 通过当前 Gateway 热切换。安装、卸载或替换 Native 包前，宿主根据连接与数据准备条件选择在线变更或停止流程。提交后，宿主按原生回执与实际启动环境处理重启。`beforePackageMutation` 用于检查插件持有的资源，包变更及当前 Native 注册的重新准入仍由宿主负责。[原生包与伴随代码生命周期](../app-plugin-runtime.md#原生包与伴随代码生命周期)
 
 ## 公共产品端口
 

@@ -312,7 +312,7 @@ Main 只接受当前主窗口主 frame，校验确实为目录缺失的历史会
 
 Gateway 启动由 Main 管理运行包准备、配置与进程生命周期。启动链不包含已撤回的旧原生 SQLite 代际迁移桥或其独立门禁。
 
-原生数据库继续由 OpenClaw 管理。当前锁定版本的正常升级使用当前版本锁定的原生 owner，在 Gateway 停止且产品 Store 尚未打开时完成备份、原生维护和复验；它只接纳当前 shared20、agent24/25 的维护合同，不恢复前述 shared18/agent23 兼容桥。维护子进程实际关闭数据库并退出后才能准入 Gateway。未知结果保留恢复阶段并重新检查，不能按旧成功标记跳过维护。已有产品数据库初始化及 JSONL 历史迁移保持各自所有权；运行包仍从锁定 pristine 包重新构建。
+原生数据库继续由 OpenClaw 管理。正常升级在 Gateway 停止且产品 Store 尚未打开时，调用目标版本的原生 owner 完成备份、维护和复验。可接纳的来源与目标 schema 由[原生数据库契约](../../src/main/startup/upgrade/nativeDatabaseContract.json)声明。维护子进程实际关闭数据库并退出后才能准入 Gateway。未知结果保留恢复阶段并重新检查。产品数据库初始化及已发布 JSONL 历史导入的独立流程见[数据存储](10-data-storage.md#2-初始化与兼容规则)。
 
 热加载必须等待原生 applied／failed 回执，不能把 detected 当作成功。原生 coordinator 已接受的 deferred/coalesced 热重启保持其所有权，不竞争启动另一个进程。Windows 启动环境及两个 CJS 启动器都执行长编译缓存路径保护。
 

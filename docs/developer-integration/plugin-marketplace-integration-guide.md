@@ -29,7 +29,7 @@ export const enterpriseMarketplaceProvider = {
 } satisfies PluginMarketplaceProvider;
 ```
 
-- `listCategories`、`getDetail` 和 `checkUpdates` 可按业务能力接入。若需要已安装卡片主动检查更新，实现 `checkUpdates`，并返回对应目录条目的目标版本。保留稳定的来源 ID 和目录 ID，让宿主在重启和更新后识别已安装项。[安装身份与更新](../plugins/marketplace/integration.md#5-安装身份与更新)
+- `listCategories`、`getDetail` 和 `checkUpdates` 可按业务能力接入。类别按插件类型返回稳定 ID 和名称。按类别推荐及分页携带 `categoryId`，进入关键词搜索后只保留 `kind`。已安装卡片主动检查更新时，`checkUpdates` 返回对应目录条目的目标版本。稳定的来源和目录 ID 用于识别重启或更新后的已安装项。[搜索与元数据](../plugins/marketplace/integration.md#3-搜索与元数据约定) · [安装身份与更新](../plugins/marketplace/integration.md#5-安装身份与更新)
 - 下载失败时由适配器清理本次下载文件。成功交付安装输入时可附上 `cleanup`，由宿主判断何时释放本次临时资源。安装、启停和已安装清单由宿主处理。[下载与安装输入](../plugins/marketplace/integration.md#4-下载与安装输入)
 - 认证、目录查询和下载使用明确配置的内网服务，按桌面端的应用代理设置接入 SDK 客户端。SDK 支持注入请求函数时，先核对宿主传输的响应大小与重定向行为。下载客户端也要单独验证代理路由。[应用代理与 SDK 网络接入](../plugins/marketplace/integration.md#应用代理与-sdk-网络接入)
 

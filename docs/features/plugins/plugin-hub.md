@@ -180,7 +180,11 @@ Marketplace 只接入 extension/skill/mcp 三种类型。Hook、Agent、Command�
 
 ## 6. 可选与受保护扩展
 
-agent-team 默认关闭，启用后提供协作工具与 Skill；禁用保留历史。Swarm Workflow 默认关闭，配置同步保留已有的明确启停选择，助手名单更新不重新开启插件。stt-local-cli 和 tts-local-cli 的启停仅由扩展页控制，设置同步只更新运行参数，不写入启用状态；首次安装使用扩展清单默认值，附件转录独立于麦克风。「Browser Control」默认开启，为助手提供 `browser` 工具，可控制内置浏览器和 Chrome。扩展页关闭该项后，两个浏览器都退出助手的浏览器工具执行。Chrome 连接和浏览器选路仍由[浏览器设置](../browser/browser-settings-design.md#agent-工具与-chrome-连接)管理。
+Agent Team 和 Swarm Workflow 默认关闭。启用 Agent Team 后可使用协作工具和技能，关闭后保留历史。Swarm Workflow 的启停选择随配置保留，更新助手名单后仍沿用当前选择。`stt-local-cli` 和 `tts-local-cli` 的启停由扩展页控制。首次安装使用各自扩展清单的默认值，语音设置负责运行参数，附件转录独立于麦克风。
+
+[Browser Control](../../plugins/extensions/browser-control/README.md) 默认开启，为助手提供内置浏览器和 Chrome 共用的 `browser` 工具。关闭它会停用两种网页工具路径。Chrome 配对、手动浏览和侧栏对话仍可使用。桌面会话和定时任务的选路见[浏览器设置](../browser/browser-settings-design.md#agent-工具与-chrome-连接)。
+
+随包的 [Knowledge](../../plugins/extensions/knowledge/README.md) 和 [Memory Wiki](../../plugins/extensions/memory-wiki/README.md) 默认开启，可分别切换。记忆面板按扩展状态显示对应的知识记录和 Wiki 页签。
 
 语音扩展的模式、模型、音色及失效处理独立于麦克风和回复朗读，完整规则见[语音功能](../speech/voice-and-transcription.md)。下载或保存选择不启用扩展；禁用后对应本地与在线工具能力都退出执行。
 

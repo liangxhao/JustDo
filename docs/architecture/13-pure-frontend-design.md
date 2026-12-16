@@ -41,14 +41,14 @@ flowchart LR
 
 显示 reducer 按精确 run 建立 terminal fence。停止确认可收敛对应 turn 的显示，即使 aborted stream 丢失，迟到 delta 也不能重新打开该 turn。显示停止不会补造 Main 的执行结果。
 
-| 显示现象                  | 仍需核对的事实                         |
-| ------------------------- | -------------------------------------- |
-| 最后一条 assistant 已出现 | 主运行、活动后代和 Goal phase          |
-| 工具卡失败                | 工具结果与整轮终态分别核对             |
-| 停止按钮恢复              | 原生停止证据和未确认操作               |
-| 协作边已出现              | delivery 接收状态与 whole-run outcome  |
-| 计划卡已展示              | 持久 artifact、handoff、awaitingReview |
-| 插件目录已存在            | inventory、eligibility 和操作能力      |
+| 显示现象                  | 仍需核对的事实                              |
+| ------------------------- | ------------------------------------------- |
+| 最后一条 assistant 已出现 | 主运行、活动后代和 Goal phase               |
+| 工具卡失败                | 工具结果与整轮终态分别核对                  |
+| 停止按钮恢复              | 原生停止证据和未确认操作                    |
+| 协作边已出现              | delivery 接收状态与 whole-run outcome       |
+| 进度卡已填满              | 原生卡片 revision、未完成步骤及整轮结算证据 |
+| 插件目录已存在            | inventory、eligibility 和操作能力           |
 
 只有精确 whole-run `executionSettled:true` 建立执行结果；托管工具还要核对 cleanup。Renderer 不实现 required-child join、工具重试器或协作调度器。当前不支持已移除的 `tasks.*` 账本，产品 taskId 承载原生 session key。
 

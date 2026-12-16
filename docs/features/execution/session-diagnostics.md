@@ -672,11 +672,9 @@ commentary 先行和撤回；不包含原始用户日志或工具参数。临时
 仅验证 transport 或复制前的参数不能覆盖此问题。
 旧运行时须从锁定 pristine 包完整重建，不能就地补写旧 manifest 或只改前端。
 
-日常可运行 `npm test -- tests/openclaw/patches/v2026.10.7/scoped-finalize-native-subscription.test.ts`。
-该回归优先使用显式指定的 pristine／frozen 产物，否则自动使用已准备的
-`vendor/openclaw-runtime/current`；修复路径和仅在内存移除访问器的故障对照都会执行。
-只接受精确的 2026.10.7 产物；未指定且未准备匹配运行时时条件跳过，显式指定错版产物则失败。
-发布验收仍须明确指定本次成品并检查用例实际执行；历史 10.6 用例不作为当前版本入口。
+当前产物按[订阅入口验收项](../../upgrade-checklist/streaming-and-execution.md#消息身份thinking-与-commentary-交接)
+核对真实订阅链路。旧的 [v2026.10.7 原生订阅用例](../../../tests/openclaw/patches/v2026.10.7/scoped-finalize-native-subscription.test.ts)
+只接纳该版精确产物，用于复现修复路径与移除访问器后的故障对照。当前版本的测试目录暂无对应的原生订阅专用用例。
 
 ### 现场时序与本地探针
 

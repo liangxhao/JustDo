@@ -6,10 +6,10 @@
 
 从你要在 Chrome 中使用的那份扩展里取 `chrome-assistant.js`。文件与 `manifest.json` 在同一级目录。
 
-| 你手上的版本     | 到哪里复制                                                                                                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 已安装的桌面应用 | 在桌面应用打开 **设置 → 浏览器 → Chrome 扩展 → 打开扩展文件夹**，再进入里面的 `chrome-extension` 子目录。Windows 安装版的文件路径为 `<安装目录>/resources/chrome-extension/chrome-extension/chrome-assistant.js`。 |
-| 本地源码         | 在仓库根目录运行 `npm run chrome-extension:prepare`，从 `build/chrome-extension/chrome-extension/chrome-assistant.js` 复制组装好的文件。                                                                           |
+| 你手上的版本     | 到哪里复制                                                                                                                                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 已安装的桌面应用 | 在桌面应用打开 **设置 → 浏览器 → 安装 Chrome 扩展 → 打开扩展文件夹**，再进入里面的 `chrome-extension` 子目录。Windows 安装版的文件路径为 `<安装目录>/resources/chrome-extension/chrome-extension/chrome-assistant.js`。 |
+| 本地源码         | 在仓库根目录运行 `npm run chrome-extension:prepare`，从 `build/chrome-extension/chrome-extension/chrome-assistant.js` 复制组装好的文件。                                                                                |
 
 将组装好的文件复制到网站的静态资源目录，例如 `/assets/chrome-assistant.js`，随网站发布。源码中的同名入口还依赖其他模块。升级扩展时一起更新这份 SDK。
 

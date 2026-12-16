@@ -6,25 +6,35 @@
 
 从仓库根目录运行 `npm run chrome-extension:prepare`。组装结果位于 `build/chrome-extension/chrome-extension/`。加载扩展时选择含 `manifest.json` 的这一层。发布方可从同一目录取得网页所用的单文件 `chrome-assistant.js`。
 
-安装包把该目录复制到应用资源目录的 `chrome-extension/chrome-extension/` 下。桌面应用中的 **设置 → 浏览器 → Chrome 扩展 → 打开扩展文件夹** 打开它的上一级。Windows 上这一级的路径为 `<安装目录>/resources/chrome-extension/`，该目录下的 `native-host/` 存放 Native Host。Native Host 的开发态与安装态注册方式见[实例发现](protocol/native-messaging.md)。
+安装包把该目录复制到应用资源目录的 `chrome-extension/chrome-extension/` 下。桌面应用中的 **设置 → 浏览器 → 安装 Chrome 扩展 → 打开扩展文件夹** 打开它的上一级。Windows 上这一级的路径为 `<安装目录>/resources/chrome-extension/`，该目录下的 `native-host/` 存放 Native Host。Native Host 的开发态与安装态注册方式见[实例发现](protocol/native-messaging.md)。
 
 组装以锁定的上游源码为基线，验证源码快照后叠加产品界面和协议客户端，写入应用显示名称与固定公钥。发布时使用协议匹配的桌面应用、Native Host 和扩展。版本协商及方法范围见[宿主接入要求](protocol-contract.md)和[兼容性](protocol/compatibility.md)。
 
-relay 基线来自 OpenClaw v2026.12.10。用户可在 Chrome 扩展管理页重新加载解压版扩展，沿用原扩展 ID、Native Messaging 协议、已有配对凭据和 Tab Access 设置。
+relay 的扩展端基线与校验和随扩展源码维护。用户可在 Chrome 扩展管理页重新加载解压版扩展，沿用原扩展 ID、Native Messaging 协议、已有配对凭据和 Tab Access 设置。
 
 ## 源码入口
 
-| 负责的部分                                        | 仓库路径                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------ |
-| 锁定的上游 relay 基线及声明                       | `plugins/chrome-extensions/chrome-assistant/openclaw/`             |
-| 侧栏、设置、网页 SDK 和客户端模块                 | `plugins/chrome-extensions/chrome-assistant/conversation-overlay/` |
-| 扩展组装、源码校验和浏览器 Markdown 构建          | `plugins/chrome-extensions/chrome-assistant/scripts/`              |
-| 客户端测试                                        | `plugins/chrome-extensions/chrome-assistant/tests/`                |
-| 网页 SDK 示例                                     | [网页示例目录](examples/website-sdk/)                              |
-| Native Messaging 注册、实例发现和 Chrome 会话服务 | `src/main/chrome/`                                                 |
-| Windows Native Host 源码                          | `scripts/chrome/chrome-extension-native-host.cs`                   |
-| 通用 app-server 消息解析、路由和传输              | `src/main/clients/appServer/protocol/`                             |
-| 安装包资源映射                                    | `electron-builder.json`                                            |
+| 负责的部分                                        | 仓库路径                                                               |
+| ------------------------------------------------- | ---------------------------------------------------------------------- |
+| 锁定的上游 relay 基线及声明                       | `plugins/chrome-extensions/chrome-assistant/openclaw/`                 |
+| 侧栏、设置、网页 SDK 和客户端模块                 | `plugins/chrome-extensions/chrome-assistant/conversation-overlay/`     |
+| 扩展组装、源码校验和浏览器 Markdown 构建          | `plugins/chrome-extensions/chrome-assistant/scripts/`                  |
+| 客户端测试                                        | `plugins/chrome-extensions/chrome-assistant/tests/`                    |
+| 网页 SDK 示例                                     | [网页示例目录](examples/website-sdk/)                                  |
+| Native Messaging 注册、实例发现和 Chrome 会话服务 | `src/main/chrome/`                                                     |
+| Windows Native Host 源码                          | `scripts/chrome/chrome-extension-native-host.cs`                       |
+| 桌面配对与 relay 进程                             | `src/main/chrome/chromeExtensionPairing.ts`、`chromeExtensionRelay.ts` |
+| OpenClaw 运行时组装 relay 入口                    | `scripts/openclaw/prepare-chrome-relay.cjs`                            |
+| 通用 app-server 消息解析、路由和传输              | `src/main/clients/appServer/protocol/`                                 |
+| 安装包资源映射                                    | `electron-builder.json`                                                |
+
+## 配对与中继
+
+Chrome 的网页自动化 relay 由 Main 管理。自动配对经 Native Messaging 发现本机 app-server 后调用 `chrome/extension/pair`，手动配对从桌面设置复制凭据。两条入口复用同一个 Main relay 实例。
+
+[运行时准备脚本](../../../../scripts/openclaw/prepare-chrome-relay.cjs)从锁定 OpenClaw 包提取配对实现，生成 `dist/chrome/relay/pair.mjs`，并复制 `relay-daemon-entry.js` 到同一目录。Main 以随包 Node 运行配对入口，再启动独立 relay，确认本机监听后交付配对结果。两个入口位于插件发现目录之外，随裁剪后的运行时交付。Chrome 侧栏聊天通过 Native Messaging 和 app-server 连接；助手操作网页由 [Browser Control](../../extensions/browser-control/README.md) 提供。
+
+更新 OpenClaw 时，核对配对导出、relay 启动入口、最终运行时中的两个资源，并通过桌面设置和扩展分别复验手动、自动配对及 Tab Access。上游 Chrome 扩展快照与产品 overlay 分别维护。
 
 ## 宿主职责
 

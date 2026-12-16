@@ -29,7 +29,7 @@ flowchart LR
 
 真实探针只授命令处理器所在 System32 目录只读与单次独立临时目录读写，将工作目录和 TEMP/TMP 指向该临时目录，并在成功或失败后清理。显式环境只传必要 Windows 路径变量；BaseContainer API 需要 LOCALAPPDATA，但此变量不增加文件授权。不能将整个系统盘设为只读，或授整个用户临时目录读写：DACL 兼容隔离可能因此要求普通用户修改系统盘根目录的 ACL，造成错误拒绝。设置页保留有界的原生错误摘要，不显示执行参数中的配置编码及请求 envelope。
 
-IsoEnvBroker 属于 Windows 的实验性 IsolationSession，不能作为 ProcessContainer 的准入条件。OpenClaw 2026.10.7 插件原生通过同一个实际执行器的 `--probe` 核对就绪状态，旧构建替换已删除，同时保留层级警告与探测失败拒绝注册的边界。显式 mxcBinaryPath 覆盖也必须探测该覆盖路径。这个后端不要求启用 Windows 可选功能中的 Windows Sandbox，不能提供安装无关服务的按钮来处理误判。
+ProcessContainer 的就绪探测独立于实验性 IsolationSession 的 IsoEnvBroker 和 Windows Sandbox 可选功能。OpenClaw 的 MXC 插件以实际执行器的 `--probe` 结果核对就绪状态，采用显式 `mxcBinaryPath` 时探测该路径。插件在较低隔离层级发出相应警告，探测失败时拒绝注册。
 
 系统盘准备仅针对 appcontainer-dacl 隔离层级，通过沙盒内读取根目录属性判断，不解析本地化 icacls 字符串。属性探针不额外授权系统盘根目录，不枚举目录内容，也不重定向到 NUL：原生 helper 仅授元数据 ACE，不授 FILE_LIST_DIRECTORY，NUL 则有独立的准备要求。base-container 和 appcontainer-bfs 无须系统盘 ACL 准备。缺少相关 ACE 可以是建议准备而不是完全不可用；UI 应区别“可运行但元数据访问受限”和“无法创建隔离进程”。
 

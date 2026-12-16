@@ -68,7 +68,7 @@ OpenClaw runtime。运行中可准备新的受管目录，无需停止或重启�
 
 ### 原生关闭与 WAL
 
-核心 Agent 数据库和共享状态库由原生关闭入口把退役连接的 busy timeout 置零，避免最终 `TRUNCATE` 占住其他连接的写入边界。Workboard、Logbook 等使用独立 SQLite 连接，由补丁 025 在通用 close 回调内暂时置零，再恢复该连接的原等待设置。普通事务和用户主动执行的 checkpoint 使用已有连接策略。
+核心 Agent 数据库和共享状态库由原生关闭入口把退役连接的 busy timeout 置零，避免最终 `TRUNCATE` 占住其他连接的写入边界。Workboard 等使用独立 SQLite 连接的扩展若采用通用 WAL 关闭入口，由补丁 025 在 close 回调内暂时置零，再恢复原等待设置。普通事务和用户主动执行的 checkpoint 使用已有连接策略。
 
 原生 `beginClose()` 停止新维护任务，异步 `stop()` 等待已运行的任务退出，再执行 close。仍有读者时，关闭保留未完成 checkpoint 的结果和 WAL，由原生租约与后续维护接管。实际并发对照见[运行时补丁 025](../../scripts/patches/v2026.12.10/README.md)。
 
@@ -730,10 +730,10 @@ flowchart LR
 
 [会话导出](../features/app/navigation-and-session-list.md#导出对话)逐页读取 Gateway 可访问的历史。HTML 网页随附仍可读取的会话文件。完整备份还需包含原生数据库、关联冷归档文件，并按需求包含角色文件、项目及附件。在线备份应使用原生快照或正确的 SQLite 备份流程，并包含 WAL。归档文件引用存在不代表附件实体已被备份。
 
-技能提炼提案及其草稿、支持文件、状态和 revisionHash 全部由 OpenClaw Workshop 持久化。
-应用不新增提案表或历史正文缓存，也不另建学习会话。用户在当前聊天发起原生 `/learn`，
-执行内容仍由该原生会话拥有；提案弹窗仅持有 main 的页面级快照，重启或重进页面通过
-skills.proposals.* 恢复。审核写入绑定 proposalId 与 expectedRevisionHash，不改变全局学习策略。
+OpenClaw Workshop 持久化技能、版本、变更记录及待审核草稿。用户在当前聊天发起原生
+`/learn`，执行内容归该原生会话。重新打开技能工坊时，桌面通过 `skills.workshop.list`
+读取 `main` 助手的原生记录。草稿与文件按 `draftId` 读取，审核写入前重新核对内容，结果未知时
+从原生清单与变更记录对账。宿主只保留交互期间的预览状态。详见[技能工坊](07-plugin-system.md#技能工坊草稿当前技能版本与变更)。
 
 正常备份先退出应用再复制产品数据；在线备份使用 SQLite backup/checkpoint 机制，不能只复制主文件忽略 WAL。原生 transcript、角色文件、模型派生凭据和项目文件要按需求另行纳入，不能把整套数据默认作为 issue 附件。
 

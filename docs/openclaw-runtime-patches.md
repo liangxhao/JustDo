@@ -64,7 +64,7 @@ patch 只接入显式原生依赖。支持模块通过事务工具复制并校�
 - 想在 Gateway 深处硬编码产品 UI policy；
 - 通过另一套 session/run/task 数据库弥补设计问题。
 
-提交 patch 前必须记录：复现、pristine 上游控制流、为什么公共 API 不足、最小修改点、安全围栏和 upstream/removal 路径。
+新增 patch 前须取得用户明确批准，记录应用层和 Runtime Services 为什么无法通过受支持的原生 API 满足需求，并由多个 Agent 独立交叉评审。提交时附复现、pristine 上游控制流、最小修改点、安全围栏及上游替代后的删除条件。
 
 ## 5. 必需文件头
 
@@ -147,14 +147,14 @@ Gateway bundle 构建会输出伴随文件检查、来源证明、快照、每�
 并将这些事实带入现有有界 in-flight 快照。预览交接、工具回滚后的显示协调以及
 重连时避免累计文字重复追加均在 Renderer 完成。原生 assistant itemId 与 preamble
 signature 没有可推导的共同消息身份，公开 provider wrapper 又拿不到尚未解析的 SSE，
-因此这两处事实缺口仍需精确补丁。不得重新引入原生发布回执表、私有批量发布方法或 FIFO；
-撤除条件和具体契约见 [028 能力说明](../scripts/patches/v2026.10.7/README.md)。
+因此这两处事实缺口仍需精确补丁。不得重新引入原生发布回执表、私有批量发布方法或 FIFO。
+当前契约和撤除条件见[补丁 028](../scripts/patches/v2026.12.10/028-reasoning-completions-streaming.cjs)。
 
 034 补充通用 commentary 的整消息累计范围事实，在现有 delivery 入口对有精确消息
 身份的非 Responses 说明使用完整 source message 的原生提取。028 仅在既有 scope
 中传递事实，Renderer 负责快照显示。不得拆块清洗正文或通过相似文字猜测覆盖关系；
-完成集合、原生身份、Responses、无消息身份的旧路径及 durable 交付保持原契约。最小复现、
-无法在公开 Adapter 层正确补齐的原因及删除条件见[034 能力说明](../scripts/patches/v2026.10.7/README.md#034-upstream-commentary-block-ownership-defect)。
+完成集合、原生身份、Responses、无消息身份的旧路径及 durable 交付保持原契约。
+原生缺口见[当前补丁总账](../scripts/patches/v2026.12.10/README.md#保留的能力)，删除条件见[补丁 034](../scripts/patches/v2026.12.10/034-commentary-block-ownership.cjs)。
 
 任何 patch 重排、helper 改动、bundle 重建、cache 污染或打包遗漏都会使 manifest 失效。Electron Builder 在打包前和 staged product 上再次验证；Windows 还会流式解码并验证 `win-resources.tar.zst`。分发包按设计省略重复的 `gateway.asar` 和独立 Worker 部署归档 `dist/worker-artifacts/`，保留全部本机 Worker；原始 runtime、inventory 和来源证明保持完整，不改写哈希隐藏打包裁剪。
 
@@ -194,7 +194,7 @@ Patch 修改至少执行：
 1. 对锁定 pristine runtime 的首次应用；
 2. 对已 patch runtime 的第二次应用，确认零字节变化；
 3. `npm run openclaw:patches:verify`；
-4. 对应 `tests/openclaw/patches/v2026.10.7/` focused tests；
+4. 当前目标版本总账列出的单项回归测试；
 5. 受影响 Main Adapter/Renderer tests；
 6. 真实 runtime smoke；
 7. 若涉及平台兼容，至少目标平台的打包/启动 smoke；
@@ -212,7 +212,7 @@ Patch 修改至少执行：
 4. 先删除已吸收 patch 及只为其存在的 Adapter 兼容；
 5. 新建 `scripts/patches/<new-version>/`，不要复制旧目录后逐个修到能跑；
 6. 为仍缺失能力重新定位唯一 anchor、重写 pristine evidence；
-7. 重新建立连续编号和依赖图；
+7. 保留沿用能力的编号，更新执行顺序和依赖图；
 8. 更新 source lock、build recipe、manifest 验证与 focused tests；
 9. 运行全部目标平台 runtime/packaging 验证；
 10. 更新目标 README、本指南及相关 feature/architecture 文档。
@@ -312,7 +312,7 @@ Patch 失败时保留完整错误中的 patch label、target file、anchor count
 ## 20. 测试层级与不能互相替代的证据
 
 1. `tests/openclaw/runtime/pristine-contracts.test.ts`：证明锁定原包与原生契约。
-2. `tests/openclaw/patches/v2026.10.7/` 与目标版本总账对应测试：证明当前锁定版本的单项能力、负例和补丁安全。历史测试见对应 Git 版本。
+2. `tests/openclaw/patches/` 下目标版本的用例及该版本总账列出的其他测试覆盖单项能力、负例和补丁安全。旧版本的夹具及原生探针只提供对应版本的证据。
 3. 当前版本 `_patch-utils.js` 的写入/索引回归：证明唯一 anchor、幂等及事务约束，具体入口以总账为准。
 4. `tests/openclaw/runtime/runtime-patch-manifest.test.ts`：证明 manifest 绑定与篡改检测。
 5. Runtime staging/freeze/prune tests：证明供应链与最终文件集。

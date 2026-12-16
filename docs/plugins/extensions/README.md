@@ -7,8 +7,11 @@ Workboard 和 Computer 由锁定的 OpenClaw 运行时提供，实际来源与�
 | ---------------------------------------------- | ------------------------------ |
 | [ACPX](acpx/README.md)                         | 外部执行与 Adapter 接入        |
 | [Agent Team](agent-team/README.md)             | 任务协作、群组讨论、存储与恢复 |
+| [Browser Control](browser-control/README.md)   | 内置浏览器和 Chrome 的助手工具 |
 | [Computer](computer/README.md)                 | 电脑控制权限、配置与集成       |
 | [Draw.io](drawio/README.md)                    | 离线编辑器与当前画布           |
+| [Knowledge](knowledge/README.md)               | 证据支持的知识记录与按需检索   |
+| [Memory Wiki](memory-wiki/README.md)           | Wiki 库、页面检索和编译摘要    |
 | [OpenAI provider](openai/README.md)            | 转录与实时输入                 |
 | [Runtime Services](runtime-services/README.md) | 必需运行服务与执行回执         |
 | [Smart Canvas](smart-canvas/README.md)         | 交互内容与交付                 |

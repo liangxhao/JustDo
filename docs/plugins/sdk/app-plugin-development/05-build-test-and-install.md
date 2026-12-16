@@ -80,7 +80,7 @@ npx --no -- app-plugin-build build --source . --out ./build/app-plugins
 2. **领域行为：** 参数拒绝、会话/owner 身份、提交未知结果、配置投影、事务、关闭清理、旧版本资源保留。
 3. **真实构建产物：** 原生入口 binding、Main 加载、Browser 共享 React、实际视图渲染、CSS 和资源撤回。
 4. **生命周期：** 关闭时无设置/历史入口；快速关开拒绝旧请求；新 epoch 重读，不重放未知发送或重开旧 Tab；普通预检否决与安全阻塞分开处理。
-5. **实际应用：** 在交付策略开放相应入口的环境验证本地安装、精确信任登记、后台 Gateway 重新加载、启用、业务使用、关闭、同 ID 新版替换及卸载；软件全程保持打开。
+5. **实际应用。** 在开放相应入口的环境验证本地安装、精确信任登记、当前 Gateway 的原生加载、启用、业务使用、关闭、同 ID 新版替换及卸载。若走后台重启流程，确认原应用窗口在重新连接后恢复业务。
 
 仓库测试入口：
 
@@ -113,35 +113,35 @@ npm test -- --config plugins/extensions/swarm-workflow/vitest.config.ts
 
 当前产品随软件内置交付；本地安装、替换和卸载入口是否开放由产品策略决定。本节描述支持这些操作的宿主流程，不表示正式安装包已经向用户开放任意第三方安装。
 
-开放本地安装的环境遵循：用户选择完整包 → 受管安装接受原生能力 → 确认原生安装回执 → 核对身份、绑定与应用产物 hash → 登记该 hash 的代码信任 → 后台 Gateway 重新加载并核对实际注册 → 显式启用。软件保持打开。安装未知或校验失败时不登记信任；原生提交成功而信任登记失败时，保留已安装回执并报告原因，不自动重放安装。托管流程之外的目录或旧产物不能取得准入，原生 review token 也不替代精确 App 产物信任。
+用户选择完整包后，宿主接受原生能力声明并等待安装回执，再核对身份、原生绑定和 App 产物 hash，登记该 hash 的代码信任。首次安装保持禁用。用户显式启用后，应用核对当前原生注册再发布业务界面。原生提交成功而信任登记失败时，仍保留已安装回执并报告原因。只有完成校验且安装结果已确认的包可以登记信任。
 
 同 ID 自定义包遮蔽捆绑包，不能在自定义版未批准或无效时悄悄执行另一个同名版本。修改后重建整个包，并经受管安装重新核对当前 hash，不单独覆盖一个文件。
 
-安装、替换、删除等代码包变更是冷操作：宿主先撤回业务和检查资源 owner，确认实际 Gateway 停止后才能改变包，再在原应用进程内恢复 Gateway 和 Main/UI 准入；停止超时不等于进程已退出。不要绕过这个流程直接改运行中的生成文件。
+安装、替换、删除优先使用当前 Gateway 的原生管理接口。处理已在运行的目标包时，宿主先撤回它的业务入口并核查其持有的资源。是否需要重启由原生回执和实际启动环境决定。原本离线、显式清理私有数据或受管目录还需准备时，宿主使用停止流程，确认旧进程退出后才进行文件或数据操作。Main/UI 代码载入同一应用进程，业务界面由当前 Native 注册握手恢复。[原生包与伴随代码生命周期](../app-plugin-runtime.md#原生包与伴随代码生命周期)
 
-**普通已安装插件的启用、关闭必须热生效，不重启 Gateway。** 宿主使用已连接 Gateway 的公开 `plugins.setEnabled` 并核对实际注册；关闭同步撤回 UI 和业务 epoch，重新启用取得新 epoch。热更新失败或原生要求重启时明确报告失败，不通过后台重启、CLI 或自动重试掩盖结果；未确认的副作用继续按未知处理。
+已安装的 App companion 使用已连接 Gateway 的 `plugins.setEnabled` 热切换，并核对实际注册。关闭时撤回 UI 和当前业务授权，重新启用时建立新业务授权。原生返回错误或表示需要重启时，界面报告对应的未应用或未确认状态。
 
 关闭保留必要数据和清理 owner，但移除插件的业务设置/历史/UI。卸载或升级前若仍有自有执行、custody 或未知清理状态，应该明确拒绝；不要通过删审批记录、资源账本或用户目录强行“修复”。
 
 ## 排查接入失败
 
-| 现象                                                        | 优先检查                                                                                                                                     |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Invalid app build declaration` / 清单不合法                | 三份配置、API 版本、包 ID、`nativePluginId`、源码入口及未知字段                                                                              |
-| `App plugin cannot import application source`               | 是否导入 `@/`、`@shared/` 或应用 `src`；改用公开 SDK / 纯插件合同                                                                            |
-| `Undeclared app command` / `appPluginInvalidRequest`        | 实际注册/调用的 command、slot、数据形状是否与当前清单一致                                                                                    |
-| `Build app plugins before syncing native runtime resources` | 是否先构建了当前全部捆绑产物、catalog 是否完整；单包构建不能替代它                                                                           |
-| `Native source differs from its app companion`              | 是否混用了不同构建的原生入口和 `app/`，或直接改了生成文件                                                                                    |
-| 已安装但没有插件 UI                                         | 应用代码 hash 是否已批准、包变更后的 Gateway 重新加载是否完成、原生是否显式启用/已加载、实际 Native 身份/字节是否匹配；再查 Browser 注册错误 |
-| 摘要始终不自动出现                                          | 发现是否只写在未挂载的摘要组件里，是否使用常驻 observer、`summaryAvailable` 与变更通知                                                       |
-| `appPluginUnavailable` / `appPluginRetired`                 | 当前 scope、epoch、连接和实际原生身份；重新读取当前状态，不复用旧回调重发                                                                    |
-| `appPluginCleanupUnresolved`                                | 自有运行和 custody 是否结算、protected resources 是否可读取、旧批准清理产物是否可用                                                          |
-| 换包后仍显示旧审核或旧界面                                  | 是否完整替换、卡片是否收到当前安装变化、新版 hash 是否在安装中完成校验与信任登记，以及后台 Gateway 重新加载是否完成                                                      |
+| 现象                                                        | 优先检查                                                                                            |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `Invalid app build declaration` / 清单不合法                | 三份配置、API 版本、包 ID、`nativePluginId`、源码入口及未知字段                                     |
+| `App plugin cannot import application source`               | 是否导入 `@/`、`@shared/` 或应用 `src`；改用公开 SDK / 纯插件合同                                   |
+| `Undeclared app command` / `appPluginInvalidRequest`        | 实际注册/调用的 command、slot、数据形状是否与当前清单一致                                           |
+| `Build app plugins before syncing native runtime resources` | 是否先构建了当前全部捆绑产物、catalog 是否完整；单包构建不能替代它                                  |
+| `Native source differs from its app companion`              | 是否混用了不同构建的原生入口和 `app/`，或直接改了生成文件                                           |
+| 已安装但没有插件 UI                                         | 确认当前 hash 已登记、插件已显式启用、实际 Native 身份和字节与受管产物匹配，再查看 Browser 注册错误 |
+| 摘要始终不自动出现                                          | 发现是否只写在未挂载的摘要组件里，是否使用常驻 observer、`summaryAvailable` 与变更通知              |
+| `appPluginUnavailable` / `appPluginRetired`                 | 当前 scope、epoch、连接和实际原生身份；重新读取当前状态，不复用旧回调重发                           |
+| `appPluginCleanupUnresolved`                                | 自有运行和 custody 是否结算、protected resources 是否可读取、旧批准清理产物是否可用                 |
+| 换包后仍显示旧版信息或旧界面                                | 检查安装回执、新版 hash 的信任登记和当前 Gateway 的 Native 注册，并确认卡片收到变更通知             |
 
 日志从 `<appData>/<productName>/logs/main-YYYY-MM-DD.log` 和对应 `openclaw/logs/gateway.log` 开始。`productName` 取当前产品元数据，不猜硬编码目录。日志缺失不证明事件未发生；不要粘贴凭据或原始用户 transcript，详见[会话诊断](../../../features/execution/session-diagnostics.md)。
 
 ## 交付给使用者的内容
 
-提供完整安装目录或当前本地导入支持的归档、版本/API 要求、所需能力、安装/审核/后台 Gateway 重新加载步骤、已测场景及保留数据/卸载条件。包里不带开发机器路径、测试凭据、用户数据、原始日志或自己的 `node_modules` 树。
+提供完整安装目录或当前本地导入支持的归档、版本和 API 要求、所需能力、安装及启用步骤、已测场景、数据保留与卸载条件。包里不带开发机器路径、测试凭据、用户数据、原始日志或自己的 `node_modules` 树。
 
 作者应记录实际通过的检查与限制。应用代码格式验证、单元测试、fixture probe、真实模型和正式安装包是不同证据，不能互相代替。

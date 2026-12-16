@@ -475,6 +475,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       管理页的主助手清单与真实模型运行分别检查，区分 `eligible` 和 `enabled`，测新扫描、
       watcher 延迟和启停后的迟到响应。关闭赢家不自动改用下一份。手动导入后的即时发现按
       [宿主专题](host-and-release.md#插件发布技能与离线资产)复验 049。
+- [ ] 对照 055，在受管 Gateway 与 CLI 中发现 `~/.agents/skills/`，验证来源标记
+      `agents-skills-personal` 及真实同名解析。工程和助手工作区的技能优先，个人技能优先于
+      `stateDir/skills/`。覆盖目录联接、删除后的回退和沙箱可读的已授权资源路径。
 - [ ] 验证 `skills_search/skills_read` 按需发现已安装技能：即使提示词目录因预算省略，
       仍可搜索并读取完整说明；覆盖元数据/有界正文搜索、完整读取超出搜索前缀的正文、
       禁用及禁止模型调用的技能过滤。用与产品导入相同的 `stateDir/skills` 位置验证。
@@ -490,6 +493,9 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       Windows 用扩展提供的 stdio MCP 验证连接测试和会话工具发现。随包 npm/npx 入口优先于
       继承的同名命令，Gateway 直接调用 Node 时解析随包 `node.exe`，嵌套包 bin 经受管脚本保留
       预加载。显式 npm 用户配置优先于随包默认值。
+- [ ] 对照 056，用随包 CLI 核对 `mcp list`、`mcp show` 和具名 `mcp show` 的文本及 JSON。
+      覆盖仅扩展声明的服务、显式同名覆盖、停用覆盖、脱敏、未知名称和工作区无法解析时的
+      stderr 提示。连接测试与当前会话实际工具准入分别验证。
 - [ ] MCP 导入导出覆盖 `mcpServers` JSON 与 `servers` JSON/JSONC、含糊的 HTTP 类型
       选择、同名跳过或改名、部分失败及新条目默认关闭。导出只接受可管理连接，默认清空
       环境变量与请求头值，两类凭据独立确认才写入。回导检查待补凭据及原生测试连接。
@@ -574,25 +580,28 @@ $env:OPENCLAW_NATIVE_PACKAGE_ROOT = (Resolve-Path '<本次冻结运行包目录>
 npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/tests/execution/tool-search-result-policy.native.test.ts
 ```
 
-## 10. 浏览器模式、Chrome 扩展与人工介入
+## 10. 浏览器选路、Chrome 扩展与人工介入
 
-- [ ] isolated/user/extension/embedded 四种模式分别检查原生配置、工具发现与实际
-      操作；缺失/未知旧值的读取默认与非法写入校验分开。切换失败回滚，不偷偷切到
-      外部 Chrome 补缺能力。内置模式覆盖前台 Electron webview guest 与 Main 所有的
-      隐藏页面。普通会话默认前台、显式 `headless:true` 走后台，受信 cron 固定后台且
-      不抢焦点，无产品会话锚点的原生执行须显式选后台。验证各自的 target 和任务工作区。
-- [ ] user 模式实际通过 `browser.request`、existing-session driver 与随包 Chrome MCP
-      触发 Chrome 授权；端口可达不等于授权成功。完整/最小/认证配置同步都保留
-      正确 launcher、现有自定义 profile/default profile 与用户配置。
+- [ ] 核对 Browser Control 是唯一 `browser` 工具提供方。完整、最小和登录配置保留
+      显式停用，禁用后验证普通聊天、手动内置浏览和扩展侧栏聊天。运行时打包保留
+      Chrome 配对/中继所需入口，按目标裁剪清单检查上游浏览器扩展目录。
+- [ ] 桌面聊天和[支持浏览器控制的助手定时任务](../architecture/08-scheduled-tasks.md#定时任务的浏览器选择)
+      按设置选择默认内置浏览器或 Chrome，覆盖 `browser=embedded`
+      和 `browser=chrome`。关闭内置控制时验证默认使用 Chrome，以及显式内置请求被拒绝。
+      普通会话默认前台，显式 `headless:true` 使用后台。定时任务的内置页面固定后台。
+      非定时且无桌面会话锚点的执行须显式请求后台。验证各自的 target 和工作区。
+- [ ] Chrome 日常浏览从真实桌面入口验证 Chrome MCP 授权及任务页绑定。扩展侧栏从
+      实际发送的标签及文档核对授权。验证切换设置、页面导航或取消时旧 run 保持原有归属，
+      未确认的操作先按原目标对账。
 - [ ] 对照目标版本浏览器扩展 pristine relay 源码、checksum、manifest/background/
       options 与 bootstrap seam，再组合 conversation-overlay。不从 build 混合产物
       反向覆盖源码，不因 release notes 未提及就认定基线无变化。
 - [ ] 从桌面实际入口验证手动配对与自动发现/配对、Tab Access、Disconnect、worker
-      重启、watchdog 重试和迟到响应撤销。CLI 根入口及完整依赖真实可运行；Gateway
-      bundle 能启动不证明 CLI pairing 可用。配对凭据不进入桌面 Renderer 或日志。
+      重启、watchdog 重试和迟到响应撤销。验证 Main 通过随包 Node 调用锁定的
+      `pair.mjs`，并单独核对本地中继进程。配对凭据不进入桌面 Renderer 或日志。
 - [ ] 真实 Chrome relay 以两个标签验证授权 target、导航后的读取和用户焦点。导航中
-      失效的读取应取消或报告可重试，不能接纳新页面内容。上游受管无头浏览器单独验证
-      未选中标签的截图，记录有界面 Chrome 的实际支持范围。
+      失效的读取应取消或报告可重试。分别核对 Chrome 扩展标签、日常 Chrome MCP 与
+      内置后台页面的可用操作和截图交付，并记录实际支持范围。
 - [ ] relay 自动化与 Native Messaging/app-server 侧栏聊天分别验收。扩展 ID/Origin、
       capability、loopback 发现、初始化、会话列表/历史、流、附件、权限/模型和 stop
       正常；不把 Gateway token/relay key 暴露给 Side Panel，断线不自动重发消息。
@@ -654,7 +663,7 @@ npx --no-install vitest run --maxWorkers=1 plugins/extensions/runtime-services/t
 | 执行设置          | Agent thinking/timeout/并发、Goal、问答/审批期限、侧栏容量、Code Mode、MCP timeout、SubAgent model/visibility/depth/容量、原生 Swarm 开关与容量 |
 | 沙箱与隔离        | 执行方式、权限映射、Windows MXC 执行器 probe 与真实隔离准入、失败诊断；设置不能静默扩大宿主权限                                                 |
 | Worktree          | 勾选入口偏好、原生列表/restore/remove/gc、全局目录/加速、引用保护和 config hash 冲突                                                            |
-| 浏览器            | 四种模式、配对、独立代理、搜索、历史、下载及链接打开偏好；对应工具与真实 guest 行为一致                                                         |
+| 浏览器            | 内置控制开关、Chrome 连接与配对、独立代理、搜索、历史、下载及链接打开偏好；对应工具与真实页面行为一致                                           |
 | 电脑操控          | 显式启用、模型/本机准入、computer RPC/tool、dedup/heartbeat/release 和悬浮提示；展示关闭不冒充执行停止                                          |
 | 连接与集成        | MCP/外部 Agent/CLI/ACP/app-server 目录与配置、会话恢复、取消及协议子集；连接发现不自动取得执行授权                                              |
 | 消息通道          | 已接入 IM/channel 的配置、凭据、状态与权限；不因上游新增 channel 自动开放未适配能力                                                             |
@@ -789,25 +798,26 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
 
 应用插件另外核对公开 `registerGatewayMethod`、lifecycle、`gateway-method-runtime` 和配置管理 API。用注册收据与源码摘要核对已批准代码、受管进程及当前注册，执行字节需要独立证据。保留原生 caller、instance、session incarnation/generation 与提交围栏。同包热启停复用原 Gateway，Native 改包先确认旧进程退出。
 
-| 接缝（当前编号）                                   | 目标版本必须验证的重点                                                                                                                                                           |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 环境/提示/请求（001/002/003/053）              | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对 |
-| 网页抓取代理（054）                                | 目标原包提供等价的异步逐跳选路和原生目标校验后，按[浏览器场景](#10-浏览器模式chrome-扩展与人工介入)验证并退役 |
-| 会话/恢复/显示（008/012/015）              | 原生主会话自动恢复、paused Goal 显式继续、原生回放过滤展示块、授权媒体、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份                       |
-| 离线插件（009/010）                                | 断网 catalog 与配置同步不偷偷安装/下载缺失插件，显式安装仍走原生流程；新 inventory/capture 生命周期不破坏保护                                                                    |
-| 沙盒/凭据/定时任务（013/016）                  | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows 随包 Node 的路径、ACL、凭据与清理                                                             |
-| owned execution（019）                             | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
-| 共享终端（020）                                    | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；桌面欢迎语替换需验证首次输出和原生重连回放                                                   |
-| 压缩/转发（022/原生）                              | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
-| 上下文与补答（031/053）                            | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑 |
-| 电脑提示（023）/Windows 原生恢复                   | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
-| SQLite 退休/历史发布（025/原生）                   | 分别验证原生核心库存储和独立扩展库关闭时的写入争用，保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布响应                              |
-| 流式交接（026/028/032/034）                        | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
-| 格式恢复/Goal（029/031）                           | 同一原生循环按目标版本核对纠正预算和精确整轮结算；Goal 前驱、回交 owner 和累计次数原子准入，未知发送不重放                                                                       |
-| MCP Apps（030/041）                           | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，选模复验目标原生契约，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                              |
-| 插件发布（033/040）                               | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
-| ACP、技能与子任务模型（036/037/038/049/050）       | ACP 完成后保留来源工具权利，按会话 cwd 解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力 |
-| 子任务结算（原生）                                | 按[原生子任务结算](#142-原生子任务结算)验收结算派发 |
+| 接缝（当前编号）                                 | 目标版本必须验证的重点                                                                                                                                                           |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 环境/提示/请求（001/002/003/053）                | 真实 pip 安装后 import；最终 system prompt transform 不改用户/历史/工具参数；用户发起标记经原生队列归属到实际运行；用途与会话元数据按 053 的入口回放核对                         |
+| 网页抓取代理（054）                              | 目标原包提供等价的异步逐跳选路和原生目标校验后，按[浏览器场景](#10-浏览器选路chrome-扩展与人工介入)验证并退役                                                                    |
+| 会话/恢复/显示（008/012/015）                    | 原生主会话自动恢复、paused Goal 显式继续、原生回放过滤展示块、授权媒体、原子 fork 冲突、admin cwd 与 Windows canonical/SQLite 路径和身份                                         |
+| 离线插件（009/010）                              | 断网 catalog 与配置同步不偷偷安装/下载缺失插件，显式安装仍走原生流程；新 inventory/capture 生命周期不破坏保护                                                                    |
+| 沙盒/凭据/定时任务（013/016）                    | MXC external skills 只读物化及越界拒绝，cron 权限/工作区持久映射，Windows 随包 Node 的路径、ACL、凭据与清理                                                                      |
+| owned execution（019）                           | native-support 注入与精确 bytes、SDK run timeout、registry actor/owner/incarnation、whole-run settlement、custody 与 managed-tool cleanup/recovery，不把 wait timeout 当执行超时 |
+| 共享终端（020）                                  | native PTY launch/close、cwd/shell/args、viewer ownership、buffer/offset 与 attach；桌面欢迎语替换需验证首次输出和原生重连回放                                                   |
+| 压缩/转发（022/原生）                            | operation-scoped 状态/取消覆盖准备与清理，自动恢复压缩生命周期；恢复调用者授权后仅退出源 transcript/CLI-history 写入 scope，目标保持自己的写入 claim                             |
+| 上下文与补答（031/053）                          | 按[压缩与补答补丁退役](#141-压缩与补答补丁退役)核对空响应请求级重试和仍保留的执行续跑                                                                                            |
+| 电脑提示（023）/Windows 原生恢复                 | 内容无关的 activity start/end/heartbeat/release 与真实操作分别验收；原生 recovery capture 保留获准目录 junction，不改文件链接、hardlink、相对/坏链接或授权                       |
+| SQLite 退休/历史发布（025/原生）                 | 分别验证原生核心库存储和独立扩展库关闭时的写入争用，保留 stop/join；Windows canonical readiness 由原生物理键核对；deferred read 未就绪前不得发布响应                             |
+| 流式交接（026/028/032/034）                      | attempt 级 finalize admission、消息 scope 与真实完成关联、长参数无正文进度及有界恢复；详见[流式专题](streaming-and-execution.md)                                                 |
+| 格式恢复/Goal（029/031）                         | 同一原生循环按目标版本核对纠正预算和精确整轮结算；Goal 前驱、回交 owner 和累计次数原子准入，未知发送不重放                                                                       |
+| MCP Apps（030/041）                              | 手动准备与模型运行使用同一持久工作区；030 回归同 owner 资源，选模复验目标原生契约，041 用等价原生续租替换前验收超 TTL、关闭和权限撤销                                            |
+| 插件发布（033/040）                              | 同一事务、stage 与精确字节的有界 rename 恢复；在线卸载、停用和更新核对目标 rollback capture、其他 owner 与失败语义，详见[宿主专题](host-and-release.md)                          |
+| ACP、技能与子任务模型（036/037/038/049/050/055） | ACP 完成后保留来源工具权利，按会话 cwd 和受管个人来源解析技能，子任务模型校验使用有效插件清单；049/050 按[宿主专题](host-and-release.md)用目标原包核对等价能力                   |
+| MCP CLI 清单（056）                              | 原生 `list/show` 按有效工作区列出扩展和显式配置，保留覆盖、脱敏、文本与 JSON 契约；按[插件场景](#9-插件技能mcphooks-与产品扩展)验证                                              |
+| 子任务结算（原生）                               | 按[原生子任务结算](#142-原生子任务结算)验收结算派发                                                                                                                              |
 
 - [ ] Workflow 结果预算按公开 `model_call_started` 的有效预算及精确 run/trace/attempt span
       核对。缺少本次观察时回归保守回退。
@@ -947,7 +957,7 @@ fixture、合成输入和本机测试服务不替代真实模型、设备或企�
 | 子会话/团队/流程 | 原生 SubAgent、Agent Team 两种模式、Workflow/批次分别执行与停止；精确结算/cleanup、unknown 和禁用恢复有效                                                                         |
 | cron 收件箱      | 一次手动与一次真实定时触发，结果详情/未读/readAt，多页追赶及删除后重启不复活                                                                                                      |
 | 插件生命周期     | Skill/MCP/Hook/Extension 按支持范围实际安装/更新/启停/测试/卸载；父扩展联动、详情/市场状态刷新、部分提交、受管保护、Windows junction 与离线行为正常；真实在线热变更和企业市场另记 |
-| 浏览器与扩展     | 四模式、真实 Chrome 授权/配对、侧栏聊天与 relay 分别检查；内置页面人工介入、文件/PDF/下载正确                                                                                     |
+| 浏览器与扩展     | 验证内置前后台页面、Chrome 实际授权与配对、侧栏聊天、中继及插件关闭后的普通流程；核对人工介入、文件、PDF 和下载                                                                   |
 | 设置与认证       | 保存后实际新任务使用，取消/冲突/完整/最小/登录退出投影；chat/image/STT/TTS/video 不串凭据                                                                                         |
 | 工程与桌面       | 普通工程/Worktree、Review、共享终端 attach、左右侧栏、工作区分离/最小化/托盘及安装版资源正确                                                                                      |
 | 启动与历史升级   | 新装、当前 SQLite 覆盖安装、已发布 JSONL 升级分别验证；无缓存断公网冷启动，备份/隔离/初始化/导入/映射/最终检查各阶段退出重启，历史与附件可读且能续聊                              |

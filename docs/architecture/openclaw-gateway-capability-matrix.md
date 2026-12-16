@@ -4,24 +4,25 @@
 
 ## 1. 能力与产品消费方
 
-| 能力          | 原生权威                                 | 产品职责                 | 升级关键检查                                                     |
-| ------------- | ---------------------------------------- | ------------------------ | ---------------------------------------------------------------- |
-| chat/history  | transcript、实时与历史协议               | 身份准入、分页、渲染     | delta/snapshot、entry identity、可见分支                         |
-| session/model | 原生身份和模型设置                       | 产品 key、选择与准入     | create/describe/patch、provider/model                            |
-| Goal          | 内容、状态、预算、续跑准入/回执/累计次数 | 自动续跑 phase、卡片     | 六状态、resume 预算、goalId/前驱 fence、原生回交互斥             |
-| task/Subagent | admission、queue、join、会话状态         | 父子状态、详情与停止     | spawnedBy 身份、运行状态、后代取消                               |
-| approval      | pending、期限、终态与撤销                | modal、选择校验          | stop/restart 及迟到回复                                          |
-| compaction    | context budget、压缩和恢复               | 进度、取消与详情         | operation identity、准备阶段取消、断线核对、无标记成功与后继身份 |
-| progress_card | session 当前进度                         | 原样展示、显式刷新       | revision、scope、clear、refresh 幂等                             |
-| run activity  | 模型实际传输活动、工具参数计数           | 阶段、耗时与原更新时间   | 现代/旧格式缓冲、保活排除、取消、两项有界快照、动画保持          |
-| cron          | job/run、调度与 delivery                 | CRUD、结果 receipt       | owner 保留、默认 delivery、分页                                  |
-| Skill         | 解析赢家、资格与启停                     | 文件事务、来源提示       | 同名 fallback、extension scope                                   |
-| Workshop      | 当前技能、版本、变更与归档/恢复          | 读取、选定版本和显式确认 | 10.6 提案 API 已退役；未知写不重放、恢复回执是变更前快照         |
-| Worktree GC   | 异步任务、实际目录与快照回收             | 同任务观察与状态展示     | jobId/state、同 Gateway 代、queued 非完成、未知提交不重提        |
-| Extension     | inventory、启停、卸载与声明校验          | 导入入口、保护和 UI      | installed-index、安装和启用中的原生声明确认            |
-| peer send     | 原生 sessions_send                       | 成员/轮次准入、回执      | 精确目标、可信 provenance、未知接收                              |
-| Agent files   | 原生角色文件                             | 档案管理与冲突检测       | 工作区/文件身份，删除保留历史                                    |
-| browser       | 原生协议与工具语义                       | 模式、guest bridge、配对 | action 对齐、profile、取消与导航                                 |
+| 能力          | 原生权威                                      | 产品职责                                            | 升级关键检查                                                     |
+| ------------- | --------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------- |
+| chat/history  | transcript、实时与历史协议                    | 身份准入、分页、渲染                                | delta/snapshot、entry identity、可见分支                         |
+| session/model | 原生身份和模型设置                            | 产品 key、选择与准入                                | create/describe/patch、provider/model                            |
+| Goal          | 内容、状态、预算、续跑准入/回执/累计次数      | 自动续跑 phase、卡片                                | 六状态、resume 预算、goalId/前驱 fence、原生回交互斥             |
+| task/Subagent | admission、queue、join、会话状态              | 父子状态、详情与停止                                | spawnedBy 身份、运行状态、后代取消                               |
+| approval      | pending、期限、终态与撤销                     | modal、选择校验                                     | stop/restart 及迟到回复                                          |
+| compaction    | context budget、压缩和恢复                    | 进度、取消与详情                                    | operation identity、准备阶段取消、断线核对、无标记成功与后继身份 |
+| progress_card | session 当前进度                              | 原样展示、显式刷新                                  | revision、scope、clear、refresh 幂等                             |
+| run activity  | 模型实际传输活动、工具参数计数                | 阶段、耗时与原更新时间                              | 现代/旧格式缓冲、保活排除、取消、两项有界快照、动画保持          |
+| cron          | job/run、调度与 delivery                      | CRUD、结果 receipt                                  | owner 保留、默认 delivery、分页                                  |
+| Skill         | 解析赢家、资格与启停                          | 文件事务、来源提示                                  | 工程、助手、个人、托管导入和扩展来源的优先级及删除回退           |
+| Workshop      | 技能、版本、变更记录及草稿                    | 预览、归档/恢复及草稿审核                           | 精确草稿 ID、审核前复读、未知写入对账、恢复回执的变更前快照      |
+| Worktree GC   | 异步任务、实际目录与快照回收                  | 同任务观察与状态展示                                | jobId/state、同 Gateway 代、queued 非完成、未知提交不重提        |
+| Extension     | inventory、启停、卸载与声明校验               | 导入入口、保护和 UI                                 | installed-index、安装和启用中的原生声明确认                      |
+| MCP           | 显式定义、扩展声明、原生会话工具准入          | 连接管理、测试和交互视图                            | CLI `list/show` 的工作区、显式覆盖和脱敏，实际会话工具发现       |
+| peer send     | 原生 sessions_send                            | 成员/轮次准入、回执                                 | 精确目标、可信 provenance、未知接收                              |
+| Agent files   | 原生角色文件                                  | 档案管理与冲突检测                                  | 工作区/文件身份，删除保留历史                                    |
+| browser       | 工具准入、原生运行身份、Chrome 配对与中继接点 | `browser-control` 注册工具，Main 管理路由及页面归属 | 默认和显式选路、前后台、Chrome 目标、取消、导航与关闭插件回归    |
 
 窗口、更新、托盘、分组、未读、文件授权和市场 SDK 适配属于产品，不应为 UI 方便增加 Gateway patch。
 
@@ -29,7 +30,7 @@
 
 先使用公开 Gateway/SDK。需要原生 tool/hook/session extension 时通过受控 Extension；只有锁定 pristine 包缺少且公开能力不能表达的语义才评估补丁。
 
-当前 Runtime Services 提供受限 history detail、回执和进度等投影；ask_user_question/Plan/automation/agent-team 等承担各自运行时能力。它们不建立第二份 transcript 或调度器。
+Runtime Services 提供受限 history detail、回执和进度投影。`ask-user-question`、`automation-permission` 和 `agent-team` 分别拥有问答、调度审批及协作能力。会话记录与定时任务仍由 OpenClaw 管理。
 
 同一个功能可能同时依赖原生契约和窄补丁，例如原生 history 加产品 display-history 边界。不能标成“全部由补丁实现”，也不能因为主 API 原生存在就忽略打包后的补充契约。
 

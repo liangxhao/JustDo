@@ -79,7 +79,7 @@ helper 文件名为 `<productName>-chrome-extension-native-host.exe`，保留产
 扩展声明必需的 `http://127.0.0.1/*` 本机访问权限。发送网页上下文时使用已有的页面权限，不申请所有网站的读取权限。
 固定 extension Origin 和随机 capability 继续是 app-server 的准入条件，端口可达不代表授权。
 
-自动化 relay 负责控制已授权网页。Automatic connection 通过同一个产品 Native host 发现 app-server，再经独立的 `chrome/extension/pair` 方法取得锁定运行时生成的本地 Gateway 配对信息。它复用发现与鉴权，不调用聊天 Controller，也不新建线程或发送消息。配对仍由上游原生状态机应用，Disconnect 可撤销迟到结果，手动配对不能被自动结果覆盖。重新配对 relay 不会修复 Native host 发现失败。
+自动化 relay 负责控制已授权网页。Automatic connection 通过同一个产品 Native Host 发现 app-server，再调用 `chrome/extension/pair` 取得 Main 管理的独立 relay 配对信息。扩展的原生状态机应用配对结果，Disconnect 撤销迟到结果，并保留已生效的手动配对优先级。配对失败时可在[宿主集成](integration.md#配对与中继)核对运行时入口与发现链路。
 
 桌面会话通过扩展控制 Chrome 时，如果派发前没有可选的共享标签页，扩展返回 `target-unavailable`。Main 据此允许本轮重新选择浏览器。已派发或结果未知的页面操作保留原目标。
 

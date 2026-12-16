@@ -71,17 +71,17 @@ current + none 不显示回复原会话的承诺。会话绑定的助手任务�
 
 ### 定时任务的浏览器选择
 
-目标为 `isolated` 或 `current` 的非托管 `agentTurn` 任务使用与普通桌面对话相同的 `browser` 工具和设置。开启内置浏览器控制时，普通浏览请求默认走内置，明确指定 Chrome 时走 Chrome。关闭后只走 Chrome。Chrome 优先使用已连接的扩展，连接不可用时沿用日常 Chrome（CDP）的回退规则。
+目标为 `isolated` 或 `current` 的非托管 `agentTurn` 任务使用与普通桌面对话相同的 `browser` 工具和设置。该工具由可选的 Browser Control 扩展提供。开启内置浏览器控制时，普通浏览请求默认走内置，明确指定 Chrome 时走 Chrome。关闭内置浏览器控制后只走 Chrome。Chrome 优先使用已连接的扩展，连接不可用时沿用日常 Chrome（CDP）的回退规则。停用 Browser Control 扩展会移除两种路径共用的 Agent 工具。路由和开关见[浏览器设置](../features/browser/browser-settings-design.md)。
 `current` 由 OpenClaw 在独立运行会话中执行。自动触发与桌面「立即运行」使用相同的原生任务准入。
 Main 通过原生 job API 核对任务身份和形态，表单的编辑限制以及高级通知等配置不影响浏览器准入。
 `systemEvent`、脚本、命令、系统托管和直接绑定持久会话的 `session:…` 任务不在此范围内。
 原生最终工具权限仍是前提，只读任务不因无人值守获得浏览器权限。任务专用的 `permissionMode` 作用于 `isolated` 和 `current` 的独立运行会话。
 
-公开 prompt/tool hooks 及 V2 invocation guard 提供确切 jobId、runId、sessionKey、物理 sessionId、生命周期 revision 和工作区；模型参数不能建立这些绑定。Main 以完整原生运行身份分配本次任务的浏览器作用域。选中内置浏览器时强制无头。选中 Chrome 时沿用普通 Chrome 的显示行为和授权范围，租约绑定定时任务本轮的原生身份。任务可以独立运行，无需打开详情页。
+公开 prompt/tool hooks 及 V2 invocation guard 提供确切 jobId、runId、sessionKey、物理 sessionId、生命周期 revision 和工作区；模型参数不能建立这些绑定。Main 以完整原生运行身份分配本次任务的浏览器作用域。内置浏览器在 Electron 隐藏离屏窗口运行，对应工具参数 `headless: true`，由任务作用域自动强制。Chrome 沿用普通 Chrome 的显示行为和授权范围，租约绑定定时任务本轮的原生身份。任务可以独立运行，无需打开详情页。
 
 内置页面归当前运行，登录存储与侧栏同 profile 共享。用户在侧栏登录后，定时任务按同 profile 新标签的语义使用 Cookie、localStorage、IndexedDB 等站点数据。Chrome 使用已允许的共享页面或本轮创建的任务标签，定时任务不会借用某次侧栏对话的当前标签授权。
 
-最终释放以确切的 whole-run lifecycle terminal 且 `executionSettled:true` 为准。单独的 `revoked` 事件会立即撤销当前工具代次及已准备的效果，同时保留原生运行身份等待真实终态。清理会关闭任务自有的内置页面。Chrome 沿用桌面对话的资源规则，释放本轮的扩展授权或 CDP 连接，标签页由 Chrome 继续管理。断连、停服和退出也会释放相关资源，运行结果仍以原生终态为准。内置浏览器的共享 Service Worker 和 profile 连接继续服务同一 profile 的其他页面。
+常规收尾使用确切的原生整轮终态 `executionSettled:true`。收到有效的 `revoked` 事件时，Main 提前撤销对应工具代次及已准备的操作，释放该代次的 Chrome 资源并关闭对应任务自有的内置页面，原生运行身份继续等待整轮终态。Chrome 释放本轮的扩展授权或 CDP 连接，标签页由 Chrome 继续管理。断连、停服和退出也会释放相关资源，运行结果仍以原生整轮终态为准。内置浏览器的共享 Service Worker 和 profile 连接继续服务同一 profile 的其他页面。
 
 能力、限制及真实验证范围见[浏览器设置](../features/browser/browser-settings-design.md#内置浏览器的前台与后台执行)。
 
@@ -245,7 +245,7 @@ skills.workshop.autonomous.mode。该设置属于原生技能自动学习能力�
 定时任务系统设置只管理原有记忆整理能力，不再接受旧 skillMode 写入。
 手动学习继续使用当前聊天的原生 `/learn`，不另建学习启动器。
 
-技能页的工坊弹窗管理 main 的当前技能、保存版本与已生效变更；现行流程见[插件系统](07-plugin-system.md)，真实内网验收见[现行说明与验证边界](07-plugin-system.md)。
+技能页的工坊弹窗可审核 `main` 的草稿，查看当前技能、保存版本与已生效变更。工坊的操作与验证边界见[插件系统](07-plugin-system.md)。
 
 ### 实现与回归
 

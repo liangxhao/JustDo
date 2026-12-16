@@ -156,7 +156,7 @@ Main 的 `core/i18n.ts` 保留同一个语言状态与翻译、跨语言匹配�
 
 每个翻译键只有一个所属字典，`zh`/`en` 成对维护；移动词条保留既有键和值，不依赖组合顺序覆盖不同文案。
 
-浏览器 Main 与 Renderer 继续保持进程边界。Main 的 browserAgentBridge 和 Renderer 的 BrowserPanel 持有原有生命周期，录制、数据操作等辅助按能力分组；Main 的扩展通信与历史缓存独立于 Agent 操作，Renderer 的标注和人工介入独立于面板标签壳层。测试与辅助实现相邻，目录迁移不改变 Gateway 方法、guest 注册或配对协议。
+`browser-control` 注册 `browser` 工具。Main 的 `BrowserControlGatewayBridge` 核对原生执行与页面归属并选择路由，由 `BrowserAgentBridge` 管理内置页面操作，`main/chrome/` 管理 Chrome 配对、中继和侧栏发送。Renderer 的 `BrowserPanel` 负责工作区内置页面、人机交接、标注和录制。设置与路由详见[浏览器设置](../features/browser/browser-settings-design.md)。
 
 ### IPC、设置和 Shared 合约
 

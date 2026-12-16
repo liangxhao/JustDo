@@ -4,14 +4,14 @@
 
 ## 1. 版本与锁定来源
 
-| 项目         | 维护入口                                                                                                | 解释                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 应用         | [`package.json.version`](../../package.json)                                                            | 应用发布身份                                              |
-| 开发 Node    | [`.nvmrc`](../../.nvmrc) 与 `package.json.engines.node`                                                 | 开发工具与原生构建环境                                    |
-| Gateway Node | [`nodeRuntime.json`](../../src/shared/openclaw/nodeRuntime.json)                                        | 随运行时交付的完整 Node/npm/npx，按目标平台锁定归档与哈希 |
-| Electron     | `package.json.devDependencies.electron` 与实际安装解析结果                                              | 桌面运行时与 Electron ABI                                 |
-| OpenClaw     | `package.json.openclaw.version` 与[当前 source lock](../../scripts/patches/v2026.10.7/source-lock.json) | 独立锁定的 pristine runtime                               |
-| 包管理       | npm、根依赖声明及本地生成的 `package-lock.json`                                                         | 根 lock 未纳入版本控制；插件独立锁文件按所属包维护        |
+| 项目         | 维护入口                                                                                                 | 解释                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 应用         | [`package.json.version`](../../package.json)                                                             | 应用发布身份                                              |
+| 开发 Node    | [`.nvmrc`](../../.nvmrc) 与 `package.json.engines.node`                                                  | 开发工具与原生构建环境                                    |
+| Gateway Node | [`nodeRuntime.json`](../../src/shared/openclaw/nodeRuntime.json)                                         | 随运行时交付的完整 Node/npm/npx，按目标平台锁定归档与哈希 |
+| Electron     | `package.json.devDependencies.electron` 与实际安装解析结果                                               | 桌面运行时与 Electron ABI                                 |
+| OpenClaw     | `package.json.openclaw.version` 与[当前 source lock](../../scripts/patches/v2026.12.10/source-lock.json) | 独立锁定的 pristine runtime                               |
+| 包管理       | npm、根依赖声明及本地生成的 `package-lock.json`                                                          | 根 lock 未纳入版本控制；插件独立锁文件按所属包维护        |
 
 根 `package-lock.json` 被 `.gitignore` 忽略，是本机 npm 安装产生的解析快照，不能作为仓库已交付的依赖锁定承诺，也不是应用发布版本的权威。部分原生扩展的独立锁文件由仓库显式跟踪，不能与根 lock 混同。排障和构建记录须区分 `package.json` 的范围、实际安装版本、原生 source lock 及最终 bundle manifest。运行时还有自己的依赖树；主应用 dependencies 列表不是全部随包工具清单。
 

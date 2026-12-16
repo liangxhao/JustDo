@@ -2,7 +2,7 @@
 
 浏览器设置控制桌面对话和助手定时任务能否使用内置浏览器。开启时默认使用内置浏览器，用户仍可在对话或定时任务中明确指定 Chrome。关闭时这两个入口都使用 Chrome。右侧工作区提供可以直接操作的内置网页，前台使用 Electron webview，后台使用 Main 的隐藏离屏 BrowserWindow。
 
-源码保持两侧各自的生命周期入口：Main 的 `browser/browserAgentBridge.ts` 持有内置 guest、连接和操作上下文，辅助能力归 `agent`、`downloads`、`history`、`data`、`recording`、`pdf` 和 `preview`；Renderer 的 `features/browser/BrowserPanel.tsx` 持有网页面板，标注、录制、人工介入、数据对话框与 PDF 分别归对应领域目录。Chrome 扩展接入、Native Messaging 和设置动作由独立的 `src/main/chrome/` 维护，专属共享合同位于 `src/shared/chrome/`。测试与实现相邻；原生 OpenClaw 的 browser Tool、配对接口及通用页面标注/录制格式保留原生名称。
+Main 的 `browser/browserAgentBridge.ts` 持有内置 guest、连接和操作上下文，辅助能力归 `agent`、`downloads`、`history`、`data`、`recording`、`pdf` 和 `preview`。Renderer 的 `features/browser/BrowserPanel.tsx` 持有网页面板，标注、录制、人工介入、数据对话框与 PDF 分别归对应领域目录。Chrome 扩展接入、Native Messaging 和设置动作由 `src/main/chrome/` 维护，专属共享合同位于 `src/shared/chrome/`。Browser Control 沿用 `browser` 工具名称。配对协议和标注、录制格式沿用现有契约。
 
 Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/renderer/chrome/`。
 桌面上的扩展安装、版本、配对和连接测试继续由 `features/settings/browser/` 拥有，
@@ -15,13 +15,13 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 
 ## 1. 默认选择与本轮路由
 
-| 入口 | 浏览器选择 |
-| --- | --- |
-| 桌面，开关开启 | 普通请求优先使用内置浏览器，明确指定 Chrome 时使用 Chrome |
-| 桌面，开关关闭 | 浏览请求使用 Chrome。明确要求内置浏览器的操作收到设置提示 |
-| Chrome 扩展侧栏 | 使用侧栏当前网页，权限随本轮和当前文档 |
-| 助手定时任务 | 同桌面对话的默认和显式选择。选中内置浏览器时使用无头模式 |
-| 委派执行 | 沿用执行来源的权限范围和后台规则 |
+| 入口            | 浏览器选择                                                   |
+| --------------- | ------------------------------------------------------------ |
+| 桌面，开关开启  | 普通请求优先使用内置浏览器，明确指定 Chrome 时使用 Chrome    |
+| 桌面，开关关闭  | 浏览请求使用 Chrome。明确要求内置浏览器的操作收到设置提示    |
+| Chrome 扩展侧栏 | 使用侧栏当前网页，权限随本轮和当前文档                       |
+| 助手定时任务    | 同桌面对话的默认和显式选择。选中内置浏览器时使用隐藏离屏窗口 |
+| 委派执行        | 沿用执行来源的权限范围和后台规则                             |
 
 设置页使用「允许助手控制内置浏览器」开关，新安装默认开启。沿用 `app_config.browserDefaultTarget` 存储，旧选择中的「内置浏览器」映射为开启，「Chrome」「日常 Chrome」「浏览器扩展」映射为关闭。改动即时保存，桌面对话和定时任务的后续浏览器选择按当前设置执行。
 
@@ -36,7 +36,7 @@ Chrome 客户端复用宿主聊天与问答的浏览器适配集中在 `src/rend
 
 ### Agent 工具与 Chrome 连接
 
-模型使用现有 `browser` 工具。普通桌面和定时任务的网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。Gateway 的 `browser` 由插件中心的「Browser Control」单独提供，适用于普通对话、定时任务和 Chrome 侧栏。该扩展默认开启，关闭后助手无法通过该工具操作内置浏览器或 Chrome。扩展开启时，设置页的内置浏览器开关决定选路。手动浏览和 Chrome 侧栏对话各自可用。
+模型使用 `browser` 工具。普通桌面和定时任务的网页请求省略 `browser` 参数，由 Main 读取开关。只有用户明确指定浏览器时，才填写 `browser=embedded` 或 `browser=chrome`。扩展侧栏省略该参数，使用本轮的当前标签。工具说明和浏览器技能以普通打开网页作为首个示例，无需 @ 提及。Gateway 的 `browser` 由插件中心的 [Browser Control](../../plugins/extensions/browser-control/README.md) 提供，适用于普通对话、定时任务和 Chrome 侧栏。该扩展默认开启，关闭后助手无法通过该工具操作内置浏览器或 Chrome。扩展开启时，设置页的内置浏览器开关决定选路。手动浏览和 Chrome 侧栏对话各自可用。
 
 Chrome 的本地配对和中继由 Main 启动。应用组装时从锁定的 OpenClaw 包保留对应入口，沿用本地中继协议和已有配对凭据。扩展页关闭「Browser Control」后，设置页仍可测试 Chrome 连接，Chrome 侧栏也可以继续聊天。
 用户设置仅保存在应用配置，不触发改写 Gateway 浏览器 profile 或重启。
@@ -165,7 +165,7 @@ flowchart LR
 | ------------------------------------------ | ---------------------------------------------------------------------------- |
 | 普通会话省略 headless，或显式 false        | 打开当前会话的侧栏浏览器                                                     |
 | 普通会话中用户明确要求无头/后台，传入 true | Main 创建隐藏页面，不显示侧栏或聚焦窗口                                      |
-| 选中内置浏览器的助手定时任务               | Main 强制使用无头模式                                                        |
+| 选中内置浏览器的助手定时任务               | Main 强制使用隐藏离屏窗口（`headless: true`）                                |
 | 关联到产品会话的子 Agent／群聊成员         | 省略参数时在来源会话侧栏打开，但页面、target 和工作区归本次子执行所有        |
 | 没有产品会话锚点的独立群聊或原生执行       | 必须显式传入 `headless: true`；省略或 false 返回可操作的说明，不借用当前聊天 |
 
@@ -321,7 +321,7 @@ webview 内部 Shadow DOM 的焦点统一归到已登记的外层 webview，避�
 
 当前通过截图、工具结果和文件观察后台过程，不支持同一后台原页面挂回侧栏、直接人工接管或原地切换前后台。运行 `node scripts/test/browser/verify-background-browser.cjs` 可使用独立数据目录和 localhost 合成页面复验；验证包括实际 webview 与后台并发共享 Cookie/localStorage/IndexedDB、登录状态变更、profile 隔离及任务释放不影响侧栏 worker/连接。保留输入、截图、工作区上传/PDF/下载和实际 Main 执行链检查；该入口的身份、会话/job 查询、前台 UI 回调及 resolve 传输使用合成边界。
 
-侧栏并发验证使用同一入口的 `--sidebar-tabs` 模式，检查真实 Electron guest 的独立输入、按键编辑与提交、隐藏页操作、当前 Tab 和用户焦点保留，以及页面从人工焦点转入 Agent 控制前的撤回。它使用生产 Main 输入与焦点实现；工具事件入口、侧栏组合和 owner 初始化仍是合成边界，不能当作完整真实 Gateway／React／系统人工输入端到端验收。多 Agent 的原生工具准入、来源与问答验证另见[多 Agent 工具与交互](../chat/multi-agent-tools.md)。
+侧栏并发验证使用同一入口的 `--sidebar-tabs` 模式，检查真实 Electron guest 的独立输入、按键编辑与提交、隐藏页操作、当前 Tab 和用户焦点保留，以及页面从人工焦点转入 Agent 控制前的撤回。它使用生产 Main 输入与焦点实现；工具事件入口、侧栏组合和 owner 初始化仍是合成边界，不能当作完整真实 Gateway／React／系统人工输入端到端验收。多 Agent 的原生工具准入、来源与问答验证另见[多 Agent 工具与交互](../execution/multi-agent-tools.md)。
 
 共享 profile 不再采用此前独立 partition 的“清所有 worker、无迟到 POST”验收标准，页面销毁不能证明共享站点活动已排空。
 
@@ -555,7 +555,7 @@ Agent 的 `act` 在真实 guest 操作 lease 内先开启原生选择器拦截�
 
 Chrome 专属桌面操作通过 `window.electron.chrome` 调用，使用独立的 `chrome:*` IPC，由 Main 的 Chrome handler 校验调用来自应用主框架。内置 guest、文件预览、历史和录制使用内置浏览器能力。
 
-自动配对通过产品 Native Messaging host 发现本机 app-server，鉴权后调用 `chrome/extension/pair`。手动配对和自动配对共用 Main 的独立 relay 生命周期。锁定 OpenClaw CLI 生成本机 `/extension` 配对信息。Main 启动随包的独立 Chrome relay，让 Gateway 继续只注册应用的 `browser` 工具。老 Gateway 配对使用同一凭据时，扩展自动采用独立 relay 地址并保留 Tab Access 设置。手动复制只写剪贴板，自动配对信息只返回扩展后台。
+自动配对通过产品 Native Messaging host 发现本机 app-server，鉴权后调用 `chrome/extension/pair`。手动配对和自动配对共用 Main 的独立 relay 生命周期。Main 调用随包配对程序生成本机 `/extension` 信息，并在独立 relay 监听后返回。已有配对使用同一凭据时，扩展采用独立 relay 地址并保留 Tab Access 设置。手动复制只写剪贴板，自动配对信息只返回扩展后台。
 
 ### 聊天发现与自动化配对
 
@@ -566,13 +566,13 @@ Chrome 专属桌面操作通过 `window.electron.chrome` 调用，使用独立�
 与 relay 的 Tab 授权分别管理。具体用户行为见[侧栏模型、权限与附件](../../plugins/chrome-extensions/chrome-assistant/side-panel.md#5-模型权限与附件)，
 字段和输入限制以[通用规范](../../app-server-api/external-clients.md#turnstart)为准。
 
-Automatic connection 点击后立即显示连接进度，失败提示允许重试。设置页状态轮询只读取原生控制器状态，不能隐式启动配对；自动重试仍由原生 watchdog 负责。Main 合并进行中的配对请求，完成或失败即释放，不缓存配对凭据；Gateway 配置与权限检查保持执行。
+Automatic connection 点击后立即显示连接进度，失败提示允许重试。扩展设置页轮询原生控制器状态，自动配对重试由原生 watchdog 负责。Main 合并进行中的配对请求，完成或失败即释放，并按当前运行时配置检查是否允许 relay。
 
 单次 app-server 配对等待上限为 30 秒。开发时首次冷启动准备可能更长，此时扩展显示失败并由 watchdog 重试，后续请求复用 Main 尚未完成的准备任务；不承诺首次冷连接在 30 秒内完成。
 
-### CLI 交付与上游接缝
+### 配对与中继的随包入口
 
-配对使用公共 CLI 入口，不使用 Gateway bundle 代替。`src/shared/openclaw/cliRuntimeFiles.json` 记录锁定版本的完整根目录启动依赖；安装时验证并打入 gateway.asar，开发提取和各平台最终打包均核验完整清单。Main 仅选择依赖齐全的 CLI 根目录。Gateway 可启动不能证明 CLI 可用；修改打包后须通过桌面实际入口验证自动和手动配对。缺失依赖的开发运行时从锁定 pristine 包整体重建，不补写自制 helper。
+OpenClaw 运行时准备阶段从锁定包生成 `dist/chrome/relay/pair.mjs`，并复制独立 relay 进程入口。Main 通过随包 Node 启动这两个入口。运行时裁剪可移除上游 `browser` 插件，配对和中继继续由独立入口提供。组装及升级检查见[宿主集成](../../plugins/chrome-extensions/chrome-assistant/integration.md#配对与中继)。
 
 资源分别位于 chrome-extension/openclaw 基线与 conversation-overlay。升级先整体更新对应版本的 pristine relay 基线，再审查 manifest/background/options 显式接缝，最后组合 overlay；不能从 build 混合产物反向覆盖源码。
 

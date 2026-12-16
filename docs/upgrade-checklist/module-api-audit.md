@@ -119,7 +119,7 @@
       不额外启动引擎或阻塞登录及发送。
 - [ ] 图片/视频/语音/STT/TTS/embedding/decision 的实际原生 provider 接缝。
 - [ ] MCP、MCP Apps、交互问题、Widget、draw.io 与认证 HTTP 资源。
-- [ ] 浏览器模式、profile、配对/relay、介入、录制及[原生 `web_fetch` 逐跳代理](checklist.md#10-浏览器模式chrome-扩展与人工介入)。
+- [ ] 浏览器选路、profile、配对/relay、介入、录制及[原生 `web_fetch` 逐跳代理](checklist.md#10-浏览器选路chrome-扩展与人工介入)。
       扩展侧聊和网页按钮发起另验扩展 → Main → Gateway。见[宿主专题](host-and-release.md#cliacp-与-chrome)。
 - [ ] Worktree 列表/删除/恢复/清理与异步任务；终端 open/attach/input/resize/close。
 - [ ] Config get/patch/hash、secrets/reload、suspend/restart 和可选状态保留。

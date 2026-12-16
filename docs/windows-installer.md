@@ -953,6 +953,12 @@ warmed caches. The command and protocol contract is in
 
 ### Startup diagnostics and review coverage
 
+The installer creates `Repair Mode.lnk` in the installation directory. It opens
+the maintenance window through `--repair-mode`, including when the normal
+application cannot finish startup. The application also exposes this workflow
+from About & Help and from startup error dialogs. See the supported checks, repair
+scope, and restart verification in [Repair mode](features/app/repair-mode.md).
+
 Main logs retain the failed operation, initialization step, filesystem path,
 error code, stack and nested cause where available. Window observers capture
 preload errors, load errors and application-frame Renderer warnings/errors;
@@ -1268,18 +1274,18 @@ Workers. The pristine source runtime and its original inventories stay complete;
 packaging does not rewrite source proofs to conceal the intentional omission.
 Compression settings are unchanged by this removal.
 
-The same exclusion was rechecked against OpenClaw 2026.10.6 and its actual
-Windows resource archive. Do not broaden it to `dist/worker*` or
+The exclusion was measured against the OpenClaw 2026.10.6 Windows resource
+archive. Do not broaden it to `dist/worker*` or
 `gateway/worker-environments`: local execution also uses those native modules
 and process entries without a `.worker.js` suffix. The bundled `node-runtime/`
-is required by this version and remains complete. See the
+remains complete. See the
 [versioned verification record](openclaw-upgrades/v2026.10.6/validation.md#2026-10-24发布包-worker-裁剪复核)
 for measured sizes, local capability checks and the separate installer/desktop
 acceptance boundary.
 
-That archive measurement remains historical 10.6 evidence. Current 10.7 resource,
-desktop and installer checks are recorded separately in the
-[current validation record](openclaw-upgrades/v2026.10.7/validation.md).
+Use the [upgrade record index](openclaw-upgrades/README.md) to find evidence for
+the OpenClaw version locked in [`package.json`](../package.json). Each validation
+record identifies the tested build and any pending installer or desktop checks.
 
 The default deployment has no update feed. An empty address does
 not produce `app-update.yml`, an update-configuration marker, `latest.yml` or
@@ -1323,9 +1329,9 @@ Synchronous check failures are handled like rejected update-check promises.
   and production native modules are x64. The check must distinguish these from
   the intentionally x86 NSIS installer, uninstaller, and elevation helper.
 
-## Bundled Node for OpenClaw 2026.10.7
+## Bundled Node for OpenClaw
 
-The Gateway and native CLI use the complete pinned Node 24.22.1 distribution inside the OpenClaw runtime at `node-runtime/`. Electron remains the UI and product-database host. The runtime manifest binds the Node manifest; freeze and archive verification validate the full file tree, npm/npx, symlink topology and executable bytes. Missing or changed files fail preparation instead of selecting an external Node or downloading on first launch. Windows archive extraction preserves this exact subtree and its license files. The distribution contract is maintained in `src/shared/openclaw/nodeRuntime.json` and `scripts/runtime/setup-node-runtime.cjs`. macOS signing/notarization and other architecture installation checks require separate platform acceptance.
+The Gateway and native CLI use the complete pinned Node distribution inside the OpenClaw runtime at `node-runtime/`. Electron remains the UI and product-database host. The runtime manifest binds the Node manifest; freeze and archive verification validate the full file tree, npm/npx, symlink topology and executable bytes. Missing or changed files fail preparation. Windows archive extraction preserves this exact subtree and its license files. The pinned version and target archives are defined in [`nodeRuntime.json`](../src/shared/openclaw/nodeRuntime.json) and prepared by [`setup-node-runtime.cjs`](../scripts/runtime/setup-node-runtime.cjs). macOS signing/notarization and other architecture installation checks require separate platform acceptance.
 
 Before committing the Windows extraction transaction, the installer checks that
 OpenClaw's package metadata and its bundled Node executable, manifest, npm/npx

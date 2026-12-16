@@ -95,14 +95,14 @@ Git 初始化由产品单独执行：普通会话通过原生工程根目录和�
 
 `resources/openclaw/docs/reference/templates/` 的六份中文角色模板只包含 Markdown 正文，不保留 `summary`、`title`、`read_when` 等文档元数据。规则参考 Hermes 的执行与编码指导，以及 Codex 的工程判断和按风险验证；合并重复要求，不复制专属工具或运行时假设。它们仍是 OpenClaw 角色文件，不替换原生基础 system prompt、权限、工具或执行循环。
 
-| 文件           | 职责                                                                                                                                               |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AGENTS.md`    | 完成当前任务、工具取证、精确验证与交付、条件编码工作约定、技能协作、目录与授权、经验归档。通用执行与验证底线不依赖普通子代理不会加载的 `SOUL.md`。 |
-| `SOUL.md`      | 直接、清楚、有判断的表达方式；篇幅匹配任务，不把简洁变成调查不足。                                                                                 |
-| `IDENTITY.md`  | 已确认的身份事实；保留原生 `Name/Creature/Vibe/Emoji/Avatar` 字段，不虚构角色或能力。                                                              |
-| `USER.md`      | 适合共享和后台上下文的非敏感用户事实与稳定偏好；精简当前有效记录，按需清理过时历史，当前要求优先。                                                 |
-| `BOOTSTRAP.md` | 可选的原生首次设置流程；不自动播种，只写已确认且符合可见范围的信息，完成后删除自身。                                                               |
-| `BOOT.md`      | 仅供已启用的 boot-md 启动钩子使用，默认无任务；保留原生消息投递与 `NO_REPLY` 协议。                                                                |
+| 文件           | 职责                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| `AGENTS.md`    | 任务与权限、工程工作、实际验证与交付、记忆规则。普通子代理也会加载这份规则。                     |
+| `SOUL.md`      | 直接、清楚、有判断的表达方式；篇幅匹配任务，不把简洁变成调查不足。                               |
+| `IDENTITY.md`  | 已确认的身份事实；保留原生 `Name/Creature/Vibe/Emoji/Avatar` 字段，不虚构角色或能力。            |
+| `USER.md`      | 适合共享和后台上下文的非敏感用户事实与稳定偏好。使用事实句，按需注明日期和范围，及时更新旧记录。 |
+| `BOOTSTRAP.md` | 可选的原生首次设置流程；不自动播种，只写已确认且符合可见范围的信息，完成后删除自身。             |
+| `BOOT.md`      | 仅供已启用的 boot-md 启动钩子使用，默认无任务；保留原生消息投递与 `NO_REPLY` 协议。              |
 
 #### 模板来源与适用边界
 
@@ -152,7 +152,7 @@ Gateway 的显示历史可能剥除首次委派的内部封装。普通后台委
 
 Gateway 按原生配置同步索引。面板的「刷新」重新读取文档和状态。强制重建属于离线维护，在停止持有状态目录的 Gateway 后，从同一配置和状态目录运行 `openclaw memory index --force --agent <id>`。此命令维护 Memory Core 的索引。参见 [OpenClaw 记忆维护](https://github.com/openclaw/openclaw/blob/v2026.12.10/docs/cli/memory.md#memory-index)。
 
-随包的 Knowledge 和 Memory Wiki 默认启用。首次应用默认值时，Knowledge 在用户尚无主记忆后端选择的情况下成为默认后端。Memory Wiki 可在任一记忆后端旁独立使用。用户可在扩展页修改启停，显式关闭和已有的后端选择会保留。历史记忆的导入需另行发起。参见 [Knowledge](https://github.com/openclaw/openclaw/blob/v2026.12.10/docs/plugins/knowledge.md) 和 [Memory Wiki](https://github.com/openclaw/openclaw/blob/v2026.12.10/docs/plugins/memory-wiki.md)。
+随包的 Knowledge 和 Memory Wiki 默认启用。首次应用默认值时，Knowledge 在用户尚无主记忆后端选择的情况下成为默认后端。Memory Wiki 可在任一记忆后端旁独立使用。用户可在扩展页修改启停，显式关闭和已有的后端选择会保留。历史记忆的导入需另行发起。参见[随包 Knowledge](../../plugins/extensions/knowledge/memory.md)和 [Memory Wiki](../../plugins/extensions/memory-wiki/prompt.md)。
 
 桌面面板按扩展的启用状态显示「知识记录」和「Memory Wiki」。关闭当前页签对应的扩展会返回概览。两个页签跟随当前助手。知识记录支持浏览、关键词搜索、阅读正文、证据片段、修订历史及关联记录。Wiki 支持总览、库内搜索、阅读页面和跳转到库内关联页。进入页签先加载列表，点选条目后读取正文。翻页只保留当前结果，正文续读沿用当前记录已取得的证据和修订。切换助手、页签或搜索会丢弃旧读取结果。Gateway 未连接和资料库空白各有提示。
 

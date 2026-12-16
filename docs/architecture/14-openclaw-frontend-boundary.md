@@ -47,12 +47,11 @@ ConfigSync 管理产品声明拥有的字段，保留无关设置及可选 Exten
 
 ## 4. 写操作必须能解释部分成功
 
-| 操作           | 本地原子部分           | 外部部分                      | 失败后的识别依据               |
-| -------------- | ---------------------- | ----------------------------- | ------------------------------ |
-| Plan 批准      | handoff expected-state | 文件、reset、chat admission   | 文件摘要及 admitted 回执       |
-| Extension 安装 | 安装身份               | 暂存、原生 RPC/CLI、inventory | 提交回执、来源占用与身份读回   |
-| 结果删除       | receipt/tombstone      | 原生 artifact 清理            | durable cleanup 与同步 barrier |
-| 协作任务删除   | room freeze 与进度     | 多个原生 session 停止/删除    | 精确成员和部分删除进度         |
+| 操作           | 本地原子部分       | 外部部分                      | 失败后的识别依据               |
+| -------------- | ------------------ | ----------------------------- | ------------------------------ |
+| Extension 安装 | 安装身份           | 暂存、原生 RPC/CLI、inventory | 提交回执、来源占用与身份读回   |
+| 结果删除       | receipt/tombstone  | 原生 artifact 清理            | durable cleanup 与同步 barrier |
+| 协作任务删除   | room freeze 与进度 | 多个原生 session 停止/删除    | 精确成员和部分删除进度         |
 
 外部调用不能包进同步 SQLite transaction 来声称全链路原子。尤其要说明“外部已执行、本地尚未确认”如何识别；超时不能直接重复执行。
 
@@ -60,13 +59,13 @@ ConfigSync 管理产品声明拥有的字段，保留无关设置及可选 Exten
 
 原生 tool、turn hook、session extension、scoped RPC/event 能表达需求时优先 Extension。它拥有运行时 pending 或 policy，Main 桥负责产品权限、文件/系统能力与 UI。
 
-ask_user_question、Plan、automation permission、embedded browser、agent-team 和 stt-local-cli 各自保留寿命和授权，不共享全局 pending，也不借插件身份绕过沙盒或逐轮强制提示。
+`ask-user-question`、`automation-permission`、`browser-control`、`agent-team` 和 `stt-local-cli` 各自管理寿命、授权及待处理状态，沿用原生沙箱与执行准入。
 
 Extension 运行在 Gateway 信任域，manifest 和 sidecar 不隔离恶意第三方代码。需要更低信任级别时，应另行设计进程隔离及凭据边界。
 
 引入 patch 前必须证明锁定 pristine 包缺少所需行为，且 adapter、配置与公开 API 无法正确实现。补丁需独立交叉评审、精确 anchor、原子写入、当前形态幂等、pristine contract、行为测试和上游移除条件。
 
-历史/部分 marker 必须失败，不做旧修订原地转换。编号只代表当前构建顺序；唯一清单见[当前补丁总账](../../scripts/patches/v2026.12.10/README.md)。上游已有能力升级后要重新判断 owner，不因旧补丁曾实现就继续保留。
+历史或部分 marker 校验应失败。补丁编号用于识别能力并追踪历史，应用顺序由目标版脚本定义。升级时重新核对上游能力和所有权，并据此决定补丁是否保留。详见[当前补丁总账](../../scripts/patches/v2026.12.10/README.md)。
 
 ## 6. 交付前贯通一条链路
 

@@ -101,7 +101,7 @@ EngineManager 的重试绕过此条件。
 宿主预检伪造维护成功、引擎运行或任务执行终态。
 详细四路与失败恢复见[启动与历史升级](../features/app/startup-and-history-upgrade.md)。
 
-Chrome 侧聊通过 Runtime 的窄 `getRunTerminalReceipt` 读取已准入 whole-run `executionSettled:true` 的有界原生身份与终态元数据；chat final 后保留精确退役绑定以接受迟到末端。OpenClaw 10.7 仍不把内部 `lifecycleGeneration` 序列化到公共事件，缺字段不阻止精确原生 session、run、序列及 Main 连接代次准入；双方提供时仍拒绝冲突，首次显式代次会固定到退役绑定。yield 不作为整轮完成；原生明确 timeout 优先于机械 `aborted` 标志，保留为失败。
+Chrome 侧聊通过 Runtime 的窄 `getRunTerminalReceipt` 读取已准入 whole-run `executionSettled:true` 的有界原生身份与终态元数据；chat final 后保留精确退役绑定以接受迟到末端。公共事件可能省略内部 `lifecycleGeneration`，此时仍核对精确原生 session、run、序列及 Main 连接代次。首次显式原生代次会固定到退役绑定，后续显式代次冲突时拒绝接纳。yield 不作为整轮完成；原生明确 timeout 优先于机械 `aborted` 标志，保留为失败。
 
 live 回执缺失时，Controller 仅能使用本进程发送准备已捕获的物理 session/key/连接代次补查精确 `agent.wait({runId,timeoutMs:0})`，并在前后 `sessions.describe` 核对身份和生命周期 revision。合法整轮终态还须有匹配 run、有限 `endedAt` 且非 yield；普通 wait timeout、idle、Stop ACK 均不生成终态。
 
@@ -111,7 +111,7 @@ live 回执缺失时，Controller 仅能使用本进程发送准备已捕获的�
 
 已验证的 wait 结算只缓存最多 100 项结果与身份元数据，后续读取仍复核当前原生身份，避免原生 wait 缓存过期或后续轮询使已确认结果倒退；不保存正文、不伪造事件序列。冷重启、连接代次变化或缺少原发送绑定时证据不足仍保持 unknown，不用当前 session 为旧 run 补造授权，也不补发输入。
 
-10.7 的取消通知与真实执行结算仍是两个时刻。补丁 019 只为首次原生取消发布保留
+原生取消通知早于实际执行结算时，补丁 019 只为首次原生取消发布保留
 一次迟到结算名额，绑定原生 run、物理 session、agent 与内部生命周期代次；只有同一
 原生 producer 明确产生的 `end/error` 且 `executionSettled:true` 才能消费。缺失身份、
 重注册、过期代次及重复终态不得借用该名额，不把取消通知改写为结算，也不增加宿主
@@ -801,8 +801,7 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 ### 内置规则的精确匹配范围
 
 当前内置规则移除上游默认的公开 Docs、Source 和 Support 链接，并去掉本地 Docs 路径的公开镜像后缀。
-默认的公开文档回退改为说明无法核实的内容。移除公开文档索引后，提示可用的本地文档，保留原有的
-`session_status` 检查、`openclaw status` 诊断和本地 Docs/Source 路径。
+Documentation 段指引助手核对原生 `Docs` 路径，确认指向随包运行时文档后读取该路径下的 `desktop/index.md`。原生决定项目文档优先级与沙箱可读路径。原生 `session_status` 检查、`openclaw status` 诊断和本地 Docs/Source 路径继续可用。打包来源与验收见[随包 Agent 文档](runtime-documentation.md)。
 
 `Care`、`Authorized Senders`、`Control UI Side Chat` 和 `OpenClaw Control` 按原生标题及正文匹配，保留相邻的插件指导。
 身份声明说明核心能力由 `PRODUCT_NAME` 开发，OpenClaw 提供运行时。

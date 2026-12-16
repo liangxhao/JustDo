@@ -21,8 +21,9 @@
 
 ## 常见问题
 
-- 启动或历史恢复受阻：[启动分流](app/startup-and-history-upgrade.md#四类启动)、[初始化错误](app/startup-and-history-upgrade.md#初始化错误)。
+- 启动或历史恢复受阻时，先看[启动分流](app/startup-and-history-upgrade.md#四类启动)和[初始化错误](app/startup-and-history-upgrade.md#初始化错误)。Windows 的诊断入口及可修复范围见[修复模式](app/repair-mode.md)。
 - 运行参数、授权与自动续跑：[执行控制](execution/README.md)；停止或无回复时看[会话诊断](execution/session-diagnostics.md#用户操作)。
+- 创建、运行或排查定时任务时，查看[原生调度与结果收件箱](../architecture/08-scheduled-tasks.md)。
 - 配置模型、使用语音或登录换证：分别看[模型配置](models/README.md)、[语音](speech/README.md)、[账号认证](account/README.md)；语音服务兼容范围见[通用接口](speech/speech-protocols.md)。
 - 插件安装或启停异常：[插件中心](plugins/plugin-hub.md)；插件业务见[插件文档](../plugins/README.md)。
 

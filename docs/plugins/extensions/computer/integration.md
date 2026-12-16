@@ -86,6 +86,4 @@ Electron 应用已经实现该平台的原生承载。
 沙箱工具白名单。命令审批仅约束 `exec`，不能视为对每次电脑输入的审批。
 开发中已裁剪的冻结运行时须从锁定的 pristine 包重新构建，不能在原目录补拷插件。
 
-`browser-control` 注册桌面的 `browser` 工具，提供工具契约、请求事件桥和结果。原生钩子用于绑定执行权限，具体用法由工具说明和浏览器技能提供。OpenClaw 的执行策略决定工具是否可用，页面操作还需本轮授权。
-
-默认沙箱策略不提供宿主 `browser` 工具。用户可在“设置 → 安全 → 任务执行方式”选择本机执行，应用不因打开网页而修改策略。内置模式禁用原生 browser 插件，由桌面扩展提供工具，因此 OpenClaw Control UI 的原生 browser.request 查看入口不适用于该模式。
+网页控制由独立的 [Browser Control 扩展](../browser-control/README.md)提供。它注册的 `browser` 工具、内置浏览器和 Chrome 的选路，以及执行授权见[浏览器设置与执行范围](../../../features/browser/browser-settings-design.md#工具动作与执行范围)。
