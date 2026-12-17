@@ -20,6 +20,7 @@ import { readUsage, reportedContextUsage, reportedUsage } from './session/usage.
 import { isUsageDays } from '../shared/app/application-settings.js';
 import { mentionsBrowserRecording } from '../shared/browser/recording-reference.js';
 import { createRuntime } from './runtime.js';
+import { extensionFolder, readExtensionCatalog, setCatalogEntryEnabled } from './plugins/catalog.js';
 import { computerUseTool } from './execution/computer-use.js';
 import { configureProxy } from './providers/proxy.js';
 import { answerDevice, operate } from './execution/device.js';
@@ -53,7 +54,7 @@ import type {} from '@deepseek-ai/dsh-tool-todo';
 type HostCommand = Command & { requestId?: number };
 let startupCommands: HostCommand[] | undefined = [];
 const reportStartup = (message: HostStartupMessage, callback?: () => void) => {
-  if (process.env.HARNESS_EXTENSIONS && process.connected && process.send) process.send(message, undefined, undefined, callback);
+  if (process.env.HARNESS_PLUGIN_PROFILE && process.connected && process.send) process.send(message, undefined, undefined, callback);
   else callback?.();
 };
 
@@ -552,7 +553,6 @@ async function scheduleAgent(id: string, create = false) {
       if (entry) {
         for (const event of await next.agent.session.readEvents()) authorizeMessageAttachments(next.agent, event);
       } else persist({ id, updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
-
       resident.set(id, next);
       return next;
     } catch (error) {
@@ -744,7 +744,7 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
   for (const event of events) authorizeMessageAttachments(active.agent, event);
   const messages = readProjection(id, events);
   const permissionMode = permissionModeOf(entry);
-  const discoveredSkills = await listDiscoveredSkills?.().catch(() => {
+  const discoveredSkills = await listDiscoveredSkills?.(active.agent).catch(() => {
     console.warn('[Skills] Could not refresh the local skill catalog');
     return undefined;
   });
@@ -1218,15 +1218,21 @@ try {
   if (desktop) {
     startupStep = HostStartupStep.InitializeSchedules;
     reportStartup({ startupPhase: HostStartupPhase.Schedules });
-    schedules = await mountSchedules(ctx, {
-      resolve: async id => (await scheduleAgent(id)).agent,
-      create: async (id, folder, preset) => {
-        if (folder && (!workspaceFolder || relative(workspaceFolder, folder))) throw new Error('Invalid scheduled workspace');
-        const { agent } = await scheduleAgent(id, true);
-        if (preset && isPresetId(preset)) await presets?.select(agent, preset);
+    await ctx.plugin({
+      name: 'desktop-schedule-service',
+      inject: ['sessionPersistence'],
+      async apply(scope) {
+        schedules = await mountSchedules(scope, {
+          resolve: async id => (await scheduleAgent(id)).agent,
+          create: async (id, folder, preset) => {
+            if (folder && (!workspaceFolder || relative(workspaceFolder, folder))) throw new Error('Invalid scheduled workspace');
+            const { agent } = await scheduleAgent(id, true);
+            if (preset && isPresetId(preset)) await presets?.select(agent, preset);
+          },
+          canRead: id => entries.some(row => row.id === id),
+          changed: () => publish({ scheduleRevision: (state.scheduleRevision ?? 0) + 1 }),
+        });
       },
-      canRead: id => entries.some(row => row.id === id),
-      changed: () => publish({ scheduleRevision: (state.scheduleRevision ?? 0) + 1 }),
     });
     publish({ scheduleRevision: 0, registeredTools: handle && registeredToolsFor(handle.agent) });
     ctx.get('jobs')?.events.subscribe({ owners: 'all' }, event => {
@@ -1258,7 +1264,7 @@ if (!startupFailure && state.sessions?.some(row => row.title === undefined)) voi
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback' | 'pluginCatalog' | 'pluginFolder'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
@@ -1316,6 +1322,17 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'read': break;
+    case 'pluginCatalog': {
+      const { action } = command;
+      if (action.type === 'folder') return reply(true, { pluginFolder: extensionFolder(ctx, action.entryId) });
+      if (action.type === 'setEnabled') {
+        if (!configuring) return reply(false);
+        void setCatalogEntryEnabled(ctx, action.entryId, action.enabled).then(ok => reply(ok), () => reply(false));
+        return;
+      }
+      void readExtensionCatalog(ctx).then(pluginCatalog => reply(true, { pluginCatalog }), () => reply(false));
+      return;
+    }
     case 'subtaskView': {
       const accepted = childView.watch(command);
       if (command.requestId !== undefined && process.connected) process.send?.({ requestId: command.requestId, accepted });

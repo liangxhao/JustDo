@@ -36,6 +36,7 @@ interface Window {
     watchSide(listener: (id: string, state: Snapshot) => void): () => void;
     groups(sessionId: string, groups?: import('@shared/protocol.js').ChatGroup[]): Promise<import('@shared/protocol.js').ChatGroup[]>;
     extensions(): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
+    pluginCatalog(action: import('@shared/plugins/catalog.js').PluginCatalogAction): Promise<import('@shared/plugins/catalog.js').PluginCatalogEntry[]>;
     openExtensionFolder(id: string): Promise<boolean>;
     probeMcp(id: string): Promise<import('@shared/protocol.js').McpProbe>;
     readMcpProbeResource(id: string, uri: string, grant: string): Promise<import('@shared/protocol.js').McpProbeResourceResult>;

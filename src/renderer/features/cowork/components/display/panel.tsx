@@ -176,7 +176,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
   const messageApps = useMessageApps();
-  const [restoreDrawio] = useState(() => model.drawEnabled ? messageApps?.editors.restore(sessionId, model.workspace) : undefined);
+  const [restoreDrawio] = useState(() => state.apps?.some(app => app.id === drawioAppId) ?
+    messageApps?.editors.restore(sessionId, model.workspace) : undefined);
   const blankDrawio = restoreDrawio?.retained.find(target => target.seq === undefined && !target.file);
   const previousDrawio = restoreDrawio?.active;
   const appReferences = [...(messageApps?.tabs ?? [])].filter(([, entry]) => entry.sessionId === sessionId);

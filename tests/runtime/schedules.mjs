@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, stat, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,8 +15,7 @@ await build({ entryPoints: ['src/host/index.ts'], bundle: true, packages: 'exter
 async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
   const responseGate = holdReply ? Promise.withResolvers() : undefined;
   const folder = await mkdtemp(join(tmpdir(), 'harness-schedule-'));
-  const extensionFile = join(folder, 'extensions.json');
-  await writeFile(extensionFile, '[]');
+  await writeFile(join(folder, 'cordis.patch.yml'), '- id: drawio\n  disabled: true\n- id: browser-control\n  disabled: true\n');
   const workspace = jobs ? join(folder, 'project') : undefined;
   if (workspace) {
     await mkdir(workspace);
@@ -28,6 +27,7 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
     const request = JSON.parse(Buffer.concat(chunks).toString());
     const last = request.messages.at(-1);
     const text = JSON.stringify(last?.content);
+    const nested = last?.role === 'user' && /NESTED_SUBTASK_(ROOT|FIRST|SECOND)/u.exec(text ?? '')?.[1];
     const submitted = JSON.stringify(request.messages);
     const referenced = submitted.includes('Reference context evidence') && submitted.includes('Use @Source');
     const attached = /"scheduled-input\.txt"[^\n]*attachment_id "([\da-f-]{36})"/iu.exec(
@@ -61,6 +61,11 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
       send({ tool_calls: [{ index: 0, id: 'test-deliverable', type: 'function',
         function: { name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'Report' }] }) } }] });
       send({}, 'tool_calls');
+    } else if (jobs && nested) {
+      const next = nested === 'ROOT' ? 'FIRST' : nested === 'FIRST' ? 'SECOND' : 'LEAF';
+      send({ tool_calls: [{ index: 0, id: 'delegate-' + next, type: 'function',
+        function: { name: 'subagent', arguments: JSON.stringify({ description: 'Nested review ' + next, prompt: 'NESTED_SUBTASK_' + next }) } }] });
+      send({}, 'tool_calls');
     } else if (last.role === 'user' && text?.includes('Read the original scheduled attachment') && attached?.[1] &&
         request.tools?.some(tool => tool.function.name === 'read_attachment')) {
       send({ tool_calls: [{ index: 0, id: 'read-scheduled-attachment', type: 'function',
@@ -84,8 +89,8 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
   let child;
   let state;
   let seq = 0;
-  const wait = async ready => {
-    const deadline = Date.now() + 8000;
+  const wait = async (ready, timeout = 8000) => {
+    const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       if (state && ready(state)) return state;
       if (!child?.connected) throw new Error('Host exited');
@@ -113,12 +118,12 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
   });
   const start = async runtime => {
     state = undefined;
-    child = fork(built, [], { cwd: folder, env: { ...process.env, HARNESS_DRAWIO: '0', HARNESS_EXTENSIONS: extensionFile,
+    child = fork(built, [], { cwd: folder, env: { ...process.env, HARNESS_PLUGIN_PROFILE: join(folder, 'extension-profile'),
       HARNESS_WORKSPACE: workspace ?? '', ...(runtime && { HARNESS_RUNTIME: JSON.stringify(runtime) }),
       HARNESS_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1', HARNESS_MODEL: 'test-model', HARNESS_API_KEY: 'test-key' },
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
     child.on('message', message => { if ('status' in message) state = message; });
-    return wait(view => view.status === 'ready' && view.scheduleRevision !== undefined);
+    return wait(view => view.status === 'ready' && view.scheduleRevision !== undefined, 30_000);
   };
   const request = command => new Promise((success, reject) => {
     const requestId = ++seq;
@@ -381,6 +386,92 @@ test('the official command job survives a conversation switch and permits output
     const file = delivered.messages.find(row => row.toolName === 'present')?.delivery?.files[0];
     assert.equal(file?.path, join(workspace, 'report.md'));
     assert.equal(file?.label, 'Report');
+  }, { jobs: true });
+});
+
+test('the native profile can turn off assistant tools while the desktop retains jobs, schedules and delivery history', async t => {
+  await hostTest(t, async ({ start, stop, wait, request }) => {
+    const tools = { present: 'present', jobs: 'job_list', schedule: 'schedule_list' };
+    const catalog = async () => (await request({ type: 'pluginCatalog', action: { type: 'list' } })).pluginCatalog;
+    const setTools = async enabled => {
+      await request({ type: 'configurationBarrier', locked: true });
+      for (const id of Object.keys(tools)) {
+        await request({ type: 'pluginCatalog', action: { type: 'setEnabled', entryId: 'include:' + id, enabled } });
+      }
+      await stop();
+      return start();
+    };
+
+    const original = await start();
+    const rows = await catalog();
+    assert.ok(!rows.some(row => row.entryId === 'include'));
+    for (const [id, tool] of Object.entries(tools)) {
+      assert.ok(rows.some(row => row.entryId === 'include:' + id && row.editable && row.fiberPhase === 'active' && row.meta?.title));
+      assert.ok(original.registeredTools.includes(tool));
+    }
+    await request({ type: 'send', text: 'Present REPORT_TEST' });
+    await wait(state => state.status === 'ready' && state.messages.some(row => row.delivery?.files.length));
+    const { schedule } = await request({ type: 'schedule', action: { type: 'save', draft: {
+      name: 'Keep this schedule', text: 'Run with assistant scheduling tools off', at: Date.now() + 3600000,
+      rule: { kind: 'once' }, target: 'session', sessionId: original.sessionId,
+    } } });
+
+    const disabled = await setTools(false);
+    assert.equal(disabled.sessionId, original.sessionId);
+    assert.ok(disabled.messages.some(row => row.delivery?.files[0]?.label === 'Report'));
+    assert.ok(Object.values(tools).every(tool => !disabled.registeredTools.includes(tool)));
+    const disabledRows = await catalog();
+    assert.ok(Object.keys(tools).every(id => disabledRows.some(row => row.entryId === 'include:' + id && row.editable && !row.enabled)));
+
+    const task = (await request({ type: 'schedule', action: { type: 'read' } })).schedule.tasks[0];
+    assert.equal(task.id, schedule.tasks[0].id);
+    const delivery = await request({ type: 'schedule', action: { type: 'run', id: task.id } });
+    const [receipt] = delivery.schedule.results;
+    await wait(view => view.status === 'ready' && view.messages.at(-1)?.id !== disabled.messages.at(-1)?.id &&
+      view.messages.at(-1)?.text === 'Native schedule response');
+    assert.equal((await request({ type: 'scheduleResult', taskId: task.id, resultId: receipt.id })).scheduleResult,
+      'Native schedule response');
+
+    await request({ type: 'permissionMode', mode: 'danger-full-access' });
+    await request({ type: 'send', text: 'Start BACKGROUND_TEST' });
+    const running = await wait(view => view.status === 'ready' && view.jobs?.some(job => job.status === 'running'));
+    const job = running.jobs.find(row => row.status === 'running');
+    const action = { sessionId: original.sessionId, id: job.id };
+    const { jobOutput } = await request({ type: 'job', action: { ...action, type: 'read', offset: 0 } });
+    assert.equal(typeof jobOutput.text, 'string');
+    await request({ type: 'job', action: { ...action, type: 'stop' } });
+    await wait(view => view.jobs?.some(row => row.id === job.id && row.status === 'killed'));
+
+    const enabled = await setTools(true);
+    assert.ok(Object.values(tools).every(tool => enabled.registeredTools.includes(tool)));
+  }, { jobs: true });
+});
+
+test('deleting a main conversation durably removes all nested delegated session files', async t => {
+  await hostTest(t, async ({ start, stop, wait, request, folder }) => {
+    const runtime = { streamIdleSeconds: 60, maxOutputTokens: 4096, maxParallelToolCalls: 10, mcpToolTimeoutSeconds: 30,
+      workspaceCommandTimeoutSeconds: 30, developerTools: false, defaultSessionPreset: 'standard', subagentMaxDepth: 3 };
+    const sessions = async () => new Set((await readdir(join(folder, 'sessions'), { recursive: true, withFileTypes: true }))
+      .filter(entry => entry.isDirectory()).map(entry => entry.name));
+    const original = await start(runtime);
+    const before = await sessions();
+    await request({ type: 'send', text: 'NESTED_SUBTASK_ROOT' });
+    const finished = await wait(view => view.status === 'ready' && view.outcome === 'completed' &&
+      view.subtasks?.some(row => row.status === 'completed'));
+    assert.equal(finished.subtasks.length, 1);
+    const descendants = [...await sessions()].filter(id => !before.has(id));
+    assert.equal(descendants.length, 3);
+    assert.ok(descendants.includes(finished.subtasks[0].id));
+
+    await request({ type: 'new' });
+    const retained = await wait(view => view.status === 'ready' && view.sessionId !== original.sessionId);
+    await request({ type: 'manage', targetId: original.sessionId, language: 'en', action: { type: 'delete' } });
+    const after = await sessions();
+    assert.ok(after.has(retained.sessionId));
+    assert.ok([original.sessionId, ...descendants].every(id => !after.has(id)));
+    await stop();
+    assert.equal((await start(runtime)).sessionId, retained.sessionId);
+    assert.deepEqual(await sessions(), after);
   }, { jobs: true });
 });
 

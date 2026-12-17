@@ -10,7 +10,6 @@ import { SessionId } from '@deepseek-ai/dsh-session';
 import Storage from '@deepseek-ai/dsh-storage';
 import * as Domain from '@deepseek-ai/dsh-storage-domain';
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
-import * as ScheduleTools from '@deepseek-ai/dsh-tool-schedule';
 
 import { replaceFileSync } from '../../node/storage/replacement.js';
 import { readScheduleResult } from './schedule-result.js';
@@ -101,8 +100,7 @@ export async function mountSchedules(ctx: Context, activation: {
     },
   };
   ctx.provide('sessionController', controller as Context['sessionController']);
-  await ctx.plugin(ScheduleService);
-  await ctx.plugin(ScheduleTools);
+  const schedule = (await ctx.plugin(ScheduleService)).ctx.schedule;
   ctx.on('schedule/changed', activation.changed, { global: true });
   ctx.on('tools/pre-execute', async (exec, next) => (exec.name === 'schedule_create' || exec.name === 'schedule_edit') && (disabled || recovery)
     ? { kind: 'deny', reason: 'Automatic scheduling is paused.' } : next(), { global: true });
@@ -126,7 +124,7 @@ export async function mountSchedules(ctx: Context, activation: {
     disabled = ids;
   };
   async function snapshot(): Promise<ScheduleDocument> {
-    const rows = await ctx.schedule.catalog();
+    const rows = await schedule.catalog();
     const tasks = rows.map(task => {
       const { target } = task;
       const sessionId = target.kind === 'new' ? '' : target.sessionId;
@@ -137,7 +135,7 @@ export async function mountSchedules(ctx: Context, activation: {
       };
     });
     const liveResults = (await Promise.all(rows.map(async task => {
-      const history = await ctx.schedule.history({ id: task.id, limit: 100 });
+      const history = await schedule.history({ id: task.id, limit: 100 });
       return 'records' in history ? history.records.map(item => ({
         id: task.id + ':' + item.messageId, taskId: task.id, sessionId: item.targetSessionId,
         name: task.title, at: Date.parse(item.deliveredAt),
@@ -157,38 +155,38 @@ export async function mountSchedules(ctx: Context, activation: {
       if (!title || title.length > maxScheduleName || !prompt || prompt.length > maxScheduleText) throw new Error('Invalid schedule');
       const target = draft.target === 'new' || draft.target === 'new_once' ? { kind: draft.target }
         : { kind: 'session' as const, sessionId: SessionId(draft.sessionId || activeId) };
-      const existing = draft.id ? await ctx.schedule.view({ id: ScheduleId(draft.id) }) : undefined;
+      const existing = draft.id ? await schedule.view({ id: ScheduleId(draft.id) }) : undefined;
       if (existing && 'code' in existing) throw new Error('Unknown schedule');
       if (existing) {
         const changedTiming = Date.parse(existing.scheduledAt) !== draft.at ||
           JSON.stringify(ruleOf(existing)) !== JSON.stringify(draft.rule);
         const changedTarget = target.kind !== existing.target.kind ||
           (target.kind === 'session' && existing.target.kind === 'session' && target.sessionId !== existing.target.sessionId);
-        const result = await ctx.schedule.edit({ id: existing.id, action: 'update', expectedUpdatedAt: draft.revision ?? null,
+        const result = await schedule.edit({ id: existing.id, action: 'update', expectedUpdatedAt: draft.revision ?? null,
           patch: { title, prompt, active: !disabled && (draft.enabled ?? true), ...(changedTarget && { target }),
             ...(changedTiming && { timing: timing(draft) }) } });
         if ('code' in result) throw new Error(result.code);
         if (disabled) pausedRecord(draft.enabled === false ? disabled.filter(id => id !== existing.id) :
           [...new Set([...disabled, existing.id])]);
       } else {
-        const saved = await ctx.schedule.create({ title, prompt, timing: timing(draft), target });
-        if (draft.enabled === false || disabled) await ctx.schedule.edit({ id: saved.id, action: 'update', patch: { active: false } });
+        const saved = await schedule.create({ title, prompt, timing: timing(draft), target });
+        if (draft.enabled === false || disabled) await schedule.edit({ id: saved.id, action: 'update', patch: { active: false } });
         if (disabled && draft.enabled !== false) pausedRecord([...disabled, saved.id]);
       }
     } else if (action.type === 'enable') {
-      const result = await ctx.schedule.edit({ id: ScheduleId(action.id), action: 'update', patch: { active: !disabled && action.enabled } });
+      const result = await schedule.edit({ id: ScheduleId(action.id), action: 'update', patch: { active: !disabled && action.enabled } });
       if ('code' in result) throw new Error(result.code);
       if (disabled) pausedRecord(action.enabled ? [...new Set([...disabled, action.id])] : disabled.filter(id => id !== action.id));
     } else if (action.type === 'remove') {
       const history = (await snapshot()).results.filter(row => row.taskId === action.id);
       if (history.length) recordReceipts({ ...receipts, removed: [...receipts.removed, ...history]
         .sort((a, b) => b.at - a.at).slice(0, 300) });
-      const result = await ctx.schedule.edit({ id: ScheduleId(action.id), action: 'delete' });
+      const result = await schedule.edit({ id: ScheduleId(action.id), action: 'delete' });
       if ('code' in result) throw new Error(result.code);
       if (disabled) pausedRecord(disabled.filter(id => id !== action.id));
     } else if (action.type === 'run') {
       const operation = { pending: true };
-      const result = await manual.run(operation, () => ctx.schedule.run({ id: ScheduleId(action.id) }))
+      const result = await manual.run(operation, () => schedule.run({ id: ScheduleId(action.id) }))
         .finally(() => { operation.pending = false; });
       if ('code' in result) throw new Error(result.code);
       if (result.lastDelivery) recordReceipts({ ...receipts,
@@ -201,18 +199,18 @@ export async function mountSchedules(ctx: Context, activation: {
       if (action.enabled && disabled) {
         const ids = disabled;
         pausedRecord(undefined);
-        for (const id of ids) await ctx.schedule.edit({ id: ScheduleId(id), action: 'update', patch: { active: true } });
+        for (const id of ids) await schedule.edit({ id: ScheduleId(id), action: 'update', patch: { active: true } });
       } else if (!action.enabled && !disabled) {
-        const ids = (await ctx.schedule.catalog()).filter(task => task.status === 'active').map(task => task.id);
+        const ids = (await schedule.catalog()).filter(task => task.status === 'active').map(task => task.id);
         pausedRecord(ids);
-        for (const id of ids) await ctx.schedule.edit({ id, action: 'update', patch: { active: false } });
+        for (const id of ids) await schedule.edit({ id, action: 'update', patch: { active: false } });
       }
     }
     return snapshot();
   }
   async function result(taskId: string, id: string) {
     const prefix = taskId + ':';
-    const history = await ctx.schedule.history({ id: ScheduleId(taskId), limit: 100 });
+    const history = await schedule.history({ id: ScheduleId(taskId), limit: 100 });
     const receipt = 'records' in history ? history.records.find(item => prefix + item.messageId === id) : undefined;
     const removed = !receipt && receipts.removed.find(item => item.taskId === taskId && item.id === id && item.id.startsWith(prefix));
     const sessionId = receipt?.targetSessionId ?? (removed ? removed.sessionId : undefined);
@@ -223,7 +221,7 @@ export async function mountSchedules(ctx: Context, activation: {
     return activation.canRead(sessionId) ? text : undefined;
   }
   if (recovery) {
-    if ((await ctx.schedule.catalog()).length) writeFileSync(reviewPath, '', { flush: true });
+    if ((await schedule.catalog()).length) writeFileSync(reviewPath, '', { flush: true });
     else {
       recovery = false;
       if (existsSync(reviewPath)) unlinkSync(reviewPath);

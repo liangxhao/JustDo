@@ -377,8 +377,7 @@ export function Desktop() {
     commands: goalCommand ? [] : commands,
     references: [
       ...(state?.sessions ?? []).flatMap(row => !row.archived && row.title ? [{ kind: 'session' as const, id: row.id, label: row.title }] : []),
-      ...(state?.discoveredSkills ?? []).map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
-      ...extensions.filter(row => row.enabled && row.kind === 'skill' && !state?.discoveredSkills?.some(skill => skill.name === row.name))
+      ...(state?.discoveredSkills ?? []).filter(row => row.modelInvocable !== false)
         .map(row => ({ kind: 'skill' as const, id: row.name, label: row.name })),
       ...extensions.filter(row => row.enabled && row.kind === 'plugin').map(row => ({ kind: 'plugin' as const, id: row.id, label: row.name })),
     ],
@@ -769,19 +768,7 @@ export function Desktop() {
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
     {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
-      reference={pluginReference} computer={computer} onReturn={returnToChat}
-      onToggle={key => {
-        const disablingDraw = key === 'drawEnabled' && model.drawEnabled;
-        if (disablingDraw && !drawing.allowClose()) return;
-        void perform(async () => {
-          const { model: id, baseURL, drawEnabled, askEnabled } = model;
-          const next = key === 'browserEnabled'
-            ? await api.configure({ type: 'browserControl', enabled: !model.browserEnabled })
-            : await api.configure({ id: model.activeId, model: id, baseURL, drawEnabled, askEnabled, [key]: !model[key] });
-          if (disablingDraw) drawing.close();
-          setModel(next);
-        });
-      }} onSettings={showSettings} />}
+      reference={pluginReference} computer={computer} onReturn={returnToChat} onSettings={showSettings} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId}
       sessionTitle={id => id === sessionId ? title : sessions.find(row => row.id === id)?.title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
@@ -1035,10 +1022,8 @@ export function Desktop() {
           (input.type === 'assistant' && input.action !== 'select' &&
             !(input.action === 'archive' && input.target === model.assistantId))
         );
-        const disablesDrawing = 'drawEnabled' in input && input.drawEnabled === false && model.drawEnabled;
-        if ((!keepSession && !canChangeSession()) || (disablesDrawing && !drawing.allowClose())) return;
+        if (!keepSession && !canChangeSession()) return;
         const next = await api.configure(input);
-        if (disablesDrawing) drawing.close();
         setModel(next);
         showSettings(false);
         setPage('chat');

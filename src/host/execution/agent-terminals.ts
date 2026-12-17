@@ -106,7 +106,9 @@ interface Attachment {
 }
 
 export function connectAgentTerminals(ctx: Context) {
-  const controller = ctx.terminalController;
+  const service = ctx.get('terminalController');
+  if (!service) throw new Error('Terminal controller unavailable');
+  const controller = service;
   let owner: Agent | undefined;
   let roster: AbortController | undefined;
   let active: Attachment | undefined;
@@ -169,7 +171,9 @@ export function connectAgentTerminals(ctx: Context) {
           peer: { id: 'desktop' as PeerId, ctx: agent.ctx, principal: { kind: 'owner' }, interactions: 'answer', signal, dispose: async () => {} },
           uplink: <T>() => input as AsyncIterable<T>,
         };
-        const frames = ctx.extend({ invocation }).terminalController.attach(agent, id, signal)[Symbol.asyncIterator]();
+        const invocationController = ctx.extend({ invocation }).get('terminalController');
+        if (!invocationController) return { type: 'closed' };
+        const frames = invocationController.attach(agent, id, signal)[Symbol.asyncIterator]();
         active = { id, token: action.attachment, input, abort, frames, sequence: 0, reading: false };
         return { type: 'accepted' };
       }

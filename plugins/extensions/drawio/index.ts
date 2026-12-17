@@ -7,6 +7,13 @@ import { drawioAppResource, drawioAppServer, drawioCreateTool, drawioUpdateTool,
 import { type CanvasAction, checkUpdate } from './editing.js';
 
 export const name = 'drawio';
+export const display = {
+  title: 'Draw.io',
+  description: {
+    en: 'Offline MCP App for editing diagrams in chat or in the workspace sidebar.',
+    zh: '可在对话和工作区侧栏编辑图表的离线 MCP App。',
+  },
+};
 export const inject = ['tools'];
 
 export const drawioUpdateViewKey = createHash('sha256')

@@ -84,7 +84,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
   const canWrite = access !== 'read';
   const canCommand = access === 'command' && (!sandbox || process.platform === 'win32');
   await ctx.plugin(SandboxPolicy, { mode: canWrite ? 'workspace-write' : 'read-only', workspaceRoot: root });
-  await ctx.plugin(WorkspaceFileSystem, { cwd: root, diffBasisMaxBytes: maxPreviewBytes });
+  const fs = (await ctx.plugin(WorkspaceFileSystem, { cwd: root, diffBasisMaxBytes: maxPreviewBytes })).ctx.fs;
   await ctx.plugin(WorkingDirectory, { defaultDirectory: root });
   await ctx.plugin(FileTools, { write: canWrite, edit: canWrite, applyPatch: canWrite });
   await ctx.plugin(SearchTools, { sampleOverCapGlobResults: false });
@@ -98,7 +98,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
 
   const mutations: string[] = canWrite ? [write, edit, patch, ...(canCommand ? [workspaceCommandTool] : [])] : [];
   const names = new Set(['read', 'read_image', ...searchTools, ...mutations]);
-  const displayPath = (target: FsTarget) => relative(root, ctx.fs.processPath(target)) || '.';
+  const displayPath = (target: FsTarget) => relative(root, fs.processPath(target)) || '.';
   const patchTargets = new AsyncLocalStorage<Map<string, PatchTarget>>();
   const key = (target: FsTarget) => process.platform === 'win32' ? target.targetKey.toUpperCase() : target.targetKey;
   function patchTarget(target: FsTarget) {
@@ -130,17 +130,17 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     }
     if (exec?.name !== write) return next();
     const content = previewText((exec.arguments as { content: string }).content);
-    const info = await ctx.fs.stat(target, exec.signal);
+    const info = await fs.stat(target, exec.signal);
     if (!info) {
-      const parent = dirname(ctx.fs.processPath(target));
+      const parent = dirname(fs.processPath(target));
       const id = await directoryIdentity(parent);
       await decision(displayPath(target), content, exec.signal, 'create');
       if (await directoryIdentity(parent) !== id) throw new FsError('The destination directory changed.', 'FS_STALE_VERSION');
       return { kind: 'createIfAbsent' };
     }
-    const bytes = await ctx.fs.readBytes(target, exec.signal, maxPreviewBytes);
+    const bytes = await fs.readBytes(target, exec.signal, maxPreviewBytes);
     const before = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if ((await ctx.fs.stat(target, exec.signal))?.version !== info.version) {
+    if ((await fs.stat(target, exec.signal))?.version !== info.version) {
       throw new HarnessError('The file changed before approval. Read it again.', 'FS_STALE_VERSION');
     }
     await decision(displayPath(target), content, exec.signal, 'edit', before);
@@ -151,7 +151,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     if (exec?.name === patch) return patchSource(target);
     if (exec?.name !== edit) return next();
     const { old_string, new_string, replace_all } = exec.arguments as { old_string: string; new_string: string; replace_all?: boolean };
-    const info = await ctx.fs.stat(target, exec.signal);
+    const info = await fs.stat(target, exec.signal);
     if (info?.type !== 'file') throw new HarnessError('Choose an existing text file to edit.', 'FILE_NOT_FOUND');
     limitEdit(info);
     await decision(displayPath(target), previewText(new_string), exec.signal, 'edit', previewText(old_string), replace_all);
@@ -173,31 +173,31 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
         const paths = operation.kind === 'update' && operation.moveTo !== undefined
           ? [operation.path, operation.moveTo] : [operation.path];
         for (const path of paths) {
-          const target = await ctx.fs.resolve(path, { cwd: root, signal });
+          const target = await fs.resolve(path, { cwd: root, signal });
           if (targets.has(key(target))) throw new HarnessError('Group edits to each file in one patch operation.', 'WORKSPACE_PATCH_TARGET');
-          const info = await ctx.fs.stat(target, signal);
+          const info = await fs.stat(target, signal);
           limitEdit(info);
-          targets.set(key(target), info ? { version: info.version } : await patchParent(ctx.fs.processPath(target), root));
+          targets.set(key(target), info ? { version: info.version } : await patchParent(fs.processPath(target), root));
         }
       }
       await decision('.', input, signal, 'patch');
       return patchTargets.run(targets, next);
     } else if (name === workspaceCommandTool && typeof args?.command === 'string') {
       const workdir = typeof args.workdir === 'string' ? args.workdir : '.';
-      const target = await ctx.fs.resolve(workdir, { cwd: root, signal });
-      const id = await directoryIdentity(ctx.fs.processPath(target));
+      const target = await fs.resolve(workdir, { cwd: root, signal });
+      const id = await directoryIdentity(fs.processPath(target));
       await decision(displayPath(target), previewText(args.command), signal, 'command', undefined, undefined, args.run_in_background === true);
-      const after = await ctx.fs.resolve(workdir, { cwd: root, signal });
-      if (after.targetKey !== target.targetKey || await directoryIdentity(ctx.fs.processPath(after)) !== id) {
+      const after = await fs.resolve(workdir, { cwd: root, signal });
+      if (after.targetKey !== target.targetKey || await directoryIdentity(fs.processPath(after)) !== id) {
         throw new HarnessError('The working directory changed during approval.', 'WORKSPACE_PATH_CHANGED');
       }
     } else if (searchTools.includes(name)) {
       const path = typeof args?.path === 'string' ? args.path : undefined;
-      const target = await ctx.fs.resolve(path ?? '.', { cwd: root, signal });
+      const target = await fs.resolve(path ?? '.', { cwd: root, signal });
       using budget = deadline(signal, 15_000, 'WORKSPACE_SEARCH_TIMEOUT');
       exec.signal = budget.signal;
       try {
-        return await workspaceSearch.run({ root, target: path === undefined ? undefined : ctx.fs.processPath(target) }, next);
+        return await workspaceSearch.run({ root, target: path === undefined ? undefined : fs.processPath(target) }, next);
       } finally {
         exec.signal = signal;
       }

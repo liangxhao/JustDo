@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { PluginCatalogChannel } from '../../shared/plugins/catalog.js';
 import { WebSearchSettingsChannel } from '../../shared/plugins/web-search.js';
 
 import { Channel, SendReceipt, SessionInspection, SteerReceipt, type SubtaskViewUpdate } from '../../shared/protocol.js';
@@ -63,6 +64,7 @@ const api: Window['harness'] = {
   groups: (sessionId, groups) => ipcRenderer.invoke(Channel.Groups, groups, sessionId),
   modelInfo: () => ipcRenderer.invoke(Channel.ModelInfo),
   extensions: () => ipcRenderer.invoke(Channel.Extensions),
+  pluginCatalog: action => ipcRenderer.invoke(PluginCatalogChannel, action),
   openExtensionFolder: id => ipcRenderer.invoke(Channel.OpenExtensionFolder, id),
   probeMcp: id => ipcRenderer.invoke(Channel.ProbeMcp, id),
   readMcpProbeResource: (id, uri, grant) => ipcRenderer.invoke(Channel.ReadMcpProbeResource, { id, uri, grant }),

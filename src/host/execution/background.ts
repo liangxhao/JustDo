@@ -2,13 +2,12 @@ import type { Context } from '@deepseek-ai/cordis';
 import { JobId, type JobView } from '@deepseek-ai/dsh-jobs';
 import LocalJobs from '@deepseek-ai/dsh-jobs-local';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import * as JobTools from '@deepseek-ai/dsh-tool-jobs';
 
 import type { JobAction, JobOutput, JobSummary } from '../../shared/cowork/background.js';
 
 export async function installBackgroundJobs(ctx: Context) {
   await ctx.plugin(LocalJobs, { maxConcurrentJobsPerOwner: 4 });
-  await ctx.plugin(JobTools);
+  ctx.jobs.attachController('desktop');
 }
 
 export function backgroundJobs(ctx: Context, sessions: readonly string[]): JobSummary[] {

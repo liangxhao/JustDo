@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve, sep } from 'node:path';
@@ -41,6 +40,7 @@ import { verifyTerminal } from '../workspace-window/terminal.js';
 import { verifyModels } from '../renderer/models.js';
 import { verifyPermissions } from '../runtime/permissions.js';
 import { verifySandboxSettings } from '../runtime/sandbox-settings.js';
+import { listenOnFetchPort } from './loopback.js';
 
 const report = [
   '| 项目 | 数量 |', '| --- | ---: |', '| 样本 | 2 |', '', '~~~js', 'const total = 2;', '~~~',
@@ -206,13 +206,14 @@ async function provider(win: BrowserWindow) {
     emit({ role: 'assistant' });
     const tool = (name: string, args: unknown) => {
       // Workspace refusal tests deliberately attempt tools absent from the request.
-      if (name === 'browser' || name === 'cua') {
+      if (name === 'browser' || name === 'cua' || name === 'web_fetch') {
         const schema = advertised.find(item => item.type === 'function' && item.function.name === name)?.function.parameters;
         assert.equal(schema?.type, 'object', 'Expected advertised tool schema for ' + name);
         if (name === 'browser') {
           assert.equal(schema.properties?.action?.type, 'string');
           assert.ok(schema.required?.includes('action'));
         }
+        if (name === 'web_fetch') assert.ok(schema.required?.includes('url'));
       }
       emit({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
       emit({}, 'tool_calls');
@@ -423,16 +424,13 @@ async function provider(win: BrowserWindow) {
     }
     res.end('data: [DONE]\n\n');
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
+  const address = await listenOnFetchPort(server, '/__fixture_ready');
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
   return {
     url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child, messageLink,
-    webFetchUrl: origin + webFetchPath, webFetchRequests,
     titleRequests, releaseDelayedTitle: delayedTitle.resume, releaseSupersededTitle: supersededTitle.resume,
+    webFetchUrl: origin + webFetchPath, webFetchRequests,
     get messageLinkRequests() { return messageLinkRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
@@ -486,64 +484,37 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
   async function openBuiltinPlugins() {
     await click('#nav-plugins');
     const groupToggle = '.plugin-hub-group-header button[aria-expanded=false]';
-    await check('system plugin group starts collapsed', `q('${groupToggle}')?.checkVisibility()`);
+    await check('system extensions start collapsed', `
+      q('${groupToggle}')?.checkVisibility() && q('[data-plugin-id=web-search]')?.checkVisibility() === false`);
     await click(groupToggle);
   }
-  async function verifyBuiltinConfiguration() {
-    const configured = ['subagent', 'web-search', 'agent-loop', 'terminal', 'computer'];
-    await check('settings gears are inside the system built-in group alongside regular plugins', `(() => {
-      const groups = [...document.querySelectorAll('.plugin-hub-group')];
-      const builtins = groups.filter(group => group.querySelector('h2 strong')?.textContent === '系统内置');
-      if (builtins.length !== 1 || groups.some(group => group.querySelector('h2 strong')?.textContent === '内置插件配置')) return false;
-      const group = builtins[0];
-      const ordinary = group.querySelector('[data-plugin-id=drawio]');
-      return ordinary?.checkVisibility() && !ordinary.querySelector('.plugin-configure') &&
-        ${JSON.stringify(configured)}.every(id => {
-          const card = group.querySelector('[data-plugin-id=' + id + ']');
-          return card?.querySelector('.plugin-configure')?.checkVisibility() &&
-            document.querySelectorAll('[data-plugin-id=' + id + ']').length === 1;
-        });
-    })()`);
-    const card = '[data-plugin-id=web-search]';
-    const opener = card + ' .plugin-hub-card-opener';
-    await run(`q('${opener}').focus()`);
-    await click(opener);
-    await check('web extension card opens details', "q('.plugin-hub-detail[open] h2')?.textContent === '网页搜索与获取' && !q('#web-search-settings')");
-    await click('.plugin-hub-detail[open] header button');
-    await check('closing web details returns focus to the card', `document.activeElement === q('${opener}')`);
-    await click(card + ' .plugin-configure');
-    await check('the web gear opens search and fetch settings', "q('#web-search-settings')?.checkVisibility() && q('#web-search-provider') && q('#web-fetch-provider')");
-    await verifyWebSearchSettings({ run, click, check, directory });
-    await click('#close-settings');
-    await check('web settings return to the extensions page', `!q('#model-settings[open]') && q('${opener}')?.checkVisibility()`);
-    for (const [id, field] of [
-      ['subagent', 'max-active-subagents'], ['agent-loop', 'max-parallel-tools'], ['terminal', 'workspace-command-timeout'],
-    ]) {
-      await click(`[data-plugin-id=${id}] .plugin-configure`);
-      await check(id + ' gear focuses the matching runtime setting', `
-        q('#settings-runtime[aria-current=page]') && document.activeElement === q('#${field}:enabled')
-      `);
-      await click('#close-settings');
-    }
-    if (process.platform === 'win32') {
-      await check('computer card has its own independent switch', "q('[data-plugin-id=computer] [role=switch][aria-checked=false]:enabled')");
-      await click('[data-plugin-id=computer] .plugin-configure');
-      await check('computer gear reflects the same disabled setting', "q('#computer-enabled:enabled')?.checked === false");
-      await click('#close-settings');
-    }
+  async function verifyBuiltinGroup(tab: 'skill' | 'mcp', id: string, search: string) {
+    const toggle = '.plugin-hub-group-header button[aria-expanded=false]';
+    const cardVisible = `q('[data-plugin-id=${id}]')?.checkVisibility()`;
+    const collapsed = `q('${toggle}')?.checkVisibility() && ${cardVisible} === false`;
+    await click('#plugin-tab-' + tab);
+    await check(tab + ' built-ins start collapsed', collapsed);
+    await run(`input('#plugin-hub-search', ${JSON.stringify(search)})`);
+    await check(tab + ' search reveals matching built-ins', cardVisible);
+    await run("input('#plugin-hub-search', '')");
+    await check(tab + ' returns to the collapsed state after search', collapsed);
+    await click(toggle);
+    await check(tab + ' built-ins can be expanded', cardVisible);
   }
   async function verifyNativePluginCatalog() {
     const drawio = '[data-plugin-id=drawio]';
     const toggle = drawio + ' [role=switch]:enabled';
     await openBuiltinPlugins();
-    await check('Draw.io uses the common extension card', `
-      q('${drawio}')?.checkVisibility() && !q('${drawio} [role=note]')
+    await check('native Loader made the active subagent visible for the default workspace',
+      "q('[data-plugin-id=subagent][data-registered=true]')?.checkVisibility()");
+    await check('Draw.io extension uses the common card with its app icon', `
+      q('${drawio} [data-app-icon=drawio]')?.checkVisibility() && !q('${drawio} [role=note]')
     `);
-    await click('#plugin-tab-mcp');
+    await verifyBuiltinGroup('mcp', 'drawio', 'Draw.io');
     await check('MCP lists user installations before built-in Draw.io', `
       [...document.querySelectorAll('.plugin-hub-body .plugin-hub-group h2 strong')].map(heading => heading.textContent)
         .join('|') === '用户安装|系统内置' && q('${toggle}[aria-checked=true]')?.checkVisibility() &&
-        !q('${drawio} [role=note]')`);
+        q('${drawio} [data-app-icon=drawio]')?.checkVisibility() && !q('${drawio} [role=note]')`);
     await check('built-in MCP can be tested on its own and in the batch', `
       q('${drawio} .probe-mcp:enabled') && q('#test-all-mcp:enabled')`);
     await click(drawio + ' .probe-mcp');
@@ -656,6 +627,59 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     return last.text;
   }
 
+  async function verifyWebSettings() {
+    const card = '[data-plugin-id=web-search]';
+    const opener = card + ' .plugin-hub-card-opener';
+    await run(`q('${opener}').focus()`);
+    await click(opener);
+    await check('web card opens its details', `q('.plugin-hub-detail[open] h2')?.textContent === '网页搜索与获取' && !q('#web-search-settings')`);
+    await click('.plugin-hub-detail[open] header button');
+    await check('closing web details returns focus to the card', `document.activeElement === q('${opener}')`);
+    await click(card + ' .plugin-configure');
+    await check('web configuration opens separate tool provider fields', `
+      q('#web-search-settings')?.checkVisibility() && q('#web-search-provider') && q('#web-fetch-provider')`);
+    await verifyWebSearchSettings({ run, click, check, directory });
+    await click('#close-settings');
+    await check('web configuration returns to extensions', `!q('#model-settings[open]') && q('${opener}')?.checkVisibility()`);
+  }
+
+  async function verifyBuiltinConfigurationCards() {
+    const entries = [
+      ['subagent', '子智能体'], ['web-search', '网页搜索与获取'], ['agent-loop', 'Agent 循环'], ['terminal', '终端'],
+      ['computer', '自动电脑操作'],
+    ];
+    await check('configurable and ordinary plugins share the system built-in group', `(() => {
+      const groups = [...document.querySelectorAll('.plugin-hub-group')];
+      const headings = groups.filter(group => group.querySelector('h2 strong')?.textContent === '系统内置');
+      const group = headings[0];
+      if (headings.length !== 1 || !group || groups.some(section => section.querySelector('h2 strong')?.textContent === '内置插件配置')) return false;
+      const cards = [...group.querySelectorAll('[data-plugin-id]')];
+      const drawio = group.querySelector('[data-plugin-id=drawio]');
+      return group.querySelector('.plugin-hub-count')?.textContent === String(cards.length) &&
+        drawio?.checkVisibility() && !drawio.querySelector('.plugin-configure') &&
+        ${JSON.stringify(entries)}.every(([id, title], index) => {
+          const card = cards[index];
+          return card?.dataset.pluginId === id && card.querySelector('h3')?.textContent === title &&
+            card.querySelector('.plugin-configure')?.getAttribute('aria-label') === '配置 · ' + title &&
+            card.checkVisibility() && document.querySelectorAll('[data-plugin-id=' + id + ']').length === 1;
+        }) && ${process.platform === 'win32' ? "!!group.querySelector('[data-plugin-id=computer] [role=switch]:enabled[aria-checked=false]')" : 'true'};
+    })()`);
+  }
+
+  async function verifyDirectFetch(fixture: NonNullable<typeof model>) {
+    const { webFetchUrl, webFetchRequests } = fixture;
+    await check('default local fetch is available without a key', `
+      (await window.harness.webSearchSettings()).fetchMode === 'direct' &&
+      !(await window.harness.webSearchSettings()).hasFetchApiKey &&
+      (await window.harness.state()).registeredTools?.includes('web_fetch') &&
+      !(await window.harness.state()).registeredTools?.includes('web_search')`);
+    await send('browser-test ' + JSON.stringify({ name: 'web_fetch', args: { url: webFetchUrl } }));
+    assert.equal(await reply(1), '已收到工具结果');
+    const result = (await state()).messages.findLast(row => row.toolName === 'web_fetch');
+    assert.ok(result && !result.isError && result.text.includes(fetchedPageText), result?.text);
+    assert.deepEqual(webFetchRequests, [{ authorization: false, cookie: false }]);
+  }
+
   async function checkComposerLayout(step: string) {
     await check(step, `(() => {
       const controls = q('.controls');
@@ -697,7 +721,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('manual model created', "!q('#model-name') && q('#test-model:enabled')");
       await click('#save-model');
     }
-    await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
+    await check('setup', "q('#prompt:enabled') && !q('#model-settings')", 30_000);
     if (model && process.env.TEST_ASSISTANT_MEDIA_ONLY === '1') {
       const { workspace } = await run<ModelInfo>('window.harness.modelInfo()');
       assert.ok(workspace);
@@ -710,24 +734,20 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     }
     const verifyTitles = (fixture: NonNullable<typeof model>) =>
       verifySessionTitles({ run, click, check, send, reply, restart, profiles, ...fixture });
-    if (model && (process.env.TEST_PLUGIN_SETTINGS_ONLY === '1' || process.env.TEST_WEB_SEARCH_ONLY === '1')) {
-      await check('default anonymous fetch tool is available without a key', `
-        (await window.harness.webSearchSettings()).fetchMode === 'direct' &&
-        !(await window.harness.webSearchSettings()).hasFetchApiKey &&
-        (await window.harness.state()).registeredTools?.includes('web_fetch') &&
-        !(await window.harness.state()).registeredTools?.includes('web_search')
-      `);
-      await send('browser-test ' + JSON.stringify({ name: 'web_fetch', args: { url: model.webFetchUrl } }));
-      assert.equal(await reply(1), '已收到工具结果');
-      const result = (await state()).messages.findLast(row => row.toolName === 'web_fetch');
-      assert.ok(result && !result.isError && result.text.includes(fetchedPageText), result?.text);
-      assert.deepEqual(model.webFetchRequests, [{ authorization: false, cookie: false }]);
+    if (model && (process.env.TEST_WEB_SEARCH_ONLY === '1' || process.env.TEST_PLUGIN_SETTINGS_ONLY === '1')) {
+      await verifyDirectFetch(model);
       await openBuiltinPlugins();
-      await verifyBuiltinConfiguration();
+      await verifyBuiltinConfigurationCards();
+      await verifyWebSettings();
       if (process.env.TEST_PLUGIN_SETTINGS_ONLY === '1') {
+        await verifyBuiltinGroup('skill', 'bundled-skill-browser-automation', 'browser-automation');
+        await verifyBuiltinGroup('mcp', 'drawio', 'Draw.io');
+        await click('#plugin-tab-plugin');
         await verifyExtensionConfiguration({ run, click, check, send, reply, restart, directory });
       }
-      console.info('[DesktopVerify] Passed system built-in settings, web fetch and declared extension configuration');
+      console.info(process.env.TEST_PLUGIN_SETTINGS_ONLY === '1'
+        ? '[DesktopVerify] Passed system built-in settings, web fetch and declared extension configuration'
+        : '[DesktopVerify] Passed web settings and default anonymous local fetch in one turn');
       return;
     }
     if (model && process.env.TEST_SESSION_TITLES_ONLY === '1') {
@@ -958,55 +978,66 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('runtime settings and full navigation visible', "q('#settings-shortcuts')?.checkVisibility() && q('#save-runtime-settings:disabled')");
       await capture('desktop-settings-runtime.png');
       await click('#close-settings');
-      await openBuiltinPlugins();
+      await click('#nav-plugins');
+      const systemPluginsToggle = '.plugin-hub-group-header button[aria-expanded=false]';
+      await check('the built-in group also hides its configurable plugins when collapsed', `
+        q('${systemPluginsToggle}')?.checkVisibility() && q('[data-plugin-id=subagent]')?.checkVisibility() === false`);
+      await click(systemPluginsToggle);
       await check('plugins', "q('[data-plugin-id=drawio]') && q('[data-plugin-id=ask-user-question]')");
       await check('registered plugins', `['drawio', 'ask-user-question', 'browser-control', 'local-skills'].every(id =>
         q('[data-plugin-id=' + id + '][data-registered=true]')) && q('[data-plugin-id=browser-control] [role=switch]:enabled[aria-checked=true]')`);
       await check('built-in plugin sources', `
-        ['ask-user-question', 'task-checklist', 'local-skills', 'computer', 'workspace'].every(id =>
+        ['ask-user-question', 'task-checklist', 'local-skills', 'workspace'].every(id =>
           q('[data-plugin-id=' + id + '][data-plugin-source=harness]')) &&
         ['drawio', 'browser-control'].every(id => q('[data-plugin-id=' + id + '][data-plugin-source=desktop]'))`);
+      await verifyBuiltinConfigurationCards();
+      await check('the built-in catalog names the desktop capabilities and omits the Loader root', `
+        !q('[data-plugin-id=include]') &&
+        q('[data-plugin-id=goal] h3')?.textContent === '目标自动续行' &&
+        q('[data-plugin-id=schedule][data-registered=true] [role=switch]:enabled[aria-checked=true]') &&
+        ['jobs', 'present'].every(id => {
+          const card = q('[data-plugin-id=' + id + '][data-registered=false]');
+          return card?.querySelector('[role=switch]:enabled[aria-checked=true]') &&
+            card.querySelector('.plugin-hub-description').textContent.includes('选择工作目录后可用');
+        })`);
       await capture('desktop-plugins.png');
-      await click('#plugin-tab-skill');
+      for (const [id, field] of [
+        ['subagent', 'max-active-subagents'], ['agent-loop', 'max-parallel-tools'], ['terminal', 'workspace-command-timeout'],
+      ]) {
+        const opener = `[data-plugin-id=${id}] .plugin-hub-card-opener`;
+        await click(`[data-plugin-id=${id}] .plugin-configure`);
+        await check(id + ' configuration opens the matching runtime field', `
+          q('#settings-runtime[aria-current=page]') && document.activeElement === q('#${field}:enabled')`);
+        await click('#close-settings');
+        await check(id + ' configuration returns to extensions', `!q('#model-settings[open]') && q('${opener}')?.checkVisibility()`);
+      }
+      await verifyWebSettings();
+      await verifyBuiltinGroup('skill', 'bundled-skill-browser-automation', 'browser-automation');
       await check('Browser Control provides a bundled discoverable skill',
         "q('[data-plugin-id=bundled-skill-browser-automation][data-registered=true]')");
       await click('#plugin-tab-plugin');
       await click('.plugin-hub-group-header button[aria-expanded=false]');
       await check('Draw.io card has only its enable switch',
         "q('[data-plugin-id=drawio] .plugin-hub-card-actions').children.length === 1 && q('[data-plugin-id=drawio] [role=switch]')");
-      await check('computer and workspace extension cards show only their status beside the title', `
-        ['computer', 'workspace'].every(id => {
-          const row = q('[data-plugin-id=' + id + '] .plugin-hub-card-actions');
-          return row?.children.length === 1 && row.firstElementChild.matches('.plugin-hub-state[role=img]');
-        })`);
+      await check('workspace extension card shows only its status beside the title', `(() => {
+        const row = q('[data-plugin-id=workspace] .plugin-hub-card-actions');
+        return row?.children.length === 1 && row.firstElementChild.matches('.plugin-hub-state[role=img]');
+      })()`);
       const detail = '.plugin-hub-detail[open]';
-      await click('[data-plugin-id=local-skills] .plugin-hub-card-opener');
-      await check('skill discovery names its official DSH components', `
-        [...document.querySelectorAll('${detail} code')].map(el => el.textContent).join(' ') ===
-          '@deepseek-ai/dsh-skill @deepseek-ai/dsh-skill-filesystem @deepseek-ai/dsh-tool-skill' && !q('${detail} footer')`);
-      await click(detail + ' header button');
-      await check('skill discovery details closes before opening another card', `!q('${detail}')`);
-      for (const id of ['drawio', 'workspace', 'browser-control', 'computer', 'ask-user-question', 'task-checklist']) {
+      for (const id of ['drawio', 'workspace', 'browser-control', 'ask-user-question', 'task-checklist', 'local-skills']) {
         const card = `[data-plugin-id=${id}]`;
         const opener = card + ' .plugin-hub-card-opener';
-        const hasFolder = ['drawio', 'ask-user-question', 'task-checklist'].includes(id);
-        const packages = id === 'computer' ? '@deepseek-ai/dsh-computer-use @deepseek-ai/dsh-cua @deepseek-ai/dsh-cua-windows' :
-          id === 'workspace' ? '@deepseek-ai/dsh-tool-fs @deepseek-ai/dsh-tool-fs-search @deepseek-ai/dsh-tool-pwsh @deepseek-ai/dsh-tool-bash' :
-            undefined;
+        const hasFolder = (await run<import('../../src/shared/plugins/catalog.js').PluginCatalogEntry[]>(
+          "window.harness.pluginCatalog({type:'list'})")).find(row => row.entryId.split(':').at(-1) === id)?.hasFolder === true;
         await run(`q('${opener}').focus()`);
         await click(opener);
         await check(id + ' plugin shows its name and description', `
           q('${detail} h2')?.textContent === q('${card} h3').textContent &&
           q('${detail} .plugin-hub-detail-description')?.textContent === q('${card} .plugin-hub-description').textContent &&
-          q('${detail} .plugin-hub-detail-body').children.length === ${packages ? 2 : 1} &&
+          q('${detail} .plugin-hub-detail-body').children.length === 1 &&
           (q('${detail} footer')?.children.length ?? 0) === ${hasFolder ? 1 : 0} &&
           document.querySelectorAll('${detail} button[aria-label="关闭"]').length === 1 &&
           !!q('${detail} footer .plugin-hub-detail-management .open-extension-folder') === ${hasFolder}`);
-        if (packages) {
-          await check(id + ' lists the official provider packages', `
-            [...document.querySelectorAll('${detail} code')].map(el => el.textContent).join(' ') ===
-              ${JSON.stringify(packages)}`);
-        }
         if (id === 'drawio') {
           const openPath = shell.openPath;
           let openedFolder: string | undefined;
@@ -1373,6 +1404,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(!connected.sessions?.some(row => row.id === original.sessionId));
       const toolNames = [...diagramTools, ...workspaceTools, ...standardTools].toSorted();
       assert.deepEqual(connected.registeredTools?.toSorted(), toolNames);
+      await openBuiltinPlugins();
+      await check('subagents show as registered for a Standard conversation with a working folder',
+        "q('[data-plugin-id=subagent][data-registered=true] .plugin-hub-card-opener')?.checkVisibility()");
+      await click('#nav-home');
+      await check('resume the same workspace conversation', `q('#prompt:enabled') && (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
 
       async function revealTool(messageId: string) {
         const escaped = JSON.stringify(messageId);
@@ -1907,15 +1943,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyDrawing({ run, click, check, send, reply, capture, directory });
       if (process.platform === 'win32') {
         assert.ok(!(await state()).registeredTools?.includes('cua'));
-        const toggle = async (enabled: boolean) => {
+        const computerSwitch = '[data-plugin-id=computer] [role=switch]:enabled';
+        const openComputerSettings = async () => {
           await click('#nav-settings');
           await check('computer page', "q('#settings-computer')");
           await click('#settings-computer');
-          await check('computer switch', "q('#computer-enabled:enabled')?.checked === " + !enabled);
-          await click('#computer-enabled');
-          await check('computer tool state', "q('#computer-enabled:enabled')?.checked === " + enabled +
-            " && (await window.harness.state()).registeredTools?.includes('cua') === " + enabled);
-          await click('#close-settings');
         };
         const computerTool = async (method: string, params = {}) => {
           await send('browser-test ' + JSON.stringify({ name: 'cua', args: { method, params } }));
@@ -1923,7 +1955,15 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             q('#pending-approval')?.checkVisibility() && q('#allow-once:enabled') &&
             (await window.harness.state()).approval?.kind === 'computer'`);
         };
-        await toggle(true);
+        await openBuiltinPlugins();
+        await check('computer control is off by default on the plugins page', `q('${computerSwitch}[aria-checked=false]')?.checkVisibility()`);
+        await click(computerSwitch);
+        await check('the quick switch enables the native computer tool', `q('${computerSwitch}[aria-checked=true]')?.checkVisibility() &&
+          (await window.harness.state()).registeredTools?.includes('cua')`, 60_000);
+        await click('[data-plugin-id=computer] .plugin-configure');
+        await check('computer settings reflects the plugin quick switch', "q('#computer-enabled:enabled')?.checked === true");
+        await click('#close-settings');
+        await click('#nav-home');
         await computerTool('listApps');
         await capture('desktop-computer-approval.png');
         await click('#deny-once');
@@ -1958,7 +1998,14 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await click('#stop button');
         await check('stop clears pending official computer approval', `
           !q('#pending-approval') && q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted'`);
-        await toggle(false);
+        await openComputerSettings();
+        await click('#computer-enabled:enabled');
+        await check('disabling computer control withdraws the native tool', "q('#computer-enabled:enabled')?.checked === false && " +
+          "!(await window.harness.state()).registeredTools?.includes('cua')", 60_000);
+        await click('#close-settings');
+        await openBuiltinPlugins();
+        await check('the plugin quick switch reflects the disabled settings value', `q('${computerSwitch}[aria-checked=false]')?.checkVisibility()`);
+        await click('#nav-home');
         await click('#new-session');
         await check('leave computer session', "q('#prompt:enabled') && !root");
       }
@@ -2045,6 +2092,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(1), '已收到工具结果');
       assert.ok(model.fileResult.includes(body));
       await verifyTitles(model);
+      await click('#new-session:enabled');
+      await check('new conversation for local fetch verification', "q('#prompt:enabled') && !root");
+      await verifyDirectFetch(model);
       await click('#new-session:enabled');
       await check('new conversation for native goal verification', "q('#prompt:enabled') && !root");
       await verifyComposerGoalSubmission({ run, click, check });

@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { ListToolsResultSchema, type Tool, type Prompt, type Resource } from '@modelcontextprotocol/sdk/types.js';
+import type { RuntimeMcpServer } from '../../node/plugins/mcp-profile.js';
 import type { Installed } from '../../node/plugins/store.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
 import {
@@ -144,7 +145,7 @@ async function withProbeConnection<T>(open: OpenProbe, parentSignal: AbortSignal
   return result;
 }
 
-export function createMcpProbe(servers: readonly Installed[], credentials: Credentials,
+export function createMcpProbe(servers: readonly RuntimeMcpServer[], credentials: Credentials,
   rules: readonly OutboundHeaderRule[], bundled?: { entry: Installed; connect(): Promise<Transport> }) {
   const entries = new Map(servers.map(entry => [entry.id, entry]));
   const grantKey = randomBytes(32);

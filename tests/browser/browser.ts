@@ -493,7 +493,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     for (const selector of ['#browserWebLinkTarget', '#browserHtmlLinkTarget']) {
       await check('explicit Google Chrome link choice', `q('${selector} option[value=chrome]')?.textContent === 'Google Chrome'`);
     }
-    const otherTools = (await run<import('../../src/shared/protocol.js').ModelInfo>('window.harness.modelInfo()'));
+    const otherTools = await run<string[]>("(await window.harness.state()).registeredTools.filter(name => name !== 'browser')");
     for (const enabled of [false, true]) {
       await check('browser control setting available', "q('#browser-control-toggle:enabled')");
       await click('#browser-control-toggle');
@@ -503,9 +503,8 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
         return q('#browser-control-toggle[aria-checked=${enabled}]:enabled') && session.registeredTools?.includes('browser') &&
           browser.embeddedAllowed === ${enabled} && browser.effective === '${enabled ? 'embedded' : 'chrome'}';
       })()`);
-      const current = await run<import('../../src/shared/protocol.js').ModelInfo>('window.harness.modelInfo()');
-      assert.equal(current.askEnabled, otherTools.askEnabled);
-      assert.equal(current.drawEnabled, otherTools.drawEnabled);
+      const current = await run<string[]>("(await window.harness.state()).registeredTools.filter(name => name !== 'browser')");
+      assert.deepEqual(current, otherTools);
     }
     await click('#browser-ask-download');
     await check('download prompt setting saved off', `q('#browser-ask-download[aria-checked=false]') &&
@@ -784,6 +783,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       ['ask-user-question', false], ['ask-user-question', true], ['browser-control', false], ['browser-control', true],
     ] as const) {
       await click('#nav-plugins');
+      await check('Harness loaded the extension card', `q('[data-plugin-id=${plugin}]')`);
       const group = '.plugin-hub-group-header button[aria-expanded=false]';
       if (await run<boolean>(`!!q(${JSON.stringify(group)})?.checkVisibility()`)) await click(group);
       const toggle = '[data-plugin-id=' + plugin + '] [role=switch]';
@@ -806,7 +806,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await click('#save-model');
     await check('model settings retain the browser plugin selection',
       "!q('#model-settings') && q('#prompt:enabled')");
-    assert.ok((await run<import('../../src/shared/protocol.js').ModelInfo>('window.harness.modelInfo()')).browserEnabled);
+    assert.ok(await run<boolean>("(await window.harness.state()).registeredTools?.includes('browser')"));
     await waitFor('page survives same connection', () => !page.isDestroyed() && view.getVisible());
     await click('[data-testid=toggle-workspace]');
     await waitFor('hide collapsed browser', () => !view.getVisible() && page.isAudioMuted());

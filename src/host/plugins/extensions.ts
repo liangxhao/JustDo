@@ -2,13 +2,13 @@ import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Context, Fiber } from '@deepseek-ai/cordis';
+import type { Context, Fiber, FiberState } from '@deepseek-ai/cordis';
 import { defineTool, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
+import type { RuntimeMcpServer } from '../../node/plugins/mcp-profile.js';
 import type { Installed } from '../../node/plugins/store.js';
 import { bundleComponents, bundlePath, readExtensionConfigurationManifest } from '../../node/plugins/bundle.js';
 import { extensionConfigurationForMount } from '../../node/plugins/extension-configuration.js';
@@ -44,6 +44,7 @@ export interface BundledMcpServer {
     read: (seq: number, tool: string, key: string) => ReturnType<typeof readView>): ReturnType<typeof readView>;
 }
 
+// Bound the catalog retained for the live tool registry.
 async function listMcpTools(client: Client, signal: AbortSignal) {
   const { items, truncated } = await listMcpCatalog(async cursor => {
     const response = await client.listTools({ cursor }, { timeout: 8000, signal });
@@ -53,7 +54,7 @@ async function listMcpTools(client: Client, signal: AbortSignal) {
   return items;
 }
 
-async function connect(ctx: Context, entry: Installed, timeout: number, credentials: Credentials,
+async function connect(ctx: Context, entry: RuntimeMcpServer, timeout: number, credentials: Credentials,
   rules: readonly OutboundHeaderRule[], disconnected: (id: string) => void, enableApps: boolean,
   bundled?: BundledMcpServer) {
   const client = new Client({ name: 'desktop-client', version: '1.0.0' }, {
@@ -260,14 +261,52 @@ async function disposeBundle(fibers: Fiber[]) {
   }
 }
 
-export async function registerExtensions(ctx: Context, entries: Installed[],
+/** Activate a snapshot owned by a single native Loader row. */
+export async function installImportedExtension(ctx: Context, item: Installed, root: string) {
+  const { bundle } = item;
+  if (!bundle) throw new Error('Missing installed extension directory');
+  const prefix = pathToFileURL(bundlePath(root, bundle)).href + '/';
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const parent = context.parentURL ?? '';
+      return next(specifier, parent.startsWith(prefix) && specifier.startsWith('@deepseek-ai/')
+        ? { ...context, parentURL: import.meta.url } : context);
+    },
+  });
+  ctx.effect(() => () => hooks.deregister(), 'desktop.pluginImports');
+  const fibers: Fiber[] = [];
+  try {
+    const file = (source: string) => bundlePath(root, bundle, source);
+    if (item.source === 'package.json') {
+      const manifest = JSON.parse(readFileSync(file('package.json'), 'utf8'));
+      const rows = bundleComponents(manifest, source => readFileSync(file(source)));
+      for (const row of rows) {
+        if (!row.enabled) continue;
+        const location = row.path ? pathToFileURL(file(row.path)).href : row.name;
+        fibers.push(ctx.plugin(await importPlugin(location), row.config));
+      }
+    } else {
+      const config = extensionConfigurationForMount(readExtensionConfigurationManifest(root, item), item.configuration ?? {});
+      fibers.push(ctx.plugin(await importPlugin(pathToFileURL(file(item.source)).href),
+        Object.keys(config).length ? config : undefined));
+    }
+    const active = 2 satisfies FiberState.ACTIVE;
+    for (const fiber of fibers) {
+      await fiber.await();
+      if (fiber.state !== active) throw new Error('Extension component did not activate');
+    }
+  } catch (error) {
+    await disposeBundle(fibers);
+    throw error;
+  }
+}
+
+export async function registerExtensions(ctx: Context, entries: RuntimeMcpServer[],
   credentials: Credentials = {}, rules: readonly OutboundHeaderRule[] = [],
   timeout = runtimeSettingsDefaults.mcpToolTimeoutSeconds * 1000, localSkills?: LocalSkills,
   bundled: readonly BundledSkill[] = [], enableApps = true, bundledMcp?: BundledMcpServer) {
   const errors: string[] = [];
-  const skills = entries.filter(row => row.kind === 'skill');
-  const { listDiscoveredSkills, invalidSkills } = await installSkillTools(ctx, skills, localSkills, bundled);
-  errors.push(...invalidSkills);
+  const { listDiscoveredSkills } = await installSkillTools(ctx, localSkills, bundled);
   const appServices = new Map<string, Awaited<ReturnType<typeof connect>>>();
   const apps: PanelApp[] = [];
   const disconnectListeners = new Set<() => void>();
@@ -278,7 +317,7 @@ export async function registerExtensions(ctx: Context, entries: Installed[],
     if (index !== -1) apps.splice(index, 1);
     for (const listener of disconnectListeners) listener();
   }
-  async function mountMcp(entry: Installed, local?: BundledMcpServer) {
+  async function mountMcp(entry: RuntimeMcpServer, local?: BundledMcpServer) {
     try {
       return await connect(ctx, entry, timeout, credentials, rules, disconnected, enableApps, local);
     } catch {
@@ -288,61 +327,6 @@ export async function registerExtensions(ctx: Context, entries: Installed[],
   // Give built-in tools their stable public names before mounting importable bundles.
   const builtin = bundledMcp && await mountMcp(bundledMcp.entry, bundledMcp);
 
-  const roots: string[] = [];
-  if (entries.some(entry => entry.kind === 'plugin')) {
-    // Installed plugins share the Host's Harness packages, even in a packaged app.
-    const hooks = registerHooks({
-      resolve(specifier, context, next) {
-        const parent = context.parentURL ?? '';
-        return next(specifier, (parent.startsWith('data:') || roots.some(prefix => parent.startsWith(prefix))) &&
-          specifier.startsWith('@deepseek-ai/')
-          ? { ...context, parentURL: import.meta.url } : context);
-      },
-    });
-    ctx.effect(() => () => hooks.deregister(), 'desktop.pluginImports');
-  }
-  const plugins = new Map<string, Fiber[]>();
-  for (const item of entries.filter(entry => entry.kind === 'plugin')) {
-    const fibers: Fiber[] = [];
-    try {
-      if (item.bundle) {
-        const root = dirname(process.env.HARNESS_EXTENSIONS!);
-        roots.push(pathToFileURL(bundlePath(root, item.bundle)).href + '/');
-        const file = (source: string) => bundlePath(root, item.bundle!, source);
-        if (item.source === 'package.json') {
-          const manifest = JSON.parse(readFileSync(file('package.json'), 'utf8'));
-          const rows = bundleComponents(manifest, source => readFileSync(file(source)));
-          for (const row of rows) {
-            if (!row.enabled) continue;
-            const location = row.path ? pathToFileURL(file(row.path)).href : row.name;
-            fibers.push(ctx.plugin(await importPlugin(location), row.config));
-          }
-        } else {
-          const config = extensionConfigurationForMount(readExtensionConfigurationManifest(root, item), item.configuration ?? {});
-          fibers.push(ctx.plugin(await importPlugin(pathToFileURL(file(item.source)).href), Object.keys(config).length ? config : undefined));
-        }
-      } else {
-        const location = 'data:text/javascript;base64,' + Buffer.from(item.source).toString('base64');
-        fibers.push(ctx.plugin(await importPlugin(location)));
-      }
-      plugins.set(item.id, fibers);
-    } catch {
-      errors.push(item.id);
-      await disposeBundle(fibers);
-    }
-  }
-  // A component can remain pending until a later component provides its services.
-  for (const [id, fibers] of plugins) {
-    try {
-      for (const fiber of fibers) {
-        await fiber.await();
-        if (fiber.state !== ctx.fiber.state) throw new Error('Extension component did not activate');
-      }
-    } catch {
-      errors.push(id);
-      await disposeBundle(fibers);
-    }
-  }
   const mcpEntries = entries.filter(entry => entry.kind === 'mcp');
   const connections = await Promise.all(mcpEntries.map(entry => mountMcp(entry)));
   for (const service of [builtin, ...connections]) {

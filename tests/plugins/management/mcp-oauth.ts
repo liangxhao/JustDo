@@ -134,9 +134,10 @@ export async function verifyMcpOAuth({ run, click, check, send, reply, restart, 
     await check('authorized MCP tools', "q('.edit-mcp:enabled') && (await window.harness.state()).registeredTools?.includes('mcp_local_echo')", 25000);
     await capture('desktop-oauth.png');
     assert.equal(redirects, 1);
-    const files = readdirSync(plugins).filter(name => name === 'extensions.json' || name.startsWith('mcp-auth-'));
-    assert.equal(files.length, 2);
-    const grants = files.map(name => readFileSync(resolve(plugins, name), 'utf8')).join('');
+    const files = readdirSync(plugins).filter(name => name.startsWith('mcp-auth-'));
+    assert.equal(files.length, 1);
+    const grants = [...files.map(name => readFileSync(resolve(plugins, name), 'utf8')),
+      readFileSync(resolve(directory, 'harness', 'extension-profile', 'cordis.patch.yml'), 'utf8')].join('');
     for (const token of [first, refresh, next]) assert.ok(!grants.includes(token));
     await delay(1250);
     await click('#nav-home');

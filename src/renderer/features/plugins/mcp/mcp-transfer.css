@@ -1,0 +1,222 @@
+.plugin-hub-detail.mcp-transfer {
+  width: min(calc(100% - 32px), 576px);
+}
+
+.plugin-hub-detail.mcp-transfer > header {
+  padding: 16px 24px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--primary) 11%, var(--surface-raised)), var(--surface-raised) 80%);
+}
+
+.mcp-transfer .extension-transfer-tabs {
+  gap: 4px;
+  margin: -4px 0 14px;
+}
+
+.mcp-transfer .extension-transfer-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 7px 7px 0 0;
+}
+
+.mcp-transfer .extension-transfer-tabs button:hover {
+  color: var(--foreground);
+}
+
+.mcp-transfer .extension-transfer-tabs button[aria-selected=true] {
+  color: var(--primary);
+  border-color: currentColor;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  font-weight: 600;
+}
+
+.mcp-transfer .extension-transfer-tabs svg,
+.mcp-transfer-export-actions svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mcp-transfer-panel:not([hidden]) {
+  display: grid;
+  gap: 12px;
+}
+
+.mcp-transfer-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 45%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 5%, transparent);
+  color: var(--primary);
+  text-align: start;
+}
+
+.mcp-transfer-file:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.mcp-transfer-file strong,
+.mcp-transfer-file small {
+  display: block;
+}
+
+.mcp-transfer-file strong {
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+.mcp-transfer-file small {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mcp-transfer-file svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mcp-transfer-file-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.mcp-transfer .transfer-json-label {
+  gap: 6px;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mcp-transfer .transfer-json-label textarea {
+  min-height: 104px;
+  font-weight: 400;
+}
+
+.mcp-transfer .mcp-transfer-note,
+.mcp-transfer .mcp-transfer-copy-status,
+.mcp-transfer .mcp-transfer-error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mcp-transfer .mcp-transfer-error {
+  color: var(--destructive);
+}
+
+.mcp-transfer-preview {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+
+.mcp-transfer-preview summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mcp-transfer-preview pre {
+  max-height: 190px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.mcp-transfer-results {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.mcp-transfer-results > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mcp-transfer-results h3 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mcp-transfer-results .extension-transfer-entries {
+  max-height: 214px;
+  overflow: auto;
+  margin: 2px 0 0;
+}
+
+.mcp-transfer-results .extension-transfer-entries li {
+  padding-inline: 2px;
+}
+
+.mcp-transfer-results .mcp-transfer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.mcp-transfer-summary small {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mcp-transfer-summary code {
+  border-radius: 4px;
+  padding: 1px 4px;
+  background: var(--surface-raised);
+  font-size: 10px;
+}
+
+.mcp-transfer-select-all,
+.mcp-transfer-export-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.mcp-transfer input[type=checkbox] {
+  flex: 0 0 auto;
+  accent-color: var(--primary);
+}
+
+.mcp-transfer .extension-transfer-controls,
+.mcp-transfer-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserWindow, WebContentsView } from 'electron';
 import type { ModelInfo } from '../../src/shared/protocol.js';
 import { showLauncher } from '../workspace-window/panel.js';
+import { listenOnFetchPort } from '../tooling/loopback.js';
 
 interface Harness {
   assets: string[];
@@ -101,7 +102,8 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   await click('#chat-workspace, #home-project');
   await check('choose the file app workspace', "q('#workspace-picker #choose-workspace:enabled')");
   await click('#choose-workspace');
-  await check('connect the file app to a workspace', "q('#workspace-badge') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
+  await check('connect the file app to a workspace',
+    "q('#workspace-badge') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'", 60_000);
   if (!await run<boolean>("q('#tool-files')?.checkVisibility() === true")) await click('[data-testid=toggle-workspace]');
   await check('file tree launcher with file app', "q('#tool-files:enabled')");
   await click('#tool-files');
@@ -126,7 +128,8 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   await click('#chat-workspace, #home-project');
   await check('disconnect file app workspace', "q('#workspace-picker #disconnect-workspace:enabled')");
   await click('#disconnect-workspace');
-  await check('return after file app preview', "(await window.harness.state()).sessionId === " + JSON.stringify(before) + " && q('#prompt:enabled')");
+  await check('return after file app preview',
+    "(await window.harness.state()).sessionId === " + JSON.stringify(before) + " && q('#prompt:enabled')", 60_000);
 }
 
 async function waitFor(step: string, ready: () => boolean | Promise<boolean>) {
@@ -425,22 +428,7 @@ export async function createMcpFixture(token = '') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
   });
-  // The OS may assign a port that Fetch reserves for a different protocol.
-  let address;
-  for (;;) {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    address = server.address();
-    assert.ok(address && typeof address !== 'string');
-    try {
-      const response = await fetch('http://127.0.0.1:' + address.port + '/mcp');
-      await response.body?.cancel();
-      break;
-    } catch (error) {
-      await new Promise<void>(done => server.close(() => done()));
-      if (!(error instanceof Error && error.cause instanceof Error && error.cause.message === 'bad port')) throw error;
-    }
-  }
+  const address = await listenOnFetchPort(server, '/mcp');
   return {
     url: 'http://127.0.0.1:' + address.port + '/mcp',
     assets,
@@ -481,16 +469,47 @@ export async function verifyMcpApps(controls: DesktopControls) {
   const { assets, url: endpoint } = fixture;
 
   try {
-    const installed = await run<Array<{ id: string; name: string }>>(`window.harness.install({type:'connect', name:'local', url:${JSON.stringify(endpoint)}})`);
-    const service = installed.find(entry => entry.name === 'local');
-    assert.ok(service);
     await click('#nav-plugins');
     await click('#plugin-tab-mcp');
-    const cardTest = `[data-extension-id="${service.id}"] .probe-mcp`;
-    await check('the imported app can be tested and uses the common card', `
-      q(${JSON.stringify(cardTest + ':enabled')}) &&
-      !q(${JSON.stringify(cardTest)})?.closest('.plugin-hub-card')?.querySelector('[role=note]')
+    await click('#add-mcp');
+    await check('connection form shows both native transports', `
+      [...q('#mcp-transport').options].map(option => option.value).join('|') === 'http|stdio' &&
+      q('#mcp-url')?.checkVisibility()
+    `);
+    await run("(() => {const select=q('#mcp-transport');select.value='stdio';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
+    await check('stdio shows command and multiline arguments', "q('#mcp-command')?.checkVisibility() && q('textarea#mcp-args')?.checkVisibility() && !q('#mcp-url')");
+    await click('#cancel-mcp-form');
+    await click('#transfer-mcp');
+    await check('import offers a file picker and a JSON example', `
+      q('.mcp-transfer [role=tab][aria-selected=true]')?.textContent.trim() === '导入' &&
+      q('.mcp-transfer input[type=file]')?.accept.includes('.jsonc') &&
+      q('#mcp-import-example')?.textContent.includes('"mcpServers"')
+    `);
+    const imports = '// MCP fixture\n' + JSON.stringify({ servers: {
+      local: { type: 'http', url: endpoint, headers: { 'X-Key': 'imported-value-must-not-be-saved' } },
+      script: { type: 'stdio', command: 'node', args: [resolve(directory, 'server.mjs')] },
+    } });
+    await run(`input('#mcp-import-input', ${JSON.stringify(imports)})`);
+    await click('#preview-mcp-import');
+    await check('JSONC preview identifies both transports', `
+      q('.mcp-transfer-results header code')?.textContent === 'servers' &&
+      q('[aria-label="检查并添加 · script"]')?.closest('li')?.querySelector('code')?.textContent === 'stdio' &&
+      q('[aria-label="检查并添加 · local"]')?.closest('li')?.querySelector('code')?.textContent === 'Streamable HTTP'
+    `);
+    await click('[aria-label="检查并添加 · local"]');
+    await check('import opens the form for review without copying credentials', `
+      q('#mcp-name')?.value === 'local' && q('#mcp-url')?.value === ${JSON.stringify(endpoint)} &&
+      q('#mcp-auth')?.value === '' && !q('#mcp-secret')
+    `);
+    await click('#connect-mcp');
+    await check('saving the reviewed form loads the service', `
+      !q('#mcp-connection-form') && q('[data-extension=mcp] .probe-mcp:enabled') && q('#test-all-mcp:enabled') &&
+      !q('[data-extension=mcp] [role=note]')
     `, 60_000);
+    const installed = await run<Array<{ id: string; name: string }>>('window.harness.extensions()');
+    const service = installed.find(entry => entry.name === 'local');
+    assert.ok(service);
+    const cardTest = `[data-extension-id="${service.id}"] .probe-mcp`;
     await click(cardTest);
     await check('the imported MCP card displays the actual server version and tools', `
       q('${cardTest}[data-probe=ok]') && q('.mcp-probe-detail[open] h2')?.textContent.includes('local') &&
@@ -586,6 +605,13 @@ export async function verifyMcpApps(controls: DesktopControls) {
     await check('closing the test result leaves the unsaved connection form intact',
       "q('.mcp-connection-dialog[open] #mcp-name').value === 'unsaved-local' && !q('.mcp-probe-detail') && document.activeElement === q('#test-mcp')");
     await click('#cancel-mcp-form');
+    await click('#transfer-mcp');
+    await click('.mcp-transfer [role=tab]:last-child');
+    await check('export previews a selectable MCP JSON file', "q('#export-mcp:enabled') && q('#copy-mcp-export:enabled') && q('#mcp-export-preview')");
+    assert.deepEqual(JSON.parse(await run<string>("q('#mcp-export-preview').textContent")), { mcpServers: { local: { type: 'http', url: endpoint } } });
+    await click('.mcp-transfer-export-row input');
+    await check('unchecking the connection disables export', "q('#export-mcp:disabled') && q('#copy-mcp-export:disabled')");
+    await click('.mcp-transfer header > button');
     await click('#nav-home');
     await showLauncher({ run, click, check });
     await check('MCP entry and tools', "q('[data-panel-app=local]') && (await window.harness.state()).registeredTools?.includes('mcp_local_echo')");

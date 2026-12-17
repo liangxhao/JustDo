@@ -32,7 +32,7 @@ await Promise.all([
       preload: 'src/main/preload/index.ts',
       'browser-recording-guest': 'src/main/preload/browser-recording-guest.ts',
     },
-    bundle: true, platform: 'node', external: ['electron'], outdir: 'dist', outExtension: { '.js': '.cjs' },
+    bundle: true, platform: 'node', external: ['electron', '@deepseek-ai/*'], outdir: 'dist', outExtension: { '.js': '.cjs' },
   }),
   bundle({
     entryPoints: ['src/main/ipc/app/terminal-pty.ts'], platform: 'node', bundle: true,

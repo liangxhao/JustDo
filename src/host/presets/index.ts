@@ -48,7 +48,7 @@ export interface PresetFeatures {
 export async function mountPresetFeatures(ctx: Context,
   options: { persistentShell?: PersistentShellMode; shellTimeoutMs?: number; defaultPreset?: PresetId; developerTools?: boolean } = {}): Promise<PresetFeatures> {
   ctx.baseUrl = import.meta.url;
-  await ctx.plugin(Loader);
+  if (!ctx.get('loader')) await ctx.plugin(Loader);
   ctx.loader.builtins.group = Group;
   ctx.loader.builtins.ptc = ptcRegistryPlugin;
   await mountPtcRuntime(ctx);

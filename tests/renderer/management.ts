@@ -489,6 +489,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('extension import offers a folder and a file', "q('.extension-import[open] #import-plugin-dir:enabled') && q('#import-plugin-file:enabled')");
     await click('#import-plugin-file');
     await registered('local_sample');
+    await check('the installed extension has a card without duplicating its runtime tool name', `
+      q('[data-extension=plugin] .plugin-hub-card-title')?.textContent === 'sample' &&
+      !q('.plugin-hub-content')?.textContent.includes('local_sample') && !q('[data-extension=plugin] .plugin-configure')`);
     await click('#plugin-tab-skill');
     await check('skill import on skill tab', "q('.plugin-hub-group-header #import-skill:enabled')?.textContent.trim() === '导入技能' && !q('#import-plugin')");
     await click('#import-skill');
@@ -502,8 +505,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await reply(3);
     assert.ok((await state()).messages.at(-2)?.text.includes('ABC963'));
     await click('#nav-plugins');
-    await check('a plugin without declared parameters shows only its details entry',
-      "q('[data-extension=plugin] .plugin-hub-card-opener') && !q('[data-extension=plugin] .plugin-configure')");
+    await check('installed', "q('[data-extension=plugin] .plugin-hub-card-opener')");
     await click('[data-extension=plugin] .plugin-hub-card-opener');
     await check('installed single-file plugin details omit the fingerprint and offer removal', `
       q('.plugin-hub-detail[open] h2')?.textContent === 'sample' &&
@@ -523,6 +525,21 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('MCP actions are ordered in the user group and built-ins can be tested', `
       [...document.querySelectorAll('.plugin-hub-group-header .extension-buttons button')].map(button => button.textContent.trim())
         .join('|') === '+ 自定义|导入 / 导出|全部测试' && q('#test-all-mcp:enabled') && !q('#import-plugin')`);
+    const drawio = '[data-plugin-id=drawio]';
+    await check('the MCP tab has Draw.io in the collapsed built-in group', `
+      q('${drawio} [data-app-icon=drawio]')?.checkVisibility() === false &&
+      !q('${drawio} [role=note]') &&
+      q('${drawio}')?.closest('.plugin-hub-group')?.querySelector('h2 strong')?.textContent === '系统内置'`);
+    await run("input('#plugin-hub-search','drawio')");
+    await check('the built-in Draw.io app matches MCP search', `
+      q('${drawio}')?.checkVisibility() && !q('.extension-manager .extension-empty')`);
+    await click(drawio + ' .plugin-hub-card-opener');
+    await check('built-in Draw.io opens its plugin information', `
+      q('.plugin-hub-detail[open] h2')?.textContent === 'Draw.io' &&
+      q('.plugin-hub-detail[open] .open-extension-folder') && !q('#mcp-connection-form')`);
+    await click('.plugin-hub-detail[open] header .plugin-hub-icon-button');
+    await run("input('#plugin-hub-search','')");
+    await check('clearing MCP search restores the collapsed list', `q('${drawio}')?.checkVisibility() === false`);
     await click('#transfer-mcp');
     await check('transfer opens in import mode with a single close button', `
       q('.mcp-transfer[open] h2')?.textContent === 'MCP 导入 / 导出' &&
@@ -544,7 +561,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await registered('mcp_local_echo');
     const originalService = (await run<import('../../src/shared/protocol.js').ExtensionInfo[]>('window.harness.extensions()')).find(e => e.kind === 'mcp')!;
     await run("input('#plugin-hub-search','LOCAL')");
-    await check('filtered MCP', "q('.edit-mcp')");
+    await check('filtered MCP', `q('.edit-mcp') && !q('${drawio}')`);
     await run("input('#plugin-hub-search','unmatched-mcp')");
     await check('no irrelevant servers in search', "!q('.edit-mcp') && q('#transfer-mcp:enabled')");
     await run("input('#plugin-hub-search','')");
@@ -611,7 +628,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     assert.ok(updated[0].description.endsWith('/updated'));
     if (token) {
       assert.ok(!JSON.stringify(updated).includes(token));
-      assert.ok(!readFileSync(resolve(plugins, 'extensions.json'), 'utf8').includes(token));
+      assert.ok(!readFileSync(resolve(directory, 'harness', 'extension-profile', 'cordis.patch.yml'), 'utf8').includes(token));
     }
     await click('[data-extension=mcp] [role=switch]');
     await registered('mcp_local_echo');
@@ -734,13 +751,26 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     if (await run<boolean>("!!q('.plugin-hub-detail[open]')")) await click('.plugin-hub-detail[open] header button');
     const skill = resolve(plugins, 'skill-package');
     mkdirSync(skill, { recursive: true });
-    writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\n---\nRead example.txt');
+    writeFileSync(resolve(skill, 'SKILL.md'), '---\nname: with-files\ndescription: Reads a local example\n---\nRead example.txt');
     writeFileSync(resolve(skill, 'example.txt'), 'Bundled example');
     await click('#plugin-tab-skill');
     await check('skill package controls', "q('#import-skill:enabled')");
     await click('#import-skill');
     await click('#import-skill-dir');
-    await check('skill directory installed', "q('#import-skill:enabled') && Array.from(document.querySelectorAll('[data-extension=skill] strong')).some(el=>el.textContent === 'with-files')");
+    await check('skill directory installed', "q('#import-skill:enabled') && q('[data-plugin-id=imported-skill-with-files] .plugin-hub-card-title')?.textContent === 'with-files'");
+    await click('#nav-home');
+    await click('#nav-settings');
+    await click('#settings-integrations');
+    const skillCard = '#model-settings [data-plugin-id=imported-skill-with-files]';
+    await check('tool integrations shows the imported skill', "q('" + skillCard + " .plugin-hub-card-title')?.textContent === 'with-files'");
+    await click(skillCard + ' .plugin-hub-card-opener');
+    await check('tool integrations can manage the imported skill', "q('.plugin-hub-detail[open] .open-extension-folder:enabled') && " +
+      "document.querySelectorAll('.plugin-hub-detail[open] .update-extension:enabled').length === 2 && " +
+      "q('.plugin-hub-detail[open] .remove-extension:enabled')");
+    await run("(() => {const confirm=window.confirm;window.confirm=()=>true;try{q('.remove-extension').click();}finally{window.confirm=confirm;}})()");
+    await check('removing an imported skill updates tool integrations', "q('#import-skill:enabled') && !q('" + skillCard + "')");
+    await click('#close-settings');
+    await click('#nav-plugins');
     await click('#plugin-tab-mcp');
     await check('remove MCP', "q('.edit-mcp')");
     await click('.edit-mcp');
@@ -750,6 +780,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       await run("window.harness.install({type:'remove',id:'" + item.id + "'})");
       await check('reconnect after removal', "q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
     }
+    await check('native skills disappear after removal', "q('#prompt:enabled') && !(await window.harness.state()).discoveredSkills?.some(row => row.managedId)");
     assert.deepEqual((await state()).registeredTools?.toSorted(), [
       'create_diagram', 'create_goal', 'get_goal', 'read_diagram', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
       'update_diagram', 'update_goal', 'web_fetch',

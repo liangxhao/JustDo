@@ -2,13 +2,13 @@ import { dirname } from 'node:path';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { connection, environment, scope } from '../../node/plugins/mcp.js';
-import type { Installed } from '../../node/plugins/store.js';
+import type { RuntimeMcpServer } from '../../node/plugins/mcp-profile.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
 import { oauthFetch } from './mcp-access.js';
 
-export type Credentials = Record<string, { scope: string; value: string }>;
+export type Credentials = Record<string, { scope: string; value: string; reference?: string }>;
 
-function prepareMcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
+function prepareMcpTransport(entry: RuntimeMcpServer, credentials: Credentials, signal: AbortSignal,
   rules: readonly OutboundHeaderRule[]) {
   const { source, stdio, auth } = connection({ type: 'connect', name: entry.name, url: entry.source,
     stdio: entry.stdio, auth: entry.auth, oauth: entry.oauth });
@@ -22,12 +22,20 @@ function prepareMcpTransport(entry: Installed, credentials: Credentials, signal:
     const python = stdio.command === 'python';
     const command = node ? process.execPath : python ? process.env.HARNESS_PYTHON : stdio.command;
     if (!command) throw new Error('Bundled Python is unavailable');
+    const savedValues = secret ? environment(secret) : undefined;
+    let credentialValues = savedValues;
+    if (entry.credentialEnvironment) {
+      credentialValues = Object.fromEntries(entry.credentialEnvironment.map(name => {
+        if (!savedValues || !Object.hasOwn(savedValues, name)) throw new Error('Missing MCP credentials');
+        return [name, savedValues[name]];
+      }));
+    }
     return {
       kind: 'stdio' as const,
       options: {
         command, args: python ? ['-B', '-X', 'utf8', '-u', ...stdio.args] : stdio.args,
         cwd: stdio.cwd || dirname(node || python ? stdio.args[0] : command),
-        env: secret ? environment(secret) : undefined,
+        env: entry.profileEnvironment ? { ...entry.profileEnvironment, ...credentialValues } : credentialValues,
       },
     };
   }
@@ -43,6 +51,7 @@ function prepareMcpTransport(entry: Installed, credentials: Credentials, signal:
       if (auth === 'Bearer') headers.set('Authorization', 'Bearer ' + secret);
       else headers.set(auth, secret);
     }
+    for (const [name, value] of Object.entries(entry.profileHeaders ?? {})) if (!headers.has(name)) headers.set(name, value);
     for (const { name, value } of outboundHeaders) if (!headers.has(name)) headers.set(name, value);
     if (authorized) {
       const body = init?.body === undefined && request?.body ? await request.text() : init?.body;
@@ -53,7 +62,7 @@ function prepareMcpTransport(entry: Installed, credentials: Credentials, signal:
   return { kind: 'http' as const, url: source, fetch: fetchEndpoint };
 }
 
-export function mcpTransport(entry: Installed, credentials: Credentials, signal: AbortSignal,
+export function mcpTransport(entry: RuntimeMcpServer, credentials: Credentials, signal: AbortSignal,
   rules: readonly OutboundHeaderRule[], responseBudget?: number) {
   const prepared = prepareMcpTransport(entry, credentials, signal, rules);
   return prepared.kind === 'stdio' ? new StdioClientTransport({

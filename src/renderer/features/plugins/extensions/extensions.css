@@ -30,8 +30,8 @@
 .extension-manager [role=alert], .plugin-hub-detail [role=alert] { color: var(--destructive); font-size: 13px; }
 
 .extension-warning { width: 14px; height: 14px; color: var(--destructive); flex: none; }
-.extension-manager .probe-mcp, .extension-manager .reconnect-mcp { color: var(--primary); }
-.extension-manager .probe-mcp[data-probe=unavailable], .extension-connection-status[data-probe-result=unavailable] { color: var(--destructive); }
+.plugin-hub-card .probe-mcp, .extension-manager :is(.reconnect-mcp, .probe-mcp-detail) { color: var(--primary); }
+.plugin-hub-card .probe-mcp[data-probe=unavailable] { color: var(--destructive); }
 .probe-mcp[data-probe=pending] svg, .probe-mcp-detail[data-probe=pending] svg { animation: extension-refresh .8s linear infinite; }
 @keyframes extension-refresh { to { transform: rotate(360deg); } }
 
@@ -78,23 +78,14 @@
 .extension-configuration-field button { flex: none; }
 .extension-configuration-field p { margin: 0; color: var(--text-secondary); font-size: 12px; }
 
-.extension-connection-form fieldset {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
-  gap: 12px;
-  min-width: 0;
-  margin: 0;
-  border: 0;
-  padding: 0;
-}
-.extension-connection-form label, .transfer-json-label {
+.transfer-json-label {
   display: grid;
   min-width: 0;
   gap: 4px;
   color: var(--text-secondary);
   font-size: 12px;
 }
-.extension-connection-form :is(input, select), .transfer-json-label textarea, .extension-filters :is(input, select) {
+.transfer-json-label textarea, .extension-filters :is(input, select) {
   display: block;
   min-width: 0;
   width: 100%;
@@ -107,25 +98,15 @@
   font-size: 13px;
 }
 .extension-filters select { width: auto; }
-.extension-connection-form :is(input, select):focus-visible,
 .transfer-json-label textarea:focus-visible, .extension-filters :is(input, select):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
-.extension-connection-form p {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.extension-connection-form [role=alert] { color: var(--destructive); }
 .extension-connection-status {
   margin: 0 0 12px;
   color: var(--text-secondary);
   font-size: 13px;
 }
-.extension-connection-status[data-probe-result=ok] { color: var(--primary); }
 .extension-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .extension-tools { margin-top: 16px; }
 .extension-tools h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
@@ -154,8 +135,6 @@
 }
 .mcp-auth-status button { margin-left: auto; color: var(--primary); white-space: nowrap; padding: 7px; }
 
-.mcp-transfer { width: min(calc(100% - 32px), 576px); }
-.mcp-transfer > header { padding: 16px 24px; background: var(--surface-raised); }
 .extension-transfer-tabs, .extension-transfer-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .extension-transfer-tabs { border-bottom: 1px solid var(--border); }
 .extension-transfer-tabs button {
@@ -164,7 +143,6 @@
   color: var(--text-secondary);
   font-size: 13px;
 }
-.extension-transfer-tabs button[aria-pressed=true] { color: var(--primary); border-color: currentColor; font-weight: 500; }
 .transfer-json-label textarea { resize: vertical; min-height: 90px; font-family: monospace; }
 .extension-transfer-entries { list-style: none; margin: 12px 0 0; padding: 0; }
 .extension-transfer-entries li {

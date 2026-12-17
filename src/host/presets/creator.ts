@@ -36,7 +36,7 @@ export async function mountCreatorInspection(ctx: Context) {
           'Create reviewable files in the selected working directory. Use the desktop Plugins page for user-reviewed installation and configuration.',
       });
       skill ??= bundledCreatorSkill();
-      await installSkillTools(scope, [], undefined, [skill], creatorReferenceTool);
+      await installSkillTools(scope, undefined, [skill], creatorReferenceTool);
     },
   };
   return ctx.plugin({

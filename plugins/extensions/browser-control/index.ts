@@ -11,6 +11,14 @@ import {
 
 type Invoke = (command: BrowserCommand, signal: AbortSignal, callId: string) => Promise<BrowserToolResult>;
 
+export const display = {
+  title: 'Browser Control',
+  description: {
+    en: 'Use the built-in browser or shared Chrome tabs with the user’s approval.',
+    zh: '经用户确认后操作内置浏览器或已共享的 Chrome 标签页。',
+  },
+};
+
 const text = { type: 'string' } as const;
 const ref = { ...text, description: 'Exact reference from the latest snapshot of this page.' } as const;
 const requiredRef = { ...ref, required: true } as const;

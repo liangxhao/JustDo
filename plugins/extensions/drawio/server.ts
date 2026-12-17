@@ -14,7 +14,8 @@ export const drawioAppMime = 'text/html;profile=mcp-app';
 const mark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#f08705"/>' +
   '<g fill="none" stroke="#fff" stroke-width="2"><path d="M16 12v6M8 22v-4h16v4"/><rect x="12" y="5" width="8" height="7" rx="1"/>' +
   '<rect x="4" y="22" width="8" height="6" rx="1"/><rect x="20" y="22" width="8" height="6" rx="1"/></g></svg>';
-const icons = [{ src: 'data:image/svg+xml,' + encodeURIComponent(mark), mimeType: 'image/svg+xml', sizes: ['32x32'] }];
+export const drawioIconSource = 'data:image/svg+xml,' + encodeURIComponent(mark);
+const icons = [{ src: drawioIconSource, mimeType: 'image/svg+xml', sizes: ['32x32'] }];
 const title = 'Draw.io';
 const empty = '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>';
 const attributes = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };

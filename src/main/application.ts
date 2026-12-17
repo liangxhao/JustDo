@@ -3,17 +3,20 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 
+import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
+import { drawioAppId, drawioUpdateTool } from '../../plugins/extensions/drawio/contracts.js';
 import { createDrawioHost } from './plugins/app/drawioHost.js';
 import { drawingControl } from './plugins/app/drawioControl.js';
 import { ExtensionStore } from './plugins/extensions/extensions.js';
+import { SkillFiles } from './plugins/extensions/skill-files.js';
 import { CommandMode, CommandSandboxChannel, isCommandMode } from '../shared/security/command-sandbox.js';
 import { loadCommandSandbox } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
-import { type AnswerItem, Channel, type Command, isPermissionMode,
+import { type AnswerItem, Channel, type Command, type ExtensionChange, isPermissionMode,
   maxMcpProbeResourceUriLength, type McpProbe, mcpProbeResourceGrantLength, type McpProbeResourceResult, type ModelChange, type Reply, SendReceipt, SessionInspection,
   type SessionView, Status, SteerReceipt, type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
@@ -27,6 +30,7 @@ import { WorktreeChannel, type WorktreeProblem, type WorktreeStartRequest, type 
 import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
 import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
   type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
+import { PluginCatalogChannel, type PluginCatalogAction } from '../shared/plugins/catalog.js';
 import { WebFetchMode, WebSearchSettingsChannel } from '../shared/plugins/web-search.js';
 import { loadWebSearchSettings } from './plugins/web-search/settings.js';
 import { Attachments, previewLocalFile } from './cowork/attachments.js';
@@ -100,6 +104,7 @@ let workspaceGeneration = 0;
 let subtaskOwner: { host: ChildProcess; sessionId: string; childId: string; watchId: string } | undefined;
 let workspaceAppAccess = false;
 let workspaceAppAccessVersion = 0;
+let drawioAvailable = false;
 let workspaceMcpAccess: AbortController | undefined;
 let syncFilesPreview: (() => void) | undefined;
 let closing = false;
@@ -108,6 +113,7 @@ let pendingExecution = false;
 let models: ModelProfile;
 let workspaceHistory: Awaited<ReturnType<typeof loadWorkspaceHistory>>;
 let extensions: ExtensionStore;
+let skillFiles: SkillFiles;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let commandSandbox: Awaited<ReturnType<typeof loadCommandSandbox>>;
@@ -116,10 +122,11 @@ let webSearchSettings: Awaited<ReturnType<typeof loadWebSearchSettings>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
 let outboundHeaderPolicy: ReturnType<typeof createOutboundHeaderPolicy>;
 let editor: ReturnType<typeof createDrawioHost> | undefined;
+let availableTools: readonly string[] = [];
 
 function refreshOutboundHeaderPolicy() {
   outboundHeaderPolicy = createOutboundHeaderPolicy(outboundHeaders.policy(),
-    loadExtensionHeaderPolicies(layout.root, extensions.filename));
+    loadExtensionHeaderPolicies(layout.root, layout.plugins, () => extensions.records()));
 }
 
 function withBrand(state: SessionView): Snapshot {
@@ -148,6 +155,10 @@ function closeSubtaskView() {
 }
 
 function forward(state: Snapshot) {
+  availableTools = state.registeredTools ?? [];
+  const drawingAvailable = state.apps?.some(app => app.id === drawioAppId) ?? false;
+  const drawingChanged = drawingAvailable !== drawioAvailable;
+  drawioAvailable = drawingAvailable;
   workspaceRun = state.runId;
   pendingExecution = !!(state.runId || state.hasRunningAgentTerminals || state.sessions?.some(row => row.running) ||
     state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
@@ -175,7 +186,7 @@ function forward(state: Snapshot) {
     workspaceAppAccess = appAccess;
     workspaceAppAccessVersion++;
     ui?.syncAccess();
-  }
+  } else if (drawingChanged) ui?.syncAccess();
   terminal?.sync(state.sessionId);
   syncBrowser(state.sessionId);
   side.sync(state.sessionId);
@@ -250,8 +261,10 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     HARNESS_DSH_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'dsh-skills') : resolve(app.getPath('home'), '.dsh', 'skills'),
     HARNESS_AGENTS_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'agent-skills')
       : resolve(app.getPath('home'), '.agents', 'skills'),
-    HARNESS_EXTENSIONS: temporary ? undefined : extensions.filename };
-  if (temporary) Object.assign(env, { HARNESS_WORKSPACE: '', HARNESS_ASK: '0', HARNESS_DRAWIO: '0', HARNESS_BROWSER: '0', HARNESS_TODO: '0' });
+    HARNESS_MANAGED_SKILLS: temporary ? undefined : resolve(layout.harness, 'skills'),
+    HARNESS_PLUGIN_PROFILE: temporary ? undefined : resolve(layout.harness, 'extension-profile'),
+    HARNESS_PLUGIN_ASSETS: temporary ? undefined : layout.plugins };
+  if (temporary) env.HARNESS_WORKSPACE = '';
   for (const key of ['SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'PATH', 'PATHEXT', 'NODE_EXTRA_CA_CERTS']) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -262,14 +275,15 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
       env.HARNESS_PYTHON = python.executable;
     }
   }
-  const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions'];
-  if (!temporary) targets.push(...extensions.enabledHttpEndpoints());
+  const mcp = temporary ? undefined : extensions.mcpBootstrap();
+  const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions', ...(mcp?.endpoints ?? [])];
   const webSearch = temporary ? undefined : webSearchSettings.launch();
   if (webSearch?.search) targets.push(webSearch.search.endpoint);
   if (webSearch?.fetch?.kind === WebFetchMode.Service) targets.push(webSearch.fetch.endpoint);
   const bootstrap = {
     webSearch,
-    credentials: temporary ? {} : extensions.credentials(),
+    credentials: mcp?.credentials ?? {},
+    mcpCredentials: mcp?.mcpCredentials,
     outboundHeaders: [...new Set(targets)].flatMap(target => {
       const headers = outboundHeaderPolicy.headers(target);
       return headers.length ? [{ target, headers }] : [];
@@ -342,8 +356,8 @@ function launch() {
       return;
     }
     if ('deviceJob' in state) {
-      if (state.kind === 'drawio' ? selected.env.HARNESS_DRAWIO === '1' :
-          state.kind === 'browser' && selected.env.HARNESS_BROWSER === '1') void jobs.handle(child, state);
+      if (state.kind === 'drawio' ? availableTools.includes(drawioUpdateTool) :
+          state.kind === 'browser' && availableTools.includes(browserToolName)) void jobs.handle(child, state);
       return;
     }
     jobs.sync(child, state);
@@ -406,6 +420,10 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 
 async function connectRenderer() {
   let activeMcpAppCalls = 0;
+  function requireIdleIntegrations() {
+    if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+  }
+
   proxies.connect(listen, reconfigure);
   connectApplication(listen, layout, () => models.launch(layout.harness)?.directory, testing);
   listen(ApplicationChannel.Usage, async (sessionId, days) => {
@@ -442,7 +460,7 @@ async function connectRenderer() {
   });
   listen(RuntimeSettingsChannel, async input => {
     if (input !== undefined) await reconfigure(() => {
-      if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      requireIdleIntegrations();
       if (runtimeSettings.current().mcpAppsEnabled && input && typeof input === 'object' &&
           'mcpAppsEnabled' in input && input.mcpAppsEnabled === false && !confirmDiscardDrawings()) return false;
       return runtimeSettings.save(input);
@@ -452,7 +470,7 @@ async function connectRenderer() {
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(WebSearchSettingsChannel, async input => {
     if (input !== undefined) await reconfigure(() => {
-      if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      requireIdleIntegrations();
       if (!confirmDiscardDrawings()) throw new Error('Unsaved drawing');
       return webSearchSettings.save(input);
     });
@@ -530,7 +548,7 @@ async function connectRenderer() {
     chromeDevToolsEntry: resolve(__dirname, '../node_modules', chromeDevToolsPackageEntry),
     nodePath: hostNode, packaged: app.isPackaged,
     registerNativeHost: !testing && !app.commandLine.hasSwitch('user-data-dir'),
-    enabled: () => models.info().browserEnabled,
+    enabled: () => availableTools.includes(browserToolName),
     maxTabs: () => preferences.browserTabLimit(),
     language: () => preferences.language(),
     withdraw: ticket => jobs.withdraw(ticket),
@@ -556,7 +574,7 @@ async function connectRenderer() {
     directory: () => models.workspace,
     owner: () => workspaceSession,
     drawing: editor,
-    drawingEnabled: () => !closing && models.drawEnabled && runtimeSettings.current().mcpAppsEnabled,
+    drawingEnabled: () => !closing && drawioAvailable && runtimeSettings.current().mcpAppsEnabled,
     accessVersion: () => workspaceAppAccess ? workspaceAppAccessVersion : null,
     async load({ sessionId, appId, tool, seq, resultId, file }) {
       const child = host;
@@ -766,7 +784,7 @@ async function connectRenderer() {
   });
   listen(Channel.Detach, token => {
     if (typeof token !== 'string') throw new Error('Invalid attachment');
-    attachments.discard(token);
+    return attachments.discard(token);
   });
   listen(Channel.PreviewAttachmentDraft, async (sessionId, token) => {
     if (typeof token !== 'string') throw new Error('Invalid attachment');
@@ -970,15 +988,47 @@ async function connectRenderer() {
     if (typeof enabled !== 'boolean' || (enabled && process.platform !== 'win32')) throw new Error('Invalid option');
     await reconfigure(async () => {
       if (enabled === computerEnabled) return false;
+      requireIdleIntegrations();
+      if (!confirmDiscardDrawings()) return false;
       await writeDocument(resolve(layout.settings, 'computer.json'), JSON.stringify({ enabled }));
       computerEnabled = enabled;
       return true;
     });
+    if (computerEnabled === undefined) throw new Error('Unreadable computer settings');
     return { enabled: computerEnabled };
   });
   listen(Channel.ModelInfo, modelInfo);
-  listen(Channel.Extensions, () => extensions.list());
-  listen(Channel.OpenExtensionFolder, id => extensions.openFolder(id));
+  const listExtensions = () => [...extensions.list(), ...skillFiles.list()];
+  listen(Channel.Extensions, listExtensions);
+  listen(PluginCatalogChannel, async input => {
+    const action = input as PluginCatalogAction;
+    if (action?.type !== 'list' && (action?.type !== 'setEnabled' || typeof action.entryId !== 'string' ||
+        !action.entryId || action.entryId.length > 512 || typeof action.enabled !== 'boolean')) throw new Error('Invalid plugin action');
+    const current = host;
+    if (closing || !current?.connected) return [];
+    if (action.type === 'setEnabled') {
+      await reconfigure(async () => {
+        requireIdleIntegrations();
+        if (!confirmDiscardDrawings()) return false;
+        await requestReply(current, { type: 'pluginCatalog', action });
+        return true;
+      });
+      return [];
+    }
+    const reply = await requestReply(current, { type: 'pluginCatalog', action });
+    return host === current && 'state' in reply ? reply.pluginCatalog ?? [] : [];
+  });
+  listen(Channel.OpenExtensionFolder, async id => {
+    const local = await skillFiles.openFolder(id);
+    if (local !== undefined) return local;
+    if (await extensions.openFolder(id)) return true;
+    const current = host;
+    if (typeof id !== 'string' || !id || id.length > 512 || !current?.connected || closing) return false;
+    const result = await requestReply(current, { type: 'pluginCatalog', action: { type: 'folder', entryId: id } });
+    if (host !== current || !('state' in result) || !result.pluginFolder ||
+        !statSync(result.pluginFolder, { throwIfNoEntry: false })?.isDirectory()) return false;
+    return await shell.openPath(result.pluginFolder) === '';
+  });
   async function inspectMcp(id: unknown, resource?: { uri: string; grant: string }) {
     const child = host;
     if (typeof id !== 'string' || !id || id.length > 512 || !child?.connected) return;
@@ -1007,21 +1057,20 @@ async function connectRenderer() {
     if ((change as { type?: unknown })?.type === 'cancelAuthorization') {
       cancelEpoch++;
       extensions.cancelAuthorization();
-      return extensions.list();
+      return listExtensions();
     }
     const epoch = cancelEpoch;
-    await reconfigure(() => {
+    await reconfigure(async () => {
       if ((change as { auth?: unknown })?.auth === 'OAuth' && epoch !== cancelEpoch)
         throw new Error('Authorization cancelled');
-      const settingsChange = change as { type?: unknown; id?: unknown };
-      if (settingsChange?.type === 'configure' && extensions.list().some(item =>
-        item.kind === 'plugin' && item.id === settingsChange.id && item.enabled)) {
-        if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
+      const settings = change as { type?: unknown; id?: unknown } | undefined;
+      if (settings?.type === 'configure' && extensions.records().some(item => item.id === settings.id && item.enabled)) {
+        requireIdleIntegrations();
         if (!confirmDiscardDrawings()) throw new Error('Unsaved drawing');
       }
-      return extensions.change(win, change);
+      return await skillFiles.change(win, change as ExtensionChange) ?? extensions.change(win, change);
     });
-    return extensions.list();
+    return listExtensions();
   });
   listen(Channel.Approve, async payload => {
     const { runId, id, allow } = (payload ?? {}) as { runId: string; id: string; allow: boolean };
@@ -1249,8 +1298,6 @@ async function start(test?: DesktopTest) {
     if (!test && process.env[key] !== undefined) config[key] = process.env[key];
     delete process.env[key];
   }
-  if (Object.keys(config).length && process.env.HARNESS_BROWSER !== undefined) config.HARNESS_BROWSER = process.env.HARNESS_BROWSER;
-  delete process.env.HARNESS_BROWSER;
   const evidence = resolve(__dirname, '../build/tests');
   if (test) mkdirSync(evidence, { recursive: true });
   layout = dataPaths(test ? mkdtempSync(resolve(evidence, '验收 profile-')) : appRoot);
@@ -1284,7 +1331,8 @@ async function start(test?: DesktopTest) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') computerEnabled = false;
   }
   preferences = new PreferenceStore(layout.settings, testing);
-  extensions = new ExtensionStore(layout.plugins, testing, () => preferences.language());
+  extensions = new ExtensionStore(layout.plugins, resolve(layout.harness, 'extension-profile'), testing, () => preferences.language());
+  skillFiles = new SkillFiles(resolve(layout.harness, 'skills'), testing ? layout.plugins : undefined);
   refreshOutboundHeaderPolicy();
   const defaultWorkspace = prepareDefaultWorkspace(test ? layout.root : app.getPath('home'));
   workspaceHistory = await loadWorkspaceHistory(layout.settings, defaultWorkspace);

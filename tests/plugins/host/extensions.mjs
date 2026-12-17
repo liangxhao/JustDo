@@ -19,6 +19,7 @@ import SessionData from '@deepseek-ai/dsh-session-data-persisted';
 import SessionStore from '@deepseek-ai/dsh-session-store';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
+import { createScope, scopeOf } from '@deepseek-ai/dsh-scope';
 import { browserAutomationSkill } from '../../../plugins/extensions/browser-control/skills/browser-automation.ts';
 
 const repo = join(import.meta.dirname, '../../..');
@@ -26,6 +27,8 @@ const output = await build({
   stdin: {
     contents: "export * from './src/host/plugins/extensions.ts';export * from './src/host/plugins/mcp-probe.ts';" +
       "export * from './src/node/plugins/bundle.ts';" +
+      "export * from './src/node/plugins/skill-files.ts';" +
+      "export * from './src/node/plugins/mcp-profile.ts';" +
       "export * from './src/node/plugins/mcp.ts';export * from './src/host/plugins/mcp-history.ts';" +
       "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';" +
       "export { installBrowser } from './plugins/extensions/browser-control/index.ts';" +
@@ -42,11 +45,11 @@ const hook = registerHooks({
     return id === url ? { source: output.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { registerExtensions, readBundle, installBundle, connection, credential, scope, readView, appResultIdentity,
-  installBrowser, installLocalSkills, mountCreatorInspection,
+const { registerExtensions, installImportedExtension, readBundle, installBundle, connection, credential, scope, readView, appResultIdentity,
+  installBrowser, importSkill, listInstalledSkills, removeSkill, installLocalSkills, mountCreatorInspection,
   connectDrawioServer, drawioCreateParameters, drawioAppId, drawioAppServer, drawioAppResource,
   drawioCreateTool, drawioManualTool, drawioFileTool, drawioUpdateTool, drawioUpdateViewKey, drawioCanvas,
-  latestDrawioView } = await import(url);
+  latestDrawioView, readMcpEntries, readRuntimeMcpEntries } = await import(url);
 hook.deregister();
 
 async function fixture(t) {
@@ -66,19 +69,16 @@ async function fixture(t) {
   return { ctx, path: scratch.path };
 }
 const signal = new globalThis.AbortController().signal;
-const probeSessionId = 'session-probe';
+const probeSessionId = 'test-session';
 
-test('official local skills refresh on selection and preserve imported skill ownership', async t => {
+test('the official filesystem registry discovers imported skills and refreshes after their files change', async t => {
   const { ctx, path } = await fixture(t);
   const userSkills = join(path, 'local skills');
   const workspace = join(path, 'checkout');
   const projectSkills = join(workspace, '.agents', 'skills');
-  const provider = await installLocalSkills(ctx, userSkills, workspace, join(path, 'dsh', 'skills'));
-  const imported = {
-    id: 'imported-skill', name: 'shared', description: 'Imported description', kind: 'skill',
-    source: 'Approved snapshot', enabled: true, materials: { 'sample.txt': 'Approved reference' },
-  };
-  const { listDiscoveredSkills } = await registerExtensions(ctx, [imported], {}, [], undefined, provider);
+  const managedSkills = join(path, 'managed', 'skills');
+  const provider = await installLocalSkills(ctx, userSkills, workspace, join(path, 'dsh', 'skills'), managedSkills);
+  const { listDiscoveredSkills } = await registerExtensions(ctx, [], {}, [], undefined, provider);
   const load = name => ctx.tools.get('skill').execute({ name }, { signal });
   const material = (name, file) => ctx.tools.get('read_skill_file').execute({ name, file }, { signal });
   const create = (root, name, description, text, extra = '') => {
@@ -90,6 +90,9 @@ test('official local skills refresh on selection and preserve imported skill own
   };
 
   assert.deepEqual(await listDiscoveredSkills(), []);
+  const imported = create(path, 'shared', 'Imported description', 'Approved snapshot');
+  writeFileSync(join(imported, 'sample.txt'), 'Approved reference');
+  importSkill(managedSkills, imported, true);
   create(userSkills, 'shared', 'Local shadow', 'Outside the approved snapshot');
   create(userSkills, 'report', 'Shared report', 'Shared instructions');
   create(userSkills, 'hidden', 'Hidden skill', 'Hidden instructions', 'disable-model-invocation: true');
@@ -99,7 +102,8 @@ test('official local skills refresh on selection and preserve imported skill own
   const outside = create(path, 'other', 'Outside skill', 'Outside instructions');
   symlinkSync(outside, join(projectSkills, 'other'), 'junction');
 
-  assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Project report' }]);
+  const managed = { name: 'shared', description: 'Imported description', managedId: 'imported-skill-shared' };
+  assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Project report' }, managed]);
   assert.deepEqual((await ctx.skills.list()).find(entry => entry.name === 'shared')?.description, 'Imported description');
   assert.match((await load('shared')).content, /Approved snapshot/);
   assert.equal(await material('shared', 'sample.txt'), 'Approved reference');
@@ -111,21 +115,50 @@ test('official local skills refresh on selection and preserve imported skill own
   await assert.rejects(load('other'), /unknown or no longer available/);
 
   unlinkSync(join(project, 'SKILL.md'));
-  assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Shared report' }]);
+  assert.deepEqual(await listDiscoveredSkills(), [{ name: 'report', description: 'Shared report' }, managed]);
   assert.equal((await load('report')).content, 'Shared instructions');
+  writeFileSync(join(imported, 'SKILL.md'), '---\nname: shared\ndescription: Updated description\ndisable-model-invocation: true\n---\nUpdated instructions');
+  importSkill(managedSkills, imported, true, managed.managedId);
+  assert.deepEqual((await listDiscoveredSkills()).find(skill => skill.name === 'shared'),
+    { ...managed, description: 'Updated description', modelInvocable: false });
+  await assert.rejects(load('shared'), /not available for model invocation/);
+  removeSkill(managedSkills, managed.managedId);
+  assert.deepEqual((await listDiscoveredSkills()).find(skill => skill.name === 'shared'),
+    { name: 'shared', description: 'Local shadow' });
+  assert.equal((await load('shared')).content, 'Outside the approved snapshot');
+  symlinkSync(imported, join(managedSkills, 'shared'), 'junction');
+  assert.throws(() => removeSkill(managedSkills, managed.managedId), /Invalid installed skill/);
+  assert.match(readFileSync(join(imported, 'SKILL.md'), 'utf8'), /Updated instructions/);
 });
 
 test('the bundled browser skill loads through the native skill tool', async t => {
-  const { ctx } = await fixture(t);
+  const { ctx, path } = await fixture(t);
   const { name, description, content } = browserAutomationSkill;
-  const shadow = {
-    id: 'browser-skill-shadow', name, kind: 'skill', enabled: true,
-    description: 'Duplicate import', source: 'Imported instructions',
-  };
-  const { listDiscoveredSkills } = await registerExtensions(ctx, [shadow], {}, [], undefined,
-    undefined, [browserAutomationSkill]);
+  const managedSkills = join(path, 'managed', 'skills');
+  const source = join(path, 'shadow.md');
+  writeFileSync(source, `---\nname: ${name}\ndescription: Duplicate import\n---\nImported instructions`);
+  importSkill(managedSkills, source, false);
+  const provider = await installLocalSkills(ctx, join(path, 'user-skills'), undefined, undefined, managedSkills);
+  const { listDiscoveredSkills } = await registerExtensions(ctx, [], {}, [], undefined,
+    provider, [browserAutomationSkill]);
 
   assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
+  assert.equal((await ctx.tools.get('skill').execute({ name }, { signal })).content, content);
+  const [shadowed] = listInstalledSkills(managedSkills);
+  assert.deepEqual(shadowed, {
+    id: 'imported-skill-' + name, kind: 'skill', name, description: 'Duplicate import', enabled: true, canOpenFolder: true,
+  });
+
+  const preset = createScope(ctx, { preset: 'skill-override' });
+  const override = { name, description: 'Skill supplied by the current preset', content: 'Preset instructions', source: 'preset' };
+  preset.ctx.get('skills').register(override);
+  const scope = scopeOf(preset.ctx);
+  assert.deepEqual(await listDiscoveredSkills(scope), [{ name, description: override.description }]);
+  assert.equal((await ctx.skills.get(name, { scope })).content, override.content);
+  await preset.dispose();
+  assert.deepEqual(await listDiscoveredSkills(), [{ name, description, bundled: true }]);
+  removeSkill(managedSkills, shadowed.id);
+  assert.deepEqual(listInstalledSkills(managedSkills), []);
   assert.equal((await ctx.tools.get('skill').execute({ name }, { signal })).content, content);
 });
 
@@ -348,23 +381,19 @@ test('installed directory uses its own files and Harness packages, skill indexes
   installBundle(path, bundle, pack.files);
   const skill = join(path, 'skill');
   mkdirSync(join(skill, 'examples'), { recursive: true });
-  writeFileSync(join(skill, 'SKILL.md'), 'Read the sample');
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: demo\ndescription: A test skill\n---\nRead the sample');
   writeFileSync(join(skill, 'examples', 'sample.txt'), 'example data');
   writeFileSync(join(skill, '.env'), 'sensitive');
-  const prior = process.env.HARNESS_EXTENSIONS;
-  process.env.HARNESS_EXTENSIONS = join(path, 'extensions.json');
-  t.after(() => {
-    if (prior === undefined) delete process.env.HARNESS_EXTENSIONS;
-    else process.env.HARNESS_EXTENSIONS = prior;
-  });
-  const result = await registerExtensions(ctx, [
-    { kind: 'plugin', id: 'one', bundle, source: pack.source },
-    { ...readBundle(skill, true), name: 'demo', description: 'A test skill', id: 'two' },
-  ]);
+  const managedSkills = join(path, 'managed', 'skills');
+  importSkill(managedSkills, skill, true);
+  const provider = await installLocalSkills(ctx, join(path, 'user-skills'), undefined, undefined, managedSkills);
+  await installImportedExtension(ctx, { kind: 'plugin', id: 'one', bundle, source: pack.source }, path);
+  const result = await registerExtensions(ctx, [], {}, [], undefined, provider);
+  await result.listDiscoveredSkills();
   assert.deepEqual(result.extensionErrors, []);
   assert.equal(await ctx.tools.get('local_bundle').execute({}, { signal }), 'approved contents');
   const readMaterial = file => ctx.tools.get('read_skill_file').execute({ name: 'demo', file }, { signal });
-  assert.match((await ctx.tools.get('skill').execute({ name: 'demo' }, { signal })).content, /examples\/sample.txt/);
+  assert.equal((await ctx.tools.get('skill').execute({ name: 'demo' }, { signal })).content, 'Read the sample');
   assert.equal(await readMaterial('examples/sample.txt'), 'example data');
   await assert.rejects(readMaterial('../label.txt'));
   await assert.rejects(readMaterial('.env'));
@@ -398,14 +427,7 @@ test('offline bundle snapshots activate only enabled components with their confi
   assert.deepEqual(pack.rows.map(({ id, enabled }) => [id, enabled]), [['configured', true], ['disabled', false]]);
   const bundle = 'plugin-' + randomUUID();
   installBundle(path, bundle, pack.files);
-  const previous = process.env.HARNESS_EXTENSIONS;
-  process.env.HARNESS_EXTENSIONS = join(path, 'extensions.json');
-  t.after(() => {
-    if (previous === undefined) delete process.env.HARNESS_EXTENSIONS;
-    else process.env.HARNESS_EXTENSIONS = previous;
-  });
-  const { extensionErrors } = await registerExtensions(ctx, [{ kind: 'plugin', id: 'bundle', bundle, source: pack.source }]);
-  assert.deepEqual(extensionErrors, []);
+  await installImportedExtension(ctx, { kind: 'plugin', id: 'bundle', bundle, source: pack.source }, path);
   assert.equal(await ctx.tools.get('configured_provider').execute({}, { signal }), 'selected');
   writeFileSync(packageFile, JSON.stringify({ ...manifest, engines: { dsh: '4.0.0' } }));
   assert.throws(() => readBundle(folder, false), /requires a different Harness version/);
@@ -421,8 +443,7 @@ test('offline bundle snapshots activate only enabled components with their confi
   const failing = readBundle(folder, false);
   const second = 'plugin-' + randomUUID();
   installBundle(path, second, failing.files);
-  const failure = await registerExtensions(ctx, [{ kind: 'plugin', id: 'invalid-bundle', bundle: second, source: failing.source }]);
-  assert.deepEqual(failure.extensionErrors, ['invalid-bundle']);
+  await assert.rejects(installImportedExtension(ctx, { kind: 'plugin', id: 'invalid-bundle', bundle: second, source: failing.source }, path));
   assert.equal(ctx.tools.get('partial_provider'), undefined);
   assert.ok(ctx.tools.get('configured_provider'));
 });
@@ -438,8 +459,8 @@ const stdio = respond.toString() + `
   import { createInterface } from 'node:readline';
   for await (const line of createInterface({input: process.stdin})) {
     const request = JSON.parse(line);
-    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && !process.env.HARNESS_PLUGIN_PROFILE &&
-      !process.env.HARNESS_PRIVATE_FIXTURE;
+    const authorized = process.env.SAMPLE_TOKEN === 'fixture' && process.env.SAMPLE_MODE === 'literal-fixture' &&
+      !process.env.HARNESS_PLUGIN_PROFILE && !process.env.HARNESS_PRIVATE_FIXTURE && !process.env.UNDECLARED;
     if (request.id != null) {
       const reply = respond(request, authorized);
       if (request.method === 'tools/list' && !authorized) reply.result.tools = [];
@@ -463,9 +484,15 @@ test('stdio tools execute directly and are removed when the server exits', { tim
     else process.env.HARNESS_PRIVATE_FIXTURE = previous;
   });
   const options = { name: 'offline', stdio: { command: 'node', args: [file] }, auth: 'env' };
-  const entry = { ...connection(options), kind: 'mcp', id: 'one' };
-  const result = await registerExtensions(ctx, [entry],
-    { one: { scope: scope(entry), value: JSON.stringify({ SAMPLE_TOKEN: 'fixture' }) } });
+  const reference = 'MCP_' + 'a'.repeat(32);
+  const row = { id: 'one', name: '@deepseek-ai/dsh-mcp-manager/server', config: {
+    serverName: options.name, transport: 'stdio', command: options.stdio.command, args: options.stdio.args,
+    env: { SAMPLE_TOKEN: '${credential:' + reference + '_SAMPLE_TOKEN}', SAMPLE_MODE: 'literal-fixture' },
+  } };
+  const [entry] = readRuntimeMcpEntries([row]);
+  const result = await registerExtensions(ctx, [entry], { one: {
+    reference, scope: scope(entry), value: JSON.stringify({ SAMPLE_TOKEN: 'fixture', UNDECLARED: 'ignored' }),
+  } });
   assert.deepEqual(result.extensionErrors, []);
   const probe = await result.probeMcp('one', probeSessionId, signal);
   assert.equal(probe.status, 'ok');
@@ -603,15 +630,23 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   const base = 'http://127.0.0.1:' + server.address().port;
   const entry = (id, path = '/' + id, auth = 'Bearer') => ({ ...connection({ name: id, url: base + path, auth }), kind: 'mcp', id });
   const good = entry('good', '/good', 'X-MCP-Key'), bad = entry('redirect'), adjacent = entry('adjacent', '/good/adjacent');
+  const nativeRow = { id: 'native', name: '@deepseek-ai/dsh-mcp-manager/server', config: {
+    serverName: 'native', transport: 'streamable-http', url: base + '/native',
+    headers: { Authorization: 'Bearer ' + token, 'X-Route': 'literal-route' },
+  } };
+  const [native] = readRuntimeMcpEntries([nativeRow]);
+  assert.equal(readMcpEntries([nativeRow])[0].readOnly, true);
+  assert.ok(!JSON.stringify(readMcpEntries([nativeRow])).includes(token));
   const saved = credential({ secret: token }, good, undefined, text => JSON.parse(text));
   assert.throws(() => credential({}, { ...good, source: bad.source }, { ...good, encrypted: 'existing' }, () => ''));
   const { extensionErrors, appServices, probeMcp, readMcpProbeResource } = await registerExtensions(ctx, [
-    good, bad, adjacent, entry('changed'),
+    good, bad, adjacent, native, entry('changed'),
   ], {
     good: saved, redirect: { scope: scope(bad), value: token }, adjacent: { scope: scope(adjacent), value: token }, changed: saved,
   }, [
     { target: good.source, headers: [{ name: 'x-route', value: 'managed' }, { name: 'x-mcp-key', value: 'fallback' }] },
     { target: bad.source, headers: [{ name: 'x-route', value: 'managed' }] },
+    { target: native.source, headers: [{ name: 'x-route', value: 'fallback' }] },
   ]);
   assert.deepEqual(extensionErrors.sort(), ['changed', 'redirect']);
   const beforeProbe = seen.length;
@@ -720,5 +755,10 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   assert.ok(seen.some(req => req.path === '/redirect' && req.routing === 'managed'));
   assert.ok(seen.some(req => req.path === '/good/adjacent' && req.method === 'tools/list'));
   assert.ok(seen.filter(req => req.path === '/good/adjacent').every(req => req.routing === undefined));
-  assert.ok(seen.every(req => req.auth && ['/good', '/redirect', '/good/adjacent'].includes(req.path)));
+  const nativeProbe = await probeMcp('native', probeSessionId, signal);
+  assert.equal(nativeProbe.status, 'ok');
+  const nativeRequests = seen.filter(req => req.path === '/native');
+  assert.ok(nativeRequests.some(req => req.method === 'tools/list'));
+  assert.ok(nativeRequests.every(req => req.routing === 'literal-route'));
+  assert.ok(seen.every(req => req.auth && ['/good', '/redirect', '/good/adjacent', '/native'].includes(req.path)));
 });

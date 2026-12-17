@@ -1,12 +1,12 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import {
   extensionOutboundHeaderManifest, maxPolicyFileBytes, outboundHeaderManifestDigest,
   parseOutboundHeaderManifest,
 } from '../../../node/plugins/outbound-header-policy.js';
 import { bundlePath } from '../../../node/plugins/bundle.js';
-import { readExtensions } from '../../../node/plugins/store.js';
+import type { Installed } from '../../../node/plugins/store.js';
 import {
   matchOutboundHeaders, normalizeOutboundHeaderValue,
   type OutboundHeaderPolicyView, type OutboundHeaderRule,
@@ -71,10 +71,10 @@ function userFields(root: string): Record<string, unknown> | undefined {
   } catch { /* Optional local fields are unavailable until their source can be read safely. */ }
 }
 
-export function loadExtensionHeaderPolicies(root: string, catalog: string): ExtensionPolicy {
+export function loadExtensionHeaderPolicies(root: string, bundleRoot: string, read: () => Installed[]): ExtensionPolicy {
   const result: ExtensionPolicy = { rules: [], issues: [] };
-  let items: ReturnType<typeof readExtensions>;
-  try { items = readExtensions(catalog); }
+  let items: Installed[];
+  try { items = read(); }
   catch { return result; } // The Host reports invalid extension catalogs independently.
   let fields: Record<string, unknown> | undefined;
   let readFields = false;
@@ -89,7 +89,6 @@ export function loadExtensionHeaderPolicies(root: string, catalog: string): Exte
         return normalizeOutboundHeaderValue(String(value));
     }
   };
-  const bundleRoot = dirname(catalog);
   const bundles = items.flatMap(item =>
     item?.kind === 'plugin' && item.enabled === true && typeof item.bundle === 'string' &&
       typeof item.id === 'string' && typeof item.name === 'string'

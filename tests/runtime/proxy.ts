@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { app } from 'electron';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
+import { readExtensionProfile } from '../../src/node/plugins/extension-profile.js';
 import type { OutboundHeaderSettings } from '../../src/shared/network/outbound-headers.js';
 import type { ProxySettings } from '../../src/shared/network/proxy.js';
 import type { SpeechCatalog, SpeechCatalogAction } from '../../src/shared/speech/speech.js';
@@ -213,12 +214,11 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     const entry = (await run<Array<{ id: string; name: string }>>('window.harness.extensions()')).find(
       item => item.name === packageName);
     assert.ok(entry);
-    const catalog = resolve(layout.plugins, 'extensions.json');
-    const entries = () => JSON.parse(readFileSync(catalog, 'utf8')) as
-      Array<{ id: string; bundle?: string; enabled: boolean; outboundHeaderPolicyHash?: string }>;
+    const catalog = resolve(layout.harness, 'extension-profile', 'cordis.patch.yml');
+    const entries = () => readExtensionProfile(catalog);
     const bundle = entries().find(item => item.id === entry.id)?.bundle;
     assert.ok(bundle);
-    const manifest = resolve(catalog, '..', bundle, 'outbound-header-policy.json');
+    const manifest = resolve(layout.plugins, bundle, 'outbound-header-policy.json');
     const pluginSwitch = '[data-extension-id="' + entry.id + '"] [role=switch]';
     const switchState = (enabled: boolean) => 'q(' + JSON.stringify(pluginSwitch + '[aria-checked=' + JSON.stringify(String(enabled)) + ']:enabled') + ')';
     const hostReady = "(await window.harness.state()).status === 'ready'";

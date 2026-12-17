@@ -52,10 +52,6 @@ export interface ModelInfo {
   baseURL: string;
   model: string;
   hasKey: boolean;
-  askEnabled: boolean;
-  drawEnabled: boolean;
-  browserEnabled: boolean;
-  todoEnabled: boolean;
   assistants: import('./agents/assistants.js').Assistant[];
   assistantId?: string;
   workspace?: string;
@@ -74,13 +70,9 @@ export interface ModelInput {
   baseURL: string;
   model: string;
   apiKey?: string;
-  askEnabled?: boolean;
-  drawEnabled?: boolean;
-  todoEnabled?: boolean;
 }
 
 export type ModelChange = ModelInput | { type: 'activate' | 'remove'; id: string }
-  | { type: 'browserControl'; enabled: boolean }
   | import('./agents/assistants.js').AssistantChange | import('./providers/language-models.js').LanguageCatalogChange;
 
 export const MAX_ATTACHMENTS = 4;
@@ -116,6 +108,8 @@ export interface DiscoveredSkill {
   name: string;
   description: string;
   bundled?: true;
+  managedId?: string;
+  modelInvocable?: false;
 }
 
 export type TaskProgressItem = { content: string; status: 'pending' | 'in_progress' | 'completed' };
@@ -316,6 +310,7 @@ export interface ExtensionInfo {
   name: string;
   kind: 'plugin' | 'skill' | 'mcp';
   enabled: boolean;
+  readOnly?: true;
   description: string;
   version?: string;
   bundleComponents?: { id: string; name: string; enabled: boolean }[];
@@ -374,6 +369,7 @@ export type Command =
   | { type: 'selectPreset'; sessionId: string; preset: import('./cowork/presets.js').PresetId }
   | { type: 'presetCommand'; sessionId: string; line: string }
   | { type: 'configurationBarrier'; locked: boolean }
+  | { type: 'pluginCatalog'; action: import('./plugins/catalog.js').PluginCatalogHostAction }
   | { type: 'probeMcp'; appId: string; sessionId: string }
   | { type: 'readMcpProbeResource'; appId: string; sessionId: string; uri: string; grant: string }
   | { type: 'appView'; sessionId: string; appId: string; tool: string; seq?: number; resultId?: string; fileExtension?: string }
@@ -401,6 +397,8 @@ export type Command =
   | { type: 'close' };
 
 export interface Reply {
+  pluginCatalog?: import('./plugins/catalog.js').PluginCatalogEntry[];
+  pluginFolder?: string;
   schedule?: import('./cowork/schedules.js').ScheduleDocument;
   jobOutput?: import('./cowork/background.js').JobOutput;
   commandFeedback?: import('./cowork/presets.js').PresetCommandResult;

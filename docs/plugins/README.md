@@ -9,14 +9,17 @@
 | 插件页 | 来源与 Host 注册 | 行为 |
 | --- | --- | --- |
 | 交互问答 | `@deepseek-ai/dsh-user-questions` 和 `@deepseek-ai/dsh-tool-ask-user` | 模型调用 `ask_user_question`，窗口收集选择项或自由输入，再交还原工具执行 |
-| 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页按模型开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
+| 任务清单 | DeepSeek Harness 官方 `@deepseek-ai/dsh-tool-todo` | 随安装包提供。在插件页开启后，`todo_write` 记录多步骤任务及状态，结果在对话工具卡片显示 |
+| [子智能体](../features/chat.md#摘要定位与查找) | DeepSeek Harness 官方 `@deepseek-ai/dsh-subagent` 和 `@deepseek-ai/dsh-subagent-spawn-in-process` | Standard 会话选定工作目录后可通过 `subagent` 委派本地只读子任务。配置入口是「系统内置」卡片上的齿轮，进度见对话摘要 |
 | 本机技能发现 | DeepSeek Harness 官方 `@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-skill-filesystem` 和 `@deepseek-ai/dsh-tool-skill` | 打开主会话时发现本机和当前工作目录的技能。助手通过 `skill` 读取正文，并按需读取配套资料 |
 | [Browser Control](extensions/browser-control/README.md) | [本地工具](../../plugins/extensions/browser-control/index.ts) | 默认启用，开关对所有模型生效。统一注册 `browser` 和浏览器自动化技能，支持内置、Chrome 扩展和远程调试。网页动作逐次审批 |
 | [自动电脑操作](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
-| [网页搜索与获取](extensions/web-search/README.md) | DeepSeek Harness 官方 `dsh-tool-web` 和 `dsh-web-fetch-http` | 默认从本机读取给定网页，关键词搜索由用户配置服务 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [内置 MCP App](../../plugins/extensions/drawio/server.ts) | 在消息和侧栏编辑图表，处理工作目录的 `.drawio` 文件。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
 | [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循会话权限模式，默认逐次审批 |
 | [助手终端](../features/terminal.md#助手终端) | DeepSeek Harness 官方 Terminal Controller、Terminal Panel 和 Terminal Tools | 有工作目录且启用命令工具时，主会话可经授权创建独立终端。用户可在右侧「终端」查看、接管或交还 |
+| 文件交付工具 | DeepSeek Harness 官方 `dsh-tool-present` 和 `dsh-deliverable-file-references` | 有工作目录时，助手可标记本轮交付文件。关闭后仍可查看历史交付 |
+| 后台任务工具 | DeepSeek Harness 官方 `dsh-tool-jobs` | 关闭后暂停助手的查看、读取、停止工具和完成通知。命令仍可在后台执行，用户仍可在桌面查看和停止 |
+| [任务调度工具](../features/schedules.md) | DeepSeek Harness 官方 `dsh-tool-schedule` | 开关控制助手管理计划的工具。定时任务页中的管理、触发和记录继续由调度服务处理 |
 
 `@deepseek-ai/dsh-tools` 提供工具服务，`@deepseek-ai/dsh-tool-registry-native` 负责原生工具注册。模型服务需支持流式工具调用。发送答案时校验当前执行、问题批次、选项和单选或多选约束。插件页收到问答时提供返回对话入口。每道题可以回答或显式跳过，未处理的题目会阻止提交。主动跳过按 Harness 空选项约定返回。停止执行会取消待回答的问题。
 
@@ -26,25 +29,33 @@ DeepDesk 通过宿主提供工作目录、审批界面和 MCP 接入。随本应
 
 ## 管理工具
 
-勾选状态表示已保存的配置。每次创建或恢复会话后，Host 通过 `ctx.tools.getAll(handle.agent)` 获取当前 Agent 作用域中的工具名称。插件页按实际结果标注注册状态，并列出没有专用卡片的其他已注册工具。列表在会话打开时更新。
+扩展页从 Harness Loader 的原生目录读取条目、状态和官方插件文案，并隐藏用于装载 profile 的 `include` 根节点。目标自动续行对应原生续行驱动。可编辑条目由 `pluginManager.listPlugins()` 标识，启停通过 Harness 的插件管理器写入 profile。当前会话能调用的工具由 Harness 按预设和工作目录独立确定。
 
-在设置中连接模型后，可在空闲时切换交互问答、任务清单和绘图。Browser Control 的开关对所有模型生效。应用保存配置并重启 Host，恢复同一会话。关闭插件同时移除相应的工具注册和系统提示。关闭绘图前会检查未保存的画布。由环境变量指定模型时，模型级开关随连接配置只读。
+在设置中连接模型后，可在空闲时切换交互问答、任务清单、绘图、Browser Control、文件交付、后台任务和任务调度工具。文件交付、后台任务和任务调度工具默认开启。未选择工作目录时仍可保存文件交付和后台任务工具的开关，选定目录后按已保存的设置加载。启停对使用同一个 Harness 插件 profile 的会话生效。更改需要重新加载 Host 时，桌面恢复原会话并重新读取目录。有未保存的画布时先确认再重新加载。
 
-「子智能体」「网页搜索与获取」「Agent 循环」「终端」和「自动电脑操作」的卡片都位于「系统内置」。点击卡片查看详情，点击齿轮打开对应参数。Windows 的「自动电脑操作」还提供快捷开关，与设置页共用状态。
+### 系统内置扩展的设置
+
+扩展页在「系统内置」集中展示所有内置扩展。点击卡片查看详情，点击「子智能体」「网页搜索与获取」「Agent 循环」「终端」或「自动电脑操作」卡片上的齿轮打开对应设置。Windows 上的「自动电脑操作」还提供快捷开关，与设置页共用一个默认关闭的开关。
+
+「子智能体」设置只读子任务的并行数量、模型和委派深度。委派默认一层，最多三层，所有层级共享主会话的并行上限。对话摘要显示主会话直接委派的子任务。「网页搜索与获取」默认使用 DeepSeek Harness 官方插件从本机获取网页，搜索服务可按需配置。「Agent 循环」设置每一步允许并行运行的工具调用数。「终端」设置工作目录命令的时限及每个输出流的内存上限。
+
+宿主使用 `subagent`、`computer` 的原生 Loader 条目注册工具和读取运行状态，并合并到各自的卡片。
 
 ## 桌面端管理
 
-侧栏「插件」按扩展、技能和 MCP 分类，统一搜索名称、说明和工具。展开「系统内置」可管理内置能力。点击扩展或技能卡片查看名称和说明，已安装项目可在详情中移除。目录扩展可用左下角的文件夹图标打开本机安装目录。Draw.io、交互问答和任务清单的文件夹图标打开随应用提供的资源或工具包。Draw.io 编辑器从右侧工作区的「应用」打开。
+侧栏「插件」按扩展、技能和 MCP 分类，可按名称或说明搜索。三个分类的「系统内置」默认折叠，搜索时直接显示匹配项。MCP 页先显示「用户安装」，随后在「系统内置」中显示 Draw.io。扩展和 MCP 页读取同一个 Draw.io 条目及启停状态。点击扩展或技能卡片查看名称和说明，已安装项目可在详情中移除。目录扩展可用左下角的文件夹图标打开本机安装目录。Draw.io 编辑器从右侧工作区的「应用」打开。
 
-「用户安装」右侧可「导入扩展」「导入技能」或为 MCP 添加「自定义」连接。这些入口也可从[工具集成设置](../features/tool-settings.md#工具集成)进入。更改会重新加载 Host。工具名称以重新连接后的会话为准。停用或移除后，该扩展的工具从后续请求中退出，已产生的会话记录保留。扩展配置由 Main 保存到应用数据目录的 `plugins/extensions.json`，所有模型配置共用。
+「用户安装」右侧可「导入扩展」「导入技能」或为 MCP 添加「自定义」连接。这些入口也可从[工具集成设置](../features/tool-settings.md#工具集成)进入。扩展和 MCP 的持久配置使用 `harness/extension-profile/cordis.patch.yml` 的原生条目。导入的扩展保留实际代码快照，导入的技能写入 Harness 扫描的 `harness/skills/`。已产生的会话记录由 Harness 保留。
 
-打开或新建主会话时，官方技能发现组件依次读取所选工作目录下的 `.dsh/skills`、`.agents/skills`，以及用户目录的 `~/.dsh/skills` 和 `~/.agents/skills`。无工作目录时读取用户目录。支持包含 `SKILL.md` 的技能目录和顶层 Markdown 文件。扫描逐个跳过超过 128 KiB 或指向扫描范围外的技能文件。技能页的「本机发现」与模型使用同一份目录，只列出允许模型调用的技能。手动导入的同名技能优先生效。模型通过官方 `skill` 获得正文。打开另一条主会话时重新扫描。
+桌面 MCP 管理与 MCP Apps 适配读取 Harness 的 `@deepseek-ai/dsh-mcp-manager/server` 独立服务条目。官方管理器的 `config.servers` 与插件运行期直接注册的服务需要各自的管理入口。桌面连接保留 App 所需的工具资源元数据，并应用配置好的出站请求头策略。
+
+打开或新建主会话时，官方技能组件扫描工作目录的 `.dsh/skills`、`.agents/skills`、桌面导入的 `harness/skills` 以及 `~/.dsh/skills` 和 `~/.agents/skills`。支持含 `SKILL.md` 的技能目录和顶层 Markdown 文件。同名技能遵循 Harness 的优先级。技能页显示当前会话实际加载的技能，模型通过官方 `skill` 获得允许调用的技能正文。即使同名技能由优先级更高的来源加载，也可在技能页和工具集成中更新或移除已导入的副本。
 
 MCP 卡片右侧和已保存连接的编辑窗口提供测试入口。结果显示连接状态、延迟、版本和失败阶段。结果按 Tools、Prompts 和 Resources 分组展示服务目录。展开可查看工具入参和返回结构、Prompt 参数以及资源 URI 和类型。关闭结果后回到卡片或保留草稿的编辑窗口。「全部测试」依次检查当前可测试的用户服务和内置服务，显示进度和通过、失败数，已完成的条目可打开同一份详情。
 
 Harness Host 从当前原生配置建立临时测试连接，完成握手后读取服务声明的工具、提示词和资源目录，再释放连接。每种目录最多预览 16 页、64 条、64 KiB 的条目数据，超限时标记为部分结果。点击 Resources 中某一项的 Show 时，Host 为已列出的 URI 建立临时连接并读取该资源。详情分别展示 Metadata 和 Content，文本、JSON 和 Base64 都以纯文本显示，预览数据上限为 2 MiB。测试或全部测试仅查询目录。HTTP 使用和正式连接相同的端点、凭据、代理和出站请求头策略。停用或等待授权的服务在恢复后可测试。运行中的连接断开后，Host 撤回其工具与应用入口，插件页显示重新连接入口。
 
-「导入 / 导出」支持 HTTP 端点的 JSON。导出包含名称和地址，导入逐项核对并补填凭据后保存。
+「导入 / 导出」支持选择文件或粘贴 JSON / JSONC，可预览含 `mcpServers` 或 `servers` 的配置，并逐项核对后保存。导出可选择指定服务，预览、复制或下载 `mcpServers` JSON。HTTP 条目包含服务地址，stdio 条目包含启动命令、参数和可选工作目录。认证字段在连接表单中另行填写。
 
 | 类型 | 输入 | 如何生效 |
 | --- | --- | --- |
@@ -62,7 +73,7 @@ Harness Host 从当前原生配置建立临时测试连接，完成握手后读�
 
 使用「导入扩展 → 选择文件夹」选择已构建的插件根目录。入口可以是 `.mjs`、`.js` 或 `.cjs`，按 Node 的模块规则加载。入口需导出 Cordis 插件函数或含 `apply` 的对象。可以相对导入模块并读取随包资源，`@deepseek-ai/` 依赖使用应用提供的版本。其它依赖需预先打包或放入包内。不会运行安装脚本、下载依赖或编译 TypeScript。插件目录最多 512 个文件，每个文件最大 4 MiB，合计最大 16 MiB。
 
-单入口目录扩展可以在 `package.json` 的 `configSchema` 中声明参数，并在 `uiHints` 中逐项标为 `configurable: true`。卡片齿轮据此生成表单。例如下面的声明会显示一个整数输入框。
+单入口目录扩展在 `package.json` 的 `configSchema` 中声明参数，并用 `uiHints` 将相应字段标为 `configurable: true`。例如下面的参数会出现在插件卡片的齿轮里。
 
 ```json
 {
@@ -74,7 +85,7 @@ Harness Host 从当前原生配置建立临时测试连接，完成握手后读�
 }
 ```
 
-通用表单支持固定路径下的字符串、数字、整数、布尔值及其枚举。Main 只读取已安装快照的清单，验证可编辑字段并将覆盖值保存到对应的 `extensions.json` 条目。敏感、隐藏及只读字段不进入通用表单。停用时可编辑，保存后保持停用。启用时由 Host 将受支持的默认值与用户覆盖传给插件入口。更新扩展时保留符合新声明的已配置值。
+支持固定字段路径下的字符串、数字、整数、布尔值和这些类型的枚举。只读、隐藏及敏感字段不进入通用表单。字段可在停用期间编辑。Main 只读取随包保存的清单，将修改原子写入该扩展的 profile 条目，Host 启用扩展时把声明的默认值和用户覆盖传给入口。启用中的扩展保存后会重新加载，停用中的扩展保存时仍保持停用。更新扩展时保留和新声明兼容的已配置值。单文件和多组件组合包继续使用各自的加载方式。
 
 对于组合包，`package.json` 中的 `dsh.bundle.patch` 可声明一条路径或按应用顺序排列的路径数组。各 YAML 补丁使用 `insert` 添加 Host 组件，组件可指定 `id`、`name`、`disabled` 和 `config`。组件名可指向包内 JavaScript 模块、包自身的入口或应用随附的 Harness 模块。声明的 Harness 版本范围在导入和启动时检查。此入口支持新增 Host 组件，不处理上游 profile 覆盖、浏览器侧组件、运行时安装依赖或动态 YAML 表达式。启用或停用组合包会重新加载 Host。任一组件加载失败则撤回本次已经加载的组件。
 
@@ -88,9 +99,11 @@ Harness Host 从当前原生配置建立临时测试连接，完成握手后读�
 
 在 MCP 分类的「+ 自定义」中选择传输方式。HTTP 需完整端点，不接受 URL 中的凭据、查询串或片段。使用可信 HTTPS 或本机回环地址。可选择 OAuth 2.1、Bearer、完整 Authorization 值或自定义 `X-` 请求头。只向配置的精确地址发送服务凭据，不跟随重定向。手动填写的凭据由用户自行更新。
 
-stdio 可使用已安装程序的绝对路径（Windows 下为 `.exe`）。填 `node` 可使用随应用提供的 Node，参数数组首项为 `.js`、`.mjs` 或 `.cjs` 脚本的绝对路径。Windows 也可填 `python` 调用内置 Python，首项为 `.py` 脚本的绝对路径，例如 `["C:/tools/reports/server.py","--stdio"]`。默认工作目录为脚本或程序所在目录，可填写其他绝对目录。程序启动前显示信任确认，启用后会随主 Host 启动。服务以当前用户权限运行，程序本身可能访问文件和网络。请使用受信任的本地服务，配置后不会自动安装软件。
+stdio 可使用已安装程序的绝对路径（Windows 下为 `.exe`）。参数支持逐行填写，也可粘贴 JSON 字符串数组。填 `node` 可使用随应用提供的 Node，首项参数为 `.js`、`.mjs` 或 `.cjs` 脚本的绝对路径。Windows 也可填 `python` 调用内置 Python，首项为 `.py` 脚本的绝对路径，例如 `["C:/tools/reports/server.py","--stdio"]`。默认工作目录为脚本或程序所在目录，可填写其他绝对目录。程序启动前显示信任确认，启用后会随主 Host 启动。服务以当前用户权限运行，程序本身可能访问文件和网络。请使用受信任的本地服务，配置后不会自动安装软件。
 
 程序路径、参数和工作目录会明文保存。秘密应在「环境变量」栏以 JSON 对象提供，值为字符串。HTTP 凭据和 stdio 环境变量使用系统安全存储加密，编辑时不回显。手动填写的凭据在连接、端点或启动参数、认证方式都未变时可以留空沿用。切换地址、启动参数或认证方式需重新填写。选择「无」保存会移除该项凭据。安全存储不可用时不能保存新凭据。
+
+由 Harness 其他 profile 层提供或覆盖的条目可以查看和测试，启停和编辑由该 profile 管理。原生 MCP 条目还可在可信 profile 中声明字面量 HTTP 请求头或 stdio 环境变量。这些值仅用于 Host 连接，不通过插件列表和导出传递。Desktop 会验证传输和变量设置，并限制 HTTP 请求到配置的端点。其他运行时的凭据引用和 OAuth 状态无法在 Desktop 中解析，请在 Desktop 的 MCP 表单中配置凭据或重新授权。
 
 每个 MCP 端点最多接入 64 个工具，工具目录最多 16 页，定义合计不超过 64 KiB。超限时本次连接不注册任何工具。停止调用不保证远程服务回滚。Host 启动长时间无响应时，应用会结束该进程以便用户从插件页停用有问题的扩展。
 
@@ -118,7 +131,7 @@ Main 在本机系统安全存储保护下管理令牌。刷新令牌可用时，
 1. 核对目标包的 Harness 和 Cordis 对等依赖、所需服务、文件与网络权限。执行 `npm install --save-exact <包名>@<版本>`，保存根目录的 package.json 和 package-lock.json。仅在开发环境准备依赖。
 2. 在 [runtime.ts](../../src/host/runtime.ts) 中按包的实际导出方式导入，在依赖的服务注册后执行 `await ctx.plugin(plugin, options)`。必要时把配置通过 Main 的配置和 Host 启动边界传入。可选能力关闭时同步移除注册与相关系统提示。
 3. 本地工具按 [Draw.io 示例](../../plugins/extensions/drawio/index.ts) 的方式声明 `inject` 和 `apply`，用 `ctx.tools.register(defineTool(...))` 注册。响应取消信号。插件内部保持独立，避免直接访问桌面组件。
-4. 普通工具沿用统一的 Tool 展示。需要专用交互时，明确从事件中提取可公开的数据，在 `src/shared/protocol.ts` 和 Renderer 增加对应契约与中英文界面。需要插件卡片时更新 [PluginsView.tsx](../../src/renderer/features/plugins/PluginsView.tsx)。系统服务无需添加卡片。
+4. 面向用户的扩展通过 Harness Loader 装配，插件页读取原生目录。名称、说明和图标随扩展声明。普通工具沿用统一展示，专用交互通过独立的事件和桌面能力接入。
 5. 执行 `npm run lint` 和 `npm test`，验证启用、禁用、停止、恢复和默认对话。新增工具需检查模型能看到正确的工具集合，界面不会泄露私有参数。
 
 [Draw.io 编辑器与文件处理](extensions/drawio/offline-editor.md)

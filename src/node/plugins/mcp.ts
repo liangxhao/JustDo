@@ -1,4 +1,4 @@
-import { isAbsolute } from 'node:path';
+import { isMcpStdioCommand } from '../../shared/plugins/mcp-stdio.js';
 import type { ExtensionChange, ExtensionInfo, McpOAuthConfig } from '../../shared/protocol.js';
 import type { Installed } from './store.js';
 
@@ -7,20 +7,10 @@ const invalid = () => new Error('Invalid MCP settings');
 const validString = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= 4096 && !/[\p{Cc}\p{Cs}]/u.test(value);
 
-// Windows treats "\server.exe" as absolute on whichever drive is active.
-// A saved credential must always be associated with a fully qualified path.
-function qualified(path: string) {
-  return isAbsolute(path) && (process.platform !== 'win32' ||
-    /^(?:[a-z]:[\\/]|[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i.test(path));
-}
-
 function stdioConfig({ command, args, cwd }: NonNullable<ExtensionInfo['stdio']>) {
-  const scriptExtension = command === 'node' ? /\.[cm]?js$/i : command === 'python' ? /\.py$/i : undefined;
-  if (!validString(command) || (!scriptExtension &&
-      (!qualified(command) || (process.platform === 'win32' && !/\.exe$/i.test(command)))) ||
-      !Array.isArray(args) || args.length > 64 || !args.every(validString) || JSON.stringify(args).length > 8192 ||
-      (scriptExtension && (!args[0] || !qualified(args[0]) || !scriptExtension.test(args[0]))) ||
-      (cwd !== undefined && (!validString(cwd) || !qualified(cwd)))) throw invalid();
+  if (!validString(command) || !Array.isArray(args) || args.length > 64 || !args.every(validString) ||
+      JSON.stringify(args).length > 8192 || (cwd !== undefined && !validString(cwd)) ||
+      !isMcpStdioCommand(command, args, cwd, process.platform === 'win32' ? 'win32' : 'posix')) throw invalid();
   return { command, args, cwd };
 }
 

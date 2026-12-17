@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { closeSync, copyFileSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
@@ -11,6 +10,7 @@ import { loadRuntimeSettings } from '../../src/main/ipc/cowork/runtime-settings.
 import type { ModelInfo } from '../../src/shared/protocol.js';
 import { runtimeSettingsDefaults, type RuntimeSettings } from '../../src/shared/agents/runtime-settings.js';
 import { importLanguageModelTransfer, serializeLanguageModelTransfer } from '../../src/shared/providers/language-model-transfer.js';
+import { listenOnFetchPort } from '../tooling/loopback.js';
 import { sessionTitleRequestContent } from './session-titles.js';
 
 interface Controls {
@@ -121,10 +121,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
       choices: [{ index: 0, delta: { role: 'assistant', content: '附件已收到' }, finish_reason: 'stop' }],
     }) + '\n\ndata: [DONE]\n\n');
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
+  const address = await listenOnFetchPort(server, '/v1/models');
   const picker = async () => {
     await check('composer model picker ready', "q('#composer-model-picker:enabled')");
     await click('#composer-model-picker');
@@ -186,7 +183,8 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const savedCatalog = readFileSync(modelFile, 'utf8');
     const getRuntime = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
     const defaults = await getRuntime();
-    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2, workspaceCommandTimeoutSeconds: 15 };
+    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2,
+      maxActiveSubagents: 3, subagentMaxDepth: 2, workspaceCommandTimeoutSeconds: 15, workspaceCommandOutputBytes: 4096 };
     await run("input('#max-parallel-tools', '0')");
     await click('#save-runtime-settings');
     await check('invalid runtime input stays in the form', "q('#max-parallel-tools:invalid')?.checkVisibility()");
@@ -197,7 +195,10 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await run("input('#stream-idle-timeout', '120')");
     await run("input('#max-output-tokens', '768')");
     await run("input('#max-parallel-tools', '2')");
+    await run("input('#max-active-subagents', '3')");
+    await run("input('#subagent-max-depth', '2')");
     await run("input('#workspace-command-timeout', '15')");
+    await run("input('#workspace-command-output', '4096')");
     await click('#save-runtime-settings');
     await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
       (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
@@ -269,7 +270,17 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const isolated = resolve(directory, 'unavailable-credential');
     mkdirSync(isolated);
     const broken = JSON.parse(readFileSync(resolve(settings, 'model.json'), 'utf8'));
-    broken.providers.find((item: { models: Array<{ id: string }> }) => item.models.some(row => row.id === active.activeId)).encryptedKey = Buffer.from('invalid').toString('base64');
+    const provider = broken.providers.find((item: { models: Array<{ id: string }> }) => item.models.some(row => row.id === active.activeId));
+    const childId = randomUUID();
+    provider.models.push({ id: childId, name: 'Local child model', model: 'local-child', enabled: true,
+      execution: { contextWindow: 4096, imageInput: true } });
+    writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
+    const routing = new ModelProfile(isolated, {});
+    assert.equal(routing.launch(directory, childId)?.env.HARNESS_SUBAGENT_MODEL,
+      JSON.stringify({ model: 'local-child', contextWindow: 4096, imageInput: true }));
+    assert.equal(routing.launch(directory, initial.activeId)?.env.HARNESS_SUBAGENT_MODEL, undefined);
+    provider.models.pop();
+    provider.encryptedKey = Buffer.from('invalid').toString('base64');
     writeFileSync(resolve(isolated, 'model.json'), JSON.stringify(broken));
     const repair = new ModelProfile(isolated, {});
     assert.equal(repair.info().model, '');

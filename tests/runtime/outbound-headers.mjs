@@ -115,7 +115,6 @@ test('outbound header values persist encrypted and can only be retained on the s
 test('extension declarations resolve only approved target scopes and display no header values', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'extension-outbound-policy-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  const catalog = join(workspace, 'extensions.json');
   const bindingFile = join(workspace, 'user_info.json');
   const target = 'http://gateway.invalid:8080/v1';
   const privateTarget = target + '/private';
@@ -140,9 +139,7 @@ test('extension declarations resolve only approved target scopes and display no 
   const policy = join(root, extensionOutboundHeaderManifest);
   await writeFile(policy, source);
   extension.outboundHeaderPolicyHash = outboundHeaderManifestDigest(source);
-  await writeFile(catalog, JSON.stringify([null, { ...extension, id: null }, extension]));
-
-  const extensionPolicy = () => loadExtensionHeaderPolicies(workspace, catalog);
+  const extensionPolicy = () => loadExtensionHeaderPolicies(workspace, workspace, () => [{ ...extension, id: null }, extension]);
   const emptyManual = { enabled: true, rules: [] };
   assert.deepEqual(createOutboundHeaderPolicy(emptyManual, extensionPolicy()).headers(target + '/messages'), [
     { name: 'x-client', value: 'desktop' },
@@ -186,9 +183,9 @@ test('extension declarations resolve only approved target scopes and display no 
   assert.deepEqual(disabled.headers(target), []);
   assert.ok(disabled.view().rules.every(rule => rule.headers.every(h => h.status === 'disabled')));
 
-  await writeFile(catalog, JSON.stringify([{ ...extension, enabled: false }]));
+  extension.enabled = false;
   assert.deepEqual(createOutboundHeaderPolicy(manual, extensionPolicy()).headers(target), []);
-  await writeFile(catalog, JSON.stringify([extension]));
+  extension.enabled = true;
   await writeFile(policy, Buffer.concat([source, Buffer.from(' ')]));
   assert.deepEqual(extensionPolicy(), { rules: [], issues: [{ owner: extension.name, reason: 'changed' }] });
 });
