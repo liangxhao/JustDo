@@ -201,8 +201,8 @@ function refreshOutboundHeaderPolicy() {
     loadExtensionHeaderPolicies(layout.root, layout.plugins, () => extensions.records()));
 }
 
-function withBrand(state: SessionView): Snapshot {
-  return { productName: PRODUCT_NAME, ...state };
+function withBrand(state: SessionView, sessionGroupScope?: string): Snapshot {
+  return { productName: PRODUCT_NAME, ...state, ...(state.sessionId && sessionGroupScope && { sessionGroupScope }) };
 }
 
 function modelInfo() {
@@ -507,7 +507,7 @@ function launch() {
     if (!('status' in state)) return;
     jobs?.sync(child, state);
     if (!starting && state.status === Status.Ready) started = true;
-    forward(withBrand(state));
+    forward(withBrand(state, binding?.generation));
   });
   child.once('disconnect', () => {
     resolveStartup(false);
@@ -890,19 +890,27 @@ async function connectRenderer() {
         (active.status !== Status.Ready && active.status !== Status.Running)) throw new Error('No active draft');
     return { key, current };
   }
-  listen(Channel.Groups, async (value, id) => {
-    const directory = models.launch(layout.harness)?.directory;
-    if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
-    const state = await request(host, { type: 'read' });
-    if (state.sessionId !== id) throw new Error('Inactive session');
+  listen(Channel.Groups, async (scope, groups) => {
+    const child = host;
+    const binding = externalHostBinding;
+    if (!child?.connected || !binding || scope !== binding.generation || closing) throw new Error('Inactive profile');
+    const directory = resolve(layout.harness, 'profiles', binding.scope);
+    if (groups === undefined) return sessionGroups(directory);
+    if (switching) throw new Error('Inactive profile');
+    const state = await request(child, { type: 'read' });
+    if (child !== host || switching || closing) throw new Error('Inactive profile');
     const ids = new Set(state.sessions?.filter(row => !row.source).map(row => row.id));
     for (const draftId of state.draftSessionIds ?? []) ids.add(draftId);
-    return sessionGroups(directory, value, ids);
+    return sessionGroups(directory, { groups, known: ids });
   });
   listen(Channel.Read, async () => {
     const child = host;
     if (!child?.connected) return offline();
-    try { return await request(child, { type: 'read' }); }
+    const binding = externalHostBinding;
+    try {
+      const state = await request(child, { type: 'read' });
+      return child === host ? withBrand(state, binding?.generation) : offline();
+    }
     catch (error) {
       if (!child.connected || child !== host) return offline();
       throw error;

@@ -88,7 +88,7 @@ const api: Window['harness'] = {
     ipcRenderer.on(Channel.SideUpdate, receive);
     return () => ipcRenderer.removeListener(Channel.SideUpdate, receive);
   },
-  groups: (sessionId, groups) => ipcRenderer.invoke(Channel.Groups, groups, sessionId),
+  groups: (scope, groups) => ipcRenderer.invoke(Channel.Groups, scope, groups),
   modelInfo: () => ipcRenderer.invoke(Channel.ModelInfo),
   extensions: () => ipcRenderer.invoke(Channel.Extensions),
   pluginCatalog: action => ipcRenderer.invoke(PluginCatalogChannel, action),

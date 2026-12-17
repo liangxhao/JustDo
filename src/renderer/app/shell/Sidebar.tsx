@@ -64,6 +64,8 @@ interface SidebarProps {
   onManage(id: string, action: SessionAction): void;
   onDelete(ids: string[]): void;
   sessionId: string;
+  sessionGroupScope?: string;
+  loadingConversation: boolean;
   sessions: Rows;
   externalRows: ExternalViewerThread[];
   viewedExternal?: ExternalViewerThread;
@@ -113,7 +115,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
     }} />;
 }
 
-export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
+export function Sidebar({ sessionId, sessionGroupScope, loadingConversation, sessions, locked, branchAvailable, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
   onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, externalRows, viewedExternal,
   onExternalSelect, onExternalRefresh, officialMore, onOfficialMore }: SidebarProps) {
   const showToast = useToast();
@@ -128,10 +130,11 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
   const [deleting, setDeleting] = useState<{ owner: string; ids: string[]; batch: boolean; trigger: HTMLElement }>();
   const [renaming, setRenaming] = useState<MenuTarget>();
   const [error, setError] = useState(false);
-  const [groups, setGroups] = useState<ChatGroup[]>([]);
-  const [loaded, setLoaded] = useState('');
-  const saving = useRef(false);
-  const version = useRef(0);
+  const [groupCatalog, setGroupCatalog] = useState<{ scope: string; groups: ChatGroup[]; saving?: true }>();
+  const saving = useRef<string>();
+  const activeGroups = groupCatalog?.scope === sessionGroupScope ? groupCatalog : undefined;
+  const groups = activeGroups?.groups ?? [];
+  const canEditGroups = !!activeGroups && !activeGroups.saving && !workspacePending;
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState<string>();
   const [groupDrop, setGroupDrop] = useState<string>();
@@ -174,11 +177,7 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
   useEffect(() => {
     try { localStorage.setItem('sidebar.groupBy', byFolder ? 'workspace' : 'time'); } catch { setError(true); }
   }, [byFolder]);
-  const active = !!sessionId;
   useEffect(() => {
-    version.current++;
-    saving.current = false;
-    let stale = false;
     setSelection(undefined);
     setMenu(undefined);
     setActions(undefined);
@@ -187,13 +186,19 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
     setCreatingGroup(false);
     setDeletingGroup(undefined);
     setGroupDrop(undefined);
-    setLoaded('');
-    setGroups([]);
-    if (active && !workspacePending) void window.harness.groups(sessionId).then(list => {
-      if (!stale) { setGroups(list); setLoaded(sessionId); }
+  }, [sessionId, sessionGroupScope, workspacePending]);
+  useEffect(() => {
+    setGroupCatalog(undefined);
+    if (!sessionGroupScope) return;
+    let stale = false;
+    void window.harness.groups(sessionGroupScope).then(groups => {
+      if (!stale) setGroupCatalog({ scope: sessionGroupScope, groups });
     }).catch(() => { if (!stale) setError(true); });
-    return () => { stale = true; };
-  }, [sessionId, active, workspacePending]);
+    return () => {
+      stale = true;
+      if (saving.current === sessionGroupScope) saving.current = undefined;
+    };
+  }, [sessionGroupScope]);
   const term = finding && home && !collapsed ? query.trim() : '';
   useEffect(() => {
     if (finding && (!home || collapsed || !search.current?.open)) closeSearch();
@@ -244,21 +249,23 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
   }, [visible, navigationLocked, onNew, onSettings, searchKey, newKey, settingsKey]);
 
   function save(next: ChatGroup[]) {
-    if (!loaded || loaded !== sessionId || saving.current) return;
-    const generation = version.current;
+    if (!canEditGroups || saving.current === activeGroups.scope) return;
+    const { scope } = activeGroups;
     const known = new Set(draftIds);
-    for (const row of sessions) known.add(row.id);
+    for (const row of sessions) if (!row.source) known.add(row.id);
     const currentGroups = next.map(group => ({ ...group, members: group.members.filter(id => known.has(id)) }));
-    saving.current = true;
-    setLoaded('');
-    void window.harness.groups(sessionId, currentGroups).then(saved => {
-      if (generation === version.current) setGroups(saved);
-    }).catch(() => {
-      if (generation === version.current) showToast(t.failure, 'error');
-    }).finally(() => {
-      if (generation !== version.current) return;
-      saving.current = false;
-      setLoaded(sessionId);
+    saving.current = scope;
+    setGroupCatalog({ ...activeGroups, saving: true });
+    const finish = (groups: ChatGroup[]) => {
+      saving.current = undefined;
+      setGroupCatalog({ scope, groups });
+    };
+    void window.harness.groups(scope, currentGroups).then(groups => {
+      if (saving.current === scope) finish(groups);
+    }, () => {
+      if (saving.current !== scope) return;
+      finish(activeGroups.groups);
+      showToast(t.failure, 'error');
     });
   }
   function move(id: string, destination: string) {
@@ -341,7 +348,7 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
       if (!open && sourceGroup) onExternalRefresh();
       setFolded(current => open ? [...current, key] : current.filter(id => id !== key));
     };
-    const editable = !sourceGroup && !!loaded && loaded === sessionId && !selection;
+    const editable = !sourceGroup && canEditGroups && !selection;
     const count = rows.length + readOnly.length;
     return <section key={key} className="chat-section" data-session-group={group?.id} data-source-group={sourceGroup ? key : undefined}
       data-group-drop={group && groupDrop === key ? '' : undefined}
@@ -498,7 +505,7 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
       onExternalRefresh();
       onPage('external');
     }} onSettings={onSettings} />
-    {visible && <aside id="session-list" style={{ width }}>
+    {visible && <aside id="session-list" style={{ width }} data-loading-conversation={loadingConversation || undefined}>
       <div role="separator" tabIndex={0} aria-label={t.resize} aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={minWidth} aria-valuemax={maxWidth}
         onPointerDown={event => {
@@ -541,7 +548,7 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
       {error && <button role="alert" onClick={() => setError(false)}>{t.failure}</button>}
       <div className="sessions">
         <div className="list-heading"><span>{t.groups}</span>
-          <button id="new-group" type="button" aria-label={t.add} title={t.add} disabled={!loaded || loaded !== sessionId}
+          <button id="new-group" type="button" aria-label={t.add} title={t.add} disabled={!canEditGroups}
             onClick={() => setCreatingGroup(true)}><PlusIcon strokeWidth={2} /></button>
         </div>
         {custom}
@@ -604,13 +611,13 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
           {row.title || t.newChat}<small>{row.source === 'chrome' ? 'Chrome' : t.external}</small>
         </button>)}
       </dialog>
-      {creatingGroup && loaded === sessionId && <CreateGroupDialog colors={groups.map(group => group.color)}
+      {creatingGroup && canEditGroups && <CreateGroupDialog colors={groups.map(group => group.color)}
         onDismiss={() => {
           setCreatingGroup(false);
           requestAnimationFrame(() => document.getElementById('new-group')?.focus({ preventScroll: true }));
         }}
         onCreate={value => save([...groups, { ...value, id: crypto.randomUUID(), members: [] }])} />}
-      {removedGroup && loaded === sessionId && <DeleteGroupDialog name={removedGroup.name}
+      {removedGroup && canEditGroups && <DeleteGroupDialog name={removedGroup.name}
         onDismiss={() => {
           setDeletingGroup(undefined);
           requestAnimationFrame(() => {
@@ -631,7 +638,7 @@ export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigati
         labels={{ ...t, pin: menuRow.pinned ? t.unpin : t.pinChat, archive: menuRow.archived ? t.restore : t.archive,
           unread: menuRow.unread ? t.read : t.unread }} pinned={!!menuRow.pinned}
         hidden={menuRow.archived ? ['unread', 'pin', 'duplicate'] : undefined}
-        groups={!menuRow.source && !locked && loaded === sessionId ? groups : []}
+        groups={!menuRow.source && !locked && canEditGroups ? groups : []}
         groupId={menuRow.source ? undefined : assigned.get(menuRow.id)}
         disabled={{
           ...(locked && { batch: t.busy, pin: t.busy, rename: t.busy, export: t.busy, delete: t.busy, archive: t.busy, unread: t.busy }),

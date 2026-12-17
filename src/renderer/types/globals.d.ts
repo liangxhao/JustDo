@@ -1,4 +1,4 @@
-type Snapshot = import('@shared/protocol.js').SessionView & { productName: string };
+type Snapshot = import('@shared/protocol.js').DesktopSnapshot;
 
 interface Window {
   harness: {
@@ -36,7 +36,7 @@ interface Window {
     terminal: import('@shared/app/terminal.js').TerminalBridge;
     side(id: string, action: 'open' | 'close' | 'send' | 'stop', value?: string): Promise<boolean>;
     watchSide(listener: (id: string, state: Snapshot) => void): () => void;
-    groups(sessionId: string, groups?: import('@shared/protocol.js').ChatGroup[]): Promise<import('@shared/protocol.js').ChatGroup[]>;
+    groups(scope: string, groups?: import('@shared/protocol.js').ChatGroup[]): Promise<import('@shared/protocol.js').ChatGroup[]>;
     extensions(): Promise<import('@shared/protocol.js').ExtensionInfo[]>;
     pluginCatalog(action: import('@shared/plugins/catalog.js').PluginCatalogAction): Promise<import('@shared/plugins/catalog.js').PluginCatalogEntry[]>;
     openExtensionFolder(id: string): Promise<boolean>;

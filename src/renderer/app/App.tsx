@@ -817,7 +817,9 @@ export function Desktop() {
 
   return <div className="desktop">
     <AppPermissionDialog />
-    <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} branchAvailable={branchAvailable} busy={busy} workspacePending={startingWorktree}
+    <Sidebar sessionId={sessionId} sessionGroupScope={state.sessionGroupScope}
+      loadingConversation={!!sessionId && (waiting || status === Status.Starting)}
+      sessions={sessions} locked={locked} branchAvailable={branchAvailable} busy={busy} workspacePending={startingWorktree}
       externalRows={externalRows} viewedExternal={page === 'external' ? selectedExternal : undefined}
       onExternalSelect={openExternal} onExternalRefresh={refreshExternalCatalog} officialMore={officialMore} onOfficialMore={moreOfficial}
       navigationLocked={state.continuingSubtask || (locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting))}

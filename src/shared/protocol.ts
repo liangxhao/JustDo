@@ -240,6 +240,8 @@ export const SessionRuntimeEvent = {
 
 type TurnResult = 'completed' | 'aborted' | 'blocked' | 'error' | 'max-tokens' | 'interrupted' | 'forked';
 type FailureKind = NonNullable<SessionView['failure']>;
+export type DesktopSnapshot = SessionView & { productName: string; sessionGroupScope?: string };
+
 
 type RuntimeEvent = { time: number; turn: number } & (
   | { type: typeof SessionRuntimeEvent.TurnStart }

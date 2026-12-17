@@ -4,20 +4,19 @@ import { resolve } from 'node:path';
 import type { ChatGroup } from '../../../shared/protocol.js';
 import { withJsonFile } from '../../storage/replace-file.js';
 
-export function sessionGroups(directory: string, input: unknown, known: Set<string>): Promise<ChatGroup[]> {
+export function sessionGroups(directory: string, change?: { groups: unknown; known: Set<string> }): Promise<ChatGroup[]> {
   const file = resolve(directory, 'groups.json');
   return withJsonFile(file, async save => {
-    if (input === undefined) {
+    if (!change) {
       try {
-        const groups = validated(JSON.parse(await readFile(file, 'utf8')));
-        return groups.map(group => ({ ...group, members: group.members.filter(id => known.has(id)) }));
+        return validated(JSON.parse(await readFile(file, 'utf8')));
       }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
         throw error;
       }
     }
-    const groups = validated(input, known);
+    const groups = validated(change.groups, change.known);
     await save(groups);
     return groups;
   });

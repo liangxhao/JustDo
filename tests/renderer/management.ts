@@ -6,7 +6,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { type BaseWindow, BrowserWindow, clipboard, dialog, type SaveDialogOptions, shell } from 'electron';
 import { createMcpFixture, verifyMcpFile, verifyMcpMessage, verifyMcpUi } from '../mcp-apps/mcp-ui.js';
 import type { RuntimeSettings } from '../../src/shared/agents/runtime-settings.js';
-import { SessionRuntimeEvent, Status } from '../../src/shared/protocol.js';
+import { type ChatGroup, SessionRuntimeEvent, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 
 interface Harness {
@@ -29,6 +29,49 @@ export function openSessionMenu(check: Harness['check'], selector = activeRow) {
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
     return true;
   })()`);
+}
+
+export async function verifySidebarSwitch({ run, click, check }: Pick<Harness, 'run' | 'click' | 'check'>,
+  groupedId: string, pinnedId: string) {
+  await run(`(() => {
+    const list = q('#session-list');
+    const grouped = q('[data-session-id="${groupedId}"]');
+    const pinned = q('[data-session-id="${pinnedId}"]');
+    const group = grouped.closest('[data-session-group]');
+    const pinSection = pinned.closest('.chat-section');
+    const create = q('#new-session');
+    const groupButton = q('#new-group');
+    const opacity = getComputedStyle(create).opacity;
+    const result = { sameNodes: true, sameOpacity: true, groupAvailable: true, sawOpening: false };
+    const sample = () => {
+      result.sameNodes &&= [list, grouped, pinned, group, pinSection, create, groupButton].every(node => node.isConnected) &&
+        grouped.closest('[data-session-group]') === group && pinned.closest('.chat-section') === pinSection;
+      result.sameOpacity &&= getComputedStyle(create).opacity === opacity;
+      result.groupAvailable &&= !groupButton.disabled;
+      result.sawOpening ||= create.disabled;
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(list.parentElement, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['disabled', 'data-loading-conversation', 'aria-current'] });
+    window.readSessionSidebar = () => {
+      sample();
+      observer.disconnect();
+      delete window.readSessionSidebar;
+      return result;
+    };
+  })()`);
+  let observed: unknown;
+  try {
+    for (const id of [pinnedId, groupedId]) {
+      const selector = `[data-session-id="${id}"]`;
+      await click(selector);
+      await check('switch conversation without rebuilding the sidebar', `q('#prompt:enabled') &&
+        q('${selector}[aria-current=page]') && (await window.harness.state()).sessionId === '${id}'`);
+    }
+  } finally {
+    observed = await run('window.readSessionSidebar()');
+  }
+  assert.deepEqual(observed, { sameNodes: true, sameOpacity: true, groupAvailable: true, sawOpening: true });
 }
 
 export async function verifyManagement({ run, click, check, send, reply, restart, capture, directory }: Harness) {
@@ -361,6 +404,17 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await press('F10');
     await check('keyboard group menu', "q('.group-context-menu[role=menu] #rename-group:enabled')");
   };
+  const restartGroups = async () => {
+    const { sessionGroupScope } = await state();
+    assert.ok(sessionGroupScope);
+    await run("window.previousGroupHeader = q('.session-group-header')");
+    await restart();
+    await check('group catalog for the replacement host is ready',
+      `q('.session-group-header') !== window.previousGroupHeader && q('#new-group:enabled') &&
+       (await window.harness.state()).sessionGroupScope !== '${sessionGroupScope}'`, 65_000);
+    await run('delete window.previousGroupHeader');
+    return sessionGroupScope;
+  };
   await groupMenu(0);
   await click('#rename-group');
   await check('group renames inline', "document.activeElement?.id === 'group-rename' && q('#group-rename').value === '项目草稿'");
@@ -382,7 +436,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     first.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer}));
   })()`);
   await check('drag group to reorder', "q('.session-group-header .group-name')?.textContent === '临时颜色分组' && q('#new-group:enabled')");
-  await restart();
+  await restartGroups();
   await check('both groups reload in dragged order', `q('#new-group:enabled') &&
     [...document.querySelectorAll('.session-group-header .group-name')].map(item => item.textContent).join('/') === '临时颜色分组/项目分组'`);
   await groupMenu(0);
@@ -425,11 +479,33 @@ export async function verifyManagement({ run, click, check, send, reply, restart
   await move(true);
   await move(false);
   await move(true);
-  await restart();
+  const originalPinned = !!previous.sessions?.find(row => row.id === original)?.pinned;
+  const setOriginalPin = (pinned: boolean) => run(
+    `window.harness.manage('${selected}', '${original}', { type: 'pin', pinned: ${pinned} })`);
+  if (!originalPinned) await setOriginalPin(true);
+  await check('separate pinned conversation is visible', `q('${other}') && !q('[data-session-group] ${other}') &&
+    (await window.harness.state()).sessions.some(row => row.id === '${original}' && row.pinned)`);
+  await verifySidebarSwitch({ run, click, check }, selected, original);
+  const savedName = '切换后分组';
+  const savedGroups = await run<ChatGroup[]>(`(async () => {
+    const { sessionGroupScope } = await window.harness.state();
+    const groups = await window.harness.groups(sessionGroupScope);
+    await window.harness.select('${selected}', '${original}');
+    return window.harness.groups(sessionGroupScope, groups.map(group => ({ ...group, name: '${savedName}' })));
+  })()`);
+  assert.equal(savedGroups[0]?.name, savedName);
+  assert.deepEqual(savedGroups[0]?.members, [selected]);
+  await check('second conversation opens during group save',
+    `q('${other}[aria-current=page]') && q('#prompt:enabled')`);
+  await click(pinnedRow);
+  await check('return to the grouped conversation', `q('${pinnedRow}[aria-current=page]') && q('#prompt:enabled')`);
+  if (!originalPinned) await setOriginalPin(false);
+  const scope = await restartGroups();
+  await assert.rejects(run(`window.harness.groups('${scope}', [])`));
   assert.equal((await state()).sessions?.[0].id, selected);
   assert.equal((await state()).sessions?.[0].pinned, true);
   await check('resume pinned', `${plainTitle} && q('#new-session:enabled')`);
-  await check('restore custom group', `q('.session-group-header .group-name')?.textContent === '项目分组' &&
+  await check('restore custom group', `q('.session-group-header .group-name')?.textContent === '${savedName}' &&
     q('.session-group-header .group-indicator')?.style.getPropertyValue('--group-color') === '#4f8edc' &&
     q('.session-group-header .group-count')?.textContent === '1' && q('[data-session-group] ${pinnedRow}')`);
   await capture('desktop-session-groups.png');

@@ -51,8 +51,10 @@
   border-radius: 8px;
 }
 #new-session { font-weight: 500; color: var(--primary); }
-#new-session:disabled { opacity: .45; }
-#new-session:hover:enabled, .sessions button:hover:enabled, .sessions [aria-current=page] {
+#session-list:not([data-loading-conversation]) #new-session:disabled { opacity: .45; }
+#new-session:hover:enabled, .sessions button:hover:enabled, .sessions [aria-current=page],
+:where([data-loading-conversation]) #new-session:hover,
+:where([data-loading-conversation]) .sessions [data-session-id]:hover {
   background: var(--surface);
 }
 #new-session svg, .room > header svg { width: 16px; height: 16px; flex: none; }

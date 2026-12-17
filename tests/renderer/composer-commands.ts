@@ -39,11 +39,13 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
     await click('#settings-runtime');
     await click('#runtime-developer-tools:enabled');
     await click('#save-runtime-settings:enabled');
+    await check('runtime save shows its notification',
+      "q('#model-settings .app-toast:popover-open [role=status]')?.textContent === '运行设置已保存。'");
+    await run("q('#model-settings .app-toast-close')?.click()");
     await check('runtime applied the developer tools setting', `
-      q('#save-runtime-settings:disabled') && q('#model-settings .app-toast [role=status]') &&
+      q('#save-runtime-settings:disabled') &&
       (await window.harness.state()).preset?.developerTools === ${enabled}
     `);
-    await click('#model-settings .app-toast-close');
     await click('#close-settings');
   };
   await selectPreset('chat');
