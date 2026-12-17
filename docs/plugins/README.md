@@ -15,7 +15,7 @@
 | [Browser Control](extensions/browser-control/README.md) | [本地工具](../../plugins/extensions/browser-control/index.ts) | 默认启用，开关对所有模型生效。统一注册 `browser` 和浏览器自动化技能，支持内置、Chrome 扩展和远程调试。网页动作逐次审批 |
 | [自动电脑操作](extensions/computer/integration.md) | DeepSeek Harness 官方 `@deepseek-ai/dsh-computer-use`、`@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows` | Windows 主会话可选。逐次确认 `cua` 调用，首次访问应用时授权当前会话 |
 | [Draw.io](extensions/drawio/offline-editor.md) | [内置 MCP App](../../plugins/extensions/drawio/server.ts) | 在消息和侧栏编辑图表，处理工作目录的 `.drawio` 文件。读取和修改当前画布分别通过 `read_diagram`、`update_diagram` 逐次审批 |
-| [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循会话权限模式，默认逐次审批 |
+| [工作目录](extensions/workspace/README.md) | DeepSeek Harness 官方 `dsh-tool-fs`、`dsh-tool-fs-search`、`dsh-tool-pwsh` 或 `dsh-tool-bash` | 选择目录后可读文件、匹配路径和搜索内容。文件改动与命令遵循官方会话权限预设，超出当前沙箱的工具调用可请求单次审批 |
 | [助手终端](../features/terminal.md#助手终端) | DeepSeek Harness 官方 Terminal Controller、Terminal Panel 和 Terminal Tools | 有工作目录且启用命令工具时，主会话可经授权创建独立终端。用户可在右侧「终端」查看、接管或交还 |
 | 文件交付工具 | DeepSeek Harness 官方 `dsh-tool-present` 和 `dsh-deliverable-file-references` | 有工作目录时，助手可标记本轮交付文件。关闭后仍可查看历史交付 |
 | 后台任务工具 | DeepSeek Harness 官方 `dsh-tool-jobs` | 关闭后暂停助手的查看、读取、停止工具和完成通知。命令仍可在后台执行，用户仍可在桌面查看和停止 |

@@ -16,6 +16,8 @@ import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
 import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
 import { Files, Review, type WorkspaceFileRequest, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
+import { TurnReview } from '@/features/cowork/components/preview/turn-review';
+import type { TurnReviewRequest } from '@/features/cowork/components/preview/turn-review-request';
 import { i18nService } from '@/services/i18n';
 import { WorkspaceTabs, type WorkspaceTab } from '@/features/cowork/components/display/tabs/panel-tabs';
 import { SummaryFiles, type SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
@@ -38,6 +40,7 @@ const labels = {
     count: (n: number) => n + ' 个工具',
     launch: '打开应用界面', back: '返回工具列表', appFromMessage: '来自消息，关闭标签可移回消息', returnApp: '移回消息',
     home: '新标签页', browser: '浏览器', tools: '工具', review: '审阅', terminal: '终端', recording: '操作演示',
+    turnReview: (turn: number) => `第 ${turn} 轮改动`,
     files: '文件', browse: '打开文件', chat: '侧边聊天', apps: '应用', subtasks: '子任务', deliverables: '输出内容', sources: '来源',
     resize: '调整右侧栏宽度', folder: '请先选择工作目录', chooseFolder: '设置工作目录', app: '应用工具', draft: '添加到输入框',
     explain: '选择操作后补充要求并发送。', use: '请调用工具',
@@ -49,6 +52,7 @@ const labels = {
     count: (n: number) => n === 1 ? '1 tool' : n + ' tools',
     launch: 'Open app view', back: 'Back to tools', appFromMessage: 'From a message. Closing returns the app to the message', returnApp: 'Return to message',
     home: 'New tab', browser: 'Browser', tools: 'Tools', review: 'Review', terminal: 'Terminal', recording: 'Browser demonstration',
+    turnReview: (turn: number) => `Turn ${turn} changes`,
     files: 'Files', browse: 'Open a file', chat: 'Side chat', apps: 'Apps', subtasks: 'Subtasks', deliverables: 'Outputs', sources: 'Sources',
     resize: 'Resize right panel', folder: 'Choose a working folder first', chooseFolder: 'Set working directory', app: 'App tools', draft: 'Add to prompt',
     explain: 'Choose an action, add instructions and send.', use: 'Use tool',
@@ -63,7 +67,8 @@ const toolIcons = { ...tools, ...summaryTools };
 type AppTab = `app:${string}`;
 type Tab = ToolTab | AppTab;
 type HomeTab = `home:${number}`;
-type Page = Tab | MessageAppTab | HomeTab | 'browser' | 'file' | 'recording' | 'subtask';
+type TurnReviewTab = `changes-review:${number}`;
+type Page = Tab | MessageAppTab | HomeTab | TurnReviewTab | 'browser' | 'file' | 'recording' | 'subtask';
 const firstHome: HomeTab = 'home:1';
 const isHome = (id: string): id is HomeTab => id.startsWith('home:');
 const isApp = (id: string): id is AppTab => id.startsWith('app:');
@@ -93,6 +98,8 @@ function insertTab(order: string[], next: string, after?: string) {
 interface Props {
   fileRequest?: WorkspaceFileRequest & { review?: true };
   onFileOpened(): void;
+  turnReviewRequest?: TurnReviewRequest;
+  onTurnReviewOpened(request: TurnReviewRequest): void;
   summaryRequest?: SummaryTab;
   onSummaryOpened(): void;
   onOpenSummaryFile(path: string): void;
@@ -171,7 +178,7 @@ let pagesReleased = Promise.resolve(true);
 const releasePages = () => window.harness.browser.action('dispose').then(() => true, () => false);
 
 export function Panel({ state, sessionId, model, browserControl, locked, visible, hidden, onReveal, onHide, onPlugins,
-  onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, summaryRequest, onSummaryOpened,
+  onWorkspace, onDraft, onBrowserSettings, fileRequest, onFileOpened, turnReviewRequest, onTurnReviewOpened, summaryRequest, onSummaryOpened,
   onOpenSummaryFile, onOpenTranscriptLink, browserRequest, onBrowserOpened, recordingRequest, onRecordingOpened,
   onWorkspaceNavigation, onFileNavigationCheck, onFileDirtyChange }: Props) {
   const t = labels[i18nService.getLanguage()];
@@ -244,6 +251,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     selectFile(current => current === opened ? undefined : current);
   }, []);
   const [reviewFile, selectReviewFile] = useState<{ path: string }>();
+  const [turnReviews, setTurnReviews] = useState(() => new Map<TurnReviewTab, TurnReviewRequest>());
   const [fileTabs, setFileTabs] = useState<readonly WorkspaceFileTab[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
   const [browseRevision, setBrowseRevision] = useState(0);
@@ -268,6 +276,23 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
     } else selectFile(fileRequest);
     onFileOpened();
   }, [fileRequest, onFileOpened]);
+  useLayoutEffect(() => {
+    if (!turnReviewRequest) return;
+    if (!state.preset?.developerTools) {
+      onTurnReviewOpened(turnReviewRequest);
+      return;
+    }
+    const id: TurnReviewTab = `changes-review:${turnReviewRequest.seq}`;
+    setTurnReviews(current => new Map(current).set(id, turnReviewRequest));
+    setActive(id);
+    onTurnReviewOpened(turnReviewRequest);
+  }, [state.preset?.developerTools, turnReviewRequest, onTurnReviewOpened]);
+  useLayoutEffect(() => {
+    if (!turnReviews.size) return;
+    const available = new Set(state.preset?.developerTools ? state.messages.flatMap(row => row.turnChanges ? [row.turnChanges.seq] : []) : []);
+    const current = [...turnReviews].filter(([, request]) => available.has(request.seq));
+    if (current.length !== turnReviews.size) setTurnReviews(new Map(current));
+  }, [state.messages, state.preset?.developerTools, turnReviews]);
   useLayoutEffect(() => {
     if (model.workspace && sessionId) return;
     changeFileTabs([], '');
@@ -567,6 +592,14 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       select: () => open(tab), close: () => close(tab),
     });
   }
+  for (const [id, request] of turnReviews) descriptors.push({
+    id, tool: 'changes-review', title: t.turnReview(request.summary.turn), icon: <Square2StackIcon />,
+    select: () => setActive(id), close: () => setTurnReviews(current => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    }),
+  });
   if (subtask) descriptors.push({
     id: 'subtask', tool: 'subtask', title: subtask.label, icon: <QueueListIcon />,
     select: () => setActive('subtask'), close: () => setSelectedSubtask(undefined),
@@ -769,6 +802,9 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             </section>}
           </div>;
         })}
+        {[...turnReviews].map(([id, request]) => <div key={id} className="panel-page" data-tool="changes-review" hidden={page !== id}>
+          <TurnReview sessionId={sessionId} request={request} active={visible && !hidden && page === id} onOpenFile={onOpenSummaryFile} />
+        </div>)}
         {model.workspace && sessionId && <div hidden={launcher || (page !== 'file' && page !== 'files')}
           className="panel-page" data-tool="files">
           <Files workspace={model.workspace} sessionId={sessionId} panelVisible={visible && !hidden}

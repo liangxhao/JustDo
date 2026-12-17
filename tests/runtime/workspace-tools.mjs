@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
@@ -15,7 +17,8 @@ import { build } from 'esbuild';
 
 const repo = resolve(import.meta.dirname, '../..');
 const bundle = await build({
-  stdin: { contents: "export * from './src/host/execution/workspace.ts';export * from './src/host/execution/workspace-shell.ts';", resolveDir: repo },
+  stdin: { contents: ['execution/workspace', 'execution/workspace-shell', 'session/turn-changes']
+    .map(path => `export * from './src/host/${path}.ts';`).join('\n'), resolveDir: repo },
   bundle: true, packages: 'external', write: false, format: 'esm', platform: 'node',
 });
 const url = new URL('?workspace', import.meta.url).href;
@@ -24,7 +27,7 @@ const hook = registerHooks({
     return id === url ? { source: bundle.outputFiles[0].text, shortCircuit: true, format: 'module' } : next(id, context);
   },
 });
-const { HostSubprocess, mountWorkspace, workspaceCommandTool } = await import(url);
+const { HostSubprocess, mountWorkspace, mountWorkspaceReview, workspaceCommandTool } = await import(url);
 hook.deregister();
 
 async function fixture(t, approve, timeoutMs, outputBytes, sessionApprovals) {
@@ -60,6 +63,54 @@ async function fixture(t, approve, timeoutMs, outputBytes, sessionApprovals) {
   }
   return { directory, folder, call };
 }
+
+test('the official recorder reviews shell changes in a linked Git worktree without touching either index', async t => {
+  if (spawnSync('git', ['--version'], { windowsHide: true }).error?.code === 'ENOENT') return t.skip('Git is unavailable');
+  const directory = await mkdtemp(join(resolve(tmpdir()), 'workspace-review-'));
+  const source = join(directory, 'source');
+  const worktree = join(directory, 'linked checkout');
+  const file = 'project.txt';
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd, encoding: 'utf8', windowsHide: true }).trim();
+  await mkdir(source);
+  git(source, 'init', '-q');
+  await writeFile(join(source, file), 'original\n');
+  git(source, 'add', '--', file);
+  git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@testing.invalid', 'commit', '-qm', 'fixture');
+  git(source, 'worktree', 'add', '-qb', 'fixture-worktree', worktree);
+  const indexes = [source, worktree].map(path => resolve(path, git(path, 'rev-parse', '--git-path', 'index')));
+  const originalIndexes = await Promise.all(indexes.map(path => readFile(path)));
+
+  // Simulate the native lifecycle of an approved shell tool, whose filesystem
+  // writes do not pass through the official file tools' intent listeners.
+  ctx.provide('fs', { processPath() { throw new Error('No file tool runs in this fixture'); } });
+  const changes = await mountWorkspaceReview(ctx);
+  const events = [];
+  const session = { id: 'worktree-review', header: { cwd: worktree }, append(type, data) {
+    const event = { type, seq: events.length, data };
+    events.push(event);
+    ctx.emit('session/event', session, event);
+    return event;
+  } };
+  const agent = { session };
+  session.append('turn/start', { turn: 1 });
+  await ctx.waterfall('tools/pre-execute', { agent }, () => writeFile(join(worktree, file), 'updated\n'));
+  session.append('tool/result', { turn: 1 });
+  await ctx.parallel('agent/turn-stopping', { agent, turn: 1 });
+
+  const record = events.find(event => event.type === 'workspace/changes');
+  assert.ok(changes.summary(session.id, record.seq).snapshot);
+  assert.deepEqual(changes.summary(session.id, record.seq).files.map(entry => entry.path), [file]);
+  const diff = await changes.diff(session.id, record.seq, 0, globalThis.AbortSignal.timeout(10_000));
+  assert.equal(diff.kind, 'text');
+  assert.deepEqual(diff.hunks[0].lines, ['-original', '+updated']);
+  assert.deepEqual(await Promise.all(indexes.map(path => readFile(path))), originalIndexes);
+});
 
 test('a native foreground command fingerprint changes with timeout and ambient environment', async t => {
   const fingerprints = [];

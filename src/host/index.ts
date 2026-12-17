@@ -19,7 +19,9 @@ import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMod
 import { externalWebpage, scanEmbedShortcodes } from '../shared/browser/embed-shortcodes.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
-import { MessageProjection, project } from './session/projection.js';
+import { MessageProjection, project, turnChangesUpdate } from './session/projection.js';
+import { reviewTurn } from './session/turn-changes.js';
+import type { TurnChangesReply, TurnChangesResult } from '../shared/cowork/turn-changes.js';
 import type { ChromeActivityProjection } from './session/chrome-activity.js';
 import { externalConversations, isWorkspaceIdentity, withExternalPageContext, type ExternalRun, type ExternalSessionMetadata } from './session/external-conversations.js';
 import { matchesGoalEnqueue } from './session/external-goals.js';
@@ -49,7 +51,7 @@ import { backgroundJobs, jobAction, projectJob } from './execution/background.js
 import { mountSchedules } from './execution/schedules.js';
 import type { ScheduleResultReply } from '../shared/cowork/schedules.js';
 import { startupFailureReason } from './startup-failure.js';
-import { isPresetCommand, isPresetId, requiresDeveloperTools } from '../shared/cowork/presets.js';
+import { isPresetCommand, isPresetId, permissionCommand, requiresDeveloperTools } from '../shared/cowork/presets.js';
 import { isAgentTerminalAction, type AgentTerminalReply, type AgentTerminalResult } from '../shared/app/agent-terminal.js';
 import { isAbsolute, relative } from 'node:path';
 import type {} from '@deepseek-ai/dsh-tool-present/types';
@@ -99,8 +101,14 @@ let directoryReady = false;
 // Track native first inputs until their directory markers have been committed.
 const admittedSessions = new Set<string>();
 
-function permissionModeOf(entry?: Pick<Entry, 'permissionMode'>): PermissionMode {
-  return isPermissionMode(entry?.permissionMode) ? entry.permissionMode : PermissionMode.Workspace;
+function permissionModeOf(entry?: Pick<Entry, 'permissionMode' | 'source'>, agent?: Agent): PermissionMode {
+  const native = entry?.source ? undefined : permissions;
+  if (agent && native) return native.current(agent.session);
+  return isPermissionMode(entry?.permissionMode) ? entry.permissionMode : native?.defaultPreset() ?? PermissionMode.Workspace;
+}
+
+function usesNativePermissions(entry?: Pick<Entry, 'source'>) {
+  return !!permissions && !entry?.source;
 }
 
 function hasNativeMessages(events: readonly SessionEvent[]) {
@@ -315,7 +323,8 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
 
 reportStartup({ startupPhase: HostStartupPhase.Runtime });
 const {
-  ctx, agentOptions, contextModel, modelRoutes, externalDefaultModel, workspace, desktop, presets, agentTerminals, computerUseUnavailable, executeComputerUse,
+  ctx, agentOptions, contextModel, modelRoutes, externalDefaultModel, workspace, desktop, permissions, presets, externalCommandSandbox,
+  agentTerminals, computerUseUnavailable, executeComputerUse,
   extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect, probeMcp, readMcpProbeResource,
 } = await createRuntime(requestWorkspaceApproval, (kind, input, signal, browserCallId): ReturnType<typeof operate> => {
     const call = interactiveCall.getStore();
@@ -369,7 +378,7 @@ let usageReading: AbortController | undefined;
 let presetCommand: AbortController | undefined;
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
-  permissionMode: PermissionMode; source?: 'schedule' | 'subtask';
+  permissionMode: PermissionMode; nativeWorkspace: boolean; source?: 'schedule' | 'subtask';
   autonomous?: true;
 } | undefined;
 const detachedRuns = new Map<string, {
@@ -406,6 +415,36 @@ async function setupAgent(agentContext: Context, agent: Agent) {
   syncWorkspaceCapability(agent);
 }
 
+async function preparePermission(agent: Agent, entry?: Entry) {
+  if (permissions && !entry?.source) {
+    // Profile permission metadata predates the native preset events. Preserve
+    // an existing selection only when the stored log has no native authority.
+    const previous = entry?.permissionMode;
+    const mode = previous === PermissionMode.Full ? PermissionMode.Workspace : previous;
+    if (isPermissionMode(mode) && permissions.current(agent.session) !== mode) {
+      const stored = await agent.session.readEvents(undefined, agent.session.firstLifecycleSeq);
+      if (!stored.some(event => event.type === 'permission/preset' || event.type === 'sandbox/mode' ||
+        event.type === 'approval/policy')) permissions.set(agent.session, mode);
+    }
+  } else {
+    applyLegacyPermission(agent, permissionModeOf(entry));
+  }
+}
+
+function applyLegacyPermission(agent: Agent, mode: PermissionMode) {
+  // Chrome/app-server approvals remain at their existing boundary. When that
+  // workspace used the command sandbox, Full continues to bypass prompts
+  // while the shared shell itself keeps its workspace confinement.
+  if (permissions) {
+    const engine = mode === PermissionMode.ReadOnly ? mode : externalCommandSandbox ? PermissionMode.Workspace : PermissionMode.Full;
+    if (permissions.current(agent.session) !== engine && hasRunningAgentTerminal(agent))
+      throw new HarnessError('Close the running Agent terminal before changing permissions.', 'WORKSPACE_TERMINAL_ACTIVE');
+    permissions.set(agent.session, engine);
+  }
+  if (mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
+  else releaseWorkspaceRestriction(agent);
+}
+
 function restrictWorkspace(agent: Agent) {
   if (workspaceMutationTools.length && !workspaceRestrictions.has(agent)) {
     workspaceRestrictions.set(agent, agent.ctx.tools.restrict({ deny: workspaceMutationTools }));
@@ -436,6 +475,22 @@ function watchDetachedTerminals(agent: Agent) {
 
 function hasRunningAgentTerminal(agent: Agent) {
   return ctx.get('terminalController')?.list(agent.id).some(terminal => terminal.state === 'running') === true;
+}
+
+async function setNativePermission(agent: Agent, entry: Entry, requested: PermissionMode) {
+  if (!permissions || entry.source || agent.session.id !== entry.id) return false;
+  const current = permissions.current(agent.session);
+  if (current === requested && entry.permissionMode === requested) return true;
+  // An already running terminal still has the policy it was launched with.
+  if (current !== requested && hasRunningAgentTerminal(agent)) return false;
+  permissions.set(agent.session, requested);
+  const permissionMode = permissions.current(agent.session);
+  publish({ permissionMode, registeredTools: registeredToolsFor(agent) });
+  const saved = await ctx.sessions.flush(agent.session);
+  const latest = entries.find(row => row.id === entry.id);
+  if (!saved || closing || !latest || latest.source || permissions.current(agent.session) !== permissionMode) return false;
+  persist({ ...latest, permissionMode }, cursorSessionId);
+  return handle?.agent === agent;
 }
 
 function hasRunningAgentTerminals() {
@@ -474,7 +529,22 @@ function publish(update: Partial<SessionView>) {
 
 function readProjection(id: string, events: readonly SessionEvent[], chromeActivity?: ChromeActivityProjection,
   includeLocalFiles = true): SessionView['messages'] {
-  return project(id, events, workspaceMutationTools, { chromeActivity, includeLocalFiles });
+  const changes = includeLocalFiles && !chromeActivity ? workspace?.changes : undefined;
+  const sessionId = SessionId(id);
+  const hasTurnChanges = changes ? (seq: number) => (changes.summary(sessionId, seq)?.files.length ?? 0) > 0 : undefined;
+  return project(id, events, workspaceMutationTools, { chromeActivity, includeLocalFiles, hasTurnChanges });
+}
+
+const reviewableTurns = new WeakMap<SessionView['messages'], Set<number>>();
+
+function hasReviewableTurn(seq: number) {
+  const { messages } = state;
+  let sequences = reviewableTurns.get(messages);
+  if (!sequences) {
+    sequences = new Set(messages.flatMap(row => row.turnChanges?.seq ?? []));
+    reviewableTurns.set(messages, sequences);
+  }
+  return sequences.has(seq);
 }
 
 function taskProgress(events: readonly SessionEvent[]) {
@@ -615,7 +685,8 @@ async function scheduleAgent(id: string, create = false, initial?: ExternalSessi
       ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: setupAgent })
       : await createAgent(sessionId, initial?.externalWorkspace);
     try {
-      if (permissionModeOf(entry ?? initial) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
+      if (entry) await preparePermission(next.agent, entry);
+      else if (initial?.source) applyLegacyPermission(next.agent, permissionModeOf(initial));
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
       if (entry) {
         for (const event of await next.agent.session.readEvents()) authorizeMessageAttachments(next.agent, event);
@@ -644,16 +715,17 @@ function observeAutonomous(session: Agent['session'], event: Extract<SessionEven
   const input = conversationContent(event);
   const foreground = id === state.sessionId && !activeTurn &&
     (state.status === Status.Ready || state.status === Status.Starting);
-  const permissionMode = permissionModeOf(previous);
+  const permissionMode = permissionModeOf(previous, agent);
+  const nativeWorkspace = usesNativePermissions(previous);
   const entry = { ...previous, hasMessages: true, unread: !foreground, updatedAt: event.time };
   persist(entry, cursorSessionId);
   if (foreground) {
     const subtaskReport = event.data.source.kind === 'subagent-settled';
     const messages: SessionView['messages'] = [...state.messages, { id: event.data.id, role: 'user', ...input, timestamp: event.time }];
     projection = new MessageProjection(id, agentOptions.provider,
-      permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
+      permissionMode === PermissionMode.ReadOnly && !nativeWorkspace ? [] : workspaceMutationTools, messages);
     const step = nativeStep.get(agent);
-    activeTurn = { agent, runId: event.data.id, guidance: [], permissionMode, autonomous: true,
+    activeTurn = { agent, runId: event.data.id, guidance: [], permissionMode, nativeWorkspace, autonomous: true,
       source: subtaskReport ? 'subtask' : String(event.data.source.kind) === 'schedule' ? 'schedule' : undefined,
       ...(step?.inputs.has(event.data.id) && { turn: step.turn, step: step.step, signal: step.signal }) };
     publish({ messages, status: Status.Running, runId: event.data.id, outcome: undefined, failure: undefined, sessions: sessionList() });
@@ -740,7 +812,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
       next ??= entry
         ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: setupAgent })
         : await createAgent(id);
-      if (permissionMode === PermissionMode.ReadOnly && !workspaceRestrictions.has(next.agent)) restrictWorkspace(next.agent);
+      await preparePermission(next.agent, entry);
       view = { ...await ready(next, entry, removedId, preserveUnread), ...recovered };
     }
   } catch (error) {
@@ -817,7 +889,7 @@ async function prepareReady(active: AgentHandle, entry?: Entry, preserveUnread =
   const events = await session.readEvents();
   for (const event of events) authorizeMessageAttachments(active.agent, event);
   const messages = readProjection(id, events);
-  const permissionMode = permissionModeOf(entry);
+  const permissionMode = permissionModeOf(entry, active.agent);
   const discoveredSkills = await listDiscoveredSkills?.(active.agent).catch(() => {
     console.warn('[Skills] Could not refresh the local skill catalog');
     return undefined;
@@ -998,6 +1070,24 @@ ctx.on('session/event', (session, event) => {
     external.nativeEvent(peer, event);
     return;
   }
+  if (event.type === 'workspace/changes') {
+    const reference = { seq: event.seq, turn: event.data.turn };
+    // The recorder publishes its event before making the snapshot readable.
+    queueMicrotask(() => {
+      if (closing || handle?.agent.session !== session || state.sessionId !== session.id) return;
+      const visible = (workspace?.changes?.summary(session.id, reference.seq)?.files.length ?? 0) > 0;
+      if (state.status === Status.Running && projection) {
+        if (projection.recordTurnChanges(reference, visible)) publish({ messages: projection.snapshot() });
+        return;
+      }
+      const update = turnChangesUpdate(state.messages, session.id, reference, visible);
+      if (!update) return;
+      const messages = state.messages.slice();
+      messages[update.index] = update.row;
+      publish({ messages });
+    });
+    return;
+  }
   if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
     const ids = automaticInputs.get(session) ?? new Set<string>();
     recordAutomaticInputs(event, ids);
@@ -1077,8 +1167,9 @@ ctx.on('tools/execute', (exec, next) => {
       if (exec.agent && workspace?.names.has(exec.name) && !workspace.current(exec.agent))
         throw new HarnessError('Choose a working directory for this conversation.', 'WORKSPACE_REQUIRED');
       const execute = () => exec.definition && workspace?.names.has(exec.name) ? workspace.execute(exec, next) : next();
-      const guarded = () => agentTerminals ? agentTerminals.guard(exec, execute) : execute();
-      const result = workspace ? workspace.run(exec.agent, guarded) : guarded();
+      const native = !!turn && !('scope' in turn) && turn.nativeWorkspace;
+      const guarded = () => agentTerminals && !native ? agentTerminals.guard(exec, execute) : execute();
+      const result = workspace ? workspace.run(exec.agent, guarded, native) : guarded();
       const agent = exec.agent;
       return agent && exec.name === 'terminal_open' ? result.then(outcome => {
         if (handle?.agent !== agent) watchDetachedTerminals(agent);
@@ -1160,6 +1251,19 @@ function requestApproval(path: string, content: string, signal: AbortSignal,
 function cancelApprovals() {
   for (const item of approvals.values()) item.finish(false);
 }
+
+if (permissions) ctx.on('approval/request', async request => {
+  const call = interactiveCall.getStore();
+  const turn = call?.turn;
+  if (!turn || 'scope' in turn || !turn.nativeWorkspace || turn.source || turn.agent !== request.agent ||
+      turn !== activeTurn || handle?.agent !== request.agent || state.sessionId !== request.agent.session.id ||
+      turn.runId !== state.runId || !request.callId || request.callId !== call?.callId || request.toolName !== call.name ||
+      !request.signal) return 'unavailable';
+  const { signal, toolName, reason, displayReason } = request;
+  const allowed = await requestApproval(toolName, displayReason?.en ?? reason ?? '', signal, 'sandbox',
+    undefined, undefined, { contentZh: displayReason?.zh });
+  return signal.aborted ? 'cancelled' : allowed ? 'allowed-once' : 'rejected';
+}, { global: true, prepend: true });
 
 let respond: ((answers?: AnswerItem[]) => void) | undefined;
 ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
@@ -1250,7 +1354,8 @@ async function run({ agent }: AgentHandle, prepared: PreparedInput, preserveList
   const message = messageWithAttachments(prepared);
   const input = userContent(prepared.content, prepared.references);
   const runId = message.id;
-  const permissionMode = permissionModeOf(previous);
+  const permissionMode = permissionModeOf(previous, agent);
+  const nativeWorkspace = usesNativePermissions(previous);
   const timestamp = Date.now();
   const entry = { ...previous, id: session.id, pinned: previous?.pinned, permissionMode,
     pending: undefined, offset: undefined, guidance: undefined,
@@ -1261,8 +1366,8 @@ async function run({ agent }: AgentHandle, prepared: PreparedInput, preserveList
     ...state.messages, { id: runId, role: 'user', ...input, timestamp },
   ];
   projection = new MessageProjection(session.id, agentOptions.provider,
-    permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
-  const turn: NonNullable<typeof activeTurn> = { agent, runId, permissionMode, guidance: [] };
+    permissionMode === PermissionMode.ReadOnly && !nativeWorkspace ? [] : workspaceMutationTools, messages);
+  const turn: NonNullable<typeof activeTurn> = { agent, runId, permissionMode, nativeWorkspace, guidance: [] };
   activeTurn = turn;
   agent.followup(message);
   publish({
@@ -1470,10 +1575,7 @@ const external: ReturnType<typeof externalConversations<Entry>> = externalConver
     uploads.map(({ name, mediaType, data }) => ({ name, mediaType, data })))).content],
   admitWebsite,
   userContent,
-  permission: (agent, mode) => {
-    if (mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
-    else releaseWorkspaceRestriction(agent);
-  },
+  permission: applyLegacyPermission,
   flush: agent => ctx.sessions.flush(agent.session),
   outcome: accountedFor,
   title: text => truncateTitleUtf8(text.trim().replace(/\s+/g, ' '), maxSessionTitleBytes),
@@ -1741,7 +1843,21 @@ function dispatch(command: HostCommand) {
       if (command.type === 'selectPreset') {
         if (!state.preset?.selectable || !isPresetId(command.preset) ||
             (requiresDeveloperTools(command.preset) && !state.preset.developerTools)) return reply(false);
-      } else if (!isPresetCommand(command.line)) return reply(false);
+      } else {
+        if (!isPresetCommand(command.line)) return reply(false);
+        const requested = permissionCommand(command.line);
+        if (requested) {
+          const entry = entries.find(row => row.id === command.sessionId && !row.pending);
+          if (!permissions || !entry || entry.source || external.busy(entry.id)) return reply(false);
+          if (requested.mode !== undefined) {
+            const mode = requested.mode;
+            void setNativePermission(agent, entry, mode).then(saved => reply(saved, {
+              ...(saved && { commandFeedback: { kind: 'success', text: 'preset ' + mode } }),
+            }), () => reply(false));
+            return;
+          }
+        }
+      }
       publish({ status: Status.Starting });
       const controller = new AbortController();
       presetCommand = controller;
@@ -1778,7 +1894,8 @@ function dispatch(command: HostCommand) {
         const entry = entries.find(row => row.id === target.id && hasListedMessages(row));
         if (!entry || !current()) return reply(false);
         const active = entry.id === state.sessionId;
-        reply(true, { diagnostics: { ...summary, permissionMode: permissionModeOf(entry),
+        const agent = active && handle?.agent.session.id === entry.id ? handle.agent : resident.get(entry.id)?.agent;
+        reply(true, { diagnostics: { ...summary, permissionMode: permissionModeOf(entry, agent),
           status: active ? state.status : entry.pending ? Status.Unknown : undefined,
           awaiting: active ? (state.question ? 'answer' : state.approval ? 'approval' : undefined) : undefined } });
       }).catch(() => reply(false));
@@ -1834,6 +1951,22 @@ function dispatch(command: HostCommand) {
       }).catch(() => reply(false));
       return;
     }
+    case 'reviewTurn': {
+      const agent = handle?.agent;
+      const changes = workspace?.changes;
+      const directory = agent && workspace?.current(agent);
+      const respond = (turnChanges?: TurnChangesResult, turnChangesError?: true) => {
+        if (command.requestId !== undefined && process.connected)
+          process.send?.({ requestId: command.requestId, accepted: true, turnChanges, turnChangesError } satisfies TurnChangesReply);
+      };
+      if (!agent || !changes || !directory || agent.session.id !== command.sessionId) return respond();
+      const current = () => !closing && handle?.agent === agent && state.sessionId === command.sessionId &&
+        workspace?.current(agent) === directory && hasReviewableTurn(command.seq);
+      if (!current()) return respond();
+      void reviewTurn(changes, directory, agent.session.id, command.seq, command.index)
+        .then(result => respond(current() ? result : undefined), () => respond(undefined, current() ? true : undefined));
+      return;
+    }
     case 'permissionMode': {
       const agent = handle?.agent;
       const entry = entries.find(row => row.id === command.sessionId && !row.pending);
@@ -1841,18 +1974,26 @@ function dispatch(command: HostCommand) {
           state.status !== Status.Ready || agent.status !== 'idle' || activeTurn || !isPermissionMode(command.mode)) {
         return reply(false);
       }
-      const previous = permissionModeOf(entry);
+      const previous = permissionModeOf(entry, agent);
+      if (permissions && !entry.source) {
+        void setNativePermission(agent, entry, command.mode).then(saved => reply(saved), () => reply(false));
+        return;
+      }
       if (previous === command.mode) return reply(true);
       try {
-        if (command.mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
+        applyLegacyPermission(agent, command.mode);
         persist({ ...entry, permissionMode: command.mode, chromePermission: undefined });
       } catch {
-        if (command.mode === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
+        applyLegacyPermission(agent, previous);
         return reply(false);
       }
-      if (previous === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
       publish({ permissionMode: command.mode, registeredTools: registeredToolsFor(agent) });
       return reply(true);
+    }
+    case 'defaultPermission': {
+      if (!permissions || !isPermissionMode(command.mode)) return reply(false);
+      void permissions.setDefault(command.mode).then(saved => reply(saved), () => reply(false));
+      return;
     }
     case 'send': {
       if (configuring || external.busy(command.sessionId) || command.sessionId !== state.sessionId || state.status !== Status.Ready || state.continuingSubtask ||

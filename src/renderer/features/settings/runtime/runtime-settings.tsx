@@ -16,7 +16,7 @@ const copy = {
     maxOutputTokens: ['单次请求最大输出', '限制每次模型请求的输出 token 数。留空时使用模型与适配器的默认值。'],
     tools: '工具执行',
     developerTools: '显示代码工作视图',
-    developerToolsHint: '在会话预设菜单中显示 PTC 和精简模式。关闭后，隐藏的新会话默认预设会恢复为标准。',
+    developerToolsHint: '在回复中显示改动文件和本轮审阅入口，并在会话预设菜单中显示 PTC 和精简模式。',
     preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', ptc: 'PTC', minimal: '精简', cordis: '创造',
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
     workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
@@ -40,7 +40,7 @@ const copy = {
     maxOutputTokens: ['Maximum output per request', 'Limit output tokens per model request. Leave blank to use the model and adapter defaults.'],
     tools: 'Tool execution',
     developerTools: 'Show coding view',
-    developerToolsHint: 'Show PTC and Minimal in the preset menus. Turning it off resets a hidden default to Standard.',
+    developerToolsHint: 'Show changed files and turn review in replies, and add PTC and Minimal to preset menus.',
     preset: 'Default session preset', presetHint: 'Applied when creating a main conversation.',
     standard: 'Standard', chat: 'Chat', ptc: 'PTC', minimal: 'Minimal', cordis: 'Creator',
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
@@ -98,7 +98,7 @@ function asDraft(settings: Readonly<Settings>): Draft {
   };
 }
 
-function asSettings(draft: Draft): Settings {
+function asSettings(draft: Draft): Omit<Settings, 'defaultPermissionMode'> {
   return {
     streamIdleSeconds: Number(draft.streamIdleSeconds),
     maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),

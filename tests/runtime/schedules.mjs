@@ -12,6 +12,11 @@ import { build } from 'esbuild';
 const built = resolve('build/tests/harness-schedule-host.mjs');
 await build({ entryPoints: ['src/host/index.ts'], bundle: true, packages: 'external', format: 'esm', platform: 'node', outfile: built });
 
+function messageText(message) {
+  const content = message?.content;
+  return typeof content === 'string' ? content : (content ?? []).map(part => part.text ?? '').join('\n');
+}
+
 async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
   const responseGate = holdReply ? Promise.withResolvers() : undefined;
   const folder = await mkdtemp(join(tmpdir(), 'harness-schedule-'));
@@ -25,26 +30,23 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks).toString());
-    const last = request.messages.at(-1);
-    const text = JSON.stringify(last?.content);
-    const nested = last?.role === 'user' && /NESTED_SUBTASK_(ROOT|FIRST|SECOND)/u.exec(text ?? '')?.[1];
+    const last = request.messages.findLast(message => message.role !== 'system' && message.role !== 'developer' &&
+      !(message.role === 'user' && messageText(message).startsWith('<system-reminder>')));
+    const text = messageText(last);
+    const nested = last?.role === 'user' && /NESTED_SUBTASK_(ROOT|FIRST|SECOND)/u.exec(text)?.[1];
     const submitted = JSON.stringify(request.messages);
     const referenced = submitted.includes('Reference context evidence') && submitted.includes('Use @Source');
     const attached = /"scheduled-input\.txt"[^\n]*attachment_id "([\da-f-]{36})"/iu.exec(
-      request.messages.flatMap(message => typeof message.content === 'string'
-        ? [message.content] : (message.content ?? []).map(part => part.text ?? '')).join('\n'),
+      request.messages.map(messageText).join('\n'),
     );
-    if (text?.includes('Keep this reply in progress')) {
-      if (responseGate) await responseGate.promise;
-      else await delay(900);
-    }
+    if (last?.role === 'user' && text === 'Keep this reply in progress') await responseGate?.promise;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
       id: 'schedule-response', object: 'chat.completion.chunk', created: 1, model: 'test-model',
       choices: [{ index: 0, delta, finish_reason }],
     }) + '\n\n');
     send({ role: 'assistant' });
-    if (jobs && last.role === 'user' && text.includes('Start BACKGROUND_TEST')) {
+    if (jobs && last?.role === 'user' && text.includes('Start BACKGROUND_TEST')) {
       const windows = process.platform === 'win32';
       send({ role: 'assistant', tool_calls: [{ index: 0, id: 'test-job', type: 'function',
         function: { name: windows ? 'pwsh' : 'bash', arguments: JSON.stringify({
@@ -53,11 +55,11 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
           run_in_background: true,
         }) } }] });
       send({}, 'tool_calls');
-    } else if (jobs && last.role === 'user' && text.includes('Open TERMINAL_TEST')) {
+    } else if (jobs && last?.role === 'user' && text.includes('Open TERMINAL_TEST')) {
       send({ tool_calls: [{ index: 0, id: 'test-terminal', type: 'function',
         function: { name: 'terminal_open', arguments: JSON.stringify({ type: 'shell', name: 'Test terminal' }) } }] });
       send({}, 'tool_calls');
-    } else if (jobs && last.role === 'user' && text.includes('Present REPORT_TEST')) {
+    } else if (jobs && last?.role === 'user' && text.includes('Present REPORT_TEST')) {
       send({ tool_calls: [{ index: 0, id: 'test-deliverable', type: 'function',
         function: { name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'Report' }] }) } }] });
       send({}, 'tool_calls');
@@ -66,15 +68,15 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
       send({ tool_calls: [{ index: 0, id: 'delegate-' + next, type: 'function',
         function: { name: 'subagent', arguments: JSON.stringify({ description: 'Nested review ' + next, prompt: 'NESTED_SUBTASK_' + next }) } }] });
       send({}, 'tool_calls');
-    } else if (last.role === 'user' && text?.includes('Read the original scheduled attachment') && attached?.[1] &&
+    } else if (last?.role === 'user' && text.includes('Read the original scheduled attachment') && attached?.[1] &&
         request.tools?.some(tool => tool.function.name === 'read_attachment')) {
       send({ tool_calls: [{ index: 0, id: 'read-scheduled-attachment', type: 'function',
         function: { name: 'read_attachment', arguments: JSON.stringify({ attachment_id: attached[1] }) } }] });
       send({}, 'tool_calls');
-    } else if (last.role === 'tool' && last.tool_call_id === 'read-scheduled-attachment') {
-      send({ content: text?.includes('Scheduled attachment evidence') ? 'Native schedule read the attachment' : 'Missing attachment evidence' });
+    } else if (last?.role === 'tool' && last.tool_call_id === 'read-scheduled-attachment') {
+      send({ content: text.includes('Scheduled attachment evidence') ? 'Native schedule read the attachment' : 'Missing attachment evidence' });
       send({}, 'stop');
-    } else if (text?.includes('Read the later unrelated reply')) {
+    } else if (text.includes('Read the later unrelated reply')) {
       send({ content: 'An unrelated follow-up' });
       send({}, 'stop');
     } else {
@@ -288,7 +290,7 @@ test('a goal uses the native autonomous loop and keeps its run state in the conv
 });
 
 test('a detached manual conversation can finish while another conversation is open', async t => {
-  await hostTest(t, async ({ start, wait, request }) => {
+  await hostTest(t, async ({ start, wait, request, releaseReply }) => {
     const current = await start();
     const sent = await request({ type: 'send', text: 'Keep this reply in progress' });
     await wait(view => view.status === 'running' && view.canSwitchSession);
@@ -298,12 +300,14 @@ test('a detached manual conversation can finish while another conversation is op
     const reattached = await wait(view => view.sessionId === current.sessionId && view.status === 'running');
     assert.equal(reattached.runId, sent.state.runId);
     await request({ type: 'select', targetId: foreground.sessionId });
+    await wait(view => view.sessionId === foreground.sessionId && view.status === 'ready');
+    releaseReply();
     await wait(view => view.sessionId === foreground.sessionId &&
       view.sessions.some(row => row.id === current.sessionId && row.unread && !row.running));
     await request({ type: 'select', targetId: current.sessionId });
     const resumed = await wait(view => view.status === 'ready' && view.sessionId === current.sessionId);
     assert.equal(resumed.messages.find(row => row.role === 'assistant')?.text, 'Native schedule response');
-  });
+  }, { holdReply: true });
 });
 
 test('editing a reusable schedule keeps its reserved and already used conversation', async t => {
@@ -475,23 +479,22 @@ test('deleting a main conversation durably removes all nested delegated session 
   }, { jobs: true });
 });
 
-test('an official Agent terminal uses workspace approval and reconnects with the same PTY after switching conversations', async t => {
+test('an official Agent terminal follows the session sandbox and reconnects with the same PTY after switching conversations', async t => {
   await hostTest(t, async ({ start, stop, wait, request }) => {
     const original = await start();
     assert.ok(original.registeredTools.includes('terminal_open'));
     await request({ type: 'permissionMode', mode: 'read-only' });
     const readOnly = await wait(view => view.permissionMode === 'read-only');
-    assert.ok(!readOnly.registeredTools.includes('terminal_open'));
+    assert.ok(readOnly.registeredTools.includes('terminal_open'));
     await request({ type: 'permissionMode', mode: 'workspace-write' });
-    const open = async allow => {
-      await request({ type: 'send', text: 'Open TERMINAL_TEST' });
-      const { approval, runId } = await wait(view => view.approval?.content.includes('Open persistent terminal'));
-      await request({ type: 'approve', runId, id: approval.id, allow });
-      return wait(view => view.status === 'ready' && view.messages.some(row => row.role === 'assistant'));
+    const open = async () => {
+      const { state: sent } = await request({ type: 'send', text: 'Open TERMINAL_TEST' });
+      const ready = await wait(view => view.approval || view.settledRunId === sent.runId);
+      assert.equal(ready.approval, undefined);
+      assert.equal(ready.outcome, 'completed');
+      return ready;
     };
-    const declined = await open(false);
-    assert.deepEqual(declined.agentTerminals, []);
-    const ready = await open(true);
+    const ready = await open();
     const [entry] = ready.agentTerminals;
     assert.equal(entry.title, 'Test terminal');
     assert.equal(entry.control, 'agent');
@@ -500,6 +503,7 @@ test('an official Agent terminal uses workspace approval and reconnects with the
       action: { type: 'delete-message', messageId: message.id } };
     const archive = { type: 'manage', targetId: original.sessionId, language: 'en', action: { type: 'archive', archived: true } };
     await assert.rejects(request({ type: 'configurationBarrier', locked: true }), /Host rejected/);
+    await assert.rejects(request({ type: 'permissionMode', mode: 'read-only' }), /Host rejected/);
     await assert.rejects(request(deleteTurn), /Host rejected/);
     await assert.rejects(request(archive), /Host rejected/);
 
@@ -537,7 +541,7 @@ test('an official Agent terminal uses workspace approval and reconnects with the
     await request({ type: 'configurationBarrier', locked: true });
     await request({ type: 'configurationBarrier', locked: false });
     await request(deleteTurn);
-    await open(true);
+    await open();
     await stop();
     const restarted = await start();
     assert.equal(restarted.sessionId, original.sessionId);

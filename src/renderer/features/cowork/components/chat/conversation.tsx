@@ -12,6 +12,8 @@ import { ChatActions } from './find';
 import { SessionSummary, type SummaryTab } from '../display/summary/session-summary';
 import { FileScope } from './file-links';
 import { DeliveryCards } from './delivery-cards';
+import { TurnChangesCard } from './turn-changes-card';
+import type { TurnReviewRequest } from '../preview/turn-review-request';
 import type { DragDelivery } from './assistant-media';
 import { UserMessageActions, UserMessageDeleteDialog, UserMessageEditor } from './user-message-actions';
 import type { Reference } from '../composer/references';
@@ -93,13 +95,14 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
 }
 
 const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, canFork, onReference,
-  onOpenDelivery, onDragDelivery, apps, canOpenApp, model, previewAttachment }: {
+  onOpenDelivery, onDragDelivery, onTurnReview, apps, canOpenApp, model, previewAttachment }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
   canFork: boolean;
   onReference?(reference: Reference): void;
   onOpenDelivery?(path: string): void;
+  onTurnReview?(request: TurnReviewRequest): void;
   onDragDelivery?: DragDelivery;
   apps?: Snapshot['apps'];
   canOpenApp: boolean;
@@ -121,6 +124,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   }, [canChangeUser, committing]);
   const last = rows.at(-1);
   const files = main && !active && onOpenDelivery ? rows.flatMap(row => row.delivery?.files ?? []) : [];
+  const changes = main && !active && onTurnReview ? rows.findLast(row => row.turnChanges)?.turnChanges : undefined;
   const screenshots = rows.flatMap(row => row.browserScreenshot ? [row.browserScreenshot] : []);
   const start = active ? 0 : answerStart(rows);
   const answer = !active && (main || onHistory) ? rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('') : '';
@@ -178,6 +182,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
             <Timeline rows={rows} active={active} turnId={turn.id} start={start} apps={messageApps} />
             {(!!files.length || !!screenshots.length) && <DeliveryCards sessionId={sessionId} files={files} screenshots={screenshots}
               onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
+            {changes && onTurnReview && <TurnChangesCard key={changes.seq} sessionId={sessionId} seq={changes.seq} open={onTurnReview} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
                 branch={onHistory && canFork && user?.canFork && answer ? () => void onHistory({ type: 'fork', messageId: user.id }) : undefined} />}
@@ -188,7 +193,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   );
 });
 
-export function Conversation({ state, onHistory, canFork = false, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model,
+export function Conversation({ state, onHistory, canFork = false, historyWaiting = false, onReference, onDragDelivery, onTurnReview,
+  onSummary, jump, variant = 'main', model,
   previewAttachment }: {
   state: SessionView; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
   historyWaiting?: boolean;
@@ -197,6 +203,7 @@ export function Conversation({ state, onHistory, canFork = false, historyWaiting
   onReference?(reference: Reference): void;
   onDragDelivery?: DragDelivery;
   onSummary?: { openTab(tab: SummaryTab): void; openFile(path: string): void };
+  onTurnReview?(request: TurnReviewRequest): void;
   previewAttachment?: (sessionId: string, messageId: string | number, index: number) => Promise<AttachmentPreview>;
 }) {
   const zh = useLanguage() === 'zh';
@@ -267,7 +274,7 @@ export function Conversation({ state, onHistory, canFork = false, historyWaiting
               apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
               stopping={state.status === Status.Stopping} onHistory={onHistory} canFork={canFork}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
-              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model}
+              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} onTurnReview={onTurnReview} model={model}
               previewAttachment={previewAttachment} />
           ))}
         </ToolDiffModeProvider></ProcessMode.Provider></div>

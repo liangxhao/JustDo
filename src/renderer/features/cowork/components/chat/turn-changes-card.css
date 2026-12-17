@@ -1,0 +1,90 @@
+.chat-turn-change-placeholder { display: block; height: 1px; }
+.chat-turn-changes {
+  width: min(600px, 100%);
+  min-width: 0;
+  margin-block: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.chat-turn-change-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.chat-turn-change-heading strong { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.chat-turn-change-icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--primary-muted);
+  color: var(--primary);
+}
+.chat-turn-change-icon svg { width: 15px; height: 15px; }
+.chat-turn-change-review {
+  display: inline-flex;
+  min-height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chat-turn-change-review svg, .chat-turn-change-toggle svg { width: 12px; height: 12px; }
+.chat-turn-change-review:hover { background: var(--primary-muted); }
+.chat-turn-changes ul { margin: 0; padding: 2px 0; list-style: none; }
+.chat-turn-change-row, .chat-turn-change-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  gap: 10px;
+  padding: 3px 10px;
+  text-align: start;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.chat-turn-change-row { justify-content: space-between; }
+.chat-turn-change-row:hover, .chat-turn-change-toggle:hover { background: var(--surface-raised); }
+.chat-turn-change-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-turn-change-toggle {
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-raised) 55%, var(--surface));
+  color: var(--text-secondary);
+}
+.chat-turn-change-preview {
+  position: fixed;
+  z-index: 35;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px rgb(0 0 0 / 18%);
+}
+.chat-turn-change-preview-path {
+  display: block;
+  flex: none;
+  overflow: hidden;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.chat-turn-change-preview .file-hunk { display: none; }

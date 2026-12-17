@@ -1,3 +1,5 @@
+import { isPermissionMode, type PermissionMode } from '../protocol.js';
+
 export const Preset = {
   Standard: 'standard',
   Chat: 'chat',
@@ -39,5 +41,10 @@ export interface PresetSessionView {
 export function isPresetCommand(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 4128 &&
     (/^\/(?:compact|plan(?:[ \t]+off)?)[ \t]*$/u.test(value) ||
-      /^\/goal(?:[ \t]+[^\r\n\0]+)?[ \t]*$/u.test(value));
+      /^\/goal(?:[ \t]+[^\r\n\0]+)?[ \t]*$/u.test(value) || !!permissionCommand(value));
+}
+
+export function permissionCommand(line: string): { mode?: PermissionMode } | undefined {
+  const match = /^\/permission(?:[ \t]+([^ \t\r\n\0]+))?[ \t]*$/u.exec(line);
+  if (match && (match[1] === undefined || isPermissionMode(match[1]))) return { mode: match[1] };
 }

@@ -873,8 +873,8 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('native skills disappear after removal', "q('#prompt:enabled') && !(await window.harness.state()).discoveredSkills?.some(row => row.managedId)");
     assert.deepEqual((await state()).registeredTools?.toSorted(), [
       'create_diagram', 'create_goal', 'get_goal', 'read_diagram', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
-      'update_diagram', 'update_goal', 'web_fetch',
-    ]);
+      'update_diagram', 'update_goal', 'web_fetch', ...(process.platform === 'win32' ? ['read_skill_file', 'skill'] : []),
+    ].toSorted());
     await click('#nav-home');
     await manage();
     await check('export action', "q('#export-chat')");

@@ -15,6 +15,38 @@ interface Harness {
   directory: string;
 }
 
+export async function verifyTurnReview({ run, click, check, capture, directory }: Harness) {
+  const path = resolve(directory, 'workspace', '项目记录.txt');
+  const original = readFileSync(path, 'utf8');
+  const card = '.chat-turn:last-child [data-turn-changes]';
+  const change = card + ' button[data-turn-change-index]';
+  const review = card + ' .chat-turn-change-review';
+  const diff = '[data-turn-review] .file-line';
+  await check('the changed-files card shows its count and file row separately',
+    `q('${card} header strong')?.textContent === '已改动 1 个文件' && q('${review}:enabled') &&
+      q('${change} .chat-turn-change-path')?.textContent === '项目记录.txt' && !q('${card} .chat-turn-change-toggle')`);
+  writeFileSync(path, '用户后来手动编辑');
+  try {
+    await run(`q('${change}').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))`);
+    await check('hover previews the same turn diff',
+      `q('[data-turn-change-preview] [data-sign="+"]')?.textContent.includes('四件')`);
+    await click(change);
+    await check('turn review preserves the original diff after another disk edit',
+      `q('${diff}[data-sign="-"]')?.textContent.includes('三件') &&
+       q('${diff}[data-sign="+"]')?.textContent.includes('四件') &&
+       !q('[data-turn-review]').textContent.includes('用户后来手动编辑') && !q('[data-turn-change-preview]')`);
+    await capture('desktop-turn-review.png');
+    await click('#panel-close');
+    await showLauncher({ run, click, check });
+    await click(review);
+    await check('the card header also opens this turn’s review', `q('${diff}[data-sign="+"]')?.textContent.includes('四件')`);
+    await click('#panel-close');
+    await showLauncher({ run, click, check });
+  } finally {
+    writeFileSync(path, original);
+  }
+}
+
 export async function verifyFiles({ run, click, check, capture, directory }: Harness) {
   const folder = resolve(directory, 'workspace');
   const sample = resolve(folder, '资料', '示例.txt');

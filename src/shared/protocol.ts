@@ -187,7 +187,7 @@ export interface SessionView {
     running?: boolean; source?: import('./external-conversations.js').ExternalConversationSource }>;
   question?: QuestionBatch;
   approval?: {
-    id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'computer' | DeviceJob['kind'];
+    id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'sandbox' | 'computer' | DeviceJob['kind'];
     before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true; background?: true; commandFingerprint?: string;
   };
   extensionErrors?: string[];
@@ -216,6 +216,7 @@ export interface SessionView {
     toolPreview?: ToolPreview;
     mcpView?: { key: string; seq: number; resultId: string };
     browserScreenshot?: { file: Attachment; seq: number };
+    turnChanges?: import('./cowork/turn-changes.js').TurnChangesRef;
     delivery?: { files: { path: string; label?: string; kind?: 'file' | 'change' }[] };
   }>;
   outcome?: 'completed' | 'aborted' | 'error' | 'blocked';
@@ -422,11 +423,13 @@ export type Command =
   | { type: 'send'; text: string; sessionId: string; uploads?: Upload[]; afterRunId?: string; expectedWorkspace?: string }
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
+  | { type: 'reviewTurn'; sessionId: string; seq: number; index?: number }
   | { type: 'recordingReference'; sessionId: string; messageId: string; reference: string }
   | ({ type: 'webpageEmbedReference' } & import('./browser/message-webpages.js').WebpageSource)
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
+  | { type: 'defaultPermission'; mode: PermissionMode }
   | { type: 'select'; sessionId: string; targetId: string }
   | { type: 'answer'; runId: string; questionId: string; answers: AnswerItem[] | null }
   | { type: 'new'; sessionId: string; waitForReady?: true }
@@ -521,8 +524,10 @@ export const Channel = {
   PreviewAttachmentDraft: 'harness:preview-attachment-draft',
   Detach: 'harness:detach',
   Preview: 'harness:preview',
+  ReviewTurn: 'workspace:review-turn',
   Configure: 'harness:configure',
   Workspace: 'harness:workspace',
   PermissionMode: 'harness:permission-mode',
+  DefaultPermission: 'harness:default-permission',
   Approve: 'harness:approve',
 } as const;

@@ -3,6 +3,7 @@ import { BlockAssembler, type ContentBlock, type StreamChunk } from '@deepseek-a
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
 import { Phase, type SessionView } from '../../shared/protocol.js';
+import type { TurnChangesRef } from '../../shared/cowork/turn-changes.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
 import { isCompletionsProvider, responseRanges } from '../providers/model.js';
 import { browserScreenshot } from './attachments.js';
@@ -13,6 +14,17 @@ import { conversationContent, isConversationInput, recordAutomaticInputs } from 
 import type { ChromeActivityProjection } from './chrome-activity.js';
 
 type Row = SessionView['messages'][number];
+
+export function turnChangesUpdate(rows: readonly Row[], sessionId: string, reference: TurnChangesRef, visible: boolean) {
+  const prefix = sessionId + ':' + reference.turn + ':';
+  let index = rows.findLastIndex(row => row.id.startsWith(prefix) && row.turnChanges?.turn === reference.turn);
+  if (index === -1 && visible)
+    index = rows.findLastIndex(row => row.id.startsWith(prefix) && (row.role === 'assistant' || row.role === 'tool'));
+  const row = rows[index];
+  if (!row || (row.turnChanges && row.turnChanges.seq >= reference.seq)) return;
+  return { index, row: { ...row, turnChanges: visible ? reference : undefined } };
+}
+
 type Step = { turn: number; step: number };
 type Call = SessionEvent<'tool/call'>;
 type Part = { order: number; timestamp: number; from: number; to: number; endedAt?: number };
@@ -260,7 +272,8 @@ export class MessageProjection {
 
   constructor(private readonly sessionId: string, private readonly provider: string,
     private readonly workspaceTools: readonly string[], history: Row[] = [], private readonly parentId?: string,
-    private readonly chromeActivity?: ChromeActivityProjection, private readonly includeLocalFiles = true) {
+    private readonly chromeActivity?: ChromeActivityProjection, private readonly includeLocalFiles = true,
+    private readonly hasTurnChanges?: (seq: number) => boolean) {
     this.rows = history.slice();
   }
 
@@ -295,6 +308,13 @@ export class MessageProjection {
     return this.rows.slice();
   }
 
+  recordTurnChanges(reference: TurnChangesRef, visible: boolean) {
+    const update = turnChangesUpdate(this.rows, this.sessionId, reference, visible);
+    if (!update) return false;
+    this.rows[update.index] = update.row;
+    return true;
+  }
+
   frame(frame: AssistantStreamFrame): 'changed' | 'reset' | undefined {
     if (frame.type === 'start') {
       this.stream = {
@@ -327,7 +347,9 @@ export class MessageProjection {
 
   append(event: SessionEvent, includeArgumentDetails = true) {
     if (this.chromeActivity?.append(event, this.rows.at(-1)?.id)) return true;
-    if (event.type === 'deliverables/presented') {
+    if (event.type === 'workspace/changes') {
+      return !!this.hasTurnChanges && this.recordTurnChanges({ seq: event.seq, turn: event.data.turn }, this.hasTurnChanges(event.seq));
+    } else if (event.type === 'deliverables/presented') {
       const prefix = this.sessionId + ':' + event.data.turn + ':';
       const index = this.rows.findLastIndex(row => row.id.startsWith(prefix) && row.toolName === 'present' && row.callId === event.data.callId);
       if (index === -1) return false;
@@ -425,10 +447,11 @@ export class MessageProjection {
 }
 
 export function project(sessionId: string, events: readonly SessionEvent[], workspaceTools: readonly string[] = [],
-  { includeArgumentDetails = true, includeLocalFiles = true, chromeActivity }: {
+  { includeArgumentDetails = true, includeLocalFiles = true, chromeActivity, hasTurnChanges }: {
     includeArgumentDetails?: boolean; includeLocalFiles?: boolean; chromeActivity?: ChromeActivityProjection;
+    hasTurnChanges?: (seq: number) => boolean;
   } = {}) {
-  const projection = new MessageProjection(sessionId, '', workspaceTools, [], undefined, chromeActivity, includeLocalFiles);
+  const projection = new MessageProjection(sessionId, '', workspaceTools, [], undefined, chromeActivity, includeLocalFiles, hasTurnChanges);
   for (const event of events) projection.append(event, includeArgumentDetails);
   const points = historyPoints(events);
   return projection.finish().map(row => row.role === 'user' ? {

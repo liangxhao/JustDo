@@ -1,24 +1,2 @@
 .chat-delivery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; margin-block: 10px; }
-.chat-delivery-path {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  min-height: 40px;
-  padding: 6px 8px;
-  border-radius: 9px;
-  text-align: start;
-}
-.chat-delivery-changes svg { flex: none; width: 15px; height: 15px; }
 .chat-delivery [role=alert] { color: var(--destructive); }
-.chat-delivery-changes {
-  width: min(520px, 100%);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  padding: 6px 8px;
-  border-radius: 9px;
-}
-.chat-delivery-changes h4 { font-size: 12px; color: var(--text-secondary); margin: 2px 4px; font-weight: 500; }
-.chat-delivery-changes .chat-delivery-path { width: 100%; min-height: 0; padding: 4px; gap: 5px; border-radius: 5px; }
-.chat-delivery-changes button:hover { background: var(--surface-raised); }

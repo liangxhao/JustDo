@@ -1,10 +1,11 @@
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { PermissionMode, Status, type SessionDiagnostics, type SessionView } from '@shared/protocol.js';
+import { Status, type SessionDiagnostics, type SessionView } from '@shared/protocol.js';
 import { SessionExportFormat } from '@shared/cowork/session-export.js';
 import { i18nService } from '@/services/i18n';
 import { useToast } from '@/app/shell/toast-context';
+import { permissionCopy } from '../approvals/permission-copy';
 
 type Row = NonNullable<SessionView['sessions']>[number];
 export type SessionDialogKind = 'details' | 'diagnostics' | 'export';
@@ -33,7 +34,6 @@ const labels = {
       limit: '用量或上下文限制', unknown: '未知运行错误' },
     states: { [Status.Starting]: '启动中', [Status.Ready]: '空闲', [Status.Running]: '运行中', [Status.Stopping]: '正在停止',
       [Status.Unknown]: '状态待确认', [Status.Error]: '运行异常', inactive: '未打开' },
-    modes: { [PermissionMode.ReadOnly]: '只读', [PermissionMode.Workspace]: '工作区', [PermissionMode.Full]: '完全权限' },
     results: { completed: '已完成', aborted: '已取消', blocked: '已阻止', error: '失败', 'max-tokens': '达到输出上限',
       interrupted: '已中断', forked: '已分叉' },
     noTurns: '暂无完整的轮次记录',
@@ -60,7 +60,6 @@ const labels = {
       limit: 'Usage or context limit', unknown: 'Unknown runtime error' },
     states: { [Status.Starting]: 'Starting', [Status.Ready]: 'Idle', [Status.Running]: 'Running', [Status.Stopping]: 'Stopping',
       [Status.Unknown]: 'Unconfirmed', [Status.Error]: 'Runtime error', inactive: 'Not open' },
-    modes: { [PermissionMode.ReadOnly]: 'Read-only', [PermissionMode.Workspace]: 'Workspace', [PermissionMode.Full]: 'Full access' },
     results: { completed: 'Completed', aborted: 'Cancelled', blocked: 'Blocked', error: 'Failed', 'max-tokens': 'Output limit reached',
       interrupted: 'Interrupted', forked: 'Forked' },
     noTurns: 'No complete turn recorded',
@@ -172,7 +171,7 @@ export function SessionDialog({ kind, row, sessionId, folder, group, onDismiss, 
         </>}
         {kind === 'diagnostics' && diagnostics && <>
           <Facts id="session-diagnostics-summary" rows={[
-            [t.status, runtime], [t.permission, t.modes[diagnostics.permissionMode]], [t.toolFailures, count(diagnostics.toolFailures)],
+            [t.status, runtime], [t.permission, permissionCopy[i18nService.getLanguage()][diagnostics.permissionMode].name], [t.toolFailures, count(diagnostics.toolFailures)],
             [t.last, last ? `#${last.number} · ${t.results[last.result]} · ${formatDate(last.time)}` : t.noTurns],
             ...(last ? [[t.elapsed, duration(last.elapsedMs)] as [string, string]] : []),
             ...(last?.failure ? [[t.failure, t.failures[last.failure]] as [string, string]] : []),

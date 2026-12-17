@@ -4,9 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { dialog } from 'electron';
 
-import { CommandMode, type CommandSandboxSettings, SandboxStatus } from '../../src/shared/security/command-sandbox.js';
 import { PermissionMode } from '../../src/shared/protocol.js';
-import { dataPaths } from '../../src/main/storage/data-paths.js';
 
 interface Controls {
   run<T = void>(code: string): Promise<T>;
@@ -16,39 +14,17 @@ interface Controls {
   reply(turn: number): Promise<string>;
   capture(name: string): Promise<void>;
   folder: string;
-  directory: string;
 }
 
-export async function verifySandboxSettings({ run, click, check, send, reply, capture, folder, directory }: Controls) {
-  const settings = () => run<CommandSandboxSettings>('window.harness.commandSandbox()');
-  const open = async () => {
-    await click('#nav-settings');
-    await check('sandbox settings entry', "q('#settings-security:enabled')");
-    await click('#settings-security');
-    await check('standalone sandbox settings', "q('#sandbox-settings') && !q('#workspace-access') && !q('#save-model')");
-  };
-  const close = async () => {
-    await click('#close-settings');
-    await check('composer after switching sandbox mode', "q('#prompt:enabled') && !q('#model-settings')");
-  };
-  await open();
-  assert.deepEqual(await settings(), {
-    mode: CommandMode.Local, status: process.platform === 'win32' ? SandboxStatus.Ready : SandboxStatus.Unsupported,
-  });
-  await check('local execution selected by default', "q('#sandbox-local:checked:enabled')");
-  if (process.platform !== 'win32') {
-    await check('unsupported sandbox cannot be selected', "q('#sandbox-isolated:disabled')");
-    await close();
-    return;
-  }
-
-  await check('native probe enables sandbox selection', "q('#sandbox-isolated:enabled') && q('[data-sandbox-status=ready]')");
-  await click('#sandbox-isolated');
-  await check('sandbox mode was saved', "q('#sandbox-isolated:checked:enabled') && q('#close-settings:enabled')");
-  assert.equal((await settings()).mode, CommandMode.Sandbox);
-  assert.deepEqual(JSON.parse(readFileSync(resolve(dataPaths(directory).settings, 'sandbox.json'), 'utf8')), { mode: CommandMode.Sandbox });
+export async function verifySandboxSettings({ run, click, check, send, reply, capture, folder }: Controls) {
+  await click('#nav-settings');
+  await click('#settings-security');
+  await check('official permissions replace the independent shell switch',
+    "q('#sandbox-settings') && document.querySelectorAll('[data-sandbox-permission]').length === 3 && !q('#sandbox-local')");
   await capture('desktop-sandbox-settings.png');
-  await close();
+  await click('#close-settings');
+  await check('composer returns from sandbox settings', "q('#prompt:enabled') && !q('#model-settings')");
+  if (process.platform !== 'win32') return;
 
   // The application checkout may grant file modification without the rights
   // Windows requires to label a sandbox folder. Use a user-owned test folder.
@@ -61,19 +37,15 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
     await check('change project directory', "q('#workspace-picker #choose-workspace:enabled')");
     await click('#choose-workspace');
     await check('new project loaded', "q('#prompt:enabled') && (await window.harness.modelInfo()).workspace === " +
-      JSON.stringify(realpathSync.native(path)));
+      JSON.stringify(realpathSync.native(path)), 60_000);
   }
   try {
     mkdirSync(sandboxFolder);
     writeFileSync(outside, 'outer original', { flag: 'wx' });
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [sandboxFolder] });
     await selectFolder(sandboxFolder);
-    await click('#composer-permission-picker');
-    await check('sandbox chat permission menu', `q('[data-permission-option="${PermissionMode.Full}"]')`);
-    await click(`[data-permission-option="${PermissionMode.Full}"]`);
-    await click('#confirm-full-permission');
-    await check('full access keeps the selected execution environment',
-      `q('#prompt:enabled') && (await window.harness.state()).permissionMode === "${PermissionMode.Full}"`);
+    await check('a new workspace uses the native workspace sandbox',
+      `q('#prompt:enabled') && (await window.harness.state()).permissionMode === "${PermissionMode.Workspace}"`);
     const python = resolve(__dirname, '../build/runtimes/python-win/python.exe');
     const withPython = existsSync(python);
     if (withPython) writeFileSync(resolve(sandboxFolder, 'runtime_probe.py'), [
@@ -114,11 +86,6 @@ export async function verifySandboxSettings({ run, click, check, send, reply, ca
       assert.ok(existsSync(resolve(sandboxFolder, 'sandbox-workbook.xlsx')));
     }
     assert.equal(readFileSync(outside, 'utf8'), 'outer original');
-    await open();
-    await check('local execution remains available', "q('#sandbox-local:enabled')");
-    await click('#sandbox-local');
-    await check('local mode restored', "q('#sandbox-local:checked:enabled') && q('#close-settings:enabled')");
-    await close();
     dialog.showOpenDialog = originalPicker;
     await selectFolder(folder);
   } finally {

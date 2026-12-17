@@ -38,17 +38,18 @@ export async function mountWorkspaceShell(ctx: Context, cwd: string, sandbox: bo
   timeoutMs = runtimeSettingsDefaults.workspaceCommandTimeoutSeconds * 1000,
   maxOutputBytes = runtimeSettingsDefaults.workspaceCommandOutputBytes) {
   const limits = { cwd, timeoutMs, maxTimeoutMs: timeoutMs, maxOutputBytes, maxSpillBytes: 16 * 1024 };
+  if (sandbox && !ctx.get('sandbox')) {
+    const { default: Sandbox } = await import('@deepseek-ai/dsh-sandbox-local');
+    await ctx.plugin(Sandbox);
+  }
   if (!windows) {
-    const { default: Bash } = await import('@deepseek-ai/dsh-bash-local');
+    const { default: Bash } = sandbox ? await import('@deepseek-ai/dsh-bash-sandbox') : await import('@deepseek-ai/dsh-bash-local');
     return (await ctx.plugin(Bash, limits)).ctx.shell;
   }
   const pwshPath = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const config = { ...limits, pwshPath };
   if (sandbox) {
-    const [{ default: Sandbox }, { default: PowerShell }] = await Promise.all([
-      import('@deepseek-ai/dsh-sandbox-local'), import('@deepseek-ai/dsh-pwsh-sandbox'),
-    ]);
-    await ctx.plugin(Sandbox);
+    const { default: PowerShell } = await import('@deepseek-ai/dsh-pwsh-sandbox');
     return (await ctx.plugin(PowerShell, config)).ctx.shell;
   }
   const { default: PowerShell } = await import('@deepseek-ai/dsh-pwsh-local');

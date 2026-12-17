@@ -17,8 +17,8 @@ interface Window {
     schedules(sessionId: string, action: import('@shared/cowork/schedules.js').ScheduleAction): Promise<import('@shared/cowork/schedules.js').ScheduleDocument>;
     scheduleResult(sessionId: string, taskId: string, resultId: string): Promise<string | undefined>;
     computer(change?: { enabled: boolean }): Promise<{ enabled: boolean }>;
-    commandSandbox(request?: import('@shared/security/command-sandbox.js').CommandMode | 'refresh'): Promise<import('@shared/security/command-sandbox.js').CommandSandboxSettings>;
     runtimeSettings(input?: Partial<import('@shared/agents/runtime-settings.js').RuntimeSettings>): Promise<import('@shared/agents/runtime-settings.js').RuntimeSettings>;
+    defaultPermission(mode?: import('@shared/protocol.js').PermissionMode): Promise<import('@shared/protocol.js').PermissionMode>;
     webSearchSettings(input?: import('@shared/plugins/web-search.js').WebSearchChange): Promise<import('@shared/plugins/web-search.js').WebSearchSettings>;
     preferences(patch?: Partial<import('@shared/app/preferences.js').Preferences>): Promise<import('@shared/app/preferences.js').PreferenceState>;
     proxy(scope?: import('@shared/network/proxy.js').ProxyScope, config?: import('@shared/network/proxy.js').ProxyConfig): Promise<import('@shared/network/proxy.js').ProxySettings>;
@@ -70,6 +70,7 @@ interface Window {
     detach(token: string): Promise<void>;
     previewAttachmentDraft(sessionId: string, token: string): Promise<import('@shared/protocol.js').AttachmentPreview>;
     preview(sessionId: string, messageId: string | number, index: number): Promise<import('@shared/protocol.js').AttachmentPreview>;
+    reviewTurn(sessionId: string, seq: number, index?: number): Promise<import('@shared/cowork/turn-changes.js').TurnChangesResult | null>;
     send(text: string, sessionId: string, tokens?: string[], afterRunId?: string): Promise<import('@shared/protocol.js').SendReceipt>;
     steer(text: string, sessionId: string, runId: string, tokens?: string[]): Promise<import('@shared/protocol.js').SteerReceipt>;
     stop(runId: string): Promise<void>;

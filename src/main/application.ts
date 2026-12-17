@@ -12,8 +12,8 @@ import { createDrawioHost } from './plugins/app/drawioHost.js';
 import { drawingControl } from './plugins/app/drawioControl.js';
 import { ExtensionStore } from './plugins/extensions/extensions.js';
 import { SkillFiles } from './plugins/extensions/skill-files.js';
-import { CommandMode, CommandSandboxChannel, isCommandMode } from '../shared/security/command-sandbox.js';
-import { loadCommandSandbox } from './security/command-sandbox.js';
+import { CommandMode } from '../shared/security/command-sandbox.js';
+import { loadCommandSandboxMode } from './security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../shared/agents/runtime-settings.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
@@ -30,6 +30,7 @@ import { BackgroundChannel } from '../shared/cowork/background.js';
 import { isPresetCommand, isPresetId, PresetChannel } from '../shared/cowork/presets.js';
 import { WorktreeChannel, type WorktreeProblem, type WorktreeStartRequest, type WorktreeStartResult } from '../shared/cowork/worktrees.js';
 import type { AgentTerminalReply } from '../shared/app/agent-terminal.js';
+import type { TurnChangesReply } from '../shared/cowork/turn-changes.js';
 import { maxScheduleInterval, maxScheduleName, maxScheduleText, ScheduleChannel, ScheduleResultChannel,
   type ScheduleResultReply, type ScheduleResultRequest } from '../shared/cowork/schedules.js';
 import { PluginCatalogChannel, type PluginCatalogAction } from '../shared/plugins/catalog.js';
@@ -188,7 +189,7 @@ let extensions: ExtensionStore;
 let skillFiles: SkillFiles;
 let preferences: PreferenceStore;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
-let commandSandbox: Awaited<ReturnType<typeof loadCommandSandbox>>;
+let externalSandboxMode: CommandMode;
 let runtimeSettings: Awaited<ReturnType<typeof loadRuntimeSettings>>;
 let webSearchSettings: Awaited<ReturnType<typeof loadWebSearchSettings>>;
 let outboundHeaders: Awaited<ReturnType<typeof loadOutboundHeaders>>;
@@ -274,7 +275,7 @@ function forward(state: Snapshot) {
 let sequence = 0;
 const attachmentRejected = Symbol('attachment rejected before submitting');
 const steerUnavailable = Symbol('no active steering step');
-type HostReply = Reply | AgentTerminalReply | ScheduleResultReply | Pick<Reply, 'requestId' | 'accepted'>;
+type HostReply = Reply | AgentTerminalReply | ScheduleResultReply | TurnChangesReply | Pick<Reply, 'requestId' | 'accepted'>;
 function requestReply(child: ChildProcess, command: Command, signal?: AbortSignal): Promise<HostReply> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const requestId = ++sequence;
@@ -340,7 +341,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     HARNESS_PROXY: proxies.application(), HARNESS_EXTERNAL_PROFILE: scoped ? '1' : undefined,
     HARNESS_BOOTSTRAP: '1',
     HARNESS_RUNTIME: JSON.stringify(runtimeSettings.current()),
-    HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
+    HARNESS_COMMAND_SANDBOX: !temporary && externalSandboxMode === CommandMode.Sandbox ? '1' : undefined,
     HARNESS_DSH_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'dsh-skills') : resolve(app.getPath('home'), '.dsh', 'skills'),
     HARNESS_AGENTS_SKILLS: temporary ? undefined : testing ? resolve(layout.root, 'agent-skills')
       : resolve(app.getPath('home'), '.agents', 'skills'),
@@ -386,7 +387,7 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   return child;
 }
 
-type HostMessage = SessionView | Reply | AgentTerminalReply | DeviceJob | ExternalConversationNotification |
+type HostMessage = SessionView | Reply | AgentTerminalReply | TurnChangesReply | DeviceJob | ExternalConversationNotification |
   WebsiteAdmissionRequest | HostStartupMessage | SubtaskViewUpdate | { externalCatalogChanged: true } |
   import('../shared/plugins/oauth.js').OAuthRequest;
 
@@ -574,6 +575,7 @@ function listen(channel: string, handler: (input: unknown, sessionId: unknown) =
 
 async function connectRenderer() {
   let activeMcpAppCalls = 0;
+  let savingDefaultPermission = false;
   function requireIdleIntegrations() {
     if (side.busy || activeMcpAppCalls > 0) throw new Error('Runtime is busy');
   }
@@ -627,12 +629,6 @@ async function connectRenderer() {
     if (process.platform === 'win32' && !win.isDestroyed()) win.setBackgroundColor(windowBackground(state));
     return state;
   });
-  listen(CommandSandboxChannel, async request => {
-    if (request === undefined || request === 'refresh') return commandSandbox.inspect(request === 'refresh');
-    if (!isCommandMode(request)) throw new Error('Invalid command execution mode');
-    await reconfigure(() => commandSandbox.select(request));
-    return commandSandbox.inspect();
-  });
   listen(RuntimeSettingsChannel, async input => {
     if (input !== undefined) await reconfigure(() => {
       requireIdleIntegrations();
@@ -641,6 +637,26 @@ async function connectRenderer() {
       return runtimeSettings.save(input);
     });
     return runtimeSettings.current();
+  });
+  listen(Channel.DefaultPermission, async mode => {
+    const previous = runtimeSettings.current().defaultPermissionMode;
+    if (mode === undefined || mode === previous) return previous;
+    if (!isPermissionMode(mode)) throw new Error('Invalid default permission mode');
+    if (switching || closing || savingDefaultPermission) throw new Error('Cannot configure the model');
+    const child = host;
+    const apply = (value: typeof mode) => child?.connected
+      ? requestReply(child, { type: 'defaultPermission', mode: value }, AbortSignal.timeout(5000)) : undefined;
+    savingDefaultPermission = true;
+    try {
+      await apply(mode);
+      await runtimeSettings.save({ defaultPermissionMode: mode });
+    } catch (error) {
+      await apply(previous)?.catch(() => mainLog.warn('RuntimeSettings', 'Could not restore the permission default'));
+      throw error;
+    } finally {
+      savingDefaultPermission = false;
+    }
+    return runtimeSettings.current().defaultPermissionMode;
   });
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(WebSearchSettingsChannel, async input => {
@@ -1014,6 +1030,25 @@ async function connectRenderer() {
     if (!result.preview) throw new Error('Preview unavailable');
     return result.preview;
   });
+  listen(Channel.ReviewTurn, async payload => {
+    const child = host;
+    const generation = workspaceGeneration;
+    const { sessionId, seq, index } = (payload ?? {}) as Partial<Extract<Command, { type: 'reviewTurn' }>>;
+    if (typeof sessionId !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
+        index !== undefined && (!Number.isSafeInteger(index) || index < 0)) return null;
+    const current = () => child?.connected && child === host && workspaceSession === sessionId &&
+      workspaceGeneration === generation && !switching && !closing;
+    if (!child || !current()) return null;
+    try {
+      const reply = await requestReply(child, { type: 'reviewTurn', sessionId, seq, index }, AbortSignal.timeout(20_000));
+      if (!current()) return null;
+      if ('turnChangesError' in reply && reply.turnChangesError) throw new Error('Could not read turn changes');
+      return 'turnChanges' in reply ? reply.turnChanges ?? null : null;
+    } catch (error) {
+      if (!current()) return null;
+      throw error;
+    }
+  });
   listen(Channel.Send, async (value, sessionId) => {
     const { text, tokens, afterRunId } = (value ?? {}) as { text: string; tokens: string[]; afterRunId?: string };
     if (switching || closing || !host?.connected || typeof text !== 'string' ||
@@ -1065,7 +1100,7 @@ async function connectRenderer() {
     }
   });
   listen(Channel.New, async (_value, sessionId) => {
-    if (switching || closing) throw new Error('Changing model');
+    if (switching || closing || savingDefaultPermission) throw new Error('Changing model');
     if (!host) launch();
     else if (host.connected && typeof sessionId === 'string') await request(host, { type: 'new', sessionId });
   });
@@ -1441,7 +1476,7 @@ async function connectRenderer() {
     return launch();
   }
   async function reconfigure(change: () => boolean | Promise<boolean>, afterLaunch?: (child?: ChildProcess) => Promise<void>) {
-    if (switching || closing) throw new Error('Cannot configure the model');
+    if (switching || closing || savingDefaultPermission) throw new Error('Cannot configure the model');
     switching = true;
     const attempted: ChildProcess[] = [];
     try {
@@ -1567,7 +1602,7 @@ async function start(test?: DesktopTest) {
   await app.whenReady();
   trustSystemCertificates();
   proxies = await loadProxySettings(layout.settings, layout.browser);
-  commandSandbox = await loadCommandSandbox(layout.settings, hostNode(), resolve(__dirname, 'sandbox-check.mjs'));
+  externalSandboxMode = await loadCommandSandboxMode(layout.settings);
   runtimeSettings = await loadRuntimeSettings(layout.settings);
   webSearchSettings = await loadWebSearchSettings(layout.settings);
   outboundHeaders = await loadOutboundHeaders(layout.settings);

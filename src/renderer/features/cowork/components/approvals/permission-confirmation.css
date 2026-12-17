@@ -1,0 +1,23 @@
+.permission-confirmation {
+  width: min(420px, calc(100vw - 32px));
+  max-width: none;
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 10px 35px rgb(0 0 0 / 20%);
+}
+.permission-confirmation::backdrop { background: rgb(0 0 0 / 38%); }
+.permission-confirmation header { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.permission-confirmation header > svg { flex: none; width: 19px; height: 19px; color: light-dark(#8a5005, #f2b350); }
+.permission-confirmation h2 { flex: 1; margin: 0; font-size: 16px; }
+.permission-confirmation-close { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 6px; }
+.permission-confirmation-close:hover { background: var(--surface-raised); }
+.permission-confirmation-close svg { width: 15px; height: 15px; }
+.permission-confirmation p { margin: 0 0 16px; font-size: 13px; line-height: 1.55; color: var(--text-secondary); }
+.permission-acknowledgment { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.permission-confirmation footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+.permission-confirmation footer button { padding: 6px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.permission-confirmation footer button:disabled { opacity: .55; }

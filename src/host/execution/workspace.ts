@@ -27,7 +27,7 @@ const write = 'write';
 const edit = 'edit';
 const patch = 'apply_patch';
 const searchTools = ['glob', 'grep'];
-const workspaceDirectory = new AsyncLocalStorage<string | null>();
+const workspaceDirectory = new AsyncLocalStorage<{ directory: string | null; native: boolean }>();
 
 export type ApproveWorkspace = (path: string, content: string, signal: AbortSignal,
   kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean,
@@ -37,8 +37,10 @@ export type ApproveWorkspace = (path: string, content: string, signal: AbortSign
 // user-selected directory so reads and multi-file patches share that boundary.
 class WorkspaceFileSystem extends SandboxedFileSystem {
   override async resolve(path: string, options?: Parameters<SandboxedFileSystem['resolve']>[1]) {
-    const scoped = workspaceDirectory.getStore();
+    const access = workspaceDirectory.getStore();
+    const scoped = access?.directory;
     const root = scoped ?? this.config.cwd;
+    if (access?.native) return super.resolve(path, { ...options, cwd: options?.cwd ?? root });
     const requested = resolve(options?.cwd ?? root, path);
     // Native tools such as Skill still validate their agent's private fallback directory.
     if (scoped === null && relative(root, requested))
@@ -91,10 +93,10 @@ function previewText(value: unknown) {
 
 export async function mountWorkspace(ctx: Context, folder: string, access: 'read' | 'edit' | 'command',
   sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number, commandOutputBytes?: number,
-  canOfferSessionApproval?: () => boolean, explicitOnly = false) {
+  canOfferSessionApproval?: () => boolean, explicitOnly = false, nativePermissions = false) {
   const root = await realpath(folder);
   const canWrite = access !== 'read';
-  const canCommand = access === 'command' && (!sandbox || process.platform === 'win32');
+  const canCommand = access === 'command' && (nativePermissions || !sandbox || process.platform === 'win32');
   await ctx.plugin(SandboxPolicy, { mode: canWrite ? 'workspace-write' : 'read-only', workspaceRoot: root });
   const fs = (await ctx.plugin(WorkspaceFileSystem, { cwd: root, diffBasisMaxBytes: maxPreviewBytes })).ctx.fs;
   const directory = (await ctx.plugin(WorkingDirectory, { defaultDirectory: root })).ctx.workingDirectory;
@@ -103,8 +105,8 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
   const commandAuthorizer = new AsyncLocalStorage<(spec: ShellExecSpec) => Promise<void>>();
   let processShellTool: ToolDefinition | undefined;
   let commandShell: ShellExecutor | undefined;
-  if (canCommand) {
-    const shell = commandShell = await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs, commandOutputBytes);
+  if (nativePermissions || canCommand) {
+    const shell = commandShell = await mountWorkspaceShell(ctx, root, nativePermissions || sandbox, commandTimeoutMs, commandOutputBytes);
     if (canOfferSessionApproval) {
       const original = shell.execute.bind(shell);
       shell.execute = async spec => {
@@ -113,6 +115,8 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
         return original(spec);
       };
     }
+  }
+  if (canCommand) {
     await ctx.plugin(ShellEnv);
     const shellTool = workspaceCommandTool === 'pwsh'
       ? await import('@deepseek-ai/dsh-tool-pwsh') : await import('@deepseek-ai/dsh-tool-bash');
@@ -122,7 +126,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
 
   const mutations: string[] = canWrite ? [write, edit, patch, ...(canCommand ? [workspaceCommandTool] : [])] : [];
   const names = new Set(['read', 'read_image', ...searchTools, ...mutations]);
-  const activeRoot = () => workspaceDirectory.getStore() ?? root;
+  const activeRoot = () => workspaceDirectory.getStore()?.directory ?? root;
   const displayPath = (target: FsTarget) => relative(activeRoot(), fs.processPath(target)) || '.';
   const patchTargets = new AsyncLocalStorage<Map<string, PatchTarget>>();
   const key = (target: FsTarget) => process.platform === 'win32' ? target.targetKey.toUpperCase() : target.targetKey;
@@ -144,6 +148,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
   }
 
   ctx.on('fs/write-intent', async (target, actor, next) => {
+    if (workspaceDirectory.getStore()?.native) return next();
     const exec = actor as ToolExecution | undefined;
     if (exec?.name === patch) {
       const saved = patchTarget(target);
@@ -172,6 +177,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     return { kind: 'replaceIfVersion', version: info.version };
   }, { global: true });
   ctx.on('fs/edit-intent', async (target, actor, next) => {
+    if (workspaceDirectory.getStore()?.native) return next();
     const exec = actor as ToolExecution | undefined;
     if (exec?.name === patch) return patchSource(target);
     if (exec?.name !== edit) return next();
@@ -182,10 +188,11 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     await decision(displayPath(target), previewText(new_string), exec.signal, 'edit', previewText(old_string), replace_all);
     return { version: info.version };
   }, { global: true });
-  ctx.on('fs/delete-intent', async (target, actor, next) => (actor as ToolExecution | undefined)?.name === patch
+  ctx.on('fs/delete-intent', async (target, actor, next) => !workspaceDirectory.getStore()?.native && (actor as ToolExecution | undefined)?.name === patch
     ? patchSource(target) : next(), { global: true });
 
   async function execute(exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) {
+    if (workspaceDirectory.getStore()?.native) return next();
     const root = activeRoot();
     const args = exec.arguments as Record<string, unknown> | null;
     if (args?.sandbox_permissions !== undefined || args?.justification !== undefined) {
@@ -260,14 +267,14 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
 
   return {
     mutations, names, execute, current, visibleDirectory,
-    run<T>(agent: Agent | undefined, callback: () => T): T {
-      return workspaceDirectory.run(agent ? current(agent) ?? null : explicitOnly ? null : root, callback);
+    run<T>(agent: Agent | undefined, callback: () => T, native = false): T {
+      return workspaceDirectory.run({ directory: agent ? current(agent) ?? null : explicitOnly ? null : root, native }, callback);
     },
     async change(agent: Agent, requested: string, signal: AbortSignal) {
       const canonical = await realpath(requested);
       if (relative(requested, canonical) || (explicitOnly && !relative(root, canonical)))
         throw new HarnessError('The selected directory is unavailable.', 'WORKSPACE_PATH_CHANGED');
-      return workspaceDirectory.run(canonical, () => directory.set(agent, canonical, signal));
+      return workspaceDirectory.run({ directory: canonical, native: false }, () => directory.set(agent, canonical, signal));
     },
   };
 }

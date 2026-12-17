@@ -32,7 +32,7 @@ import { useComposerSuggestions } from '@/features/cowork/components/composer/co
 import type { Reference } from '@/features/cowork/components/composer/references';
 import { PlanModeChip, PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
 import { type ComposerCommand, planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
-import { isPresetCommand } from '@shared/cowork/presets';
+import { isPresetCommand, permissionCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
 import { ExternalConversationView, useExternalConversationCatalog } from '@/features/cowork/components/chat/external-conversations';
 import { externalViewerKey, type ExternalViewerThread } from '@shared/app/external-access.js';
@@ -59,6 +59,7 @@ import { Panel } from '@/features/cowork/components/display/panel';
 import type { SummaryTab } from '@/features/cowork/components/display/summary/session-summary';
 import { WorkspaceFileApps } from '@/features/cowork/components/shared/file-type-icon';
 import type { WorkspaceFileRequest } from '@/features/cowork/components/preview/files';
+import type { TurnReviewRequest } from '@/features/cowork/components/preview/turn-review-request';
 import { WorkspaceSidebarIcon } from '@/features/cowork/components/display/tabs/panel-tabs';
 import { AppPermissionDialog } from '@/features/cowork/components/mcpApps/app-permission';
 import { MessageAppProvider } from '@/features/cowork/components/mcpApps/message-app-scope';
@@ -181,6 +182,7 @@ export function Desktop() {
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
   const [fileRequest, openFile] = useState<WorkspaceFileRequest & { sessionId: string; review?: true }>();
+  const [turnReviewRequest, requestTurnReview] = useState<(TurnReviewRequest & { sessionId: string })>();
   const deliveryOpenGeneration = useRef(0);
   const cancelDeliveryOpen = useCallback(() => { deliveryOpenGeneration.current++; }, []);
   const [summaryRequest, requestSummaryTab] = useState<{ sessionId: string; tab: SummaryTab }>();
@@ -526,7 +528,9 @@ export function Desktop() {
       if (compact) setComposerFeedback({
         sessionId, text: feedback.sourceEventSeq === undefined ? t.nothingToCompact : t.compacted,
       });
-      else if (line === '/goal' && feedback.text) setComposerFeedback({ sessionId, text: feedback.text });
+      else if (feedback.text && (line === '/goal' || permissionCommand(line))) {
+        setComposerFeedback({ sessionId, text: feedback.text });
+      }
       return true;
     } catch {
       setComposerFeedback({ sessionId, text: compact ? t.compactFailed : t.presetFailed });
@@ -704,6 +708,12 @@ export function Desktop() {
   function revealConversationFile(request: WorkspaceFileRequest & { review?: true }) {
     showWorkspace(true);
     openFile({ sessionId, ...request });
+  }
+
+  function openTurnReview(request: TurnReviewRequest) {
+    cancelDeliveryOpen();
+    requestTurnReview({ ...request, sessionId });
+    showWorkspace(true);
   }
 
   function openConversationFile(path: string, review?: true, navigationSuffix?: string, messageId?: string) {
@@ -920,6 +930,7 @@ export function Desktop() {
             <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} canFork={branchAvailable}
               historyWaiting={!ready || !!queued || !!state.continuingSubtask}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
+              onTurnReview={state.preset?.developerTools ? openTurnReview : undefined}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
               onReference={reference => {
                 if (reference.kind === 'session') {
@@ -1063,6 +1074,8 @@ export function Desktop() {
         model={workspaceModel} browserControl={browserControl} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
+        turnReviewRequest={turnReviewRequest?.sessionId === sessionId ? turnReviewRequest : undefined}
+        onTurnReviewOpened={opened => requestTurnReview(current => current === opened ? undefined : current)}
         summaryRequest={summaryRequest?.sessionId === sessionId ? summaryRequest.tab : undefined}
         onSummaryOpened={() => requestSummaryTab(undefined)}
         onOpenSummaryFile={openDeliveryFile}

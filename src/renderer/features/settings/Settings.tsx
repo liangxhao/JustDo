@@ -8,6 +8,7 @@ import type { ModelInfo, ModelChange } from '@shared/protocol.js';
 import type { SpeechKind } from '@shared/speech/speech.js';
 import { i18nService } from '@/services/i18n';
 import { ConversationSettings, GeneralSettings } from '@/features/settings/preferences/preferences';
+import { DefaultPermissionSetting } from '@/features/settings/preferences/default-permission-setting';
 import { AppearanceSettings } from '@/features/settings/preferences/appearance-settings';
 import { ProxySettings } from '@/features/settings/preferences/proxy-settings';
 import { OutboundHeaderSettings } from '@/features/settings/preferences/outbound-header-settings';
@@ -33,7 +34,7 @@ import { WindowTitleBar } from '@/app/shell/window/WindowTitleBar';
 import './settings.css';
 
 const pages = [
-  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 代理设置 网络 language startup sleep application proxy network'],
+  ['general', 0, Cog6ToothIcon, '通用', 'General', '语言 启动 休眠 会话默认权限 代理设置 网络 language startup sleep default session permissions application proxy network'],
   ['appearance', 0, PaintBrushIcon, '外观', 'Appearance', '主题色 外观模式 阅读体验 消息样式 深色 字体 字号 宽度 间距 代码 气泡 theme palette reading font dark bubble width density wrap'],
   ['conversations', 0, ChatBubbleLeftRightIcon, '会话', 'Conversations', '显示已归档会话 对话列表 归档 隐藏 show archived conversations sidebar hide'],
   ['shortcuts', 0, CommandLineIcon, '快捷键', 'Shortcuts', '键盘 发送 换行 keyboard send hotkey'],
@@ -232,7 +233,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, compute
         <div className="settings-body">
           {(page !== 'browser' || browserMain) && <h1 id="settings-title">{page === 'general' ? <button type="button" id="reveal-developer-settings"
             onClick={() => setGeneralTitleClicks(count => Math.min(count + 1, developerClicks))}>{title}</button> : title}</h1>}
-          {page === 'general' && <GeneralSettings />}
+          {page === 'general' && <><GeneralSettings /><DefaultPermissionSetting disabled={saving} /></>}
           {page === 'conversations' && <ConversationSettings />}
           <section ref={developerSection} hidden={!developerVisible} id="developer-settings" className="settings-card settings-developer"
             aria-labelledby="settings-developer-heading">
@@ -266,7 +267,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, compute
             </div>
           </div>}
           {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
-          {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
+          {page === 'security' && <SandboxSettings onDefault={() => selectPage('general')} />}
           {browserMain && <p className="browser-settings-description">{t.browserDescription}</p>}
           <div className="browser-settings" hidden={!browserMain}>
             {browserMain && <BrowserSettings control={browserControl} disabled={saving || unsaved} onManage={setBrowserView} />}

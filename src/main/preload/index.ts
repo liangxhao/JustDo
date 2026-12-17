@@ -3,7 +3,6 @@ import { PluginCatalogChannel } from '../../shared/plugins/catalog.js';
 import { WebSearchSettingsChannel } from '../../shared/plugins/web-search.js';
 
 import { Channel, SendReceipt, SessionInspection, SteerReceipt, type SubtaskViewUpdate } from '../../shared/protocol.js';
-import { CommandSandboxChannel } from '../../shared/security/command-sandbox.js';
 import { RuntimeSettingsChannel } from '../../shared/agents/runtime-settings.js';
 import { BackgroundChannel } from '../../shared/cowork/background.js';
 import { PresetChannel } from '../../shared/cowork/presets.js';
@@ -63,8 +62,8 @@ const api: Window['harness'] = {
   worktrees,
   windowControls,
   computer: change => ipcRenderer.invoke(Channel.Computer, change),
-  commandSandbox: request => ipcRenderer.invoke(CommandSandboxChannel, request),
   runtimeSettings: input => ipcRenderer.invoke(RuntimeSettingsChannel, input),
+  defaultPermission: mode => ipcRenderer.invoke(Channel.DefaultPermission, mode),
   webSearchSettings: input => ipcRenderer.invoke(WebSearchSettingsChannel, input),
   preset: (sessionId, input) => ipcRenderer.invoke(PresetChannel, input, sessionId),
   background: (sessionId, action) => ipcRenderer.invoke(BackgroundChannel, action, sessionId),
@@ -136,6 +135,7 @@ const api: Window['harness'] = {
   detach: token => ipcRenderer.invoke(Channel.Detach, token),
   previewAttachmentDraft: (sessionId, token) => ipcRenderer.invoke(Channel.PreviewAttachmentDraft, sessionId, token),
   preview: (sessionId, messageId, index) => ipcRenderer.invoke(Channel.Preview, { sessionId, messageId, index }),
+  reviewTurn: (sessionId, seq, index) => ipcRenderer.invoke(Channel.ReviewTurn, { sessionId, seq, index }),
   send: async (text, sessionId, tokens = [], afterRunId) => {
     const receipt: unknown = await ipcRenderer.invoke(Channel.Send, { text, tokens, afterRunId }, sessionId);
     if (receipt === SendReceipt.Accepted || receipt === SendReceipt.InvalidAttachments) return receipt;

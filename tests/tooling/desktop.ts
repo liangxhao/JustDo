@@ -37,7 +37,7 @@ import { verifySpeech } from '../runtime/speech.js';
 import { verifyWorktrees } from '../workspace-window/worktrees.js';
 import { verifySchedules } from '../renderer/schedules.js';
 import { verifyAssistants } from '../renderer/assistants.js';
-import { verifyFilePreviews, verifyFiles } from '../workspace-window/files.js';
+import { verifyFilePreviews, verifyFiles, verifyTurnReview } from '../workspace-window/files.js';
 import { verifyChatNavigation } from '../renderer/chat-navigation.js';
 import { verifyComposerCommands, verifyComposerGoalSubmission } from '../renderer/composer-commands.js';
 import { verifyTerminal } from '../workspace-window/terminal.js';
@@ -63,11 +63,13 @@ const writeArgs = { file_path: proposal.path, content: proposal.content };
 const editArgs = { file_path: source.path, old_string: '三件', new_string: '四件' };
 const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash';
 const shellArgs = { description: 'Print a desktop verification marker', command: 'echo sample-command-819' };
+const testEscalation = { sandbox_permissions: 'danger-full-access', justification: '验证本次沙盒提权' } as const;
 const createRequest = '请在工作目录新建核对结果.txt';
 const workspaceTools = ['apply_patch', 'edit', 'glob', 'grep', 'read', 'read_image', shellTool, 'write',
   'job_kill', 'job_list', 'job_output', 'present', 'subagent',
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_list', 'terminal_close'];
-const standardTools = ['create_goal', 'get_goal', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'update_goal', 'web_fetch'];
+const standardTools = ['create_goal', 'get_goal', 'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+  'update_goal', 'web_fetch', ...(process.platform === 'win32' ? ['read_skill_file', 'skill'] : [])];
 const fetchedPageText = 'Anonymous desktop web fetch fixture';
 const filesystemSkill = { name: 'desktop-discovery', description: 'Filesystem discovery fixture', body: 'Local skill body for the desktop verification.' };
 const outsideMarker = 'outside-test-marker';
@@ -88,7 +90,7 @@ const fileCases: FileCase[] = [
   { prompt: '列出目录', name: 'glob', args: { pattern: '*.txt' }, result: source.path },
   { prompt: '读取项目记录', name: 'read', args: { file_path: source.path }, result: '备货数量为三件' },
   { prompt: '检索采购', name: 'grep', args: { pattern: '采购', include: '*.txt' }, result: source.path },
-  { prompt: '读取上级文件', name: 'read', args: { file_path: '../outside.txt' } },
+  { prompt: '读取上级文件', name: 'read', args: { file_path: '../outside.txt' }, result: outsideMarker },
   { prompt: '覆盖项目记录', name: 'write', args: { file_path: source.path, content: '替换原文' },
     approval: 'deny', before: source.content },
   { prompt: '停止新建文件', name: 'write', args: writeArgs, approval: 'stop' },
@@ -294,7 +296,7 @@ async function provider(win: BrowserWindow) {
       tool('edit', editArgs);
     } else if (last.role === 'user' && content.includes('输出测试标识')) {
       fileCall = 'call_' + id;
-      tool(shellTool, shellArgs);
+      tool(shellTool, content.includes('请求提权') ? { ...shellArgs, ...testEscalation } : shellArgs);
     } else if (last.role === 'user' && content.includes('验证摘要中的子任务')) {
       assert.ok(tools.includes('subagent'));
       fileCall = 'call_' + id;
@@ -380,7 +382,7 @@ async function provider(win: BrowserWindow) {
       }
       fileCall = 'call_' + id;
       fileResult = '';
-      tool(file.name, file.args);
+      tool(file.name, file.name === 'write' ? { ...file.args, ...testEscalation } : file.args);
     } else if (last.role === 'tool' && last.tool_call_id === fileCall) {
       fileResult = content;
       emit({ content: '已收到工具结果' });
@@ -1255,14 +1257,13 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.ok(startup.registeredTools?.includes('write'));
       const target = resolve(defaultWorkspace, proposal.path);
       await send(createRequest);
-      await check('first write awaits approval in the default workspace',
-        "q('#pending-approval')?.checkVisibility() && q('#allow-once:enabled')");
-      assert.equal(await run("q('#pending-approval .approval-folder').textContent"), defaultWorkspace);
-      assert.equal(await run("q('#approval-path').textContent"), proposal.path);
-      assert.equal(await run("q('#approval-content').textContent"), proposal.content);
+      await check('the first escalated write waits for native approval',
+        "q('#pending-approval')?.checkVisibility() && q('#allow-once:enabled') && q('#approval-path').textContent === 'write'");
+      assert.match(await run<string>("q('#approval-content').textContent"), /验证本次沙盒提权/u);
       assert.equal(existsSync(target), false);
       await click('#allow-once');
       assert.equal(await reply(1), '已收到工具结果');
+      assert.ok(!(await state()).messages.some(row => row.turnChanges), 'coding view off skips recording turn changes');
       await check('a started conversation shows the fixed preset in the header',
         "q('#chat-preset-label[data-preset=standard]')?.checkVisibility() && !q('#composer-preset-picker')");
       const continued = await state();
@@ -1768,7 +1769,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#nav-home');
       await send('关闭所有工具后对话');
       assert.equal(await reply(9), report);
-      assert.deepEqual(model.tools.toSorted(), standardTools);
+      assert.deepEqual(model.tools.toSorted(), standardTools.toSorted());
       await openBuiltinPlugins();
       await click('[data-plugin-id=drawio] [role=switch]');
       await check('restore drawing only', "q('[data-plugin-id=drawio][data-registered=true] [role=switch]:enabled')");
@@ -1819,6 +1820,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         "q('[data-plugin-id=subagent][data-registered=true] .plugin-hub-card-opener')?.checkVisibility()");
       await click('#nav-home');
       await check('resume the same workspace conversation', `q('#prompt:enabled') && (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
+      const originalCodingView = (await run<RuntimeSettings>('window.harness.runtimeSettings()')).developerTools;
+      await run("window.harness.runtimeSettings({developerTools: true})");
+      await check('official changed-file cards enabled',
+        `q('#prompt:enabled') && (await window.harness.state()).preset?.developerTools`, 60_000);
 
       async function revealTool(messageId: string) {
         const escaped = JSON.stringify(messageId);
@@ -1854,10 +1859,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           const pending = await state();
           assert.ok(pending.runId && pending.approval?.id);
           assert.equal(pending.messages.at(-1)?.phase, Phase.Waiting);
-          assert.equal(await run("q('#approval-path').textContent"), test.args.file_path);
-          assert.equal(await run("q('#approval-content').textContent"), test.args.content);
+          assert.equal(await run("q('#approval-path').textContent"), 'write');
+          assert.match(await run<string>("q('#approval-content').textContent"), /验证本次沙盒提权/u);
           if (test.before !== undefined) {
-            assert.equal(await run("q('#approval-before')?.textContent"), test.before);
             assert.equal(readFileSync(resolve(folder, test.args.file_path), 'utf8'), test.before);
           } else {
             assert.equal(existsSync(target), false);
@@ -1927,15 +1931,15 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           assert.ok(calls[0].text.includes(test.result));
           assert.ok(model.fileResult.includes(test.result));
         }
-        assert.ok(!model.fileResult.includes(outsideMarker) && !JSON.stringify(rows).includes(outsideMarker));
+        if (test.result !== outsideMarker) {
+          assert.ok(!model.fileResult.includes(outsideMarker) && !JSON.stringify(rows).includes(outsideMarker));
+        }
         assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content);
         if (test.approval === 'allow') assert.equal(readFileSync(target, 'utf8'), proposal.content);
         else assert.equal(existsSync(target), false);
       }
 
       await send('精确替换文本');
-      await check('edit proposal', "q('#approval-before')?.textContent.includes('三件') && q('#approval-content')?.textContent.includes('四件')");
-      await click('#allow-once');
       await reply(fileCases.length + 1);
       assert.equal(readFileSync(resolve(folder, source.path), 'utf8'), source.content.replace('三件', '四件'));
       const editedTool = (await state()).messages.findLast(row => row.toolName === 'edit')!.id;
@@ -1994,8 +1998,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         q('#review-diff')?.checkVisibility()`);
       await click('#panel-close');
       await check('review dismisses back to the workspace launcher', "q('#tool-files')?.checkVisibility()");
-      await send('输出测试标识');
-      await check('command proposal', "q('#approval-content')?.textContent === 'echo sample-command-819'");
+      await verifyTurnReview({ run, click, check, capture, directory });
+      await send('输出测试标识并请求提权');
+      await check('command escalation request', "q('#approval-content')?.textContent.includes('验证本次沙盒提权')");
       await click('#nav-plugins');
       await check('command in catalog', "q('#return-to-approval')");
       await click('#return-to-approval');
@@ -2013,11 +2018,6 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         `*** Update File: ${patchUpdate}\n@@\n-批次数量为三件\n+批次数量为四件\n*** End Patch`;
       const patchTarget = resolve(folder, patchFile);
       await send('browser-test ' + JSON.stringify({ name: 'apply_patch', args: { input: patch } }));
-      await check('patch approval displays the exact proposed input', `q('#allow-once:enabled') &&
-        q('#approval-content')?.textContent === ${JSON.stringify(patch)} &&
-        (await window.harness.state()).approval?.kind === 'patch'`);
-      assert.equal(existsSync(patchTarget), false);
-      await click('#allow-once');
       await reply(fileCases.length + 3);
       assert.equal(readFileSync(patchTarget, 'utf8').trim(), '补丁已应用');
       assert.equal(readFileSync(resolve(folder, patchUpdate), 'utf8').trim(), '批次数量为四件');
@@ -2089,7 +2089,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       for (let i = 0; i < 100 && readdirSync(harness).some(name => name.startsWith('side-')); i++) await delay(100);
       assert.ok(!readdirSync(harness).some(name => name.startsWith('side-')));
       await verifyPermissions({ run, click, check, send, reply, capture, folder, shellTool });
-      await verifySandboxSettings({ run, click, check, send, reply, capture, folder, directory });
+      await verifySandboxSettings({ run, click, check, send, reply, capture, folder });
       const saved = await state();
       const requests = model.requests;
       await restart();
@@ -2378,6 +2378,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(11), report);
       assert.deepEqual(model.tools.toSorted(), [...diagramTools, ...standardTools].toSorted());
       await verifyManagement({ run, click, check, send, reply, restart, directory, capture });
+      await run(`window.harness.runtimeSettings({developerTools: ${originalCodingView}})`);
+      await check('restore the original coding view before testing runtime defaults',
+        `q('#prompt:enabled') && (await window.harness.state()).preset?.developerTools === ${originalCodingView}`, 60_000);
       await verifyModels({ run, click, check, directory, restart, capture });
       await openBuiltinPlugins();
       await check('browser preference persisted', "q('[data-plugin-id=browser-control] [role=switch]:enabled[aria-checked=false]')");
@@ -2447,6 +2450,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });
       await verifySchedules({ run, click, check, capture, reply, restart, profiles, releaseManualRun: model.manualSchedule.resume });
+      await openBuiltinPlugins();
+      await click(ask);
+      await check('question tool available for the running conversation test',
+        "q('" + ask + "[aria-checked=true]:enabled') && (await window.harness.state()).registeredTools?.includes('ask_user_question')");
+      await click('#nav-home');
       await verifyMessageHistory({ run, click, check, send, reply, restart, requestCount: () => model.requests,
         pointer: win.webContents.debugger, capture });
       await openBuiltinPlugins();
@@ -2529,11 +2537,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#new-session:enabled');
       await check('new conversation for local fetch verification', "q('#prompt:enabled') && !root");
       await verifyDirectFetch(model);
+      await verifyContextCompaction();
+      await verifyModelContextSettings(model);
       await click('#new-session:enabled');
       await check('new conversation for native goal verification', "q('#prompt:enabled') && !root");
       await verifyComposerGoalSubmission({ run, click, check });
-      await verifyContextCompaction();
-      await verifyModelContextSettings(model);
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

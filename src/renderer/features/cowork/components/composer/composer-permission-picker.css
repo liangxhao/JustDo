@@ -18,8 +18,7 @@
 #composer-permission-picker:enabled:hover, #composer-permission-picker[aria-expanded=true] { background: var(--surface-raised); }
 #composer-permission-picker:disabled { opacity: .55; }
 #composer-permission-picker[data-permission-mode=danger-full-access],
-.composer-permission-menu [data-permission-option=danger-full-access] > svg,
-.composer-permission-confirm > strong { color: light-dark(#8a5005, #f2b350); }
+.composer-permission-menu [data-permission-option=danger-full-access] > svg { color: light-dark(#8a5005, #f2b350); }
 
 .composer-permission-menu { width: min(22rem, calc(100vw - 16px)); border-radius: 12px; }
 .composer-permission-menu [role=menuitemradio] {
@@ -37,7 +36,3 @@
 .composer-permission-menu small { display: block; margin-top: 2px; color: var(--text-secondary); }
 .composer-permission-menu svg, .composer-permission-menu i { flex: none; width: 16px; height: 16px; }
 .composer-permission-menu i { color: var(--primary); }
-.composer-permission-confirm { padding: 6px; font-size: 13px; }
-.composer-permission-confirm p { margin: 6px 0 12px; color: var(--text-secondary); }
-.composer-permission-confirm > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.composer-permission-confirm button { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; }

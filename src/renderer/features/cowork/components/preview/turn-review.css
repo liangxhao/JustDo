@@ -1,0 +1,23 @@
+.turn-review { overflow: hidden; }
+.turn-review .file-toolbar select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--foreground);
+}
+.turn-review-content { flex: 1; min-height: 0; overflow: auto; }
+.turn-review-content button { text-decoration: underline; }
+.turn-change-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font: 11px/1.5 Consolas, 'SFMono-Regular', monospace;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.turn-change-counts [data-added] { color: var(--file-add, #178044); }
+.dark .turn-change-counts [data-added] { color: var(--file-add, #69cb97); }
+.turn-change-counts [data-deleted] { color: var(--destructive); }
