@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import type { WebContents } from 'electron';
+import type { WebContents, WebContentsView } from 'electron';
 
 import { acquireBrowserDebugger } from '../../src/main/browser/agent/browser-debugger.js';
+
+export async function verifyMenuBesideBrowser(
+  run: <T>(code: string) => Promise<T>, view: WebContentsView, selector: string,
+) {
+  const menu = await run<{ left: number; right: number; top: number; bottom: number }>(
+    `q(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const page = view.getBounds();
+    if (view.getVisible() && (page.x + page.width <= menu.left || page.x >= menu.right ||
+        page.y + page.height <= menu.top || page.y >= menu.bottom)) return;
+    await delay(30);
+  }
+  assert.fail(`The live browser and ${selector} must both be visible without overlap`);
+}
 
 export async function activatePageButton(page: WebContents, selector: string) {
   const activation = acquireBrowserDebugger(page);

@@ -28,10 +28,11 @@ type AddressAction = 'cut' | 'copy' | 'paste' | 'paste-go' | 'all';
 type AddressMenu = { x: number; y: number; value: string; start: number; end: number };
 const menuActions: AddressAction[] = ['cut', 'copy', 'paste', 'paste-go', 'all'];
 
-export function AddressBar({ onOpen, url, suggestionsRoot }: {
+export function AddressBar({ onOpen, url, suggestionsRoot, active = true }: {
   onOpen(url: string): void | Promise<boolean | void>;
   url?: string;
   suggestionsRoot?: HTMLDivElement | null;
+  active?: boolean;
 }) {
   const lang = i18nService.getLanguage();
   const t = labels[lang];
@@ -71,6 +72,12 @@ export function AddressBar({ onOpen, url, suggestionsRoot }: {
     setResults(undefined);
     setMenu(undefined);
   }, [url]);
+
+  useLayoutEffect(() => {
+    if (active) return;
+    setMenu(undefined);
+    setLookup(undefined);
+  }, [active]);
 
   useLayoutEffect(() => {
     if (focused) field.current?.select();
@@ -322,9 +329,11 @@ export function AddressBar({ onOpen, url, suggestionsRoot }: {
       </ul>, suggestionsRoot)}
     {menu && createPortal(<>
       <button type="button" className="browser-address-dismiss" tabIndex={-1} aria-hidden="true"
+        onMouseDown={event => event.preventDefault()}
         onClick={() => restoreSelection(menu)} onContextMenu={event => { event.preventDefault(); restoreSelection(menu); }} />
       <div ref={menuElement} className="browser-address-menu" role="menu" aria-label={t.menu}
         style={{ left: Math.max(8, Math.min(menu.x, innerWidth - 224)), top: Math.max(8, Math.min(menu.y, innerHeight - 190)) }}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(undefined); }}
         onContextMenu={event => event.preventDefault()} onKeyDown={event => onMenuKey(event, menu)}>
         {menuActions.map(action => <button type="button" role="menuitem" key={action} data-address-action={action}
           disabled={(action === 'cut' || action === 'copy') ? menu.start === menu.end : action === 'all' && !menu.value}

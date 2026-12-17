@@ -49,7 +49,7 @@ async function verify() {
       assert.ok(view instanceof WebContentsView);
       const page = view.webContents;
       const finished = once(page, 'did-finish-load');
-      invoke(BrowserChannel.Layout, id, { x: 0, y: 0, width: 320, height: 300 });
+      invoke(BrowserChannel.Layout, id, { revision: state().viewportRevision, bounds: { x: 0, y: 0, width: 320, height: 300 } });
       await finished;
       return { id: id as string, page };
     }

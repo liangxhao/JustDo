@@ -2,10 +2,10 @@ import {
   ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, GlobeAltIcon, PauseIcon, PlayIcon,
   StopIcon, VideoCameraIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
-  type BrowserState, type DemonstrationAction, type HistoryAction, isBrowserFaviconDataUrl,
+  type BrowserBounds, type BrowserState, type DemonstrationAction, type HistoryAction, isBrowserFaviconDataUrl,
 } from '@shared/browser/browser.js';
 import { localHtmlAddress } from '@shared/browser/local-html.js';
 import { i18nService } from '@/services/i18n';
@@ -17,7 +17,7 @@ import { BrowserLoadErrorPage } from './BrowserLoadErrorPage';
 import { type BrowserSettingsTarget, useBrowserMenu } from './BrowserOverflowMenu';
 import { BrowserHttpAuthModal } from './BrowserHttpAuthModal';
 import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from './BrowserControl';
-import { covered, watchNativeViewport } from '@/shared/dom/native-viewport';
+import { availableNativeViewport, watchNativeViewport } from '@/shared/dom/native-viewport';
 import { RecentFileCards } from '@/features/cowork/components/preview/recent-files';
 import { WorkspaceFileIcon } from '@/features/cowork/components/shared/file-type-icon';
 import './browser.css';
@@ -113,36 +113,52 @@ export function RecentSites({ onOpen, recent, visible, files }: OpenSite & {
   </section>;
 }
 
+type ViewportPlacement = { bounds: BrowserBounds | null; applied: Promise<boolean> };
+
+function sameBounds(first: BrowserBounds | null, second: BrowserBounds | null) {
+  return first === second || !!first && !!second && first.x === second.x && first.y === second.y &&
+    first.width === second.width && first.height === second.height;
+}
+
 // WebContentsView is composited above the renderer, including native HTML dialogs.
-// Keep the page alive while a tab or dialog temporarily covers its viewport.
-function useViewport(active: boolean, id: string | undefined, onRevealed: () => void) {
-  const ref = useRef<HTMLDivElement>(null);
+function useViewport(ref: RefObject<HTMLDivElement | null>, place: MutableRefObject<(() => ViewportPlacement) | undefined>,
+  active: boolean, id: string | undefined, revision: number | undefined, onRevealed: () => void) {
   useLayoutEffect(() => {
     const api = window.harness.browser;
-    if (!active || !id) return;
+    if (!active || !id || revision === undefined) return;
     const box = ref.current!;
-    let previous: string | undefined;
+    let previous: ViewportPlacement | undefined;
+    let awaitingReveal = true;
     let disposed = false;
     const sync = () => {
-      const rect = box.getBoundingClientRect();
-      const visible = !covered(rect) && box.checkVisibility();
-      const { x, y, width, height } = rect;
-      const bounds = visible && width && height ? { x, y, width, height } : null;
-      const key = JSON.stringify(bounds);
-      if (key === previous) return;
-      previous = key;
-      void api.layout(id, bounds).then(() => {
-        if (bounds && !disposed && key === previous) onRevealed();
-      }).catch(() => {});
+      const bounds = box.checkVisibility() ? availableNativeViewport(box.getBoundingClientRect()) : null;
+      if (previous && sameBounds(bounds, previous.bounds)) return previous;
+      if (!bounds) awaitingReveal = true;
+      const placement: ViewportPlacement = {
+        bounds,
+        applied: api.layout(id, { revision, bounds }).then(applied => {
+          if (applied && bounds && awaitingReveal && !disposed && previous === placement) {
+            awaitingReveal = false;
+            onRevealed();
+          }
+          return applied;
+        }, () => {
+          if (previous === placement) previous = undefined;
+          return false;
+        }),
+      };
+      previous = placement;
+      return placement;
     };
-    const unwatch = watchNativeViewport(box, sync);
+    place.current = sync;
+    const unwatch = watchNativeViewport(box, sync, { browser: true });
     return () => {
       disposed = true;
+      place.current = undefined;
       unwatch();
-      void api.layout(id, null);
+      if (previous?.bounds) void api.layout(id, { revision, bounds: null }).catch(() => {});
     };
-  }, [active, id, onRevealed]);
-  return ref;
+  }, [ref, place, active, id, revision, onRevealed]);
 }
 
 export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingReview, onOpenRecording, sessionId, control }: {
@@ -154,6 +170,8 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
   const api = window.harness.browser;
   const id = state?.activeId;
   const panel = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const placeViewport = useRef<() => ViewportPlacement>();
   useEffect(() => {
     if (!active || !id) return;
     return api.onFocusAddress(target => {
@@ -180,10 +198,16 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
   const annotation = useBrowserAnnotation({
     id, sessionId, url: state?.url, revision: state?.documentRevision,
     available: ready && !!sessionId && !demonstration?.recording && !settingsOpen, bridge: api.annotation, onDraft,
+    prepareCapture: async () => {
+      const box = viewport.current;
+      const placement = placeViewport.current?.();
+      if (!box || !placement?.bounds || !sameBounds(box.getBoundingClientRect(), placement.bounds) || !await placement.applied) return;
+      return () => box.checkVisibility() && sameBounds(placement.bounds, availableNativeViewport(box.getBoundingClientRect()));
+    },
   });
   const menu = useBrowserMenu({ state, active, blocked: annotation.active, onSettings, onRecording: () => showRecordingSettings(true) });
-  const viewport = useViewport(active && !settingsOpen && !annotation.active && !annotation.menuOpen && !menu.obscuresPage,
-    id, menu.clearPreview);
+  useViewport(viewport, placeViewport, active && !annotation.active && !menu.obscuresPage,
+    id, state?.viewportRevision, menu.clearPreview);
   const reload = state?.loading ? t.stop : t.reload;
   return <div className="web-panel" ref={panel}>
     <div className="web-toolbar">
@@ -193,7 +217,7 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
         onClick={() => api.action('forward', id)}><ArrowRightIcon /></button>
       <button id="browser-reload" title={reload} aria-label={reload} disabled={!state?.url}
         onClick={() => api.action(state?.loading ? 'stop' : 'reload', id)}>{state?.loading ? <XMarkIcon /> : <ArrowPathIcon />}</button>
-      <AddressBar key={id} url={state?.url ?? ''} suggestionsRoot={suggestionsRoot}
+      <AddressBar key={id} active={active} url={state?.url ?? ''} suggestionsRoot={suggestionsRoot}
         onOpen={url => id ? api.navigate(url, id) : undefined} />
       <div className="browser-record-tools">
         {demonstration?.recording ? <>

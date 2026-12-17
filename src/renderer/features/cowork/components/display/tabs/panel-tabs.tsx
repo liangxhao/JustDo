@@ -183,6 +183,9 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
       }
       return;
     }
+    const panel = cluster.current?.closest<HTMLElement>('.workspace');
+    const viewport = panel?.querySelector<HTMLElement>('#browser-viewport');
+    const webPanel = viewport?.parentElement;
     const place = () => {
       const anchor = listButton.current?.getBoundingClientRect();
       const menuWidth = Math.max(0, Math.min(menu.kind === 'list' ? 320 : 288, window.innerWidth - 2 * menuInset));
@@ -192,8 +195,30 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
       const x = menu.kind === 'context' ? menu.x : (anchor?.right ?? menuInset) - menuWidth;
       const y = menu.kind === 'context' ? menu.y : (anchor?.bottom ?? menuInset) + 4;
       const height = Math.min(node.offsetHeight, maxHeight);
-      node.style.left = Math.max(menuInset, Math.min(x, window.innerWidth - menuWidth - menuInset)) + 'px';
-      node.style.top = Math.max(menuInset, Math.min(y, window.innerHeight - height - menuInset)) + 'px';
+      const rightLimit = window.innerWidth - menuInset;
+      let left = Math.max(menuInset, Math.min(x, rightLimit - menuWidth));
+      const top = Math.max(menuInset, Math.min(y, window.innerHeight - height - menuInset));
+      let inset = 0;
+      if (webPanel && viewport?.checkVisibility()) {
+        const view = viewport.getBoundingClientRect();
+        // Measure against the full browser area so placing the menu never feeds back into its next placement.
+        const right = Math.floor(webPanel.getBoundingClientRect().right);
+        if (left < right && left + menuWidth > view.left && top < view.bottom && top + height > view.top) {
+          const before = Math.floor(view.left) - menuWidth - menuInset;
+          const after = right + menuInset;
+          if (before >= menuInset) left = before;
+          else if (after + menuWidth <= rightLimit) left = after;
+          else {
+            // In a full workspace, reserve just enough room to keep the live page and menu side by side.
+            left = Math.min(right, rightLimit) - menuWidth;
+            inset = right - left + menuInset;
+          }
+        }
+      }
+      node.style.left = left + 'px';
+      node.style.top = top + 'px';
+      if (inset) panel?.style.setProperty('--browser-tab-menu-inset', inset + 'px');
+      else panel?.style.removeProperty('--browser-tab-menu-inset');
     };
     place();
     if (!node.contains(document.activeElement)) {
@@ -208,16 +233,21 @@ export function WorkspaceTabs({ tabs, selected, newTab, hide, expanded, toggle, 
     };
     const resize = new ResizeObserver(place);
     resize.observe(node);
+    if (viewport) resize.observe(viewport);
     if (showList && cluster.current) resize.observe(cluster.current);
     if (showList && listButton.current) resize.observe(listButton.current);
+    const dismiss = () => setMenu(undefined);
     window.addEventListener('resize', place);
+    window.addEventListener('blur', dismiss);
     document.addEventListener('pointerdown', outside, true);
     return () => {
+      panel?.style.removeProperty('--browser-tab-menu-inset');
       resize.disconnect();
       window.removeEventListener('resize', place);
+      window.removeEventListener('blur', dismiss);
       document.removeEventListener('pointerdown', outside, true);
     };
-  }, [menu, showList, showContext, tabs.length, visible, width]);
+  }, [menu, showList, showContext, selected, tabs.length, visible, width]);
 
   function restoreTabFocus(id?: string) {
     requestAnimationFrame(() => {

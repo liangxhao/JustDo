@@ -175,6 +175,7 @@ export interface BrowserState {
   profiles: string[];
   activeId?: string;
   documentRevision: number;
+  viewportRevision: number;
   approvedTab?: { sessionId: string; tabId: string };
   capacity: boolean;
   url: string;
@@ -182,7 +183,7 @@ export interface BrowserState {
   loading: boolean;
   canBack: boolean;
   canForward: boolean;
-  error?: 'load' | 'crash';
+  error?: 'load' | 'crash' | 'not-loaded';
   errorCode?: string;
   httpAuth?: BrowserHttpAuthRequest;
   recent: BrowserVisit[];
@@ -205,7 +206,7 @@ export interface BrowserBridge {
   navigate(url: string, id: string): Promise<boolean>;
   action(action: 'open-local-external', id: string): Promise<boolean>;
   action(action: Exclude<BrowserAction, 'open-local-external'>, id?: string): Promise<void>;
-  layout(id: string, bounds: BrowserBounds | null): Promise<void>;
+  layout(id: string, update: { revision: number; bounds: BrowserBounds | null }): Promise<boolean>;
   answerHttpAuth(answer: BrowserHttpAuthAnswer): Promise<boolean>;
   history(url: string, action: HistoryAction): Promise<void>;
   listHistory(): Promise<BrowserVisit[]>;

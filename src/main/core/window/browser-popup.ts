@@ -27,8 +27,6 @@ export function browserPopup(owner: BrowserWindow, opener: WebContents, visible:
   });
   opener.once('destroyed', close);
   opener.on('did-start-navigation', event => { if (event.isMainFrame && !event.isSameDocument) close(); });
-  owner.on('minimize', close);
-  opener.once('destroyed', () => owner.off('minimize', close));
 
   function handle(details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse | undefined {
     const recent = performance.now() < inputAt;

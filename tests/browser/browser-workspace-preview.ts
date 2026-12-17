@@ -45,7 +45,9 @@ async function verify() {
   });
   const invoke = (channel: string, value?: unknown, extra?: unknown) => handlers.get(channel)!(value, extra);
   const state = () => invoke(BrowserChannel.State) as BrowserState;
-  const layout = (id: string) => invoke(BrowserChannel.Layout, id, { x: 0, y: 0, width: 640, height: 480 });
+  const layout = (id: string) => invoke(BrowserChannel.Layout, id, {
+    revision: state().viewportRevision, bounds: { x: 0, y: 0, width: 640, height: 480 },
+  });
   try {
     site.listen(0, '127.0.0.1');
     await once(site, 'listening');

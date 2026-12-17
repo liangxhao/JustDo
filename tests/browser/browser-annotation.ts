@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { type BrowserWindow, nativeImage, type WebContentsView } from 'electron';
 
 import type { BrowserState } from '../../src/shared/browser/browser.js';
+import { verifyMenuBesideBrowser } from './browser-input.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -43,6 +44,7 @@ async function verifyAnnotationTools({ run, click, check }: Harness, owner: Brow
   await click(open);
   await check('annotation selector focuses the checked choice', `q('${menu}')?.checkVisibility() &&
     document.activeElement === q('${menu} [aria-checked=true][data-annotation-mode=inspect]')`);
+  await verifyMenuBesideBrowser(run, view, menu);
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('${menu} [role=menuitemradio]'), item => item.textContent)`),
     ['添加注释', '画笔标注', '矩形标注']);
   const key = (value: string) => run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${value}', bubbles: true, cancelable: true }))`);
@@ -50,6 +52,39 @@ async function verifyAnnotationTools({ run, click, check }: Harness, owner: Brow
   await check('arrow navigates annotation choices', "document.activeElement?.getAttribute('data-annotation-mode') === 'pen'");
   await key('Escape');
   await check('closing picker restores focus', `!q('${menu}') && document.activeElement === q('${open}')`);
+
+  const [windowWidth, windowHeight] = owner.getSize();
+  const viewportHeight = await run<number>("q('#browser-viewport').offsetHeight");
+  await run(`(() => {
+    const original = Image.prototype.decode;
+    Image.prototype.decode = function () {
+      const decoded = original.call(this);
+      if (!this.src.startsWith('data:image/jpeg;')) return decoded;
+      return new Promise((resolve, reject) => {
+        window.releaseAnnotationFrame = () => decoded.then(resolve, reject);
+      });
+    };
+    window.restoreAnnotationDecode = () => {
+      Image.prototype.decode = original;
+      window.releaseAnnotationFrame?.();
+      delete window.releaseAnnotationFrame;
+      delete window.restoreAnnotationDecode;
+    };
+  })()`);
+  try {
+    await click(action);
+    await check('annotation is waiting for its decoded frame',
+      `typeof window.releaseAnnotationFrame === 'function' && !q('${stage}')`);
+    owner.setSize(windowWidth, windowHeight + 48);
+    await check('a window resize changes the browser viewport during capture',
+      `q('#browser-viewport').offsetHeight > ${viewportHeight}`);
+    await run('window.releaseAnnotationFrame()');
+    await check('the old frame is discarded and annotation can be retried', `!q('${stage}') && q('${action}:enabled')`);
+  } finally {
+    await run('window.restoreAnnotationDecode()');
+    owner.setSize(windowWidth, windowHeight);
+  }
+  await check('browser viewport returns to its starting size', `q('#browser-viewport').offsetHeight === ${viewportHeight}`);
 
   const visible = async () => {
     for (let i = 0; i < 100 && !view.getVisible(); i++) await delay(20);

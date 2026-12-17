@@ -10,7 +10,7 @@ import { app, BaseWindow, BrowserWindow, clipboard, dialog, nativeImage, session
 
 import { acquireBrowserDebugger } from '../../src/main/browser/agent/browser-debugger.js';
 import { readBrowserDownloadHistory } from '../../src/main/browser/downloads/browser-download-history.js';
-import type { BrowserState } from '../../src/shared/browser/browser.js';
+import { BrowserChannel, type BrowserState } from '../../src/shared/browser/browser.js';
 import { BrowserRecordingGuestChannel, type BrowserRecordingGuestReady } from '../../src/shared/browser/browser-recording-guest.js';
 import { browserRecordingDirectory } from '../../src/shared/browser/recording-reference.js';
 import type { ScheduleDocument, ScheduleDraft } from '../../src/shared/cowork/schedules.js';
@@ -18,7 +18,7 @@ import type { ProxyConfig } from '../../src/shared/network/proxy.js';
 import { dragPanel, showLauncher } from '../workspace-window/panel.js';
 import { verifyBrowserAnnotation } from './browser-annotation.js';
 import { verifyBrowserImport } from './browser-import.js';
-import { activatePageButton } from './browser-input.js';
+import { activatePageButton, verifyMenuBesideBrowser } from './browser-input.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -32,6 +32,48 @@ async function waitFor(label: string, ready: () => boolean | Promise<boolean>) {
   while (!await ready()) {
     if (Date.now() > deadline) throw new Error('Timeout during ' + label);
     await delay(40);
+  }
+}
+
+async function verifyCoalescedBrowserSelection(run: Harness['run'], alternate: WebContentsView, alternateId: string) {
+  const owner = BrowserWindow.getAllWindows().find(window => window.contentView.children.includes(alternate));
+  assert.ok(owner);
+  const state = () => run<BrowserState>('window.harness.browser.state()');
+  const before = await state();
+  assert.ok(before.activeId && before.activeId !== alternateId);
+  const currentView = () => owner.contentView.children.find((child): child is WebContentsView =>
+    child instanceof WebContentsView && child !== alternate && child.getVisible() && child.webContents.getURL() === before.url);
+  await waitFor('native browser page displayed before coalescing selection', () => !!currentView());
+  const view = currentView()!;
+  const bounds = view.getBounds();
+  const { webContents } = owner;
+  const send = webContents.send;
+  const updates: BrowserState[] = [];
+  try {
+    // Deliver only the last selection to reproduce a renderer commit that skips the intermediate tab.
+    webContents.send = (channel, ...args: unknown[]) => {
+      if (channel === BrowserChannel.Update) updates.push(args[0] as BrowserState);
+      else send.call(webContents, channel, ...args);
+    };
+    const select = (id: string) => run(`window.harness.browser.action('select', ${JSON.stringify(id)})`);
+    await select(alternateId);
+    assert.equal(updates.at(-1)?.activeId, alternateId);
+    await select(before.activeId);
+    assert.equal(view.getVisible(), false);
+  } finally {
+    webContents.send = send;
+  }
+  const latest = updates.at(-1);
+  assert.equal(latest?.activeId, before.activeId);
+  assert.ok(latest && latest.viewportRevision > before.viewportRevision);
+  webContents.send(BrowserChannel.Update, latest);
+  await waitFor('same browser page lays out again when the intermediate selection is skipped', () => view.getVisible());
+  assert.deepEqual(view.getBounds(), bounds);
+  for (const staleBounds of [null, { x: 40, y: 40, width: 200, height: 220 }]) {
+    await run(`window.harness.browser.layout(${JSON.stringify(before.activeId)},
+      ${JSON.stringify({ revision: before.viewportRevision, bounds: staleBounds })})`);
+    assert.ok(view.getVisible());
+    assert.deepEqual(view.getBounds(), bounds);
   }
 }
 
@@ -83,7 +125,7 @@ async function verifyAddressBar({ run, click, check }: Harness, view: WebContent
       clientX: bounds.left + 6, clientY: bounds.bottom + 2 }));
   })()`);
   await check('address menu restores editing actions', "q('.browser-address-menu [data-address-action=paste-go]:enabled')");
-  await waitFor('the native page cannot obscure the address menu', () => !view.getVisible());
+  await verifyMenuBesideBrowser(run, view, '.browser-address-menu');
   const read = clipboard.readText;
   clipboard.readText = () => url;
   try {
@@ -125,6 +167,11 @@ async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow
     page.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 32, y: 96 });
     assert.equal((await event)[1].type, 'mouseDown');
   }
+  async function openPending() {
+    await input();
+    assert.equal(await page.executeJavaScript(open('/pending') + ' !== null', true), true);
+    await waitFor('login popup opens', () => BaseWindow.getAllWindows().length === baseline + 1);
+  }
   try {
     await input();
     assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
@@ -146,9 +193,10 @@ async function verifyLoginPopup(page: Electron.WebContents, owner: BrowserWindow
     await waitFor('provider closes login popup', () => BaseWindow.getAllWindows().length === baseline);
     assert.equal(await page.executeJavaScript("document.cookie.includes('verifiedPopup=done')"), true);
     assert.equal(await page.executeJavaScript(open('/callback') + ' === null', true), true);
-    await input();
-    assert.equal(await page.executeJavaScript(open('/pending') + ' !== null', true), true);
-    await waitFor('login popup opens', () => BaseWindow.getAllWindows().length === baseline + 1);
+    await openPending();
+    owner.emit('minimize');
+    await waitFor('minimizing closes the browser login popup', () => BaseWindow.getAllWindows().length === baseline);
+    await openPending();
   } finally {
     owner.isFocused = hostFocus;
     page.isFocused = pageFocus;
@@ -176,11 +224,13 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
   let leaked = false;
   let proxied = 0;
   let interruptFirstVisit = false;
+  let holdFirstVisit = false;
   let legacyIconAvailable = false;
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const favicon = 'data:image/png;base64,' + png;
   const server = createServer((req, res) => {
     if (interruptFirstVisit && req.url === '/1') return req.socket.destroy();
+    if (holdFirstVisit && req.url === '/1') return;
     if (req.url?.startsWith('/search?')) searches.push(new URL(req.url, 'http://127.0.0.1').searchParams.get('q'));
     if (req.url === '/fixture-download') {
       downloadRequests++;
@@ -332,7 +382,15 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     await showLauncher({ run, click, check });
     await run("input('#launch-url','" + base + "1')");
     await check('valid launcher address with no browser selector', "q('#launch-go:enabled') && !q('.panel-launcher select')");
+    holdFirstVisit = true;
     await click('#launch-go');
+    await check('can stop the first document before it is committed',
+      "q('#browser-reload:enabled') && (await window.harness.browser.state()).loading");
+    await click('#browser-reload');
+    await check('stopping the first navigation offers reload instead of a blank page',
+      "q('#browser-retry:enabled')?.checkVisibility() && (await window.harness.browser.state()).error === 'not-loaded'");
+    holdFirstVisit = false;
+    await click('#browser-retry');
     await loaded(1);
     const openOptions = async () => {
       await click('#browser-more');
@@ -386,21 +444,47 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#close-settings');
     };
     await waitFor('browser has a viewport', () => view.getVisible() && view.getBounds().width > 0 && view.getBounds().height > 0);
+    const sidebarWidth = view.getBounds().width;
     const openTabMenu = (selector: string) => run(`(() => {
       const tab = q(${JSON.stringify(selector)});
       const bounds = tab.getBoundingClientRect();
       tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
         clientX: bounds.left + 8, clientY: bounds.bottom - 4, button: 2 }));
     })()`);
+    const menuBesidePage = `(() => {
+      const menu = q('.panel-tab-context');
+      if (!menu?.checkVisibility()) return false;
+      const bounds = menu.getBoundingClientRect();
+      const page = q('#browser-viewport').getBoundingClientRect();
+      return bounds.right <= page.left || bounds.left >= page.right;
+    })()`;
+    const dismissTabMenu = () => run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
     await openTabMenu(firstTab);
     await check('browser tab menu opens', "q('.panel-tab-context [data-tab-action=close]')?.checkVisibility()");
     assert.deepEqual(await run(`[...q('.panel-tab-context').querySelectorAll('[data-tab-action]')].map(item => item.dataset.tabAction)`),
       ['new-right', 'reload', 'duplicate', 'copy-url', 'open-external', 'rename', 'toggle-mute', 'close', 'close-others', 'close-right']);
+    await check('browser tab menu fits next to the live sidebar page', menuBesidePage);
     await capture('desktop-browser-tab-menu.png');
-    await waitFor('native page does not overlay its tab menu', () => !view.getVisible());
-    await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    assert.ok(view.getVisible());
+    assert.equal(view.getBounds().width, sidebarWidth);
+    await dismissTabMenu();
     await check('escape closes the browser tab menu', "!q('.panel-tab-context')");
-    await waitFor('same native page restored after dismissing tab menu', () => view.getVisible() && view.webContents === page);
+    const sessionSidebar = await run<boolean>("!!q('#session-list')");
+    if (sessionSidebar) await click('#nav-home');
+    await check('no space beside the expanded workspace', "!q('#session-list')");
+    await click('#panel-expand');
+    await waitFor('browser fills the workspace', () => view.getVisible() && view.getBounds().width > sidebarWidth);
+    const expandedWidth = view.getBounds().width;
+    await openTabMenu(firstTab);
+    await check('expanded workspace reserves room for the menu', menuBesidePage);
+    await waitFor('same native page stays visible while the expanded menu is open', () =>
+      view.getVisible() && view.webContents === page && view.getBounds().width < expandedWidth);
+    await dismissTabMenu();
+    await waitFor('expanded page regains its full width after dismissing the menu', () =>
+      view.getVisible() && view.getBounds().width === expandedWidth);
+    await click('#panel-expand');
+    if (sessionSidebar) await click('#nav-home');
+    await waitFor('browser returns to the sidebar width', () => view.getVisible() && view.getBounds().width === sidebarWidth);
     await openTabMenu(firstTab);
     await click('[data-tab-action=rename]');
     await check('browser tab can be renamed inline', "q('.panel-tab-rename') === document.activeElement");
@@ -432,6 +516,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     const duplicated = await state();
     assert.notEqual(duplicated.activeId, firstId);
     assert.equal(duplicated.url, base + '1');
+    await verifyCoalescedBrowserSelection(run, view, firstId);
     let reloaded = false;
     page.once('did-finish-load', () => { reloaded = true; });
     await openTabMenu(firstTab);

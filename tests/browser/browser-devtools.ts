@@ -41,7 +41,8 @@ async function verify() {
     assert.ok(view);
     const page = view.webContents;
     const loaded = once(page, 'did-finish-load');
-    handlers.get(BrowserChannel.Layout)?.(id, { x: 0, y: 0, width: 320, height: 300 });
+    const snapshot = () => handlers.get(BrowserChannel.State)?.(undefined, undefined) as BrowserState;
+    handlers.get(BrowserChannel.Layout)?.(id, { revision: snapshot().viewportRevision, bounds: { x: 0, y: 0, width: 320, height: 300 } });
     await loaded;
     owner.showInactive();
 
@@ -54,8 +55,8 @@ async function verify() {
     let printRequests = 0;
     page.print = (_options, callback) => { printRequests++; callback?.(true, ''); };
     const printActive = async () => {
-      const snapshot = handlers.get(BrowserChannel.State)?.(undefined, undefined) as BrowserState;
-      return options?.({ type: BrowserOption.Print, tabId: id, url: snapshot.url, revision: snapshot.documentRevision }, undefined);
+      const state = snapshot();
+      return options?.({ type: BrowserOption.Print, tabId: id, url: state.url, revision: state.documentRevision }, undefined);
     };
     assert.deepEqual(await printActive(), { ok: true, printFromPdfToolbar: true });
     assert.equal(printRequests, 0);

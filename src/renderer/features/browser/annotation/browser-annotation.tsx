@@ -3,7 +3,7 @@ import {
   PencilIcon, RectangleGroupIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 
 import {
   type AnnotationPoint, type AnnotationRegion, AnnotationTool, type BrowserAnnotationBridge,
@@ -80,14 +80,15 @@ function ToolMenu({ anchor, chosen, choose, dismiss, t }: {
   const top = box.bottom + 134 <= window.innerHeight ? box.bottom + 6 : Math.max(8, box.top - 134);
   useLayoutEffect(() => {
     menu.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus();
-    return () => { if (anchor.isConnected) anchor.focus({ preventScroll: true }); };
   }, [anchor]);
+  const restoreFocus = () => anchor.focus({ preventScroll: true });
   function move(event: KeyboardEvent<HTMLDivElement>) {
     const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')];
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       dismiss();
+      restoreFocus();
       return;
     }
     if (!['Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
@@ -98,12 +99,15 @@ function ToolMenu({ anchor, chosen, choose, dismiss, t }: {
     items[index]?.focus();
   }
   return createPortal(<>
-    <button className="browser-annotation-dismiss" type="button" aria-label={t.dismiss} onClick={dismiss} tabIndex={-1} />
-    <div className="browser-annotation-menu" ref={menu} role="menu" aria-label={t.menu} style={{ left, top }} onKeyDown={move}>
+    <button className="browser-annotation-dismiss" type="button" aria-label={t.dismiss}
+      onMouseDown={event => event.preventDefault()}
+      onClick={() => { dismiss(); restoreFocus(); }} tabIndex={-1} />
+    <div className="browser-annotation-menu" ref={menu} role="menu" aria-label={t.menu} style={{ left, top }} onKeyDown={move}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) dismiss(); }}>
       {Object.values(AnnotationTool).map(tool => {
         const Icon = icons[tool];
         return <button key={tool} type="button" role="menuitemradio" aria-checked={tool === chosen}
-          data-annotation-mode={tool} onClick={() => choose(tool)}>
+          data-annotation-mode={tool} onClick={() => { choose(tool); restoreFocus(); }}>
           <Icon /><span>{t[tool]}</span>{tool === chosen && <CheckIcon />}
         </button>;
       })}
@@ -322,8 +326,9 @@ function Stage({ tool, frame, inspect, cancel, add, t }: {
 
 interface ActiveFrame { id: string; sessionId: string; frame: BrowserAnnotationFrame }
 
-export function useBrowserAnnotation({ id, sessionId, url, revision, available, bridge, onDraft }: {
+export function useBrowserAnnotation({ id, sessionId, url, revision, available, bridge, onDraft, prepareCapture }: {
   id?: string; sessionId: string; url?: string; revision?: number; available: boolean; bridge: BrowserAnnotationBridge; onDraft: DemoDraft;
+  prepareCapture(): Promise<(() => boolean) | undefined>;
 }) {
   const t = labels[useLanguage()];
   const [chosen, choose] = useState<AnnotationTool>(AnnotationTool.Inspect);
@@ -373,7 +378,7 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
   }, [notification]);
   async function activate(tool: AnnotationTool, fromMenu: boolean) {
     choose(tool);
-    setMenu(undefined);
+    if (fromMenu) flushSync(() => setMenu(undefined));
     notify(undefined);
     if (view) {
       if (!fromMenu) cancel();
@@ -382,22 +387,27 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
     if (!available || !id || revision === undefined || pending) return;
     const stamp = ++epoch.current;
     setPending(true);
+    let frame: BrowserAnnotationFrame | undefined;
     try {
-      // The chooser can hide the native page. Let the layout restore it first.
-      if (fromMenu) await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const matchesViewport = await prepareCapture();
       if (epoch.current !== stamp) return;
-      const frame = await bridge.start(id, revision);
-      if (epoch.current !== stamp) {
-        if (frame) void bridge.end(id, frame.revision).catch(() => {});
-        return;
-      }
+      if (!matchesViewport?.()) throw new Error('The browser annotation viewport is covered');
+      frame = await bridge.start(id, revision);
+      if (epoch.current !== stamp) return;
       if (!frame) throw new Error('No browser annotation image');
+      const image = new Image();
+      image.src = frame.image;
+      await image.decode();
+      if (epoch.current !== stamp) return;
+      if (!matchesViewport()) throw new Error('The browser annotation viewport changed');
       const active = { id, sessionId, frame };
       current.current = active;
       show(active);
+      frame = undefined;
     } catch {
       if (epoch.current === stamp) notify({ text: t.failed, error: true });
     } finally {
+      if (frame) void bridge.end(id, frame.revision).catch(() => {});
       if (epoch.current === stamp) setPending(false);
     }
   }
@@ -430,5 +440,5 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
       notify({ text: t.added });
       return true;
     }} />;
-  return { toolbar, overlay, active: !!view, menuOpen: !!anchor };
+  return { toolbar, overlay, active: !!view };
 }

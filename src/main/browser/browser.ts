@@ -170,6 +170,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   const pageTabs = new WeakMap<Electron.WebContents, Tab>();
   let active: Tab | undefined;
   let documentRevision = 0;
+  let viewportRevision = 0;
   let approvedTab: BrowserState['approvedTab'];
   let notifyFirstPage: (() => void) | undefined;
   let bounds: BrowserBounds | undefined;
@@ -583,7 +584,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
         id, profile, url, title, faviconUrl, customTitle, muted,
       })),
       profiles: profiles.names(), newTabProfile: profiles.selected(),
-      activeId: active?.id, documentRevision, approvedTab, capacity, recent, downloads: downloads.list(), demonstration: demonstration.state(),
+      activeId: active?.id, documentRevision, viewportRevision, approvedTab, capacity, recent,
+      downloads: downloads.list(), demonstration: demonstration.state(),
       url: active?.url ?? '', title: active?.title ?? '', error: active?.error?.type, errorCode: active?.error?.code,
       httpAuth: httpAuth.request(),
       loading: !!page?.isLoadingMainFrame(),
@@ -656,6 +658,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   function position() {
     const view = active?.view;
     if (!view || win.isDestroyed()) return;
+    const wasVisible = view.getVisible();
     const frame = win.getContentBounds();
     const zoom = win.webContents.getZoomFactor();
     let visible = false;
@@ -665,21 +668,23 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
       const width = Math.min(frame.width, Math.floor((bounds.x + bounds.width) * zoom)) - x;
       const height = Math.min(frame.height, Math.floor((bounds.y + bounds.height) * zoom)) - y;
       if (width > 0 && height > 0) {
-        view.setBounds({ x, y, width, height });
+        const previous = view.getBounds();
+        if (previous.x !== x || previous.y !== y || previous.width !== width || previous.height !== height)
+          view.setBounds({ x, y, width, height });
         visible = true;
       }
     }
-    if (!visible && view.getVisible()) {
+    if (!visible && wasVisible) {
       invalidateControl();
       demonstration.invalidate();
       downloadIntents.delete(view.webContents);
       active?.popup?.close();
     }
-    const revealed = visible && !view.getVisible();
-    view.setVisible(visible);
+    if (visible !== wasVisible) view.setVisible(visible);
     if (visible) httpAuth.present(view.webContents);
-    if (revealed && !view.webContents.isLoadingMainFrame()) demonstration.page(view.webContents);
-    view.webContents.setAudioMuted(!visible || active?.muted === true);
+    if (visible && !wasVisible && !view.webContents.isLoadingMainFrame()) demonstration.page(view.webContents);
+    const muted = !visible || active?.muted === true;
+    if (view.webContents.isAudioMuted() !== muted) view.webContents.setAudioMuted(muted);
     if (!visible && view.webContents.isFocused()) win.webContents.focus();
   }
   // Only the newly selected tab can receive its next viewport. Delayed layout
@@ -692,6 +697,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     changeDocument();
     position();
     active = tab;
+    viewportRevision++;
     if (tab) demonstration.selectPage(kind);
   }
   function release(tab: Tab) {
@@ -906,10 +912,16 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     page.on('did-stop-loading', () => {
       if (tab.view !== current) return;
       const address = tabAddress(tab, page.getURL());
-      if (!tab.error && address) {
-        applyNavigationAddress(tab, address);
-        if (!iconCandidates) requestIcon([]);
-        demonstration.page(page);
+      if (!tab.error) {
+        if (address) {
+          applyNavigationAddress(tab, address);
+          if (!iconCandidates) requestIcon([]);
+          demonstration.page(page);
+        } else if (!page.isLoadingMainFrame()) {
+          // A cancelled first navigation can leave Chromium on its initial blank document.
+          tab.error = { type: 'not-loaded' };
+          if (tab === active) position();
+        }
       }
       publish();
     });
@@ -1044,11 +1056,15 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     return copy ? copy.id : undefined;
   });
   listen(BrowserChannel.Navigate, (url, id) => !!active && active.id === id && navigate(active, url, true));
-  listen(BrowserChannel.Layout, (id, value) => {
-    if (!active || id !== active.id) return;
-    bounds = viewport(value);
+  listen(BrowserChannel.Layout, (id, update) => {
+    if (!active || id !== active.id || !update || typeof update !== 'object' ||
+        !('revision' in update) || update.revision !== viewportRevision || !('bounds' in update)) return false;
+    const next = viewport(update.bounds);
+    if (!next && update.bounds !== null) return false;
+    bounds = next;
     position();
     notifyFirstPage?.();
+    return true;
   });
   listen(BrowserChannel.HttpAuthAnswer, httpAuth.answer);
   listen(BrowserChannel.Action, (action, id) => {
@@ -1158,12 +1174,12 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     if (page) demonstration.page(page);
   };
   win.on('blur', suspendRecording);
-  win.on('hide', suspendRecording);
-  win.on('minimize', suspendRecording);
   win.on('focus', continueRecording);
   win.on('restore', continueRecording);
   const onWindowHidden = () => {
+    suspendRecording();
     httpAuth.cancel();
+    active?.popup?.close();
     invalidateControl();
     notifyFirstPage?.();
   };
