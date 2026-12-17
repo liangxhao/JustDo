@@ -10,6 +10,8 @@ flowchart LR
   H <-->|Chat Completions| L["指定的模型服务"]
   H <--> S["本机 JSONL 会话"]
   M --> F["配置与文件对话框"]
+  E["外部 app-server 客户端"] <-->|"stdio 桥接或本机 WebSocket"| M
+  C["Chrome 侧栏"] <-->|"Native Messaging 发现与专用 WebSocket"| M
   M <-->|MCP Apps 沙箱消息| D["独立 WebContentsView · Draw.io"]
   D --> A["本机只读编辑器资源"]
 ```
@@ -23,6 +25,7 @@ flowchart LR
 - 主 Host 在打开会话时使用 DSH 官方技能组件刷新本机技能目录。插件页使用 Host 发布的技能名称与说明，助手通过同一个目录按需读取正文。[本机技能来源](../plugins/README.md#桌面端管理)
 - [MCP OAuth](../plugins/README.md#oauth-浏览器授权) 由 Main 按用户操作启动系统浏览器，仅在授权期间监听回环回调。每次授权生成独立身份，令牌与服务器元数据经系统安全存储加密后原子写入 `plugins/mcp-auth-<授权 ID>.json`。主 Host 通过进程 IPC 按需取得带版本的访问令牌，刷新令牌只留在 Main。Main 在返回前再次核对当前 Host、服务配置、启用状态及授权身份。临时侧聊没有取令牌的通道。
 - `src/shared/protocol.ts` 定义命令、快照、阶段和通道。`src/renderer/` 管理界面、当前草稿、侧边栏、问答和画布。聊天组件按输入分轮，支持折叠推理和工具、流式正文、Markdown、代码、公式和 Mermaid。
+- [外部连接](../features/external-connections.md)由 Main 管理连接身份、来源和会话路由，Node Host 持有运行和原生历史。桌面和无窗口 app-server 共享产品实例。Chrome 使用独立凭据和来源校验。已配置的旧分区可按需启动 Host，官方 CLI 和 ACP 的独立 DSH 目录由只读子进程读取。
 
 ## 源码目录
 
@@ -32,12 +35,14 @@ flowchart LR
 | --- | --- |
 | `src/main/` | `application.ts` 组装 Electron 桌面。系统能力归 `core/`，窗口调用归 `ipc/app/`，会话相关调用归 `ipc/cowork/`，窗口桥接归 `preload/` |
 | `src/main/browser/` | 网页托管，以及 `agent/`、`data/`、`downloads/`、`history/`、`recording/` 下的浏览器业务 |
+| `src/main/clients/`、`src/main/chrome/` | 通用 app-server 传输和执行路由归 `clients/`，Chrome 原生发现、网页回执及浏览器授权归 `chrome/` |
 | `src/main/plugins/` | 已安装扩展的管理、应用接入和 MCP 连接，分别归 `extensions/`、`app/` 和 `mcp/` |
 | `src/host/` | DSH 子进程入口与装配。会话、插件、模型服务和执行策略归对应领域 |
 | `src/renderer/` | `main.tsx` 加载 `app/App.tsx`，壳层归 `app/shell/`。会话组件归 `features/cowork/components/`，浏览器、插件和设置分别归对应功能目录。模型设置归 `features/settings/models/` |
 | `src/shared/` | 各进程使用的纯数据契约、IPC 名称及校验函数。预览归 `preview/`，会话归 `cowork/`，安全归 `security/`。Renderer 使用 `@shared/` 引用，`@/` 指向 Renderer 自身 |
 | `src/node/` | Main 和 Host 共用的 Node 实现，包含扩展包读取、代理连接和文件替换 |
 | `plugins/extensions/<id>/` | 随应用分发的扩展工具、自有界面、资源及构建脚本。应用通过扩展的契约和入口接入 |
+| `plugins/chrome-extensions/browser-control/` | Chrome 侧栏、设置、网站 SDK 和浏览器桥接。宿主在构建时提供复用的渲染模块 |
 
 浏览器的手动录制、标注和下载由桌面宿主管理，Agent 浏览工具通过纯请求契约调用宿主。Draw.io 的画布、图标、图表协议及文件格式校验归插件。宿主注入语言和画布桥接，负责文件对话框、写入、导航保护及工具审批。工作区扩展接受 Host 注入的命令沙盒。参见[插件管理](../plugins/README.md)。
 

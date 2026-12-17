@@ -7,8 +7,6 @@ export const chromeImageLimit = 1536 * 1024;
 export const chromeFrameLimit = chromeImageLimit + 1024;
 export const chromeOperationTimeout = 15_000;
 export const chromeOpenedTabLimit = 10;
-export const chromeNativeHost = 'com.browser_control.harness';
-export const chromeDevNativeHost = 'com.browser_control.harness_dev';
 export type ChromeAccessMode = 'selected' | 'all';
 
 export interface ChromeDocument {

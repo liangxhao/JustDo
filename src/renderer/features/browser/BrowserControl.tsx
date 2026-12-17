@@ -107,10 +107,9 @@ export function BrowserControlFeedback({ control }: { control: BrowserControl })
 
 type Pairing = Awaited<ReturnType<Window['harness']['browser']['control']['pairing']>>;
 
-export function ChromeConnection({ control, onSettings, presentation = 'sidebar' }: {
+export function ChromeConnection({ control, onSettings }: {
   control: BrowserControl;
   onSettings?(): void;
-  presentation?: 'sidebar' | 'settings';
 }) {
   const t = labels[useLanguage()];
   const { sessionId, view, pending } = control;
@@ -164,12 +163,12 @@ export function ChromeConnection({ control, onSettings, presentation = 'sidebar'
     }
   }
 
-  return <section className="browser-chrome-connection" data-presentation={presentation} aria-label={t.chromeTitle} aria-busy={frozen}
+  return <section className="browser-chrome-connection" aria-label={t.chromeTitle} aria-busy={frozen}
     data-connected={connected} data-shared={!!shared}>
-    {presentation === 'sidebar' && <div className="browser-chrome-heading">
+    <div className="browser-chrome-heading">
       <strong>{t.chromeTitle}</strong>
       <span role="status">{!view ? control.error ? t.unavailable : t.loading : connected ? t.connected : t.disconnected}</span>
-    </div>}
+    </div>
     {shared ? <p className="browser-chrome-page"><strong>{shared.title || t.chrome}</strong><bdi title={shared.url}>{shared.url}</bdi></p> :
       <p>{connected ? t.noTab + ' ' + t.share : t.pairHelp}</p>}
     {displayed && <div className="browser-chrome-pairing">
@@ -185,9 +184,9 @@ export function ChromeConnection({ control, onSettings, presentation = 'sidebar'
     </div>}
     <div className="browser-chrome-actions">
       {onSettings && <button type="button" onClick={onSettings}>{t.settings}</button>}
-      {presentation === 'sidebar' && <button type="button" data-chrome-action="refresh" disabled={frozen} onClick={() => void control.refresh()}>
+      <button type="button" data-chrome-action="refresh" disabled={frozen} onClick={() => void control.refresh()}>
         <ArrowPathIcon aria-hidden="true" />{t.refresh}
-      </button>}
+      </button>
       {!connected && <button type="button" data-chrome-action="pair" disabled={frozen || !view}
         onClick={() => void pair()}>{t.rotate}</button>}
       {shared && <button type="button" data-chrome-action="focus" disabled={frozen}

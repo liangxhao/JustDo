@@ -7,11 +7,11 @@ import { writeDocument } from '../../storage/replace-file.js';
 
 const limit = 8;
 
-export async function loadWorkspaceHistory(root: string, defaultWorkspace?: string) {
-  const filename = resolve(root, 'recent-workspaces.json');
+export async function loadWorkspaceHistory(root: string, defaultWorkspace?: string, filename = 'recent-workspaces.json') {
+  const storage = resolve(root, filename);
   let paths: string[] = [];
   try {
-    const saved: unknown = JSON.parse(await readFile(filename, 'utf8'));
+    const saved: unknown = JSON.parse(await readFile(storage, 'utf8'));
     if (Array.isArray(saved)) {
       paths = [...new Set(saved.filter((path): path is string =>
         typeof path === 'string' && isAbsolute(path) && !path.includes('\0') && path !== defaultWorkspace))].slice(0, limit);
@@ -21,7 +21,7 @@ export async function loadWorkspaceHistory(root: string, defaultWorkspace?: stri
   function save(next: string[]) {
     paths = next;
     // Recent selections are advisory. A persistence failure cannot undo a folder switch.
-    void writeDocument(filename, JSON.stringify(next)).catch(() => mainLog.warn('Workspace', 'Could not save recent folders'));
+    void writeDocument(storage, JSON.stringify(next)).catch(() => mainLog.warn('Workspace', 'Could not save recent folders'));
   }
 
   return {

@@ -33,7 +33,8 @@ test('Chrome native host admits only its configured origin and paired control re
   }, compiled, compiled.exports);
   const directory = await mkdtemp(join(tmpdir(), 'browser-control-native-'));
   let requests = 0;
-  const options = { directory, executable, origin, packaged: false, permitted: true, async issuePairing() {
+  const appServerUrl = 'ws://127.0.0.1:19483/app-server?token=' + 'a'.repeat(64);
+  const options = { directory, executable, origin, packaged: false, permitted: true, discoverAppServer: () => appServerUrl, async issuePairing() {
     requests++;
     return { endpoint, code };
   } };
@@ -70,7 +71,19 @@ test('Chrome native host admits only its configured origin and paired control re
     assert.deepEqual(await call({ type: 'session/list', version: 2 }), { error: 'unavailable' });
     assert.deepEqual(await call(pair, 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/'), { error: 'unavailable' });
     assert.equal(requests, 1);
+    const constraints = { manifestSchemaVersion: 2, requiredNativeHostProtocolVersion: 2,
+      requiredAppServerProtocolVersion: 4, nativeHostName: manifest.name };
+    const discover = method => ({ jsonrpc: '2.0', id: method, method: 'codexRuntime/' + method, params: { constraints } });
+    assert.deepEqual((await call(discover('hello'))).result, {
+      manifestSchemaVersion: 2, nativeHostProtocolVersion: 2, supportedProtocolVersions: [4],
+    });
+    assert.deepEqual((await call(discover('ensure'))).result,
+      { localAppServerUrl: appServerUrl, runtimeConfig: { protocolVersion: 4 } });
+    assert.equal((await call({ ...discover('ensure'),
+      params: { constraints: { ...constraints, nativeHostName: 'other.host' } } })).error.data.code, 'UNSUPPORTED_PROTOCOL');
+    assert.equal((await call(discover('restart'))).error.code, -32601);
     await native.disable();
+    assert.equal((await call(discover('ensure'))).error.data.code, 'APP_NOT_RUNNING');
     assert.deepEqual(await call(pair), { error: 'unavailable' });
   } finally {
     await native.disable();

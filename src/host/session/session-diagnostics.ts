@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 
 import { Phase, type SessionDiagnostics, SessionRuntimeEvent as Event } from '../../shared/protocol.js';
-import { COMPLETIONS_PROVIDER, modelFailure } from '../providers/model.js';
+import { isCompletionsProvider, modelFailure } from '../providers/model.js';
 import { resultPhase } from './projection.js';
 import { reportedUsage } from './usage.js';
 import { isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
@@ -89,7 +89,7 @@ export async function readSessionDiagnostics(ctx: Context, id: string, includeLo
           const { content, source } = event.data.message;
           if (event.surfaceOp !== 'append') continue;
           if (content.some(block => (block.type === 'text' ||
-              (block.type === 'reasoning' && source.provider === COMPLETIONS_PROVIDER)) && block.text.trim())) summary.replies++;
+              (block.type === 'reasoning' && isCompletionsProvider(source.provider))) && block.text.trim())) summary.replies++;
           if (local) models.add(source.model);
           break;
         }

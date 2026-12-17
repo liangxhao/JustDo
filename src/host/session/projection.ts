@@ -4,12 +4,13 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
 import { Phase, type SessionView } from '../../shared/protocol.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
-import { COMPLETIONS_PROVIDER, responseRanges } from '../providers/model.js';
+import { isCompletionsProvider, responseRanges } from '../providers/model.js';
 import { browserScreenshot } from './attachments.js';
 import { toolArgumentDetails } from './tool-argument-details.js';
 import { appResultIdentity, viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
+import type { ChromeActivityProjection } from './chrome-activity.js';
 
 type Row = SessionView['messages'][number];
 type Step = { turn: number; step: number };
@@ -97,7 +98,7 @@ class StreamOrder {
       else order.observe(record.index, record.type === 'text-chunks' ? 'text' : 'reasoning',
         record.time0, record.texts.join(''));
     }
-    return order.rows(scope, data.message.content, data.message.source.provider === COMPLETIONS_PROVIDER,
+    return order.rows(scope, data.message.content, isCompletionsProvider(data.message.source.provider),
       { time, interrupted: data.interrupted, model: data.message.source.model });
   }
 
@@ -258,8 +259,32 @@ export class MessageProjection {
   private stream?: Attempt;
 
   constructor(private readonly sessionId: string, private readonly provider: string,
-    private readonly workspaceTools: readonly string[], history: Row[] = [], private readonly parentId?: string) {
+    private readonly workspaceTools: readonly string[], history: Row[] = [], private readonly parentId?: string,
+    private readonly chromeActivity?: ChromeActivityProjection, private readonly includeLocalFiles = true) {
     this.rows = history.slice();
+  }
+
+  fileMessage(events: readonly SessionEvent[], id: string, initialCwd: string | undefined) {
+    let cwd = initialCwd;
+    let index: number | undefined;
+    let origin: string | undefined;
+    let previousIndex = 0;
+    for (const event of events) {
+      if (event.type === 'workspace-root/change') cwd = event.data.host ? undefined : event.data.cwd;
+      else {
+        this.append(event);
+        while (previousIndex < this.rows.length) {
+          if (this.rows[previousIndex].id === id) {
+            if (index !== undefined) return;
+            index = previousIndex;
+            origin = cwd;
+          }
+          previousIndex++;
+        }
+      }
+    }
+    const message = index === undefined ? undefined : this.rows[index];
+    return message?.id === id && origin ? { message, cwd: origin } : undefined;
   }
 
   private scope(step: Step) {
@@ -296,11 +321,12 @@ export class MessageProjection {
   streamingSnapshot() {
     const stream = this.stream;
     if (!stream) return;
-    const tail = stream.order.rows(this.scope(stream), stream.assembler.blocks(), this.provider === COMPLETIONS_PROVIDER);
+    const tail = stream.order.rows(this.scope(stream), stream.assembler.blocks(), isCompletionsProvider(this.provider));
     return [...this.rows, ...tail];
   }
 
   append(event: SessionEvent, includeArgumentDetails = true) {
+    if (this.chromeActivity?.append(event, this.rows.at(-1)?.id)) return true;
     if (event.type === 'deliverables/presented') {
       const prefix = this.sessionId + ':' + event.data.turn + ':';
       const index = this.rows.findLastIndex(row => row.id.startsWith(prefix) && row.toolName === 'present' && row.callId === event.data.callId);
@@ -318,7 +344,7 @@ export class MessageProjection {
       if (!delegated && !isConversationInput(event, this.deliveries)) return false;
       // The official session-reference service replaces markup on the model
       // surface. The original inbox event is the source of the link in chat.
-      const input = conversationContent(event, delegated ? event.data.content.slice(1) : this.citedInputs.get(event.data.id));
+      const input = conversationContent(event, delegated ? event.data.content.slice(1) : this.citedInputs.get(event.data.id), this.includeLocalFiles);
       this.citedInputs.delete(event.data.id);
       if (input.text || input.attachments) this.rows.push({
         id: event.data.id, role: 'user', ...input, timestamp: event.time,
@@ -399,8 +425,10 @@ export class MessageProjection {
 }
 
 export function project(sessionId: string, events: readonly SessionEvent[], workspaceTools: readonly string[] = [],
-  { includeArgumentDetails = true } = {}) {
-  const projection = new MessageProjection(sessionId, '', workspaceTools);
+  { includeArgumentDetails = true, includeLocalFiles = true, chromeActivity }: {
+    includeArgumentDetails?: boolean; includeLocalFiles?: boolean; chromeActivity?: ChromeActivityProjection;
+  } = {}) {
+  const projection = new MessageProjection(sessionId, '', workspaceTools, [], undefined, chromeActivity, includeLocalFiles);
   for (const event of events) projection.append(event, includeArgumentDetails);
   const points = historyPoints(events);
   return projection.finish().map(row => row.role === 'user' ? {

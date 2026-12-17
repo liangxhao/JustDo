@@ -89,7 +89,7 @@ MCP 页面继续使用现有的连接表单、启停、重新连接、单项与�
 | --- | --- | --- |
 | 官方市场和连接器 | 支持可离线发现的本地目录、内网镜像或已批准地址安装。官方 Discover 是默认关闭的实验组合包，索引由部署配置。Connectors 界面也是可选组合，飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 按需安装 | [官方组合包清单][official-bundles] · [市场说明][market] |
 | 外部 Agent 与执行主机 | Codex/Claude Code 子助手按需装配。LiveShare、远端 Exec Host 和 SSH 等放到单独验收批次，核对身份、工作目录、文件路径、工具权限和退出时回收 | [官方组合包清单][official-bundles] · [官方远端访问][remote] |
-| API、设备和跨客户端 | 官方 Web、Headless、ACP、SDK 和 CUA MCP 有各自启动 profile，远程配对界面归普通 Web。DeepDesk 同一批迁移 CLI、ACP、通用 Codex app-server 和 Chrome 扩展侧栏会话。Remote Access 使用部署明确批准的地址和认证策略。外部提交服从同一会话与执行权威 | [官方 CLI 和 API 架构][architecture] · [官方远端访问][remote] |
+| API、设备和跨客户端 | 官方 Web、Headless、ACP、SDK 和 CUA MCP 有各自启动 profile，远程配对界面归普通 Web。DeepDesk 提供官方 DSH CLI/ACP、Codex app-server、Chrome 扩展侧栏会话和网页 SDK。外部提交服从同一会话与执行权威。交付按[外部连接设计](external-connections.md)和[Chrome 验收矩阵](chrome-extension-parity.md)核验。Remote Access 使用部署明确批准的地址和认证策略 | [官方 CLI 和 API 架构][architecture] · [官方远端访问][remote] |
 | 账户与平台服务 | 保留内网模型 URL、API key 和既有凭据入口。官方欢迎页、账户、连接器、历史导入、反馈、远端配置及设备配对，按明确部署能力提供；失效、取消和离线使用单独验收 | [原生桌面][desktop] · [共享工作台装配][web-patch] |
 | 安装、签名和更新 | 先验证 Windows 独立安装、离线资源和卸载；再接签名、版本完整性、更新下载与重启排空。更新源由部署配置，保留包内 Python、Draw.io 及原生工作区工具。macOS/Linux 跟随产品交付范围 | [官方 Desktop 打包][packaging] · [当前 Windows 安装](../windows-installer.md) |
 
@@ -112,7 +112,7 @@ MCP 页面继续使用现有的连接表单、启停、重新连接、单项与�
 | `resources/harness/profiles/`、`plugins/` | 新的 profile 清单及默认配置放运行时资源。官方插件作为锁定依赖接入。产品自有扩展继续按 extensions、skills、MCP、Chrome 扩展等分类 |
 | 构建与仓库拆分 | 保持现有 npm、Windows 入口和测试目录。参考官方 `apps/desktop`、`apps/desktop-host`、`packages/` 的所有权拆分；当 Host 或插件 SDK 确有独立发布或复用需求时再建立工作区包 |
 
-Main 是桌面权限和系统资源入口，Host 是模型执行与原生会话入口。现有窗口 IPC 随产品 UI 保留。官方 Web 工作台可在独立验证环境作基准。外部客户端计划沿各自的公开协议接入本机会话服务。工具调用、定时调度、终端缓冲和会话历史分别由单一服务负责。 [官方架构][architecture] · [DeepDesk 目录与进程](../architecture/desktop.md#源码目录)
+Main 是桌面权限和系统资源入口，Host 是模型执行与原生会话入口。现有窗口 IPC 随产品 UI 保留。官方 Web 工作台可在独立验证环境作基准。外部连接按 DSH CLI、ACP 和 Codex app-server 的现有协议接入。工具调用、定时调度、终端缓冲和会话历史分别由单一服务负责。 [官方架构][architecture] · [DeepDesk 目录与进程](../architecture/desktop.md#源码目录)
 
 ## 推荐交付顺序
 

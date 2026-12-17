@@ -17,6 +17,10 @@ export type PreparedInput = { content: readonly ContentBlock[]; references?: rea
 const noReferences: readonly AttachmentReference[] = [];
 const validId = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
+export function encodedTextAttachment(name: string, data = '') {
+  return textHeader + name + '\n' + data;
+}
+
 export function messageWithAttachments({ content, references }: PreparedInput) {
   return createUserMessage({
     content,
@@ -58,7 +62,7 @@ export async function admit(store: AttachmentStore, text: string, uploads: Uploa
     if (file.mediaType === LOCAL_FILE_ATTACHMENT) {
       addReference(file);
     } else if (file.mediaType === 'text/plain') {
-      content.push({ type: 'text', text: textHeader + file.name + '\n' + file.data });
+      content.push({ type: 'text', text: encodedTextAttachment(file.name, file.data) });
     } else {
       const size = Buffer.byteLength(file.data, 'base64');
       try {
@@ -83,7 +87,7 @@ export async function admit(store: AttachmentStore, text: string, uploads: Uploa
 }
 
 function describe(block: ContentBlock): Omit<InlineAttachment, 'data'> | undefined {
-  if (block.type === 'image' && block.attachment.mediaType !== 'image/gif')
+  if (block.type === 'image')
     return { name: block.attachment.name ?? 'image', mediaType: block.attachment.mediaType };
   if (block.type === 'text' && block.text.startsWith(textHeader)) {
     const end = block.text.indexOf('\n', textHeader.length);
@@ -98,8 +102,8 @@ function referenceAt(block: ContentBlock, index: number, references: ReadonlyMap
 
 function attachedBlocks(content: readonly ContentBlock[], references: readonly AttachmentReference[]) {
   const byBlock = new Map(references.map(item => [item.block, item]));
-  return content.slice(1).flatMap((block, index) => {
-    const file = referenceAt(block, index + 1, byBlock) ?? describe(block);
+  return content.flatMap((block, index) => {
+    const file = (index > 0 || block.type === 'image') && (referenceAt(block, index, byBlock) ?? describe(block));
     return file ? [{ block, file }] : [];
   });
 }
@@ -108,21 +112,25 @@ export function attachmentCount(content: readonly ContentBlock[], references = n
   return attachedBlocks(content, references).length;
 }
 
-export function userContent(content: readonly ContentBlock[], references = noReferences) {
+export function userContent(content: readonly ContentBlock[], references = noReferences, includeLocalFiles = true) {
   const attachments: Attachment[] = [];
   const byBlock = new Map(references.map(item => [item.block, item]));
   let text = '';
   content.forEach((block, index) => {
     const reference = index > 0 && referenceAt(block, index, byBlock);
-    const attachment = index > 0 && describe(block);
-    if (reference) attachments.push({ name: reference.name, mediaType: reference.mediaType, path: reference.path });
+    const attachment = (index > 0 || block.type === 'image') && describe(block);
+    if (reference) {
+      if (includeLocalFiles) attachments.push({ name: reference.name, mediaType: reference.mediaType, path: reference.path });
+    }
     else if (attachment) attachments.push(attachment);
     else if (block.type === 'text') text += block.text;
   });
   return attachments.length ? { text, attachments } : { text };
 }
 
-export async function preview(store: AttachmentStore, content: readonly ContentBlock[], index: number,
+type ImageReader = Pick<AttachmentStore, 'readImage'>;
+
+export async function preview(store: ImageReader, content: readonly ContentBlock[], index: number,
   references = noReferences): Promise<{ preview: InlineAttachment } | { attachmentFile: LocalFileUpload }> {
   const entry = attachedBlocks(content, references)[index];
   if (!entry) throw new Error('Missing attachment');
@@ -133,7 +141,7 @@ export async function preview(store: AttachmentStore, content: readonly ContentB
   throw new Error('Missing attachment');
 }
 
-export async function previewImage(store: AttachmentStore, block: ImageBlock, file: Omit<InlineAttachment, 'data'>): Promise<InlineAttachment> {
+export async function previewImage(store: ImageReader, block: ImageBlock, file: Omit<InlineAttachment, 'data'>): Promise<InlineAttachment> {
   const image = await store.readImage(block.attachment);
   return { ...file, data: Buffer.from(image.data).toString('base64') };
 }
@@ -149,4 +157,25 @@ export function browserScreenshot(result: SessionEvent<'tool/result'>, call: Ses
   const block = message.content.find(block => block.type === 'image');
   const file = block && describe(block);
   if (block && file) return { block, file };
+}
+
+export async function previewMessageAttachment(store: ImageReader, events: readonly SessionEvent[], messageId: string | number, index: number,
+  external = false) {
+  if (typeof messageId === 'number') {
+    const result = events.find(row => row.type === 'tool/result' && row.seq === messageId);
+    if (result?.type !== 'tool/result' || index !== 0) return;
+    const call = events.find(row => row.type === 'tool/call' && result.sourceEventSeqs?.includes(row.seq));
+    const screenshot = browserScreenshot(result, call?.type === 'tool/call' ? call : undefined);
+    return screenshot && { preview: await previewImage(store, screenshot.block, screenshot.file) };
+  }
+  const event = events.find(row => row.type === 'user/message' && row.data.id === messageId);
+  if (event?.type === 'user/message') {
+    const references = attachmentReferences(event.data.source, event.data.content);
+    return preview(store, event.data.content, index, external ? noReferences : references);
+  }
+}
+
+export async function previewExternalAttachment(store: ImageReader, events: readonly SessionEvent[], messageId: string | number, index: number) {
+  const result = await previewMessageAttachment(store, events, messageId, index, true);
+  return result && 'preview' in result ? result.preview : undefined;
 }

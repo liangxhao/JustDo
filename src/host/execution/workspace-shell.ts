@@ -40,8 +40,7 @@ export async function mountWorkspaceShell(ctx: Context, cwd: string, sandbox: bo
   const limits = { cwd, timeoutMs, maxTimeoutMs: timeoutMs, maxOutputBytes, maxSpillBytes: 16 * 1024 };
   if (!windows) {
     const { default: Bash } = await import('@deepseek-ai/dsh-bash-local');
-    await ctx.plugin(Bash, limits);
-    return;
+    return (await ctx.plugin(Bash, limits)).ctx.shell;
   }
   const pwshPath = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const config = { ...limits, pwshPath };
@@ -50,9 +49,8 @@ export async function mountWorkspaceShell(ctx: Context, cwd: string, sandbox: bo
       import('@deepseek-ai/dsh-sandbox-local'), import('@deepseek-ai/dsh-pwsh-sandbox'),
     ]);
     await ctx.plugin(Sandbox);
-    await ctx.plugin(PowerShell, config);
-  } else {
-    const { default: PowerShell } = await import('@deepseek-ai/dsh-pwsh-local');
-    await ctx.plugin(PowerShell, config);
+    return (await ctx.plugin(PowerShell, config)).ctx.shell;
   }
+  const { default: PowerShell } = await import('@deepseek-ai/dsh-pwsh-local');
+  return (await ctx.plugin(PowerShell, config)).ctx.shell;
 }

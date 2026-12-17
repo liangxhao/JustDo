@@ -14,3 +14,27 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
+
+.rail-more { position: relative; }
+.rail-more > summary {
+  list-style: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.rail-more > summary::-webkit-details-marker { display: none; }
+.rail-more > summary svg { width: 22px; }
+.rail .rail-more > button {
+  width: max-content;
+  position: absolute;
+  left: 40px;
+  top: 0;
+  z-index: 30;
+  padding: 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 12px #0002;
+}

@@ -26,6 +26,8 @@
     "check": "tsc --noEmit",
     "lint": "eslint src plugins scripts tests",
     "test": "npm run build && node scripts/start.mjs --verify",
+    "test:external": "esbuild src/main/clients/appServer/binding.test.ts src/main/chrome/web-launch.test.ts --bundle --platform=node --format=esm --out-extension:.js=.mjs --outdir=build/test-external && node --test build/test-external/clients/appServer/binding.test.mjs build/test-external/chrome/web-launch.test.mjs tests/runtime/app-server-desktop.mjs tests/runtime/native-session-reader.mjs tests/runtime/product-scope-launch.mjs tests/runtime/external-profile-hosts.mjs tests/runtime/chrome-workspace.mjs tests/browser/chrome-native.mjs tests/browser/chrome-assistant-presentation.mjs tests/browser/chrome-conversation-files.mjs tests/browser/chrome-document-attachments.mjs",
+    "test:chrome": "node --test --test-concurrency=1 tests/browser/chrome-extension.mjs tests/browser/chrome-website-launch.mjs",
     "test:live": "node scripts/start.mjs --live-test"
   },
   "dependencies": {
@@ -66,8 +68,10 @@
     "@deepseek-ai/dsh-host-plugin-inventory": "0.3.0-rc.1",
     "@deepseek-ai/dsh-jobs": "0.3.0-rc.1",
     "@deepseek-ai/dsh-jobs-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm-retry": "0.3.0-rc.1",
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.1",
     "@deepseek-ai/dsh-mcp-manager": "0.3.0-rc.1",
     "@deepseek-ai/dsh-package-manifest": "0.3.0-rc.1",

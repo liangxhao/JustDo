@@ -1,0 +1,31 @@
+.message-webpage {
+  margin-block: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.message-webpage > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  min-height: 42px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.message-webpage > header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-webpage > header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.message-webpage > header button:hover { color: var(--foreground); background: var(--surface-raised); }
+.message-webpage > header svg { flex: none; width: 14px; height: 14px; }
+.message-webpage-body { display: grid; place-items: center; }
+.message-webpage-body, .message-webpage-fallback { color: var(--text-secondary); font-size: 12px; }
+.message-webpage-fallback { padding: 12px; }

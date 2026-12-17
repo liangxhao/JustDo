@@ -37,8 +37,11 @@ export const BrowserChannel = {
   ControlUpdate: 'browser-control:update',
   ControlEmbedded: 'browser-control:embedded',
   ControlAutomatic: 'browser-control:automatic',
+  ControlInspectCdp: 'browser-control:inspect-cdp',
+  ControlOpenChromeSetup: 'browser-control:open-chrome-setup',
   ControlTestCdp: 'browser-control:test-cdp',
   ControlPair: 'browser-control:pair',
+  ControlCopyPairing: 'browser-control:copy-pairing',
   ControlReveal: 'browser-control:reveal',
   ControlDisconnect: 'browser-control:disconnect',
   ControlFocus: 'browser-control:focus',
@@ -56,13 +59,33 @@ export interface BrowserControlView {
   chrome: { connected: boolean; screenshot?: boolean; page?: { url: string; title: string } };
 }
 
+export const chromeSetupAddresses = {
+  extensions: 'chrome://extensions',
+  remoteDebugging: 'chrome://inspect/#remote-debugging',
+} as const;
+
+export type BrowserCdpIssue = 'unsupported-platform' | 'chrome-not-found' | 'remote-debugging-disabled' |
+  'port-occupied-by-other-process' | 'chrome-restart-required' | 'not-running';
+
+export interface BrowserCdpStatus {
+  chromeFound: boolean;
+  remoteDebuggingEnabled: boolean;
+  activePort: number | null;
+  activePortOwner: { pid: number; processName: string | null } | null;
+  endpointReachable: boolean;
+  issue: BrowserCdpIssue | null;
+}
+
 export interface BrowserControlBridge {
   state(sessionId: string): Promise<BrowserControlView>;
   subscribe(listener: (state: BrowserControlView) => void): () => void;
   setEmbeddedAllowed(allowed: boolean): Promise<BrowserControlView>;
   setAutomaticPairing(approved: boolean): Promise<BrowserControlView>;
+  inspectCdp(): Promise<BrowserCdpStatus>;
+  openChromeSetup(page: keyof typeof chromeSetupAddresses): Promise<boolean>;
   testCdp(): Promise<void>;
   pairing(sessionId: string): Promise<{ endpoint: string; code: string; expiresAt: number }>;
+  copyPairing(): Promise<void>;
   revealExtension(): Promise<boolean>;
   disconnect(sessionId: string): Promise<BrowserControlView>;
   focusChrome(sessionId: string): Promise<boolean>;

@@ -3,18 +3,21 @@ import { lstat, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import { FsError, type FsInfo, type FsTarget, type FsVersion } from '@deepseek-ai/dsh-fs';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import SandboxedFileSystem from '@deepseek-ai/dsh-fs-sandbox';
 import { HarnessError } from '@deepseek-ai/dsh-llm';
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy';
+import type { ShellExecutor, ShellExecSpec } from '@deepseek-ai/dsh-shell';
 import * as ShellEnv from '@deepseek-ai/dsh-shell-env';
 import { deadline } from '@deepseek-ai/dsh-timeout';
 import * as FileTools from '@deepseek-ai/dsh-tool-fs';
 import * as SearchTools from '@deepseek-ai/dsh-tool-fs-search';
-import type { ToolDispatchExecution, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition, ToolDispatchExecution, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory';
 
+import { commandFingerprint } from './command-approval.js';
 import { mountWorkspaceShell, workspaceCommandTool } from './workspace-shell.js';
 import { privateWorkspacePath, workspaceSearch } from './workspace-paths.js';
 
@@ -24,21 +27,29 @@ const write = 'write';
 const edit = 'edit';
 const patch = 'apply_patch';
 const searchTools = ['glob', 'grep'];
+const workspaceDirectory = new AsyncLocalStorage<string | null>();
 
 export type ApproveWorkspace = (path: string, content: string, signal: AbortSignal,
-  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean) => Promise<boolean>;
+  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean,
+  fingerprint?: string) => Promise<boolean>;
 
 // The official provider fences mutations. Resolve every file target inside the
 // user-selected directory so reads and multi-file patches share that boundary.
 class WorkspaceFileSystem extends SandboxedFileSystem {
   override async resolve(path: string, options?: Parameters<SandboxedFileSystem['resolve']>[1]) {
-    const target = await super.resolve(path, options);
+    const scoped = workspaceDirectory.getStore();
+    const root = scoped ?? this.config.cwd;
+    const requested = resolve(options?.cwd ?? root, path);
+    // Native tools such as Skill still validate their agent's private fallback directory.
+    if (scoped === null && relative(root, requested))
+      throw new HarnessError('Choose a working directory for this conversation.', 'WORKSPACE_REQUIRED');
+    const target = await super.resolve(path, { ...options, cwd: options?.cwd ?? root });
     const physical = this.processPath(target);
-    const fromRoot = relative(this.config.cwd, physical);
+    const fromRoot = relative(root, physical);
     if (fromRoot === '..' || fromRoot.startsWith('..' + sep) || isAbsolute(fromRoot)) {
       throw new HarnessError('Choose a path inside the working directory.', 'WORKSPACE_PATH_DENIED');
     }
-    if (relative(resolve(options?.cwd ?? this.config.cwd, path), physical) || privateWorkspacePath(fromRoot)) {
+    if (relative(requested, physical) || privateWorkspacePath(fromRoot)) {
       throw new HarnessError('Choose a visible workspace path without links or credential files.', 'WORKSPACE_PATH_DENIED');
     }
     return target;
@@ -79,26 +90,40 @@ function previewText(value: unknown) {
 }
 
 export async function mountWorkspace(ctx: Context, folder: string, access: 'read' | 'edit' | 'command',
-  sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number, commandOutputBytes?: number) {
+  sandbox: boolean, approve: ApproveWorkspace, jobs = false, commandTimeoutMs?: number, commandOutputBytes?: number,
+  canOfferSessionApproval?: () => boolean, explicitOnly = false) {
   const root = await realpath(folder);
   const canWrite = access !== 'read';
   const canCommand = access === 'command' && (!sandbox || process.platform === 'win32');
   await ctx.plugin(SandboxPolicy, { mode: canWrite ? 'workspace-write' : 'read-only', workspaceRoot: root });
   const fs = (await ctx.plugin(WorkspaceFileSystem, { cwd: root, diffBasisMaxBytes: maxPreviewBytes })).ctx.fs;
-  await ctx.plugin(WorkingDirectory, { defaultDirectory: root });
+  const directory = (await ctx.plugin(WorkingDirectory, { defaultDirectory: root })).ctx.workingDirectory;
   await ctx.plugin(FileTools, { write: canWrite, edit: canWrite, applyPatch: canWrite });
   await ctx.plugin(SearchTools, { sampleOverCapGlobResults: false });
+  const commandAuthorizer = new AsyncLocalStorage<(spec: ShellExecSpec) => Promise<void>>();
+  let processShellTool: ToolDefinition | undefined;
+  let commandShell: ShellExecutor | undefined;
   if (canCommand) {
-    await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs, commandOutputBytes);
+    const shell = commandShell = await mountWorkspaceShell(ctx, root, sandbox, commandTimeoutMs, commandOutputBytes);
+    if (canOfferSessionApproval) {
+      const original = shell.execute.bind(shell);
+      shell.execute = async spec => {
+        const authorize = commandAuthorizer.getStore();
+        if (authorize) await authorize(spec);
+        return original(spec);
+      };
+    }
     await ctx.plugin(ShellEnv);
     const shellTool = workspaceCommandTool === 'pwsh'
       ? await import('@deepseek-ai/dsh-tool-pwsh') : await import('@deepseek-ai/dsh-tool-bash');
     await ctx.plugin(shellTool, { enableRunInBackground: jobs, promoteOnTimeout: false });
+    processShellTool = ctx.tools.get(workspaceCommandTool);
   }
 
   const mutations: string[] = canWrite ? [write, edit, patch, ...(canCommand ? [workspaceCommandTool] : [])] : [];
   const names = new Set(['read', 'read_image', ...searchTools, ...mutations]);
-  const displayPath = (target: FsTarget) => relative(root, fs.processPath(target)) || '.';
+  const activeRoot = () => workspaceDirectory.getStore() ?? root;
+  const displayPath = (target: FsTarget) => relative(activeRoot(), fs.processPath(target)) || '.';
   const patchTargets = new AsyncLocalStorage<Map<string, PatchTarget>>();
   const key = (target: FsTarget) => process.platform === 'win32' ? target.targetKey.toUpperCase() : target.targetKey;
   function patchTarget(target: FsTarget) {
@@ -112,8 +137,8 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     return { version: saved.version };
   }
   async function decision(path: string, content: string, signal: AbortSignal,
-    kind: Parameters<ApproveWorkspace>[3], before?: string, replaceAll?: boolean, background?: boolean) {
-    const allowed = await approve(path, content, signal, kind, before, replaceAll, background);
+    kind: Parameters<ApproveWorkspace>[3], before?: string, replaceAll?: boolean, background?: boolean, fingerprint?: string) {
+    const allowed = await approve(path, content, signal, kind, before, replaceAll, background, fingerprint);
     signal.throwIfAborted();
     if (!allowed) throw new HarnessError('Action declined. Wait for a new user request.', 'WORKSPACE_APPROVAL_DECLINED');
   }
@@ -161,6 +186,7 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     ? patchSource(target) : next(), { global: true });
 
   async function execute(exec: ToolDispatchExecution, next: () => Promise<ToolExecutionResult>) {
+    const root = activeRoot();
     const args = exec.arguments as Record<string, unknown> | null;
     if (args?.sandbox_permissions !== undefined || args?.justification !== undefined) {
       throw new HarnessError('The desktop controls sandbox settings.', 'WORKSPACE_ESCALATION_DENIED');
@@ -185,12 +211,33 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     } else if (name === workspaceCommandTool && typeof args?.command === 'string') {
       const workdir = typeof args.workdir === 'string' ? args.workdir : '.';
       const target = await fs.resolve(workdir, { cwd: root, signal });
-      const id = await directoryIdentity(fs.processPath(target));
-      await decision(displayPath(target), previewText(args.command), signal, 'command', undefined, undefined, args.run_in_background === true);
-      const after = await fs.resolve(workdir, { cwd: root, signal });
-      if (after.targetKey !== target.targetKey || await directoryIdentity(fs.processPath(after)) !== id) {
-        throw new HarnessError('The working directory changed during approval.', 'WORKSPACE_PATH_CHANGED');
+      const path = fs.processPath(target);
+      const id = await directoryIdentity(path);
+      const content = previewText(args.command);
+      const verifyDirectory = async () => {
+        const after = await fs.resolve(workdir, { cwd: root, signal });
+        if (after.targetKey !== target.targetKey || await directoryIdentity(fs.processPath(after)) !== id)
+          throw new HarnessError('The working directory changed during approval.', 'WORKSPACE_PATH_CHANGED');
+      };
+      const background = args.run_in_background === true;
+      // The persistent preset exposes the same tool name but sends commands
+      // through a PTY. It must receive the one-shot decision before dispatch.
+      const shell = commandShell;
+      if (shell && processShellTool && exec.definition === processShellTool && !background && !sandbox && canOfferSessionApproval?.()) {
+        let authorized = false;
+        return commandAuthorizer.run(async spec => {
+          if (authorized || spec.command !== content || relative(path, spec.workdir))
+            throw new HarnessError('The command plan changed before approval.', 'WORKSPACE_APPROVAL_PLAN_CHANGED');
+          authorized = true;
+          const fingerprint = await commandFingerprint(shell, spec, root, id);
+          await decision(displayPath(target), content, signal, 'command', undefined, undefined, undefined, fingerprint);
+          await verifyDirectory();
+          if (fingerprint && fingerprint !== await commandFingerprint(shell, spec, root, id))
+            throw new HarnessError('The command plan changed during approval.', 'WORKSPACE_APPROVAL_PLAN_CHANGED');
+        }, next);
       }
+      await decision(displayPath(target), content, signal, 'command', undefined, undefined, background);
+      await verifyDirectory();
     } else if (searchTools.includes(name)) {
       const path = typeof args?.path === 'string' ? args.path : undefined;
       const target = await fs.resolve(path ?? '.', { cwd: root, signal });
@@ -205,5 +252,22 @@ export async function mountWorkspace(ctx: Context, folder: string, access: 'read
     return next();
   }
 
-  return { mutations, names, execute };
+  function visibleDirectory(cwd?: string) {
+    return cwd && !(explicitOnly && !relative(root, cwd)) ? cwd : undefined;
+  }
+
+  const current = (agent: Agent) => visibleDirectory(directory.get(agent.session));
+
+  return {
+    mutations, names, execute, current, visibleDirectory,
+    run<T>(agent: Agent | undefined, callback: () => T): T {
+      return workspaceDirectory.run(agent ? current(agent) ?? null : explicitOnly ? null : root, callback);
+    },
+    async change(agent: Agent, requested: string, signal: AbortSignal) {
+      const canonical = await realpath(requested);
+      if (relative(requested, canonical) || (explicitOnly && !relative(root, canonical)))
+        throw new HarnessError('The selected directory is unavailable.', 'WORKSPACE_PATH_CHANGED');
+      return workspaceDirectory.run(canonical, () => directory.set(agent, canonical, signal));
+    },
+  };
 }

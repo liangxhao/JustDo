@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>__PRODUCT_NAME__ Chat</title>
+    <link rel="stylesheet" href="appearance.css" />
+    <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="modules/sidepanel-rich-content.css" />
+    <link rel="stylesheet" href="modules/sidepanel-approvals.css" />
+    <link rel="stylesheet" href="modules/sidepanel-questions.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand" title="__PRODUCT_NAME__"><img src="icons/icon32.png" alt="" /></div>
+      <div class="conversation-picker">
+        <select id="session" aria-label="Conversation" data-i18n-aria-label="conversation">
+          <button type="button"><selectedcontent></selectedcontent></button>
+          <option value="" data-i18n="newChat">New chat</option>
+        </select>
+        <svg class="conversation-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </div>
+      <div class="header-actions">
+        <button
+          id="panelScope"
+          class="icon"
+          type="button"
+          aria-pressed="false"
+          data-i18n-aria-label="panelScope"
+          hidden
+          disabled
+        >
+          <svg class="tab-scope-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M15 3v18" />
+          </svg>
+          <svg class="global-scope-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18M9 9v12" />
+          </svg>
+        </button>
+        <button
+          id="processDetails"
+          class="icon"
+          type="button"
+          aria-label="Expand all process details"
+          aria-pressed="false"
+          aria-controls="messages"
+          data-i18n-aria-label="expandAllProcessDetails"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M9.5 4.5A2.5 2.5 0 0 0 5 6a3 3 0 0 0-1.25 5.55A3.5 3.5 0 0 0 6 17.5a3 3 0 0 0 5 1.8V6.5a2 2 0 0 0-1.5-2Z"
+            />
+            <path
+              d="M14.5 4.5A2.5 2.5 0 0 1 19 6a3 3 0 0 1 1.25 5.55A3.5 3.5 0 0 1 18 17.5a3 3 0 0 1-5 1.8V6.5a2 2 0 0 1 1.5-2Z"
+            />
+            <path
+              d="M7 8.5c1.1 0 2 .9 2 2M17 8.5c-1.1 0-2 .9-2 2M7 15c1.1 0 2-.9 2-2M17 15c-1.1 0-2-.9-2-2"
+            />
+          </svg>
+        </button>
+        <button
+          id="refresh"
+          class="icon"
+          type="button"
+          aria-label="Refresh"
+          data-i18n-aria-label="refresh"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 0 1 9-9c2.5 0 4.9 1 6.7 2.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-18 0" />
+          </svg>
+        </button>
+        <button
+          id="settings"
+          class="icon"
+          type="button"
+          aria-label="Pairing settings"
+          data-i18n-aria-label="settings"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.73v.5a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.73l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+            />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main id="messages" tabindex="0" aria-label="Conversation" data-i18n-aria-label="conversation">
+      <div class="empty">
+        <img src="icons/icon128.png" alt="" />
+        <h1 data-i18n="welcome">What can I help with?</h1>
+      </div>
+    </main>
+    <dialog id="decisionDialog" class="decision-dialog">
+      <section id="approvals" class="approval-panel hidden" tabindex="-1" aria-live="polite"></section>
+      <section id="webConnectionCard" class="web-connection-card hidden" tabindex="-1" aria-live="polite"></section>
+    </dialog>
+    <div class="latest-anchor">
+      <button id="latest" type="button" class="latest-button hidden" data-i18n="latest">
+        Back to latest
+      </button>
+    </div>
+    <div id="runActivity" class="run-activity hidden"></div>
+    <section id="questions" class="hidden"></section>
+    <p id="error" class="error hidden" role="alert"></p>
+    <p id="readOnlyNotice" class="read-only-notice hidden" role="status" data-i18n="readOnlyHistory"></p>
+    <form id="replacementModelForm" class="replacement-model-form hidden">
+      <label for="replacementModel" data-i18n="chooseReplacementModel">Choose a model to continue</label>
+      <div>
+        <select id="replacementModel" disabled></select>
+        <button id="continueWithModel" type="submit" data-i18n="continueWithModel" disabled>Continue</button>
+      </div>
+    </form>
+    <div id="addMenu" class="composer-add-menu hidden" role="menu" aria-label="Add" data-i18n-aria-label="addActions">
+      <button id="attachFiles" type="button" role="menuitem">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 7-7a3 3 0 0 1 4 4L9 19a5 5 0 0 1-7-7L12 2M5 14 15 4" /></svg>
+        <span data-i18n="attach">Attach files</span>
+      </button>
+      <div id="workspace" class="workspace-picker" role="none"></div>
+      <button id="tabSharing" type="button" role="menuitem" hidden></button>
+      <button id="tabUnshare" type="button" role="menuitem" hidden></button>
+    </div>
+    <footer id="composerFooter">
+      <div class="composer">
+        <div id="attachments" class="attachments hidden" aria-live="polite"></div>
+        <textarea
+          id="prompt"
+          rows="2"
+          placeholder="Do anything"
+          aria-label="Do anything"
+          data-i18n-placeholder="prompt"
+          data-i18n-aria-label="prompt"
+        ></textarea>
+        <div id="webLaunchControls" class="web-launch-controls" hidden></div>
+        <div class="composer-toolbar">
+          <button
+            id="attach"
+            class="composer-action"
+            type="button"
+            title="Add"
+            aria-label="Add"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="addMenu"
+            data-i18n-title="addActions"
+            data-i18n-aria-label="addActions"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          </button>
+          <input id="fileInput" type="file" multiple hidden />
+          <label
+            class="context-toggle"
+            title="Include the page title and URL, plus visible and selected text when Chrome allows access."
+            data-i18n-title="includePageHint"
+          >
+            <input
+              id="includePage"
+              type="checkbox"
+              aria-label="Include page context"
+              data-i18n-aria-label="includePage"
+              checked
+            />
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 8.25V18a2.25 2.25 0 0 0 2.25 2.25h13.5A2.25 2.25 0 0 0 21 18V8.25m-18 0V6a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 6v2.25m-18 0h18M5.25 6h.008v.008H5.25V6ZM7.5 6h.008v.008H7.5V6Zm2.25 0h.008v.008H9.75V6Z" />
+            </svg>
+            <span class="visually-hidden" data-i18n="pageContext">Page context</span>
+          </label>
+          <label class="select-control permission-control">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3 5 6v5c0 4.6 2.9 8.1 7 10 4.1-1.9 7-5.4 7-10V6l-7-3Z" />
+            </svg>
+            <select
+              id="permission"
+              aria-label="Permission mode"
+              data-i18n-aria-label="permission"
+              disabled
+            >
+              <option value="ask" data-i18n="ask">Ask for approval</option>
+              <option value="auto" data-i18n="auto">Smart approval</option>
+              <option value="full" data-i18n="full" selected>Full access</option>
+            </select>
+          </label>
+          <span class="toolbar-spacer"></span>
+          <label class="select-control model-control">
+            <select id="model" aria-label="Model" data-i18n-aria-label="model" disabled>
+              <option value="" data-i18n="defaultModel">Default model</option>
+            </select>
+          </label>
+          <button
+            id="send"
+            class="send-button"
+            type="button"
+            title="Send"
+            aria-label="Send"
+            data-i18n-title="send"
+            data-i18n-aria-label="send"
+            disabled
+          >
+            <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18" />
+            </svg>
+            <span class="stop-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </footer>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

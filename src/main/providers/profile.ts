@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -7,6 +7,7 @@ import { safeStorage } from 'electron';
 import type { ModelChange, ModelInfo, ModelInput } from '../../shared/protocol.js';
 import type { ProbeInput, ProbeResult } from '../../shared/providers/model-probe.js';
 import { parseModelExecution, projectModelExecution } from '../../shared/providers/model-execution.js';
+import type { ExternalProviderBootstrap } from '../../shared/providers/external-models.js';
 import {
   type LanguageCatalogChange, type LanguageModelEntry, type LanguageProvider, type LanguageProviderDraft,
   MAX_LANGUAGE_PROVIDERS, MAX_LANGUAGE_MODELS, MAX_LANGUAGE_HEADERS, MAX_LANGUAGE_URL, MAX_LANGUAGE_PROVIDER_NAME,
@@ -26,6 +27,19 @@ type StoredProvider = Omit<LanguageProvider, 'hasKey' | 'models'> & {
 };
 type Connection = ModelInput & { headers?: Record<string, string> };
 type LegacyProfile = Omit<ModelInput, 'apiKey' | 'id'> & { id: string; encryptedKey?: string; assistantId?: string };
+
+export type ModelScopeSelection = { cwd: string | null } & (
+  { kind: 'model'; modelId: string; authorityHash?: string } | { kind: 'environment' }
+);
+
+type ExposedModel = { id: string; name: string; isDefault: boolean; inputModalities: Array<'text' | 'image'> };
+type ScopedLaunch = {
+  scope: string;
+  directory: string;
+  env: ReturnType<typeof hostEnvironment> & { HARNESS_REPLACEMENT_PROFILE?: '1' };
+  modelProviders: ExternalProviderBootstrap[];
+  externalModels: ExposedModel[];
+};
 
 function normalizedText(value: string, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\p{Cc}\p{Cf}]/u.test(value))
@@ -227,12 +241,125 @@ function publicProvider(provider: StoredProvider): LanguageProvider {
   return { id, name, baseURL, enabled, hasKey: !!encryptedKey, headerNames: [...headerNames], models: models.map(publicModel) };
 }
 
+function hostPolicy(model: ModelSettings) {
+  const { timeoutSeconds, instructions, workspaceAccess } = model.execution ?? {};
+  return [timeoutSeconds, instructions, workspaceAccess];
+}
+
+function compatibleProviders(providers: StoredProvider[], id?: string) {
+  const active = findModel(providers, id);
+  if (!active) return [];
+  const settings = JSON.stringify(hostPolicy(active.model));
+  return providers.flatMap(provider => {
+    if (!provider.enabled || (!provider.encryptedKey && !isLoopback(provider.baseURL))) return [];
+    const models = provider.models.filter(model => model.enabled && model.assistantId === active.model.assistantId &&
+      JSON.stringify(hostPolicy(model)) === settings);
+    return models.length ? [{ provider, models, primary: provider === active.provider }] : [];
+  });
+}
+
+function externalRoutingIdentity(providers: StoredProvider[], id?: string) {
+  return JSON.stringify(compatibleProviders(providers, id).map(({ provider, models }) => [
+    provider.id, provider.baseURL, provider.encryptedKey, provider.encryptedHeaders,
+    models.map(row => [row.id, row.model, projectModelExecution(row.execution)]),
+  ]));
+}
+
+const externalRefPrefix = 'catalog:';
+
+function replacementRouteRevision(connection: Connection, model: StoredModel) {
+  return createHmac('sha256', connection.apiKey ?? '').update(JSON.stringify([
+    'replacement-model', connection.baseURL, model.model, connection.headers ?? null, projectModelExecution(model.execution),
+  ])).digest('hex');
+}
+
+function providerRoutes(provider: StoredProvider, models: StoredModel[], primary: boolean, activeId?: string,
+  connection?: Connection, replacement = false): ExternalProviderBootstrap {
+  return {
+    id: provider.id, primary, baseURL: provider.baseURL,
+    apiKey: !primary && connection ? connection.apiKey ?? randomUUID() : undefined,
+    headers: primary ? undefined : connection?.headers,
+    models: models.map(row => {
+      const execution = projectModelExecution(row.execution);
+      return {
+        ref: !replacement && primary && !row.model.startsWith(externalRefPrefix) ? row.model : externalRefPrefix + row.id,
+        model: row.model, name: row.name, execution, imageInput: execution?.imageInput, isDefault: row.id === activeId,
+        ...(replacement && connection && { revision: replacementRouteRevision(connection, row) }),
+      };
+    }),
+  };
+}
+
+function launchProviders(providers: StoredProvider[], id?: string): ExternalProviderBootstrap[] {
+  return compatibleProviders(providers, id).flatMap(({ provider, models, primary }) => {
+    let connection: Connection | undefined;
+    if (!primary) {
+      // An unavailable secondary credential does not disable the selected provider.
+      try { connection = unlock(provider, models[0]); } catch { return []; }
+    }
+    return [providerRoutes(provider, models, primary, id, connection)];
+  });
+}
+
+function exposeModels(routes: readonly ExternalProviderBootstrap[], providers: readonly StoredProvider[]): ExposedModel[] {
+  const labels = new Map<string, number>();
+  for (const { models } of routes) {
+    for (const { name } of models) labels.set(name, (labels.get(name) ?? 0) + 1);
+  }
+  return routes.flatMap(provider => {
+    const label = providers.find(row => row.id === provider.id)?.name;
+    return provider.models.map(row => ({ id: row.ref,
+      name: label && (labels.get(row.name) ?? 0) > 1 ? row.name + ' · ' + label : row.name, isDefault: row.isDefault,
+      inputModalities: row.imageInput ? ['text', 'image'] : ['text'] }));
+  });
+}
+
+function environmentModel(value: Connection): ExposedModel[] {
+  return [{ id: value.model, name: value.model, isDefault: true,
+    inputModalities: value.execution?.imageInput ? ['text', 'image'] : ['text'] }];
+}
+
+function scopeIdentity(value: Connection, folder?: string, assistant?: Assistant) {
+  const { apiKey, model, baseURL, headers } = value;
+  const identity: unknown[] = folder ? [baseURL, model, folder] : [baseURL, model];
+  if (assistant) identity.push({ assistantId: assistant.id });
+  if (headers) identity.push({ headers });
+  return createHmac('sha256', apiKey ?? '').update(JSON.stringify(identity)).digest('hex');
+}
+
+function scopeAuthority(settings: ModelSettings, assistant: Assistant | undefined) {
+  return createHash('sha256').update(JSON.stringify([
+    hostPolicy(settings), assistant?.id ?? null, assistant?.instructions ?? '',
+  ])).digest('hex');
+}
+
+function subagentRouteFor(model: string | undefined, provider: StoredProvider | undefined, subagentModelId?: string | null) {
+  const subagent = subagentModelId && provider?.models.find(row => row.id === subagentModelId && row.enabled);
+  return subagent && subagent.model !== model
+    ? JSON.stringify({ model: subagent.model, ...projectModelExecution(subagent.execution) }) : undefined;
+}
+
+function hostEnvironment(value: Connection, folder: string | undefined, assistant?: Assistant, subagentRoute?: string) {
+  const { apiKey, model, baseURL, headers } = value;
+  return {
+    HARNESS_MODEL: model, HARNESS_BASE_URL: baseURL,
+    HARNESS_MODEL_HEADERS: headers && JSON.stringify(headers),
+    HARNESS_EXECUTION: JSON.stringify(value.execution ?? {}),
+    HARNESS_SUBAGENT_MODEL: subagentRoute,
+    HARNESS_ROLE: assistant?.instructions ?? '',
+    HARNESS_WORKSPACE: folder ?? '',
+    // The adapter requires a nonempty bearer value even on unauthenticated loopback.
+    HARNESS_API_KEY: apiKey || randomUUID(),
+  };
+}
+
 export class ModelProfile {
   private assistants: Assistant[] = [];
   private providers: StoredProvider[] = [];
   private activeId?: string;
   private value?: Connection;
   private folder?: string;
+  private modelRoutes?: ExternalProviderBootstrap[];
   private readonly filename: string;
   readonly fromEnv: boolean;
 
@@ -268,11 +395,26 @@ export class ModelProfile {
 
   private get assistant() {
     const id = findModel(this.providers, this.activeId)?.model.assistantId;
+    return this.availableAssistant(id);
+  }
+
+  private availableAssistant(id?: string) {
     return this.assistants.find(item => item.id === id && !item.archived);
   }
 
   get workspace() {
     return this.value ? this.folder : undefined;
+  }
+
+  externalModels(): ExposedModel[] {
+    if (!this.value) return [];
+    return this.fromEnv ? environmentModel(this.value) : exposeModels(this.externalProviders(), this.providers);
+  }
+
+  externalProviders(): ExternalProviderBootstrap[] {
+    if (!this.value) return [];
+    // The active catalog is stable until settings change.
+    return this.modelRoutes ??= launchProviders(this.providers, this.activeId);
   }
 
   info(): ModelInfo {
@@ -405,13 +547,15 @@ export class ModelProfile {
     const next = active && (routeChanged || policyChanged ? unlock(active.provider, active.model) : this.value);
     const partitionChanged = selectionChanged || this.value?.baseURL !== next?.baseURL || this.value?.model !== next?.model ||
       this.value?.apiKey !== next?.apiKey || JSON.stringify(this.value?.headers) !== JSON.stringify(next?.headers);
+    const externalRoutingChanged = externalRoutingIdentity(this.providers, this.activeId) !== externalRoutingIdentity(providers, activeId);
     await writeDocument(this.filename, JSON.stringify({ providers, activeId, assistants }));
     this.assistants = assistants;
     if (partitionChanged && this.folder !== undefined) this.folder = this.defaultWorkspace;
     this.activeId = activeId;
     this.providers = providers;
     this.value = next;
-    return partitionChanged || policyChanged || assistantChanged;
+    this.modelRoutes = undefined;
+    return partitionChanged || policyChanged || assistantChanged || externalRoutingChanged;
   }
 
   selectFolder(folder?: string) {
@@ -421,36 +565,126 @@ export class ModelProfile {
 
   partition(includeWorkspace = true) {
     if (!this.value) return;
-    const { apiKey, model, baseURL, headers } = this.value;
-    const identity: unknown[] = includeWorkspace && this.folder ? [baseURL, model, this.folder] : [baseURL, model];
-    if (this.assistant) identity.push({ assistantId: this.assistant.id });
-    if (headers) identity.push({ headers });
-    return createHmac('sha256', apiKey ?? '').update(JSON.stringify(identity)).digest('hex');
+    return scopeIdentity(this.value, includeWorkspace ? this.folder : undefined, this.assistant);
   }
 
   subagentRoute(subagentModelId?: string | null) {
     const active = findModel(this.providers, this.activeId);
-    const subagent = subagentModelId && active?.provider.models.find(row => row.id === subagentModelId && row.enabled);
-    return subagent && subagent.model !== this.value?.model
-      ? JSON.stringify({ model: subagent.model, ...projectModelExecution(subagent.execution) }) : undefined;
+    return subagentRouteFor(this.value?.model, active?.provider, subagentModelId);
   }
 
   launch(harness: string, subagentModelId?: string | null) {
     const partition = this.partition();
     if (!this.value || !partition) return;
-    const { apiKey, model, baseURL, headers } = this.value;
     return {
       directory: resolve(harness, 'profiles', partition),
-      env: {
-        HARNESS_MODEL: model, HARNESS_BASE_URL: baseURL,
-        HARNESS_MODEL_HEADERS: headers && JSON.stringify(headers),
-        HARNESS_EXECUTION: JSON.stringify(this.value.execution ?? {}),
-        HARNESS_SUBAGENT_MODEL: this.subagentRoute(subagentModelId),
-        HARNESS_ROLE: this.assistant?.instructions ?? '',
-        HARNESS_WORKSPACE: this.folder ?? '',
-        // The adapter requires a nonempty bearer value even on unauthenticated loopback.
-        HARNESS_API_KEY: apiKey || randomUUID(),
-      },
+      env: hostEnvironment(this.value, this.folder, this.assistant, this.subagentRoute(subagentModelId)),
+    };
+  }
+
+  scopeSelection(): ModelScopeSelection | undefined {
+    if (!this.value) return;
+    const cwd = this.folder ?? null;
+    if (this.fromEnv) return { kind: 'environment', cwd };
+    if (this.activeId) return { kind: 'model', modelId: this.activeId, cwd,
+      authorityHash: scopeAuthority(this.value, this.assistant) };
+  }
+
+  // The selection comes from the Main-owned scope store after checking the
+  // original workspace identity. Current settings remain the credential owner.
+  launchForScope(harness: string, scope: string, selection: ModelScopeSelection, subagentModelId?: string | null): ScopedLaunch | undefined {
+    let value: Connection | undefined;
+    let assistant: Assistant | undefined;
+    let subagentRoute: string | undefined;
+    if (selection.kind === 'environment') {
+      if (!this.fromEnv) return;
+      value = this.value;
+    } else {
+      if (this.fromEnv) return;
+      const selected = findModel(this.providers, selection.modelId);
+      if (!selected?.provider.enabled || !selected.model.enabled) return;
+      assistant = this.availableAssistant(selected.model.assistantId);
+      if (selected.model.assistantId && !assistant) return;
+      try { value = unlock(selected.provider, selected.model); } catch { return; }
+      subagentRoute = subagentRouteFor(value.model, selected.provider, subagentModelId);
+    }
+    const folder = selection.cwd ?? undefined;
+    if (!value || scopeIdentity(value, folder, assistant) !== scope) return;
+    const modelProviders = selection.kind === 'model' ? launchProviders(this.providers, selection.modelId) : [];
+    return {
+      scope, directory: resolve(harness, 'profiles', scope), env: hostEnvironment(value, folder, assistant, subagentRoute),
+      modelProviders, externalModels: selection.kind === 'environment'
+        ? environmentModel(value) : exposeModels(modelProviders, this.providers),
+    };
+  }
+
+  private matchesReplacementAuthority(model: StoredModel, authorityHash: string) {
+    if (!model.enabled) return false;
+    const assistant = this.availableAssistant(model.assistantId);
+    return (!model.assistantId || !!assistant) &&
+      scopeAuthority(model, assistant) === authorityHash;
+  }
+
+  private replacementProviders(authorityHash: string) {
+    return this.providers.flatMap(provider => {
+      if (!provider.enabled) return [];
+      const models = provider.models.filter(model => this.matchesReplacementAuthority(model, authorityHash));
+      if (!models.length) return [];
+      // Prefer the current active row where it can serve this scope. The other
+      // rows of that provider share its endpoint, headers and credentials.
+      const selected = models.find(model => model.id === this.activeId) ?? models[0];
+      try { return [{ provider, models, selected, connection: unlock(provider, selected) }]; }
+      catch { return []; }
+    });
+  }
+
+  private replacementRoutes(selection: ModelScopeSelection) {
+    if (this.fromEnv || selection.kind !== 'model' || !selection.authorityHash) return;
+    const providers = this.replacementProviders(selection.authorityHash);
+    const primary = providers.find(row => row.selected.id === this.activeId) ?? providers[0];
+    if (!primary) return;
+    const routes = providers.map(row => providerRoutes(row.provider, row.models, row === primary,
+      primary.selected.id, row.connection, true));
+    return { primary, routes };
+  }
+
+  replacementModels(selection: ModelScopeSelection): ExposedModel[] {
+    const replacement = this.replacementRoutes(selection);
+    return replacement ? exposeModels(replacement.routes, this.providers) : [];
+  }
+
+  replacementModel(selection: ModelScopeSelection, requested: string): string | undefined {
+    if (this.fromEnv || selection.kind !== 'model' || !selection.authorityHash) return;
+    let id: string;
+    if (requested.startsWith(externalRefPrefix)) id = requested.slice(externalRefPrefix.length);
+    else {
+      // Raw IDs are relative to the currently advertised primary provider.
+      const primary = this.externalProviders().find(row => row.primary);
+      const route = primary?.models.find(row => row.ref === requested);
+      const entry = route && this.providers.find(row => row.id === primary?.id)?.models.find(row => row.model === route.model);
+      if (!entry) return;
+      id = entry.id;
+    }
+    const selected = findModel(this.providers, id);
+    if (!selected?.provider.enabled || !this.matchesReplacementAuthority(selected.model, selection.authorityHash)) return;
+    try { unlock(selected.provider, selected.model); } catch { return; }
+    return externalRefPrefix + id;
+  }
+
+  // A replacement only supplies a compatible runner for the original storage
+  // scope. Main separately authorizes the exact external thread before use.
+  launchForReplacement(harness: string, scope: string, selection: ModelScopeSelection, subagentModelId?: string | null): ScopedLaunch | undefined {
+    if (!/^[a-f0-9]{64}$/u.test(scope)) return;
+    const replacement = this.replacementRoutes(selection);
+    if (!replacement) return;
+    const { primary, routes } = replacement;
+    const assistant = this.availableAssistant(primary.selected.assistantId);
+    const subagentRoute = subagentRouteFor(primary.connection.model, primary.provider, subagentModelId);
+    return {
+      scope, directory: resolve(harness, 'profiles', scope),
+      env: { ...hostEnvironment(primary.connection, selection.cwd ?? undefined, assistant, subagentRoute),
+        HARNESS_REPLACEMENT_PROFILE: '1' },
+      modelProviders: routes, externalModels: exposeModels(routes, this.providers),
     };
   }
 }

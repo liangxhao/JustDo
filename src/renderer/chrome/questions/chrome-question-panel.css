@@ -1,0 +1,36 @@
+:root {
+  --background: var(--chat-bg);
+  --surface: var(--chat-bg);
+  --surface-raised: var(--chat-surface);
+  --foreground: var(--chat-text);
+  --border: var(--chat-border);
+  --text-secondary: var(--chat-muted);
+  --primary: var(--chat-link);
+  --primary-hover: var(--chat-link);
+  --primary-muted: var(--chat-surface);
+  --primary-foreground: var(--chat-bg);
+  --destructive: var(--chat-error);
+}
+.question-window {
+  padding: 8px;
+  z-index: 10000;
+  background: rgb(0 0 0 / 35%);
+  backdrop-filter: blur(4px);
+}
+.question-window[hidden] { display: none; }
+.question-timeout {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--chat-muted);
+}
+.question-window-panel {
+  animation: chrome-question-enter .2s ease-out;
+}
+@keyframes chrome-question-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .question-window-panel { animation: chrome-question-enter .2s ease-out; }
+}

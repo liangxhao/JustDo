@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
+import type { Context } from '@deepseek-ai/cordis';
 import { type Agent, type AgentHandle, foldConsumedWork } from '@deepseek-ai/dsh-agent';
 import { HarnessError, type MessageId } from '@deepseek-ai/dsh-llm';
 import { type Session, type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
@@ -11,12 +12,17 @@ import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
 
+import { ChromePermissionMode, isChromePermissionMode, type WebsiteAdmissionRequest } from '../shared/external-conversations.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupFailure, type HostStartupMessage } from '../shared/agents/host-startup.js';
 import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply,
   type SessionSubtask, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
+import { externalWebpage, scanEmbedShortcodes } from '../shared/browser/embed-shortcodes.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
 import { MessageProjection, project } from './session/projection.js';
+import type { ChromeActivityProjection } from './session/chrome-activity.js';
+import { externalConversations, isWorkspaceIdentity, withExternalPageContext, type ExternalRun, type ExternalSessionMetadata } from './session/external-conversations.js';
+import { matchesGoalEnqueue } from './session/external-goals.js';
 import { readUsage, reportedContextUsage, reportedUsage } from './session/usage.js';
 import { isUsageDays } from '../shared/app/application-settings.js';
 import { mentionsBrowserRecording } from '../shared/browser/recording-reference.js';
@@ -26,7 +32,7 @@ import { computerUseTool } from './execution/computer-use.js';
 import { configureProxy } from './providers/proxy.js';
 import { answerDevice, operate } from './execution/device.js';
 import { answerOAuth } from './plugins/mcp-access.js';
-import { admit, attachmentReferences, browserScreenshot, messageWithAttachments, preview, previewImage, type PreparedInput, userContent } from './session/attachments.js';
+import { admit, messageWithAttachments, previewExternalAttachment, previewMessageAttachment, type PreparedInput, userContent } from './session/attachments.js';
 import { authorizeMessageAttachments, enableAttachmentReader } from './session/attachment-access.js';
 import { accountedGuidance } from './session/guidance.js';
 import { readSessionDiagnostics } from './session/session-diagnostics.js';
@@ -45,7 +51,7 @@ import type { ScheduleResultReply } from '../shared/cowork/schedules.js';
 import { startupFailureReason } from './startup-failure.js';
 import { isPresetCommand, isPresetId, requiresDeveloperTools } from '../shared/cowork/presets.js';
 import { isAgentTerminalAction, type AgentTerminalReply, type AgentTerminalResult } from '../shared/app/agent-terminal.js';
-import { relative } from 'node:path';
+import { isAbsolute, relative } from 'node:path';
 import type {} from '@deepseek-ai/dsh-tool-present/types';
 import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent';
 import type {} from '@deepseek-ai/dsh-tool-todo';
@@ -76,13 +82,15 @@ process.on('message', (command: HostCommand | import('../node/network/proxy.js')
 reportStartup({ startupPhase: HostStartupPhase.Proxy });
 await configureProxy().catch(error => abortStartup(HostStartupStep.ConfigureProxy, error));
 const cursorPath = 'active.json';
-interface Entry {
-  id: string; updatedAt: number; pinned?: boolean; pending?: string; offset?: number;
+const replacementProfile = process.env.HARNESS_REPLACEMENT_PROFILE === '1';
+const externalProfile = replacementProfile || process.env.HARNESS_EXTERNAL_PROFILE === '1';
+const replacementCommands = new Set<HostCommand['type']>([
+  'externalConversation', 'deviceAnswer', 'websiteAdmission', 'revokeDeviceApproval', 'configurationBarrier', 'read', 'close',
+]);
+interface Entry extends ExternalSessionMetadata {
+  pinned?: boolean;
   guidance?: string[];
-  permissionMode?: PermissionMode;
   hasMessages: boolean; // First-input admission persists after a history rewind.
-  archived?: boolean;
-  unread?: boolean;
 }
 let entries: Entry[] = [];
 let cursorSessionId = '';
@@ -91,7 +99,7 @@ let directoryReady = false;
 // Track native first inputs until their directory markers have been committed.
 const admittedSessions = new Set<string>();
 
-function permissionModeOf(entry?: Entry): PermissionMode {
+function permissionModeOf(entry?: Pick<Entry, 'permissionMode'>): PermissionMode {
   return isPermissionMode(entry?.permissionMode) ? entry.permissionMode : PermissionMode.Workspace;
 }
 
@@ -116,8 +124,22 @@ async function readDirectory(): Promise<Entry | undefined> {
   const rows: Entry[] = cursor?.sessions;
   const queued: unknown = cursor?.removals ?? [];
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id ||
-      typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
-      typeof row.hasMessages !== 'boolean' ||
+      (row.source && row.title !== undefined && typeof row.title !== 'string') || typeof row.updatedAt !== 'number' || !Number.isFinite(new Date(row.updatedAt).getTime()) ||
+      (row.source !== undefined && row.source !== 'external' && row.source !== 'chrome') ||
+      (row.externalModel !== undefined && (!row.source || typeof row.externalModel !== 'string' || !row.externalModel)) ||
+      (row.replacementModel !== undefined && (!row.source || typeof row.replacementModel !== 'string' || !row.replacementModel)) ||
+      (row.replacementRevision !== undefined && (!row.replacementModel || typeof row.replacementRevision !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(row.replacementRevision))) ||
+      (row.externalWorkspace !== undefined && (!row.source || typeof row.externalWorkspace !== 'string' ||
+        !isAbsolute(row.externalWorkspace) || row.externalWorkspace.includes('\0'))) ||
+      (row.externalWorkspaceIdentity !== undefined && (!row.externalWorkspace || !isWorkspaceIdentity(row.externalWorkspaceIdentity))) ||
+      (row.chromePermission !== undefined && (row.source !== 'chrome' || !isChromePermissionMode(row.chromePermission))) ||
+      (row.createdAt !== undefined && (typeof row.createdAt !== 'number' || !Number.isFinite(row.createdAt))) ||
+      (row.externalTurn !== undefined && (!row.externalTurn || typeof row.externalTurn.clientTurnId !== 'string' ||
+        typeof row.externalTurn.runId !== 'string' || (row.externalTurn.outcome !== undefined &&
+          !(row.externalTurn.outcome === 'completed' || row.externalTurn.outcome === 'aborted' ||
+            row.externalTurn.outcome === 'error' || row.externalTurn.outcome === 'blocked')))) ||
+      (typeof row.hasMessages !== 'boolean' && !(row.source && row.hasMessages === undefined)) ||
       (row.pending !== undefined && (typeof row.pending !== 'string' || !row.pending)) ||
       (row.guidance !== undefined && (!row.pending || !Array.isArray(row.guidance) ||
         row.guidance.some(id => typeof id !== 'string' || !id || row.pending === id) ||
@@ -128,8 +150,10 @@ async function readDirectory(): Promise<Entry | undefined> {
     throw new HarnessError('Invalid session directory', HostStartupReason.InvalidSessionDirectory);
   // A pending first input can reach native storage before its directory marker.
   // Project the directory schema independently of the titles in the native log.
-  const directory = rows.map(({ id, updatedAt, pinned, pending, offset, guidance, permissionMode, hasMessages, archived, unread }) =>
-    ({ id, updatedAt, pinned, pending, offset, guidance, permissionMode, hasMessages, archived, unread }));
+  const directory = rows.map(({ title, ...row }) => ({
+    ...row, hasMessages: row.hasMessages ?? false,
+    ...(row.source && title !== undefined && { title }),
+  }));
   const active = directory.find(row => row.id === cursor.sessionId);
   if (!active) throw new HarnessError('Invalid active session', HostStartupReason.InvalidSessionDirectory);
   for (const row of directory) {
@@ -160,11 +184,11 @@ function viewPreset(agent: Agent) {
   return preset;
 }
 
-function createAgent(id: SessionId, parentSession?: SessionId) {
+function createAgent(id: SessionId, parentSession?: SessionId, cwd = workspaceFolder) {
   const agentPreset = ctx.get('agentPresets')?.defaultId;
   return ctx.agents.create({
-    sessionId: id, agentOptions, setup: presets?.setup,
-    meta: { cwd: workspaceFolder, ...(parentSession && { parentSession }), ...(agentPreset && { agentPreset }) },
+    sessionId: id, agentOptions, setup: setupAgent,
+    meta: { cwd, ...(parentSession && { parentSession }), ...(agentPreset && { agentPreset }) },
   });
 }
 
@@ -173,6 +197,7 @@ function registeredToolsFor(agent: Agent) {
 }
 
 function sessionList(recovered?: { id: string; title: string }) {
+  if (replacementProfile) return [];
   const displayed = new Map<string, string>();
   for (const row of state.sessions ?? []) {
     if (row.title !== undefined) displayed.set(row.id, row.title);
@@ -180,10 +205,10 @@ function sessionList(recovered?: { id: string; title: string }) {
   if (recovered) displayed.set(recovered.id, recovered.title);
   const sessions: NonNullable<SessionView['sessions']> = [];
   for (const entry of entries) {
-    if (!hasListedMessages(entry)) continue;
-    const { id, updatedAt, pinned, archived, unread } = entry;
-    sessions.push({ id, title: liveSessionTitle(ctx, id) ?? displayed.get(id),
-      updatedAt, pinned, archived, unread,
+    if (entry.source === 'external' || !hasListedMessages(entry)) continue;
+    const { id, updatedAt, pinned, archived, unread, source } = entry;
+    sessions.push({ id, title: liveSessionTitle(ctx, id) ?? displayed.get(id) ?? entry.title,
+      updatedAt, pinned, archived, unread, source,
       running: autonomous.has(id) || (id === state.sessionId ? handle : resident.get(id))?.agent.status === 'running' || undefined });
   }
   return sessions;
@@ -290,21 +315,25 @@ function accountedFor(events: readonly SessionEvent[], runId: string, guidance: 
 
 reportStartup({ startupPhase: HostStartupPhase.Runtime });
 const {
-  ctx, agentOptions, contextModel, workspace, desktop, presets, agentTerminals, computerUseUnavailable, executeComputerUse,
+  ctx, agentOptions, contextModel, modelRoutes, externalDefaultModel, workspace, desktop, presets, agentTerminals, computerUseUnavailable, executeComputerUse,
   extensionErrors, apps, appServices, listDiscoveredSkills, onMcpDisconnect, probeMcp, readMcpProbeResource,
-} = await createRuntime(requestWorkspaceApproval, (kind, input, signal, browserCallId) => {
+} = await createRuntime(requestWorkspaceApproval, (kind, input, signal, browserCallId): ReturnType<typeof operate> => {
     const call = interactiveCall.getStore();
     const turn = call?.turn;
-    if (!call || !turn || turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
-        turn.runId !== state.runId || state.status !== Status.Running || signal.aborted)
+    if (!call || !turn || signal.aborted) throw new HarnessError('No active device request.', 'DEVICE_INVOCATION_UNAVAILABLE');
+    const peer: ExternalRun | undefined = 'scope' in turn && external.of(turn.agent.session.id) === turn ? turn : undefined;
+    if (peer ? kind !== 'browser' || peer.retired || peer.view.status !== Status.Running :
+      turn !== activeTurn || turn.agent !== handle?.agent || turn.agent.session.id !== state.sessionId ||
+      turn.runId !== state.runId || state.status !== Status.Running) {
       throw new HarnessError('No active device request.', 'DEVICE_INVOCATION_UNAVAILABLE');
+    }
     if (kind === 'browser') {
       if (call.name !== browserToolName || call.callId !== browserCallId)
         throw new HarnessError('No matching browser invocation.', 'BROWSER_INVOCATION_UNAVAILABLE');
     }
     return operate(kind, input, signal, {
-      sessionId: state.sessionId, runId: turn.runId, callId: call.callId,
-      ...(turn.source === 'schedule' && { source: 'schedule' as const }),
+      sessionId: turn.agent.session.id, runId: turn.runId, callId: call.callId,
+      source: peer?.scope.source ?? ('source' in turn && turn.source === 'schedule' ? 'schedule' : undefined),
     },
       async (path, content, id) => {
         let revoked = false;
@@ -312,7 +341,7 @@ const {
         if (revoked) throw new HarnessError('The browser target changed. The operation was not executed.', 'BROWSER_APPROVAL_REVOKED');
         return approved;
       });
-  }).catch(error => abortStartup(HostStartupStep.CreateRuntime, error));
+  }, canOfferSessionApproval).catch(error => abortStartup(HostStartupStep.CreateRuntime, error));
 const workspaceMutationTools = workspace?.mutations ?? [];
 let projection: MessageProjection | undefined;
 let streamUpdate: ReturnType<typeof setTimeout> | undefined;
@@ -358,9 +387,26 @@ const childView = subtaskView(ctx, agentOptions.provider, workspaceMutationTools
 });
 
 const workspaceRestrictions = new WeakMap<Agent, () => void>();
+const missingWorkspaceRestrictions = new WeakMap<Agent, () => void>();
+
+function syncWorkspaceCapability(agent: Agent) {
+  if (!workspace) return;
+  const restriction = missingWorkspaceRestrictions.get(agent);
+  if (workspace.current(agent)) {
+    restriction?.();
+    missingWorkspaceRestrictions.delete(agent);
+  } else if (!restriction) {
+    missingWorkspaceRestrictions.set(agent, agent.ctx.tools.restrict({ deny: [...workspace.names] }));
+  }
+}
+
+async function setupAgent(agentContext: Context, agent: Agent) {
+  await presets?.setup(agentContext, agent);
+  syncWorkspaceCapability(agent);
+}
 
 function restrictWorkspace(agent: Agent) {
-  if (workspaceMutationTools.length) {
+  if (workspaceMutationTools.length && !workspaceRestrictions.has(agent)) {
     workspaceRestrictions.set(agent, agent.ctx.tools.restrict({ deny: workspaceMutationTools }));
   }
 }
@@ -414,9 +460,10 @@ function publish(update: Partial<SessionView>) {
   state.canSwitchSession = state.status === Status.Running && !!activeTurn && !activeTurn.autonomous &&
     !state.question && !state.approval || undefined;
   if (update.sessions) {
-    state.draftSessionIds = entries.filter(row => !hasListedMessages(row)).map(row => row.id);
+    state.draftSessionIds = entries.filter(row => !row.source && !hasListedMessages(row)).map(row => row.id);
   }
-  const terminalAgent = !closing && handle?.agent.session.id === state.sessionId ? handle?.agent : undefined;
+  const agent = handle?.agent;
+  const terminalAgent = !closing && agent?.session.id === state.sessionId && workspace?.current(agent) ? agent : undefined;
   if (terminalAgent) stopDetachedTerminalWatch(terminalAgent);
   agentTerminals?.sync(terminalAgent,
     items => publish({ agentTerminals: items, hasRunningAgentTerminals: hasRunningAgentTerminals() }));
@@ -424,8 +471,9 @@ function publish(update: Partial<SessionView>) {
   if ('subtasks' in update) childView.sync();
 }
 
-function readProjection(id: string, events: readonly SessionEvent[]) {
-  return project(id, events, workspaceMutationTools);
+function readProjection(id: string, events: readonly SessionEvent[], chromeActivity?: ChromeActivityProjection,
+  includeLocalFiles = true): SessionView['messages'] {
+  return project(id, events, workspaceMutationTools, { chromeActivity, includeLocalFiles });
 }
 
 function taskProgress(events: readonly SessionEvent[]) {
@@ -497,7 +545,7 @@ function disposeResident(session: AgentHandle) {
 
 function adoptHandle(session: AgentHandle) {
   const id = session.agent.session.id;
-  if (session.agent.status !== 'idle' || autonomous.has(id) || scheduled.has(id) || hasArmedGoal(session.agent) ||
+  if (session.agent.status !== 'idle' || external.holds(id) || autonomous.has(id) || scheduled.has(id) || hasArmedGoal(session.agent) ||
     ctx.get('terminalController')?.list(session.agent.id).length ||
     backgroundJobs(ctx, [id]).some(job => job.status === 'running' || job.status === 'stopping')) {
     resident.set(id, session);
@@ -538,10 +586,10 @@ ctx.on('llm/stream', (request, next) => {
   })();
 }, { global: true });
 
-async function scheduleAgent(id: string, create = false) {
+async function scheduleAgent(id: string, create = false, initial?: ExternalSessionMetadata, byExternal = false): Promise<AgentHandle> {
   const edit = titleEdits.get(id);
   if (edit) await edit;
-  if (closing || configuring || !directoryReady || removals.includes(id)) throw new Error('Conversation unavailable');
+  if (closing || configuring || !directoryReady || removals.includes(id) || (!byExternal && external.busy(id))) throw new Error('Conversation unavailable');
   const entry = entries.find(row => row.id === id);
   if (entry?.archived) throw new Error('Conversation is archived');
   if (id === state.sessionId) {
@@ -563,14 +611,17 @@ async function scheduleAgent(id: string, create = false) {
     if (disposal) await disposal;
     const sessionId = SessionId(id);
     const next = entry
-      ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: presets?.setup })
-      : await createAgent(sessionId);
+      ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: setupAgent })
+      : await createAgent(sessionId, undefined, initial?.externalWorkspace);
     try {
-      if (permissionModeOf(entry) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
+      if (permissionModeOf(entry ?? initial) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
       if (entry) {
         for (const event of await next.agent.session.readEvents()) authorizeMessageAttachments(next.agent, event);
-      } else persist({ id, updatedAt: Date.now(), hasMessages: false }, cursorSessionId);
+      } else {
+        if (initial?.title) ctx.sessionTitle.rename(next.agent.session, initial.title);
+        persist({ ...(initial ?? { id, updatedAt: Date.now() }), hasMessages: false }, cursorSessionId);
+      }
       resident.set(id, next);
       return next;
     } catch (error) {
@@ -659,6 +710,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
   else {
     publish({
       sessionId: id, permissionMode, preset: undefined, sessions: sessionList(), registeredTools: undefined, status: Status.Starting,
+      workspacePath: undefined,
       runId: undefined, outcome: undefined, failure: undefined, question: undefined, approval: undefined, messages: [], usage: undefined,
       contextUsage: reportedContextUsage([], contextModel),
     });
@@ -685,7 +737,7 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
       resident.delete(id);
       if (next) reclaimableResidents.delete(next);
       next ??= entry
-        ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: presets?.setup })
+        ? await ctx.agents.resume({ resumeSessionId: id, agentOptions, setup: setupAgent })
         : await createAgent(id);
       if (permissionMode === PermissionMode.ReadOnly && !workspaceRestrictions.has(next.agent)) restrictWorkspace(next.agent);
       view = { ...await ready(next, entry, removedId, preserveUnread), ...recovered };
@@ -723,32 +775,38 @@ async function recoverSubtasks(id: SessionId, events: readonly SessionEvent[]) {
   }
 }
 
-async function recoverPending(id: SessionId, entry?: Entry) {
-  let recovered: Pick<SessionView, 'outcome' | 'failure'> = {};
-  if (entry?.pending) {
-    // Never resume a session which might still have a queued turn.
-    const reader = await ctx.sessionPersistence.open(id, 'read');
-    try {
-      const { events } = await reader.read();
-      // A crash can occur between the native flush and the directory replacement.
-      if (entry.offset !== undefined && Number.isSafeInteger(entry.offset) && entry.offset >= 0) {
-        const tail = events.slice(entry.offset);
-        const queued = tail.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : []);
-        if (entry.guidance?.length || (queued.length === 1 && queued[0].id === entry.pending)) {
-          recovered = accountedFor(tail, entry.pending, entry.guidance);
-        }
+async function recoverPending(id: SessionId, entry?: Entry, native?: readonly SessionEvent[], chromeActivity?: ChromeActivityProjection) {
+  const pending = entry?.pending;
+  if (!pending || !entry) return { status: Status.Ready } as const;
+  const assess = async (events: readonly SessionEvent[], initialCwd?: string) => {
+    // A crash can occur between the native flush and the directory replacement.
+    if (entry.offset !== undefined && Number.isSafeInteger(entry.offset) && entry.offset >= 0) {
+      const tail = events.slice(entry.offset);
+      const queued = tail.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : []);
+      const goalEnqueued = entry.source === 'external' && entry.externalTurn?.runId === pending &&
+        queued.length === 0 && matchesGoalEnqueue(events, entry.offset, pending);
+      if (entry.guidance?.length || (queued.length === 1 && queued[0].id === pending) || goalEnqueued) {
+        const recovered = accountedFor(tail, pending, entry.guidance);
+        if (recovered.outcome) return { ...recovered, status: Status.Ready } as const;
       }
-      if (!recovered.outcome) {
-        return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events), title: foldSessionTitle(events)?.title ?? '',
-          messages: project(id, events, workspaceMutationTools), taskProgress: taskProgress(events), subtasks: await recoverSubtasks(id, events),
-          usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
-      }
-    } finally {
-      await reader.close();
     }
+    const change = events.findLast(event => event.type === 'workspace-root/change');
+    const cwd = change?.data.host ? undefined : change?.data.cwd ?? initialCwd;
+    return { sessionId: id, status: Status.Unknown, hasMessages: hasNativeMessages(events),
+      workspacePath: workspace?.visibleDirectory(cwd) ?? null,
+      title: foldSessionTitle(events)?.title ?? '',
+      messages: readProjection(id, events, chromeActivity, !native), taskProgress: taskProgress(events), subtasks: await recoverSubtasks(id, events),
+      usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) } as const;
+  };
+  if (native) return assess(native);
+  // Never resume a session which might still have a queued turn.
+  const reader = await ctx.sessionPersistence.open(id, 'read');
+  try {
+    const snapshot = await reader.read();
+    return await assess(snapshot.events, reader.header.cwd);
+  } finally {
+    await reader.close();
   }
-
-  return { ...recovered, status: Status.Ready };
 }
 
 async function ready(active: AgentHandle, entry?: Entry, removedId?: string, preserveUnread = false): Promise<SessionView> {
@@ -767,12 +825,14 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
   const catalog = sessionSubtaskCatalog(session);
   const statuses = catalog?.length ? readSubtaskStatuses(events.slice(session.inheritedEventCount)) : undefined;
   const subtasks = statuses && catalog?.map(child => subtaskRow(child, statuses.get(child.id) ?? SessionSubtaskStatus.Unknown));
+  const workspacePath = workspace?.current(active.agent);
   persist({ ...entry, id, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
+    ...(entry?.source === 'chrome' && { externalWorkspace: workspacePath }),
     hasMessages: entry?.hasMessages || hasNativeMessages(events),
     pending: undefined, offset: undefined, guidance: undefined,
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
   return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, messages, registeredTools, discoveredSkills,
-    subtasks, taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
+    workspacePath: workspacePath ?? null, subtasks, taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
 async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) {
@@ -789,7 +849,7 @@ async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) 
     const title = truncateTitleUtf8(sourceTitle || (language === 'zh' ? '新对话' : 'New chat'),
       maxSessionTitleBytes - Buffer.byteLength(suffix)) + suffix;
     const data = await forkData(ctx, target.id, id, messageId);
-    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: presets?.setup })
+    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: setupAgent })
       : await createAgent(SessionId(id), SessionId(target.id));
     ctx.sessionTitle.rename(child.agent.session, title);
     view = await ready(child, { id, updatedAt: Date.now(), hasMessages: false });
@@ -849,6 +909,11 @@ async function visibleConversation(id: string) {
 
 ctx.on('agent/assistant-stream', ({ agent, frame }) => {
   childView.frame(agent.session, frame);
+  const peer = external.of(agent.session.id);
+  if (peer?.agent === agent) {
+    external.stream(peer, frame);
+    return;
+  }
   const detached = detachedRuns.get(agent.session.id);
   if (detached?.turn.agent === agent) {
     detached.projection.frame(frame);
@@ -870,13 +935,29 @@ ctx.on('agent/assistant-stream', ({ agent, frame }) => {
   }
 }, { global: true });
 
+ctx.on('agent/request-error', (request, next) => external.retryRequest(request) ?? next(), { global: true });
+
 ctx.on('agent/pre-step', ({ agent, turn, step, signal, messages }, next) => {
+  if (external.rejectGoalStep(agent, messages)) return Promise.resolve({ kind: 'reject' });
   nativeStep.set(agent, { turn, step, signal, inputs: new Set(messages.map(message => message.id)) });
-  const owner = activeTurn?.agent === agent ? activeTurn : detachedRuns.get(agent.session.id)?.turn;
-  if (owner?.agent === agent && owner.autonomous) owner.turn ??= turn;
+  const owner = activeTurn?.agent === agent ? activeTurn : detachedRuns.get(agent.session.id)?.turn ?? external.of(agent.session.id);
+  if (owner?.agent === agent && 'autonomous' in owner && owner.autonomous) owner.turn ??= turn;
   if (owner?.agent === agent && owner.turn === turn) owner.signal = signal;
-  return next();
-}, { global: true });
+  const decision = workspace ? workspace.run(agent, next) : next();
+  return owner?.agent === agent && 'scope' in owner && owner.pageContext
+    ? decision.then(result => withExternalPageContext(owner, messages, result))
+    : decision;
+}, { global: true, prepend: true });
+
+if (replacementProfile) {
+  ctx.on('agent/pre-step', async ({ agent }, next) =>
+    await external.replacementExecutionAllowed(agent) ? next() : { kind: 'reject' }, { global: true, prepend: true });
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.agent && !await external.replacementExecutionAllowed(exec.agent))
+      throw new HarnessError('The conversation working directory changed.', 'WORKSPACE_PATH_CHANGED');
+    return next();
+  }, { global: true, prepend: true });
+}
 
 ctx.on('session/event', (session, event) => {
   if (event.type === 'session/title') {
@@ -886,6 +967,12 @@ ctx.on('session/event', (session, event) => {
     return;
   }
   childView.event(session, event);
+  if (external.goalNativeEvent(session, event)) return;
+  const peer = external.of(session.id);
+  if (peer?.agent.session === session) {
+    external.nativeEvent(peer, event);
+    return;
+  }
   if (event.type === 'agent/inbox/spliced' && event.data.target === 'next-turn') {
     const ids = automaticInputs.get(session) ?? new Set<string>();
     recordAutomaticInputs(event, ids);
@@ -951,17 +1038,22 @@ ctx.on('session/event', (session, event) => {
 
 // The blocking user-questions request has no call ID of its own. Scope the
 // exact invocation instead of guessing from the latest pending tool row.
-const interactiveCall = new AsyncLocalStorage<{ callId: string; name: string; turn: typeof activeTurn }>();
+const interactiveCall = new AsyncLocalStorage<{ callId: string; name: string; turn: typeof activeTurn | ExternalRun }>();
 ctx.on('tools/execute', (exec, next) => {
   const detached = exec.agent ? detachedRuns.get(exec.agent.session.id) : undefined;
-  const candidate = activeTurn?.agent === exec.agent ? activeTurn : detached?.turn;
+  const candidate = activeTurn?.agent === exec.agent ? activeTurn :
+    detached?.turn ?? (exec.agent ? external.of(exec.agent.session.id) : undefined);
   const native = exec.agent ? nativeStep.get(exec.agent) : undefined;
-  const turn = candidate && candidate.turn === native?.turn && candidate.step === native?.step ? candidate : undefined;
+  const turn = candidate && candidate.agent === exec.agent && candidate.turn === native?.turn && candidate.step === native?.step
+    ? candidate : undefined;
   const call = { callId: exec.callId, name: exec.name, turn };
   if (exec.name !== computerUseTool) {
     return interactiveCall.run(call, () => {
+      if (exec.agent && workspace?.names.has(exec.name) && !workspace.current(exec.agent))
+        throw new HarnessError('Choose a working directory for this conversation.', 'WORKSPACE_REQUIRED');
       const execute = () => exec.definition && workspace?.names.has(exec.name) ? workspace.execute(exec, next) : next();
-      const result = agentTerminals ? agentTerminals.guard(exec, execute) : execute();
+      const guarded = () => agentTerminals ? agentTerminals.guard(exec, execute) : execute();
+      const result = workspace ? workspace.run(exec.agent, guarded) : guarded();
       const agent = exec.agent;
       return agent && exec.name === 'terminal_open' ? result.then(outcome => {
         if (handle?.agent !== agent) watchDetachedTerminals(agent);
@@ -981,9 +1073,26 @@ ctx.on('tools/execute', (exec, next) => {
 type Approval = NonNullable<SessionView['approval']>;
 const approvals = new Map<string, { request: Approval; finish(allow: boolean): void; revoke(): void }>();
 
-function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
-  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean): Promise<boolean> {
+function canOfferSessionApproval() {
   const turn = interactiveCall.getStore()?.turn;
+  return Boolean(turn && 'scope' in turn && turn.scope.source === 'chrome' &&
+    external.of(turn.agent.session.id) === turn && turn.permissionMode === PermissionMode.Workspace);
+}
+
+function requestWorkspaceApproval(path: string, content: string, signal: AbortSignal,
+  kind: 'create' | 'edit' | 'command' | 'patch', before?: string, replaceAll?: boolean, background?: boolean,
+  fingerprint?: string): Promise<boolean> {
+  const turn = interactiveCall.getStore()?.turn;
+  if (turn && 'scope' in turn && external.of(turn.agent.session.id) === turn) {
+    if (turn.retired || turn.view.status !== Status.Running || turn.signal?.aborted !== false || signal.aborted ||
+        turn.permissionMode === PermissionMode.ReadOnly) return Promise.resolve(false);
+    if (turn.permissionMode === PermissionMode.Full ||
+        (turn.chromePermission === ChromePermissionMode.Smart && (kind === 'create' || kind === 'edit'))) return Promise.resolve(true);
+    return requestApproval(path, content, signal, kind, before, undefined, {
+      replaceAll: replaceAll || undefined, background: background || undefined,
+      ...(turn.scope.source === 'chrome' && kind === 'command' && fingerprint && { commandFingerprint: fingerprint }),
+    });
+  }
   if (turn && detachedRuns.get(turn.agent.session.id)?.turn === turn) {
     return Promise.resolve(turn.permissionMode === PermissionMode.Full && turn.signal?.aborted === false && !signal.aborted);
   }
@@ -996,11 +1105,15 @@ function requestWorkspaceApproval(path: string, content: string, signal: AbortSi
 
 function requestApproval(path: string, content: string, signal: AbortSignal,
   kind: Approval['kind'] = 'create', before?: string, id: string = randomUUID(),
-  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll' | 'background'>, onRevoke?: () => void): Promise<boolean> {
+  display?: Pick<Approval, 'scope' | 'contentZh' | 'replaceAll' | 'background' | 'commandFingerprint'>, onRevoke?: () => void): Promise<boolean> {
   const call = interactiveCall.getStore();
   const callId = call?.callId;
+  const turn = call?.turn;
   const current = projection;
-  if (!callId || !call?.turn || call.turn !== activeTurn || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
+  if (callId && turn && 'scope' in turn && external.of(turn.agent.session.id) === turn) {
+    return external.approval(turn, callId, { id, path, content, kind, before, ...display }, signal, onRevoke);
+  }
+  if (!callId || !turn || turn !== activeTurn || !current || state.status !== Status.Running || signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     const request = { id, path, content, kind, before, ...display };
     const abort = () => finish(false);
@@ -1028,6 +1141,21 @@ ctx.on('user-questions/request', ({ agent, questions, signal }, next) => {
   const call = interactiveCall.getStore();
   const callId = call?.callId;
   const current = projection;
+  const turn = call?.turn;
+  if (callId && signal && turn && 'scope' in turn && turn.agent === agent && external.of(turn.agent.session.id) === turn &&
+      call.name === 'ask_user_question' && turn.view.status === Status.Running && !turn.answer &&
+      !questions.some(question => question.intent) && new Set(questions.map(question => question.id)).size === questions.length) {
+    signal.throwIfAborted();
+    return external.question(turn, callId, {
+      id: randomUUID(),
+      questions: questions.map(({ id, question, header, multiSelect, options }) => ({
+        id, question, header, multiSelect, options: options?.map(({ label, description }) => ({ label, description })),
+      })),
+    }, signal).then(answers => {
+      if (!answers) throw new UserQuestionError('Question cancelled', 'ASK_ABORTED');
+      return { answers: answers.map(({ id, selected, custom }) => ({ id, selected, custom })) };
+    });
+  }
   if (!callId || !current || !agent || agent !== handle?.agent || state.status !== Status.Running || !signal) {
     return next();
   }
@@ -1086,12 +1214,17 @@ function validAnswers(batch: QuestionBatch, answers: AnswerItem[]) {
 
 async function run({ agent }: AgentHandle, prepared: PreparedInput, preserveListPosition: boolean) {
   const { session } = agent;
+  const previous = entries.find(row => row.id === session.id);
+  if (previous?.source === 'chrome') {
+    const selection = agent.model.current();
+    if (selection?.provider !== agentOptions.provider || selection.model !== agentOptions.model)
+      agent.model.select({ provider: agentOptions.provider, model: agentOptions.model });
+  }
   const offset = session.seq;
   if (prepared.references?.length) enableAttachmentReader(agent);
   const message = messageWithAttachments(prepared);
   const input = userContent(prepared.content, prepared.references);
   const runId = message.id;
-  const previous = entries.find(row => row.id === session.id);
   const permissionMode = permissionModeOf(previous);
   const timestamp = Date.now();
   const entry = { ...previous, id: session.id, pinned: previous?.pinned, permissionMode,
@@ -1184,6 +1317,7 @@ async function close() {
   if (closing) return;
   closing = true;
   titleRestore.abort();
+  const externalDrain = external.close();
   childView.clear();
   usageReading?.abort();
   presetCommand?.abort();
@@ -1198,6 +1332,7 @@ async function close() {
   for (const session of resident.values()) session.agent.cancel({ kind: 'user' });
   await Promise.allSettled(manualRuns.values());
   await Promise.allSettled(autonomous.values());
+  await externalDrain;
   await handle?.dispose();
   await Promise.allSettled([...resident.values()].map(session => session.dispose()));
   await ctx.fiber.dispose();
@@ -1222,17 +1357,151 @@ function failed() {
   });
 }
 
+const websiteAdmissions = new Map<string, (allowed: boolean) => void>();
+
+function admitWebsite(clientId: string, sessionId: string, clientTurnId: string): Promise<boolean> {
+  if (!process.connected || !process.send) return Promise.resolve(false);
+  const id = randomUUID();
+  return new Promise(resolve => {
+    const finish = (allowed: boolean) => {
+      clearTimeout(timer);
+      websiteAdmissions.delete(id);
+      resolve(allowed);
+    };
+    const timer = setTimeout(() => finish(false), 5_000);
+    websiteAdmissions.set(id, finish);
+    process.send?.({ websiteAdmission: id, clientId, sessionId, clientTurnId } satisfies WebsiteAdmissionRequest,
+      undefined, undefined, error => { if (error) finish(false); });
+  });
+}
+
+function replacementDefaultIdentity() {
+  if (!replacementProfile || !workspaceFolder) return;
+  try {
+    const identity: unknown = JSON.parse(process.env.HARNESS_REPLACEMENT_WORKSPACE_IDENTITY ?? 'null');
+    if (isWorkspaceIdentity(identity)) return identity;
+  } catch { /* Without a valid identity the configured root cannot carry a fallback grant. */ }
+}
+
+const external: ReturnType<typeof externalConversations<Entry>> = externalConversations<Entry>({
+  entries: () => entries,
+  create: entry => scheduleAgent(entry.id, true, entry, true),
+  acquire: id => scheduleAgent(id, false, undefined, true),
+  release: async active => {
+    const id = active.agent.session.id;
+    if (handle === active || resident.get(id) !== active) return;
+    resident.delete(id);
+    await adoptHandle(active);
+  },
+  save: entry => { persist(entry, cursorSessionId); },
+  recover: (entry, events, chromeActivity) => recoverPending(SessionId(entry.id), entry, events, chromeActivity),
+  scopeAvailable: () => directoryReady && !closing && !configuring,
+  sessionAvailable: id => !detachedRuns.has(id) && !autonomous.has(id) && !scheduled.has(id) &&
+    (id !== state.sessionId || (state.status === Status.Ready && !!handle && !activeTurn)),
+  model: externalDefaultModel,
+  modelRoutes,
+  replacementProfile,
+  replacementDefaultIdentity: replacementDefaultIdentity(),
+  cwd: workspaceFolder,
+  currentWorkspace: agent => workspace?.current(agent),
+  visibleDirectory: cwd => workspace?.visibleDirectory(cwd),
+  selectWorkspace: workspace && (async (agent, target, signal) => {
+    const id = agent.session.id;
+    if (state.sessionId === id || hasRunningAgentTerminal(agent) ||
+        backgroundJobs(ctx, [id]).some(job => job.status === 'running' || job.status === 'stopping'))
+      throw new HarnessError('Close the active desktop view or finish pending work before changing directories.', 'WORKSPACE_IN_USE');
+    const selected = await workspace.change(agent, target, signal);
+    syncWorkspaceCapability(agent);
+    return selected;
+  }),
+  read: async id => {
+    const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
+    return readProjection(id, await source.readEvents(undefined, source.persistedEventCount), undefined, false);
+  },
+  goals: ctx.get('goals'),
+  live: id => id === state.sessionId ? handle : resident.get(id),
+  readSession: async id => {
+    const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
+    return { cwd: source.header.cwd, events: await source.readEvents(undefined, source.persistedEventCount) };
+  },
+  fileMessage: async (id, messageId) => {
+    if (!workspace) return;
+    const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
+    const events = await source.readEvents(undefined, source.persistedEventCount);
+    const projection = new MessageProjection(id, '', workspaceMutationTools);
+    const file = projection.fileMessage(events, messageId, source.header.cwd);
+    return file && workspace.visibleDirectory(file.cwd) ? file : undefined;
+  },
+  preview: async (id, messageId, index) => {
+    const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
+    const events = await source.readEvents(undefined, source.persistedEventCount);
+    return previewExternalAttachment(ctx.attachments, events, messageId, index);
+  },
+  project: (id, events, chromeActivity) => readProjection(id, events, chromeActivity, false),
+  projection: (id, mode, messages, chromeActivity) => new MessageProjection(id, agentOptions.provider,
+    mode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages, undefined, chromeActivity, false),
+  attachmentInput: async (text, uploads) => [...(await admit(ctx.attachments, text,
+    uploads.map(({ name, mediaType, data }) => ({ name, mediaType, data })))).content],
+  admitWebsite,
+  userContent,
+  permission: (agent, mode) => {
+    if (mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
+    else releaseWorkspaceRestriction(agent);
+  },
+  flush: agent => ctx.sessions.flush(agent.session),
+  outcome: accountedFor,
+  title: text => truncateTitleUtf8(text.trim().replace(/\s+/g, ' '), maxSessionTitleBytes),
+  liveTitle: id => liveSessionTitle(ctx, id),
+  async setTitle(id, title) {
+    const nativeId = SessionId(id);
+    const session = ctx.sessions.get(nativeId);
+    if (!session) return renameStoredSession(ctx, nativeId, title);
+    ctx.sessionTitle.rename(session, title);
+    if (!await ctx.sessions.flush(session)) throw new Error('Could not save the conversation title');
+  },
+  updateList: () => {
+    publish({ sessions: sessionList() });
+    if (process.connected) process.send?.({ externalCatalogChanged: true }, () => {});
+  },
+  event: event => {
+    if (process.connected) process.send?.(event, () => {});
+    const foreground = handle;
+    if (!('executionSettled' in event) || !event.executionSettled || !foreground ||
+        foreground.agent.session.id !== event.sessionId || state.sessionId !== event.sessionId ||
+        state.status !== Status.Ready || state.runId) return;
+    const { agent } = foreground;
+    const session = agent.session;
+    const displayed = state.messages;
+    // External projections omit local file attachments. Refresh the desktop
+    // from its native session and require the same foreground and receipt.
+    void session.readEvents().then(events => {
+      const entry = entries.find(row => row.id === event.sessionId);
+      if (closing || handle !== foreground || agent.session !== session || state.sessionId !== event.sessionId ||
+          state.status !== Status.Ready || state.runId || state.messages !== displayed ||
+          entry?.externalTurn?.runId !== event.runId) return;
+      const permissionMode = permissionModeOf(entry);
+      publish({ messages: readProjection(event.sessionId, events), ...(permissionMode !== state.permissionMode && {
+        permissionMode, registeredTools: registeredToolsFor(agent),
+      }) });
+    }).catch(() => console.warn('[SessionStore] Could not refresh the external conversation in the desktop'));
+  },
+  validAnswers,
+});
+
 reportStartup({ startupPhase: HostStartupPhase.Session });
 let startupStep: HostStartupStep = HostStartupStep.ReadSessionDirectory;
 let startupFailure: HostStartupFailure | undefined;
 try {
   const active = await readDirectory();
-  for (const id of removals) await finishRemoval(id);
+  if (!replacementProfile) for (const id of removals) await finishRemoval(id);
   directoryReady = true;
-  const target = active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active;
-  startupStep = target ? HostStartupStep.RestoreSession : HostStartupStep.CreateSession;
-  await open(target);
-  if (desktop) {
+  if (externalProfile) publish({ status: Status.Ready, sessions: sessionList(), registeredTools: ctx.tools.getAll().map(tool => tool.name) });
+  else {
+    const target = active?.archived ? entries.find(row => !row.archived && hasListedMessages(row)) : active;
+    startupStep = target ? HostStartupStep.RestoreSession : HostStartupStep.CreateSession;
+    await open(target);
+  }
+  if (desktop && !externalProfile) {
     startupStep = HostStartupStep.InitializeSchedules;
     reportStartup({ startupPhase: HostStartupPhase.Schedules });
     await ctx.plugin({
@@ -1252,6 +1521,8 @@ try {
       },
     });
     publish({ scheduleRevision: 0, registeredTools: handle && registeredToolsFor(handle.agent) });
+  }
+  if (desktop) {
     ctx.get('jobs')?.events.subscribe({ owners: 'all' }, event => {
       if (event.type === 'output' || event.type === 'progress') return;
       const { id, owner } = event.job;
@@ -1269,7 +1540,7 @@ try {
 const mcpProbes = new Map<string, { controller: AbortController; pending: Promise<void> }>();
 onMcpDisconnect(() => publish({
   apps: [...apps], extensionErrors: [...extensionErrors],
-  registeredTools: handle ? registeredToolsFor(handle.agent) : undefined,
+  registeredTools: handle ? registeredToolsFor(handle.agent) : externalProfile ? ctx.tools.getAll().map(tool => tool.name) : undefined,
 }));
 process.on('disconnect', () => void close());
 const commands = startupCommands;
@@ -1281,14 +1552,31 @@ if (!startupFailure && state.sessions?.some(row => row.title === undefined)) voi
 
 function dispatch(command: HostCommand) {
   if (closing) return;
-  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback' | 'pluginCatalog' | 'pluginFolder'> = {}) => {
+  const reply = (ok: boolean, payload: Pick<Reply, 'preview' | 'attachmentFile' | 'matches' | 'document' | 'appResult' | 'mcpProbe' | 'mcpProbeResource' | 'diagnostics' | 'usageSummary' | 'attachmentRejected' | 'steerUnavailable' | 'schedule' | 'jobOutput' | 'commandFeedback' | 'pluginCatalog' | 'pluginFolder' | 'externalConversation'> = {}) => {
     if (command.requestId !== undefined && process.connected)
       process.send?.({ requestId: command.requestId, accepted: ok, state, ...payload } satisfies Reply);
   };
+  if (replacementProfile && !replacementCommands.has(command.type)) return reply(false);
   let accepted = true;
   switch (command.type) {
     case 'deviceAnswer': answerDevice(command); return;
+    case 'websiteAdmission': websiteAdmissions.get(command.id)?.(command.allowed === true); return;
+    case 'externalConversation': {
+      const action = command.action;
+      void external.command(command).then(result => {
+        reply(result.ok, { externalConversation: result });
+        if (result.runId) external.acknowledge(result.runId);
+        if (action.kind === 'goal-set' || action.kind === 'goal-clear') external.acknowledgeGoal(action.sessionId, action.mutationId);
+      }, () => reply(false, { externalConversation: { ok: false, code: 'unavailable' } }));
+      return;
+    }
     case 'revokeDeviceApproval': {
+      const peer = external.of(command.sessionId);
+      if (peer?.runId === command.runId) {
+        const approval = peer.approvals.get(command.id);
+        if (approval?.request.kind === 'browser') approval.revoke();
+        return;
+      }
       const item = approvals.get(command.id);
       if (item?.request.kind === 'browser' && state.sessionId === command.sessionId && state.runId === command.runId) item.revoke();
       return;
@@ -1360,7 +1648,7 @@ function dispatch(command: HostCommand) {
       return;
     }
     case 'configurationBarrier': {
-      if (command.locked && (state.runId || state.status === Status.Starting || scheduled.size || manualRuns.size ||
+      if (command.locked && (state.runId || state.status === Status.Starting || scheduled.size || manualRuns.size || external.hasWork() ||
         autonomous.size || titleEdits.size || handle?.agent.status === 'running' || hasRunningAgentTerminals() || state.continuingSubtask ||
         [handle, ...resident.values()].some(item => item && hasArmedGoal(item.agent)) ||
         state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'))) return reply(false);
@@ -1401,7 +1689,7 @@ function dispatch(command: HostCommand) {
         if (command.requestId !== undefined && process.connected)
           process.send?.({ requestId: command.requestId, accepted, agentTerminal } satisfies AgentTerminalReply);
       };
-      if (!agent || !agentTerminals || !current() || !isAgentTerminalAction(command.action)) return respond(false);
+      if (!agent || !agentTerminals || !current() || !workspace?.current(agent) || !isAgentTerminalAction(command.action)) return respond(false);
       void agentTerminals.dispatch(agent, command.action).then(agentTerminal => respond(current(), agentTerminal),
         () => respond(false));
       return;
@@ -1495,6 +1783,12 @@ function dispatch(command: HostCommand) {
       }).catch(() => reply(false));
       return;
     }
+    case 'webpageEmbedReference': {
+      if (!handle || closing || command.sessionId !== state.sessionId || state.status === Status.Starting) return reply(false);
+      const message = state.messages.find(row => row.id === command.messageId && row.role === 'assistant');
+      return reply(!!message && scanEmbedShortcodes(message.text).some(segment =>
+        segment.type === 'embed' && segment.start === command.offset && externalWebpage(segment.attributes)?.url === command.url));
+    }
     case 'recordingReference': {
       if (!handle || command.sessionId !== state.sessionId || state.status === Status.Starting) return reply(false);
       const session = handle.agent.session;
@@ -1509,26 +1803,15 @@ function dispatch(command: HostCommand) {
       if (!handle || command.sessionId !== state.sessionId) return reply(false);
       const session = handle.agent.session;
       void session.readEvents().then(async events => {
-        if (typeof command.messageId === 'number') {
-          const result = events.find(row => row.type === 'tool/result' && row.seq === command.messageId);
-          if (result?.type !== 'tool/result' || command.index !== 0) return reply(false);
-          const call = events.find(row => row.type === 'tool/call' && result.sourceEventSeqs?.includes(row.seq));
-          const screenshot = browserScreenshot(result, call?.type === 'tool/call' ? call : undefined);
-          if (!screenshot) return reply(false);
-          const file = await previewImage(ctx.attachments, screenshot.block, screenshot.file);
-          return reply(handle?.agent.session === session, { preview: file });
-        }
-        const event = events.find(row => row.type === 'user/message' && row.data.id === command.messageId);
-        if (event?.type !== 'user/message') return reply(false);
-        const result = await preview(ctx.attachments, event.data.content, command.index, attachmentReferences(event.data.source));
-        reply(handle?.agent.session === session, result);
+        const result = await previewMessageAttachment(ctx.attachments, events, command.messageId, command.index);
+        reply(!!result && handle?.agent.session === session, result);
       }).catch(() => reply(false));
       return;
     }
     case 'permissionMode': {
       const agent = handle?.agent;
       const entry = entries.find(row => row.id === command.sessionId && !row.pending);
-      if (!entry || !agent || command.sessionId !== state.sessionId || agent.session.id !== state.sessionId ||
+      if (!entry || !agent || external.busy(command.sessionId) || command.sessionId !== state.sessionId || agent.session.id !== state.sessionId ||
           state.status !== Status.Ready || agent.status !== 'idle' || activeTurn || !isPermissionMode(command.mode)) {
         return reply(false);
       }
@@ -1536,7 +1819,7 @@ function dispatch(command: HostCommand) {
       if (previous === command.mode) return reply(true);
       try {
         if (command.mode === PermissionMode.ReadOnly) restrictWorkspace(agent);
-        persist({ ...entry, permissionMode: command.mode });
+        persist({ ...entry, permissionMode: command.mode, chromePermission: undefined });
       } catch {
         if (command.mode === PermissionMode.ReadOnly) releaseWorkspaceRestriction(agent);
         return reply(false);
@@ -1546,7 +1829,7 @@ function dispatch(command: HostCommand) {
       return reply(true);
     }
     case 'send': {
-      if (configuring || command.sessionId !== state.sessionId || state.status !== Status.Ready || state.continuingSubtask ||
+      if (configuring || external.busy(command.sessionId) || command.sessionId !== state.sessionId || state.status !== Status.Ready || state.continuingSubtask ||
           !handle || handle.agent.status !== 'idle' ||
           entries.some(entry => entry.id === command.sessionId && entry.archived) ||
           (command.expectedWorkspace !== undefined && command.expectedWorkspace !== workspaceFolder) ||
@@ -1626,7 +1909,7 @@ function dispatch(command: HostCommand) {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
       const leavesCurrent = targetId === sessionId && (action.type === 'delete' || (action.type === 'archive' && action.archived));
-      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId ||
+      if (!directoryReady || !target || target.source === 'external' || external.busy(target.id) || sessionId !== state.sessionId || state.runId ||
         (leavesCurrent && (state.continuingSubtask || handle?.agent.status === 'running')) || detachedRuns.has(target.id) ||
         autonomous.has(target.id) || scheduled.has(target.id) || titleEdits.has(target.id) || state.status === Status.Starting) {
         accepted = false;
@@ -1720,7 +2003,7 @@ function dispatch(command: HostCommand) {
       accepted = directoryReady && command.sessionId === state.sessionId &&
         !state.continuingSubtask &&
         (handle?.agent.status !== 'running' || !!state.runId) &&
-        state.status !== Status.Starting && (command.type === 'new' || (!!target && !target.archived &&
+        state.status !== Status.Starting && (command.type === 'new' || (!!target && !target.archived && target.source !== 'external' && !external.busy(target.id) &&
           !autonomous.has(target.id) && !scheduled.has(target.id)));
       if (accepted && state.runId) accepted = (target?.id !== state.sessionId) && detachRun();
       if (accepted) {

@@ -10,7 +10,8 @@ export function embeddedBrowserAddress(value: unknown) {
   if (address && !isBrowserMetadataHost(new URL(address).hostname)) return address;
 }
 
-export function browserNetworkPolicy(profile: Pick<Electron.Session, 'resolveHost' | 'resolveProxy'>) {
+export function browserNetworkPolicy(profile: Pick<Electron.Session, 'resolveHost' | 'resolveProxy'>,
+  blockedHost = isBrowserMetadataHost) {
   const pending = new Map<string, Promise<boolean | undefined>>();
 
   function resolveHost(host: string) {
@@ -18,7 +19,7 @@ export function browserNetworkPolicy(profile: Pick<Electron.Session, 'resolveHos
     if (existing) return existing;
     // Use the profile's resolver cache and coalesce only concurrent requests.
     const request = profile.resolveHost(host).then(({ endpoints }) => endpoints.length
-      ? endpoints.every(endpoint => !isBrowserMetadataHost(endpoint.address))
+      ? endpoints.every(endpoint => !blockedHost(endpoint.address))
       : undefined, () => undefined).finally(() => pending.delete(host));
     pending.set(host, request);
     return request;
@@ -40,7 +41,7 @@ export function browserNetworkPolicy(profile: Pick<Electron.Session, 'resolveHos
     const url = URL.parse(value);
     if (!url || !networkProtocols.has(url.protocol)) return true;
     const host = url.hostname.replace(/^\[|\]$/g, '');
-    if (!host || isBrowserMetadataHost(host)) return false;
+    if (!host || blockedHost(host)) return false;
     return isIP(host) !== 0 || mayConnect(url, host);
   };
 }

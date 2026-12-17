@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { build as bundle } from 'esbuild';
 import { build } from 'vite';
 import { assembleChromeExtension } from '../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { buildAppServerLauncher } from './packaging/app-server-launcher.mjs';
+import { product as PRODUCT_NAME } from './packaging/product.mjs';
 import { BROWSER_AUTHENTICATION_CONFIG } from '../src/config/browserAuthentication.ts';
 import { BROWSER_AUTHENTICATION_BUILD_FILE, resolveBrowserAuthenticationConfig } from '../src/shared/browser/browserAuthentication.ts';
 
@@ -26,6 +28,7 @@ const { executableName, localEndpoint } = resolveBrowserAuthenticationConfig(BRO
 await Promise.all([
   assembleChromeExtension(),
   buildChromeNativeHost(),
+  buildAppServerLauncher(resolve('dist', PRODUCT_NAME.toLowerCase() + '-cli.exe'), true),
   bundle({
     entryPoints: {
       main: 'src/main/main.ts',
@@ -41,6 +44,8 @@ await Promise.all([
   bundle({
     entryPoints: {
       host: 'src/host/index.ts',
+      'official-sessions': 'src/host/session/official-sessions.ts',
+      'app-server-launcher': 'src/node/external-access/launcher.ts',
       'sandbox-check': 'src/host/execution/sandbox-check.ts',
       'browser-script-worker': 'src/main/browser/agent/browser-script-worker.ts',
     },
@@ -62,5 +67,6 @@ await Promise.all([
     },
   }),
 ]);
+await copyFile(resolve('resources/python/chrome-document-parser.py'), resolve('dist/chrome-document-parser.py'));
 await writeFile(resolve('dist', BROWSER_AUTHENTICATION_BUILD_FILE),
   JSON.stringify({ executableName, localEndpoint: localEndpoint.href }));

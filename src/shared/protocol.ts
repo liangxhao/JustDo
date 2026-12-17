@@ -89,7 +89,7 @@ export type SendReceipt = typeof SendReceipt[keyof typeof SendReceipt];
 export const SteerReceipt = { ...SendReceipt, Unavailable: 'unavailable' } as const;
 export type SteerReceipt = typeof SteerReceipt[keyof typeof SteerReceipt];
 export type InlineAttachment = {
-  name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp'; data: string;
+  name: string; mediaType: 'text/plain' | 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string;
 };
 export type FileAttachment = { name: string; mediaType: typeof LOCAL_FILE_ATTACHMENT; path: string };
 export type LocalFileUpload = FileAttachment & { identity: { device: string; inode: string; birth: string } };
@@ -113,6 +113,21 @@ export interface DiscoveredSkill {
 }
 
 export type TaskProgressItem = { content: string; status: 'pending' | 'in_progress' | 'completed' };
+
+export type ChromeActivityMarker = { id: string; afterMessageId?: string } & (
+  { kind: 'compaction'; status?: 'completed' | 'failed'; summary?: string; shadowedTokens?: number;
+    usage?: { inputTokens: number; outputTokens: number } } |
+  { kind: 'todo'; tasks: readonly TaskProgressItem[] });
+
+export interface ChromeActivity {
+  markers: readonly ChromeActivityMarker[];
+  compacting?: { id: string; startedAt: number };
+}
+
+export interface ChromeRequestRetry {
+  attempt: number;
+  wait?: { startedAt: number; retryAt: number };
+}
 
 export const SessionSubtaskStatus = {
   Pending: 'pending', Running: 'running', Completed: 'completed', Failed: 'failed', Stopped: 'stopped', Unknown: 'unknown',
@@ -144,6 +159,8 @@ export type SubtaskControl = { sessionId: string; childId: string; watchId: stri
 
 export interface SessionView {
   taskProgress?: readonly TaskProgressItem[];
+  chromeActivity?: ChromeActivity;
+  chromeRequestRetry?: ChromeRequestRetry;
   subtasks?: readonly SessionSubtask[];
   continuingSubtask?: true;
   canSwitchSession?: boolean;
@@ -157,6 +174,7 @@ export interface SessionView {
   contextUsage?: ContextUsage;
   apps?: PanelApp[];
   sessionId: string;
+  workspacePath?: string | null;
   status: RunStatus;
   startupFailed?: true;
   permissionMode?: PermissionMode;
@@ -165,11 +183,12 @@ export interface SessionView {
   draftSessionIds?: string[];
   runId?: string;
   steerAvailable?: boolean;
-  sessions?: Array<{ id: string; title?: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean; running?: boolean }>;
+  sessions?: Array<{ id: string; title?: string; updatedAt: number; pinned?: boolean; archived?: boolean; unread?: boolean;
+    running?: boolean; source?: import('./external-conversations.js').ExternalConversationSource }>;
   question?: QuestionBatch;
   approval?: {
     id: string; path: string; content: string; kind: 'create' | 'edit' | 'patch' | 'command' | 'computer' | DeviceJob['kind'];
-    before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true; background?: true;
+    before?: string; scope?: 'application'; contentZh?: string; replaceAll?: true; background?: true; commandFingerprint?: string;
   };
   extensionErrors?: string[];
   computerUseUnavailable?: true;
@@ -248,7 +267,9 @@ export interface SessionDiagnostics {
   log?: { events: RuntimeEvent[]; omitted: number };
 }
 
-export interface AppPermission { id: string; server: string; name: string; content: string }
+export const AppPermissionDecision = { Deny: 'deny', Once: 'once', WhileOpen: 'while-open' } as const;
+export type AppPermissionDecision = typeof AppPermissionDecision[keyof typeof AppPermissionDecision];
+export interface AppPermission { id: string; server: string; name: string; content: string; allowWhileOpen?: true }
 
 export interface PanelApp {
   id: string;
@@ -355,7 +376,7 @@ export type DeviceJob = {
   runId: string;
   sessionId: string;
   callId: string;
-  source?: 'schedule';
+  source?: 'schedule' | 'external' | 'chrome';
 } &
   ({ step: 'prepare'; input: unknown } | { step: 'execute' | 'cancel'; ticket: string });
 export interface BrowserToolResult {
@@ -369,6 +390,8 @@ export type DeviceAnswer = { type: 'deviceAnswer'; id: string; result?: BrowserT
   proposal?: { id: string; path: string; content: string } };
 
 export type Command =
+  | import('./external-conversations.js').ExternalConversationCommand
+  | import('./external-conversations.js').WebsiteAdmissionDecision
   | DeviceAnswer
   | { type: 'revokeDeviceApproval'; id: string; sessionId: string; runId: string }
   | { type: 'schedule'; sessionId: string; action: import('./cowork/schedules.js').ScheduleAction }
@@ -398,6 +421,7 @@ export type Command =
   | { type: 'steer'; text: string; sessionId: string; runId: string; uploads?: Upload[] }
   | { type: 'preview'; sessionId: string; messageId: string | number; index: number }
   | { type: 'recordingReference'; sessionId: string; messageId: string; reference: string }
+  | ({ type: 'webpageEmbedReference' } & import('./browser/message-webpages.js').WebpageSource)
   | { type: 'stop'; runId: string }
   | { type: 'approve'; runId: string; id: string; allow: boolean }
   | { type: 'permissionMode'; sessionId: string; mode: PermissionMode }
@@ -409,6 +433,7 @@ export type Command =
 export interface Reply {
   pluginCatalog?: import('./plugins/catalog.js').PluginCatalogEntry[];
   pluginFolder?: string;
+  externalConversation?: import('./external-conversations.js').ExternalConversationReply;
   schedule?: import('./cowork/schedules.js').ScheduleDocument;
   jobOutput?: import('./cowork/background.js').JobOutput;
   commandFeedback?: import('./cowork/presets.js').PresetCommandResult;

@@ -1,62 +1,25 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { build } from 'esbuild';
-import WebSocket from 'ws';
 
 import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { extensionIdentity, startTestChromium, waitFor } from './chrome-test-fixture.mjs';
 
 const chromium = process.env.HARNESS_TEST_CHROMIUM;
 const root = resolve(import.meta.dirname, '../..');
-
-async function waitFor(read, name) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const result = await read();
-    if (result) return result;
-    await delay(100);
-  }
-  throw new Error('Timed out waiting for ' + name);
-}
-
-async function connectTestDebugger(port, path) {
-  const socket = new WebSocket('ws://127.0.0.1:' + port + path);
-  await once(socket, 'open');
-  let sequence = 0;
-  const requests = new Map();
-  socket.on('message', data => {
-    const message = JSON.parse(data.toString());
-    requests.get(message.id)?.(message);
-  });
-  const call = (method, params = {}, sessionId) => new Promise((resolveCall, reject) => {
-    const id = ++sequence;
-    const timeout = setTimeout(() => {
-      requests.delete(id);
-      reject(new Error('Chromium did not answer ' + method));
-    }, 5000);
-    requests.set(id, message => {
-      clearTimeout(timeout);
-      requests.delete(id);
-      if (message.error) reject(new Error(method + ': ' + message.error.message));
-      else resolveCall(message.result);
-    });
-    socket.send(JSON.stringify({ id, method, params, sessionId }));
-  });
-  return { call, close: () => socket.terminate() };
-}
 
 test('isolated Chromium controls shared desktop tabs and keeps task pages scoped to their runs', {
   skip: chromium ? false : 'Set HARNESS_TEST_CHROMIUM to an isolated-test Chrome executable', timeout: 65000,
 }, async () => {
   await mkdir(resolve(root, 'build'), { recursive: true });
   const scratch = await mkdtemp(resolve(root, 'build/chrome-extension-test-'));
+  assert.equal(dirname(scratch), resolve(root, 'build'));
   const out = resolve(scratch, 'extension');
   const profile = resolve(scratch, 'profile');
   const fixture = createServer((request, response) => response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(
@@ -70,65 +33,120 @@ test('isolated Chromium controls shared desktop tabs and keeps task pages scoped
     '<div id="draft" role="textbox" contenteditable="true" aria-label="Draft note" style="border:1px solid">unshared initial draft</div>' +
     '<button onclick="document.body.dataset.clicked = event.isTrusted">Trust test</button>' +
     '<button onclick="window.open(&apos;/report&apos;, &apos;_blank&apos;, &apos;popup&apos;)">Open report</button></body>'));
-  let chrome;
-  let connector;
+  const connectors = new Set();
   let debug;
   try {
     await assembleChromeExtension(out);
+    const background = resolve(out, 'background.js');
+    await writeFile(background, "import './test-local-pairing.js';\n" + await readFile(background, 'utf8'));
+    // The isolated browser must not auto-start pairing with a user's registered desktop instance.
+    await writeFile(resolve(out, 'test-local-pairing.js'), `
+const sendNativeMessage = chrome.runtime.sendNativeMessage.bind(chrome.runtime);
+chrome.runtime.sendNativeMessage = async (host, message) => {
+  if (message?.type !== 'pair') return sendNativeMessage(host, message);
+  if (host !== 'com.browser_control.harness_dev') throw new Error('Unexpected native host');
+  const { testLocalPairing } = await chrome.storage.session.get('testLocalPairing');
+  return testLocalPairing ? { pairing: testLocalPairing } : { error: 'unavailable' };
+};
+`);
     const { key } = JSON.parse(await readFile(resolve(out, 'manifest.json'), 'utf8'));
-    const extensionId = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32)
-      .replace(/./g, digit => String.fromCharCode(97 + Number.parseInt(digit, 16)));
+    const extensionId = extensionIdentity(key);
     const bundled = await build({ entryPoints: [resolve(root, 'src/main/chrome/chromeConnector.ts')], bundle: true,
       format: 'cjs', platform: 'node', packages: 'external', write: false });
     const compiled = { exports: {} };
     new Function('require', 'module', 'exports', bundled.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-    connector = compiled.exports.createChromeConnector();
+    const createConnector = () => {
+      const connector = compiled.exports.createChromeConnector();
+      connectors.add(connector);
+      return connector;
+    };
+    const connector = createConnector();
 
     fixture.listen(0, '127.0.0.1');
     await once(fixture, 'listening');
     const fixtureUrl = 'http://127.0.0.1:' + fixture.address().port;
-    chrome = spawn(chromium, ['--headless=new', '--remote-debugging-port=0', '--enable-unsafe-extension-debugging',
-      '--user-data-dir=' + profile, '--disable-extensions-except=' + out, '--load-extension=' + out,
-      '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
-      '--no-first-run', fixtureUrl], { windowsHide: true, stdio: 'ignore' });
-    await once(chrome, 'spawn');
-    const activePort = await waitFor(() => readFile(resolve(profile, 'DevToolsActivePort'), 'utf8').catch(() => undefined), 'Chromium');
-    const [port, path] = activePort.trim().split(/\r?\n/);
-    debug = await connectTestDebugger(port, path);
-    const { call } = debug;
-    const locate = async (filter, url) => (await call('Target.getTargets', { filter })).targetInfos.find(target => target.url === url);
+    debug = await startTestChromium({ chromium, profile, extension: out, initialUrl: fixtureUrl });
+    assert.equal(debug.extensionId, extensionId);
+    const { call, locate, attach, evaluate } = debug;
     const tab = await waitFor(() => locate([{ type: 'tab' }], fixtureUrl + '/'), 'fixture tab');
-    const attach = async target => (await call('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
-    async function evaluate(session, expression) {
-      const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session).catch(error => {
-        throw new Error(expression.slice(0, 30) + ': ' + error.message);
-      });
-      assert.equal(result.exceptionDetails, undefined);
-      return result.result.value;
-    }
-    const pairing = await connector.startPairing();
     const optionsUrl = 'chrome-extension://' + extensionId + '/options.html';
     await call('Target.createTarget', { url: optionsUrl, background: true });
     const optionPage = await waitFor(() => locate([{ type: 'page' }], optionsUrl), 'extension options');
     const optionsSession = await attach(optionPage);
-    await waitFor(() => evaluate(optionsSession, '!!document.querySelector("#status")?.textContent'), 'options initialization');
-    await evaluate(optionsSession, 'document.querySelector("#pairing").value=' + JSON.stringify(pairing.endpoint + '/' + pairing.code) +
-      ';document.querySelector("#pair-form").requestSubmit()');
-    await waitFor(async () => connector.state().connected, 'paired extension');
+    await waitFor(() => evaluate(optionsSession, 'document.querySelector("#pairingString")?.disabled === false'), 'options initialization');
+    const readStatus = () => evaluate(optionsSession, 'document.querySelector("#connectionStatus").textContent');
+    const readMessage = () => evaluate(optionsSession, 'document.querySelector("#message").textContent');
+    const enterPairing = text => evaluate(optionsSession, 'document.querySelector("#pairingString").value=' + JSON.stringify(text) +
+      ';document.querySelector("#pairingString").dispatchEvent(new Event("input"));document.querySelector("#pair").click()');
+    const pairManually = async host => {
+      const offer = await host.startPairing();
+      await enterPairing(offer.endpoint + '/' + offer.code);
+      await waitFor(async () => host.state().connected && await readStatus() === 'Connected' &&
+        await evaluate(optionsSession, 'document.querySelector("#pairingString").value === ""'), 'confirmed manual pairing');
+    };
+    await evaluate(optionsSession, 'document.querySelector("#disconnectAutomatic").click()');
+    await waitFor(() => evaluate(optionsSession, 'document.querySelector("#accessMode").disabled &&' +
+      'document.querySelector("#disconnectManual").disabled && document.querySelector("#disconnectAutomatic").disabled &&' +
+      'document.querySelector("#bootstrapStatus").textContent === "Automatic setup disabled"'), 'unpaired controls');
+    assert.equal(await readStatus(), 'Not paired');
+    await enterPairing('invalid');
+    await waitFor(async () => (await readMessage()).includes('Invalid pairing string'), 'invalid pairing feedback');
+    const automaticPairing = await connector.startPairing();
+    await evaluate(optionsSession, 'chrome.storage.session.set({testLocalPairing:' +
+      JSON.stringify(automaticPairing.endpoint + '/' + automaticPairing.code) +
+      '}).then(() => document.querySelector("#useLocal").click())');
+    await waitFor(async () => connector.state().connected && await readStatus() === 'Connected', 'native discovery pairs the relay');
+    await evaluate(optionsSession, 'chrome.storage.session.remove("testLocalPairing").then(() => document.querySelector("#disconnectAutomatic").click())');
+    await waitFor(async () => !connector.state().connected && await readStatus() === 'Not paired', 'close the native relay');
+    assert.deepEqual(await evaluate(optionsSession, `(async () => {
+      const { renderRichContent, formatGroupTimestamp } = await import('./modules/sidepanel-rich-content.js');
+      const host = document.createElement('div');
+      document.body.append(host);
+      const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN2sAAAAASUVORK5CYII=';
+      renderRichContent(host, { role: 'assistant', rawMessage: { content: [
+        { type: 'attachment', attachment: { kind: 'image', name: 'Capture', url: pixel } },
+      ], delivery: { mediaUrls: ['report.xlsx'] } } }, () => undefined, async () => { throw new Error('unavailable'); });
+      host.querySelector('img').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      const preview = document.querySelector('dialog.image-preview[open]');
+      if (!preview) throw new Error('No keyboard-accessible image preview');
+      const magnified = preview.querySelector('img');
+      magnified.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, cancelable: true }));
+      const zoomed = magnified.style.transform;
+      preview.querySelector('.image-preview-reset').click();
+      const reset = magnified.style.transform;
+      preview.close();
+      host.querySelector('button.chrome-delivery-card').click();
+      await new Promise(done => setTimeout(done, 0));
+      const result = { zoomed, reset, icon: host.querySelector('[data-file-icon-kind]').dataset.fileIconKind,
+        openFailure: Boolean(host.querySelector('.chrome-delivery-card__status').textContent),
+        time: formatGroupTimestamp(new Date(2026, 11, 7, 13, 8)) };
+      host.remove();
+      return result;
+    })()`), { zoomed: 'translate(0px, 0px) scale(1.15)', reset: 'translate(0px, 0px) scale(1)',
+      icon: 'excel', openFailure: true, time: '2026-12-07 13:08' });
+    await pairManually(connector);
+    await evaluate(optionsSession, 'document.querySelector("#useLocal").click()');
+    await waitFor(async () => await readMessage() === 'Pairing saved.' &&
+      await evaluate(optionsSession, '!document.querySelector("#useLocal").disabled'), 'existing manual pairing reused');
+    assert.equal(connector.state().connected, true);
     const share = async current => {
       await call('Target.activateTarget', { targetId: current.targetId });
       await call('Extensions.triggerAction', { id: extensionId, targetId: current.targetId });
-      const popup = await waitFor(() => locate(undefined, 'chrome-extension://' + extensionId + '/popup.html'), 'extension popup');
-      const session = await attach(popup);
-      await waitFor(async () => (await evaluate(session, 'chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab?.url)')) === current.url,
-        'matching Chrome tab');
-      await waitFor(() => evaluate(session, '!document.querySelector("#commands")?.hidden && !document.querySelector("#share")?.hidden'), 'paired popup');
-      await evaluate(session, 'document.querySelector("#share").click()');
+      const panelUrl = 'chrome-extension://' + extensionId + '/sidepanel.html';
+      const panel = await waitFor(async () => (await call('Target.getTargets')).targetInfos.find(
+        target => target.url.startsWith(panelUrl + '?tabId='),
+      ), 'Chrome Assistant side panel');
+      const session = await attach(panel);
+      await waitFor(() => evaluate(session, '(() => { const button = document.querySelector("#attach");' +
+        ' if (button?.getAttribute("aria-expanded") !== "true") button?.click();' +
+        ' return button?.getAttribute("aria-expanded") === "true"; })()'), 'side panel controls');
+      await waitFor(() => evaluate(session, '!document.querySelector("#tabSharing")?.hidden'), 'paired Chrome tab action');
+      await evaluate(session, 'document.querySelector("#tabSharing").click()');
       await waitFor(async () => {
         const { tabs } = JSON.parse(await connector.execute((await connector.prepare({ action: 'tabs' })).id));
         return tabs.some(tab => tab.url === current.url);
       }, 'shared Chrome tab');
-      await call('Target.closeTarget', { targetId: popup.targetId }).catch(error => {
+      await call('Target.closeTarget', { targetId: panel.targetId }).catch(error => {
         if (!error.message.includes('No target')) throw error;
       });
     };
@@ -185,7 +203,11 @@ test('isolated Chromium controls shared desktop tabs and keeps task pages scoped
     assert.ok(down.scrolled && down.deltaY > 0);
     assert.equal(await evaluate(pageSession, 'document.querySelector("#scroll-fixture").scrollTop'), down.deltaY);
     assert.equal(await evaluate(pageSession, 'window.scrollY'), 0);
-    assert.deepEqual(await pageScroll('PageUp'), { scrolled: true, deltaY: -down.deltaY });
+    const up = await pageScroll('PageUp');
+    const afterUp = await evaluate(pageSession, 'document.querySelector("#scroll-fixture").scrollTop');
+    assert.ok(up.scrolled && up.deltaY < 0);
+    assert.equal(up.deltaY, afterUp - down.deltaY);
+    assert.equal(await evaluate(pageSession, 'window.scrollY'), 0);
     await evaluate(pageSession, 'document.querySelector("#scroll-fixture").remove()');
 
     const trust = JSON.parse(await connector.execute((await connector.prepare({ action: 'click', text: 'Trust test' })).id));
@@ -259,7 +281,7 @@ test('isolated Chromium controls shared desktop tabs and keeps task pages scoped
     await evaluate(optionsSession, 'chrome.windows.remove(' + movedWindow + ')');
     connector.finishRun(job.runId);
     await waitFor(async () => !connector.state().page || connector.state().page.url !== fixtureUrl + '/task', 'released task tab');
-    await evaluate(optionsSession, 'document.querySelector("input[value=all]").click()');
+    await evaluate(optionsSession, 'document.querySelector("#accessMode").value="all";document.querySelector("#accessMode").dispatchEvent(new Event("change"))');
     await waitFor(async () => connector.state().accessMode === 'all', 'all eligible tabs mode');
     await evaluate(optionsSession, 'chrome.tabs.query({}).then(tabs => chrome.runtime.sendMessage({ action: "pause", tabId: tabs.find(tab => tab.url === ' +
       JSON.stringify(secondUrl) + ').id }))');
@@ -267,20 +289,25 @@ test('isolated Chromium controls shared desktop tabs and keeps task pages scoped
       const { tabs } = JSON.parse(await connector.execute((await connector.prepare({ action: 'tabs' })).id));
       return tabs.length === 1 && tabs[0].url === fixtureUrl + '/next';
     }, 'paused tab and released task excluded from all-tabs mode');
-    connector.revoke();
+    await call('Target.activateTarget', { targetId: optionPage.targetId });
+    const replacement = createConnector();
+    await pairManually(replacement);
+    await waitFor(() => !connector.state().connected, 'manual re-pair releases previous relay');
+    await replacement.dispose();
+    connectors.delete(replacement);
+    await waitFor(async () => await readStatus() === 'Paired · relay unavailable', 'saved pairing with unavailable relay');
+    assert.equal(await evaluate(optionsSession, '!document.querySelector("#accessMode").disabled &&' +
+      '!document.querySelector("#disconnectManual").disabled && !document.querySelector("#disconnectAutomatic").disabled'), true);
+    await evaluate(optionsSession, 'document.querySelector("#disconnectManual").click()');
+    await waitFor(async () => await readStatus() === 'Not paired', 'forget unavailable manual relay');
+    const reconnected = createConnector();
+    await pairManually(reconnected);
+    reconnected.revoke();
     await waitFor(() => evaluate(optionsSession, 'Promise.all([chrome.storage.local.get("browserControlAutomatic"), chrome.alarms.getAll()]).then(([state, alarms]) => state.browserControlAutomatic === false && !alarms.length)'),
       'explicit disconnect disables automatic pairing');
   } finally {
-    if (debug) {
-      await debug.call('Browser.close').catch(() => {});
-      debug.close();
-    }
-    if (chrome?.pid && chrome.exitCode === null) {
-      const exited = once(chrome, 'exit');
-      chrome.kill();
-      await Promise.race([exited, delay(2500)]);
-    }
-    await connector?.dispose();
+    await debug?.close();
+    await Promise.all([...connectors].map(connector => connector.dispose()));
     await new Promise(done => fixture.close(done));
     await rm(scratch, { recursive: true, force: true, maxRetries: 4 });
   }

@@ -21,15 +21,13 @@ export type DebugTarget = { tabId: number } | { targetId: string };
 
 interface ChromeApi {
   runtime: {
+    id: string;
     getURL(path: string): string;
-    openOptionsPage(): Promise<void>;
     sendMessage(message: unknown): Promise<unknown>;
     sendNativeMessage(host: string, message: unknown): Promise<unknown>;
     onStartup: AppEvent<[]>;
-    onMessage: AppEvent<[unknown, { url?: string }, (reply: unknown) => void]>;
+    onMessage: AppEvent<[unknown, { url?: string; id?: string; tab?: unknown }, (reply: unknown) => void]>;
   };
-  i18n: { getMessage(key: string, substitution?: string): string };
-  action: { setBadgeText(options: { text: string }): Promise<void> };
   alarms: {
     create(name: string, options: { delayInMinutes: number }): void;
     clear(name: string): Promise<boolean>;

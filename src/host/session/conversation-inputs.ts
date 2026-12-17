@@ -18,11 +18,12 @@ export function isConversationInput(event: SessionEvent<'user/message'>, pending
   return event.data.source.kind === 'user' || pending.delete(event.data.id);
 }
 
-export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[]):
+export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[], includeLocalFiles = true):
   ReturnType<typeof userContent> & { subtaskNotice?: SessionSubtaskOutcome } {
   if (event.data.source.kind === 'subagent-settled')
     return { text: event.data.source.summary, subtaskNotice: terminalSubtaskStatus(event.data.source.stopReason) };
-  const input = userContent(original ?? event.data.content, attachmentReferences(event.data.source));
+  const content = original ?? event.data.content;
+  const input = userContent(content, attachmentReferences(event.data.source, content), includeLocalFiles);
   if (String(event.data.source.kind) !== 'schedule' || !input.text) return input;
   const prompts: string[] = [];
   for (const [, value] of input.text.matchAll(/^reminder_prompt_json: (".*")$/gmu)) {

@@ -1,9 +1,6 @@
 import {
-  ArrowPathIcon,
   ArrowTopRightOnSquareIcon,
-  CheckCircleIcon,
   ChevronDownIcon,
-  ExclamationTriangleIcon,
   FolderOpenIcon,
   GlobeAltIcon,
   PuzzlePieceIcon,
@@ -11,12 +8,15 @@ import {
 } from '@heroicons/react/24/outline';
 import { useState } from 'react';
 
-import { browserSearchPresets, browserSearchTemplateLimit, browserTabLimit, validBrowserSearchTemplate } from '@shared/browser/browser.js';
+import { browserSearchPresets, browserSearchTemplateLimit, browserTabLimit, chromeSetupAddresses, validBrowserSearchTemplate } from '@shared/browser/browser.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
-import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
+import { PRODUCT_NAME } from '@shared/productMetadata.js';
+import { BrowserControlFeedback, type BrowserControl } from '@/features/browser/BrowserControl';
 import { BrowserDownloadLocationSettings } from './browser-downloads';
 import { BrowserProfileSettings } from './browser-profiles';
 import { BrowserSettingsSelect, BrowserSettingsSwitch } from './browser-settings-controls';
+import { ChromeConnectionSettings } from './chrome-connections';
+import { WebpageEmbedSettingsRow } from './WebpageEmbedSettingsRow';
 import { useLanguage } from '@/services/i18n';
 import { useToast } from '@/app/shell/toast-context';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
@@ -28,27 +28,15 @@ const labels = {
     chromeInstall: '安装 Chrome 扩展', extensionPage: '打开扩展管理页', extensionFolder: '打开扩展文件夹',
     extensionVersion: '随包扩展版本', versionUnavailable: '暂不可用',
     versionHelp: '已安装版本可在 Chrome 扩展管理页的「详情」中查看。',
-    extensionPurpose: 'Chrome 扩展用于将当前网页共享给助手。',
+    extensionPurpose: '保持桌面应用运行，点击 Chrome 工具栏中的扩展图标即可在侧栏对话。如果只想聊天，无需配置下方的网页控制。',
     installSteps: '安装与更新步骤',
-    openManagement: '点击「打开扩展管理页」，将复制的地址粘贴到 Chrome 地址栏并打开，再开启「开发者模式」。',
-    loadUnpacked: '点击「打开扩展文件夹」，在 Chrome 扩展管理页选择「加载已解压的扩展程序」，并选中打开的扩展文件夹。',
-    pinExtension: '点击 Chrome 右上角的扩展程序图标找到此扩展，可点击图钉将它固定到工具栏。',
-    reloadExtension: '应用更新后若无法连接，请在 Chrome 扩展管理页重新加载扩展。仍无法连接时，请移除后重新安装。',
+    installInstructions: '首次安装：\n（1）点击“打开扩展管理页”，将复制的地址粘贴到 Chrome 地址栏并打开，再开启“开发者模式”。\n（2）点击“打开扩展文件夹”，在 Chrome 扩展管理页选择“加载已解压的扩展程序”，并选中打开的扩展文件夹。\n（3）点击 Chrome 右上角的“扩展程序”找到此扩展。可点击图钉将它固定到工具栏。\n\n核对版本与更新：\n在扩展管理页找到此扩展，点击“详情”查看“版本”，与本页的扩展版本核对。升级后若无法连接，先重新加载扩展。仍无法连接时，移除旧扩展，再按上述步骤从当前扩展文件夹安装。',
+    reloadExtension: '应用升级后若无法连接，请先重新加载扩展，仍无法连接时再重装。可在 Chrome 扩展管理页的“详情”中核对版本。',
     copied: '管理页地址已复制，请粘贴到 Chrome 地址栏并回车。',
+    copiedChromeClosed: '管理页地址已复制。请手动打开 Chrome，再将地址粘贴到地址栏。',
     revealFailed: '无法打开随应用提供的扩展文件夹。', copyFailed: '无法复制 Chrome 扩展管理页地址。',
-    chromeControl: 'Chrome 网页控制', chromeControlDescription: '可通过扩展共享标签页，或使用 Chrome 远程调试打开本轮专用网页。',
-    cdpConnection: 'Chrome 远程调试连接（CDP）', testCdp: '测试连接（Chrome 远程调试）',
-    cdpConnected: '远程调试连接成功', cdpDisconnected: '未连接。请检查 Chrome 中的远程调试设置并确认授权。',
-    cdpHelp: '扩展未连接时，助手可以通过远程调试打开本轮专用标签页。',
-    cdpEnable: '在 Chrome 144 或以上版本中打开以下地址并启用远程调试。',
-    cdpAuthorize: '点击「测试连接」，并在 Chrome 弹窗中允许连接。',
-    automaticPairing: '允许自动配对', automaticHelp: '开启后，可在 Chrome 扩展中使用本地连接，无需复制配对信息。',
-    automaticFailed: '无法更新自动配对设置。请检查扩展安装或使用手动配对。',
-    extensionConnection: 'Chrome 扩展连接', recommended: '推荐', testConnection: '测试连接', testExtension: '测试连接（Chrome 扩展）',
-    connected: '扩展已连接', disconnected: '扩展未连接，请打开 Chrome 扩展并完成配对。',
-    connectionFailed: '无法读取 Chrome 扩展连接状态，请重试。',
     linkTargets: '消息链接打开位置', web: '网页链接', html: '本地 HTML 文件',
-    embedded: '内置浏览器', chrome: 'Google Chrome', system: '系统默认浏览器', systemHtml: '系统默认应用',
+    chrome: 'Google Chrome', system: '系统默认浏览器', systemHtml: '系统默认应用',
     webHelp: '点击消息中的网页地址时使用。', htmlHelp: '点击消息中的本地 HTML 文件时使用。',
     builtIn: '内置浏览器设置', history: '浏览历史', downloads: '下载历史记录', manage: '管理',
     limit: '浏览器标签页上限',
@@ -62,31 +50,18 @@ const labels = {
   en: {
     control: 'Allow the assistant to control the built-in browser',
     controlDescription: 'Use the built-in browser by default when enabled, or Chrome when disabled. You can also request Chrome in chat.',
-    chromeInstall: 'Install the Chrome extension', extensionPage: 'Open Extensions Page', extensionFolder: 'Open Extension Folder',
+    chromeInstall: 'Install the Chrome extension', extensionPage: 'Open extensions page', extensionFolder: 'Open extension folder',
     extensionVersion: 'Bundled extension version', versionUnavailable: 'Unavailable',
     versionHelp: 'See the installed version under Details on the Chrome extensions page.',
-    extensionPurpose: 'Use the Chrome extension to share the current web page with the assistant.',
-    installSteps: 'Installation and update steps',
-    openManagement: 'Choose Open Extensions Page, paste the copied address into Chrome, then turn on Developer mode.',
-    loadUnpacked: 'Choose Open Extension Folder, select “Load unpacked” on the Chrome extensions page, and select the folder that opened.',
-    pinExtension: 'Find the extension in the Chrome Extensions menu. Use the pin icon to keep it in the toolbar.',
-    reloadExtension: 'If you cannot connect after updating the app, reload the extension on the Chrome extensions page. If the problem persists, remove and reinstall it.',
+    extensionPurpose: 'Keep the desktop app running and click the extension icon in the Chrome toolbar to chat in the side panel. Chat works without setting up page control.',
+    installSteps: 'Installation and update instructions',
+    installInstructions: 'First-time installation:\n(1) Select Open extensions page, paste the copied address into Chrome’s address bar and open it, then enable Developer mode.\n(2) Select Open extension folder, select “Load unpacked” on the Chrome extensions page, and select the folder that opened.\n(3) Select “Extensions” at the top right of Chrome to find this extension. Use the pin icon to keep it in the toolbar.\n\nChecking the version and updating:\nFind this extension on the extensions page and select Details → Version to compare it with the extension version shown here. If it cannot connect after an app upgrade, reload it first. If it still cannot connect, remove it, then follow the installation steps above using the current extension folder.',
+    reloadExtension: 'If the extension cannot connect after an app update, reload it first. Reinstall it if the issue persists. Check the version under Details on Chrome’s extensions page.',
     copied: 'Extensions page address copied. Paste it into the Chrome address bar and press Enter.',
+    copiedChromeClosed: 'Extensions page address copied. Open Chrome, then paste it into the address bar.',
     revealFailed: 'Could not open the bundled extension folder.', copyFailed: 'Could not copy the Chrome extensions page address.',
-    chromeControl: 'Chrome Web Control', chromeControlDescription: 'Share tabs with the extension or use Chrome remote debugging to open task-specific pages.',
-    extensionConnection: 'Chrome Extension Connection', recommended: 'Recommended', testConnection: 'Test Connection',
-    cdpConnection: 'Chrome Remote Debugging (CDP)', testCdp: 'Test Connection (Chrome remote debugging)',
-    cdpConnected: 'Remote debugging connected', cdpDisconnected: 'Disconnected. Check Chrome’s remote debugging settings and allow the connection.',
-    cdpHelp: 'If the extension is disconnected, the assistant can use remote debugging to open a tab for the current task.',
-    cdpEnable: 'In Chrome 144 or later, open this address and turn on remote debugging.',
-    cdpAuthorize: 'Choose Test Connection, then allow the connection in Chrome.',
-    automaticPairing: 'Allow automatic pairing', automaticHelp: 'Connect from the Chrome extension without copying pairing information.',
-    automaticFailed: 'Could not update automatic pairing. Check the extension installation or pair manually.',
-    testExtension: 'Test Connection (Chrome extension)', connected: 'Extension connected',
-    disconnected: 'Extension disconnected. Open the Chrome extension and complete pairing.',
-    connectionFailed: 'Could not read the Chrome extension connection status. Try again.',
     linkTargets: 'Open links from messages in', web: 'Web links', html: 'Local HTML files',
-    embedded: 'Built-in browser', chrome: 'Google Chrome', system: 'System default browser', systemHtml: 'System default app',
+    chrome: 'Google Chrome', system: 'System default browser', systemHtml: 'System default app',
     webHelp: 'Where to open web links from messages.', htmlHelp: 'Where to open local HTML files from messages.',
     builtIn: 'Built-in browser settings', history: 'Browsing history', downloads: 'Download history', manage: 'Manage',
     limit: 'Browser tab limit',
@@ -99,8 +74,6 @@ const labels = {
   },
 };
 
-const chromeExtensionsPage = 'chrome://extensions';
-
 function ChromeExtensionInstall({ version }: { version?: string }) {
   const t = labels[useLanguage()];
   const showToast = useToast();
@@ -110,8 +83,8 @@ function ChromeExtensionInstall({ version }: { version?: string }) {
   async function copyPageAddress() {
     setCopying(true);
     try {
-      await navigator.clipboard.writeText(chromeExtensionsPage);
-      showToast(`${t.copied} ${chromeExtensionsPage}`, 'success');
+      const opened = await window.harness.browser.control.openChromeSetup('extensions');
+      showToast(`${opened ? t.copied : t.copiedChromeClosed} ${chromeSetupAddresses.extensions}`, 'success');
     } catch { showToast(t.copyFailed, 'error'); }
     finally { setCopying(false); }
   }
@@ -148,112 +121,9 @@ function ChromeExtensionInstall({ version }: { version?: string }) {
         <summary className="browser-chrome-install-summary">
           <ChevronDownIcon aria-hidden="true" />{t.installSteps}
         </summary>
-        <ol className="browser-chrome-install-steps">
-          <li>{t.openManagement}</li>
-          <li>{t.loadUnpacked}</li>
-          <li>{t.pinExtension}</li>
-        </ol>
+        <p className="browser-chrome-install-steps">{t.installInstructions}</p>
       </details>
     </div>
-  </section>;
-}
-
-type ConnectionResult = 'connected' | 'disconnected' | 'connectionFailed';
-
-function ChromeConnectionRow({ variant, control, children }: {
-  variant: 'extension' | 'cdp';
-  control: BrowserControl;
-  children: React.ReactNode;
-}) {
-  const t = labels[useLanguage()];
-  const isCdp = variant === 'cdp';
-  const id = 'chrome-' + variant + '-connection';
-  const [expanded, setExpanded] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState<ConnectionResult>();
-  const connected = isCdp ? result === 'connected' : control.view?.chrome.connected;
-  const verified = result === 'connected' && connected;
-  const error = result === 'connectionFailed' || (result === 'disconnected' && !connected) ? result : undefined;
-  const title = isCdp ? t.cdpConnection : t.extensionConnection;
-  const testTitle = isCdp ? t.testCdp : t.testExtension;
-
-  async function testConnection() {
-    setTesting(true);
-    setResult(undefined);
-    try {
-      if (isCdp) {
-        await window.harness.browser.control.testCdp();
-        setResult('connected');
-      } else {
-        const next = await control.refresh({ reportFailure: false });
-        setResult(next ? next.chrome.connected ? 'connected' : 'disconnected' : 'connectionFailed');
-      }
-    } catch { setResult(isCdp ? 'disconnected' : 'connectionFailed'); }
-    finally { setTesting(false); }
-  }
-
-  return <div className="browser-chrome-connection-group" role="group" aria-label={title}
-    data-result={verified ? 'connected' : error}>
-    <div className="browser-chrome-connection-row">
-      <button type="button" id={id + '-toggle'} className="browser-chrome-connection-toggle"
-        aria-expanded={expanded} aria-controls={id + '-details'} onClick={() => setExpanded(value => !value)}>
-        <ChevronDownIcon aria-hidden="true" />
-        <span>{title}</span>
-        {!isCdp && <span className="browser-chrome-recommended">{t.recommended}</span>}
-      </button>
-      <div className="browser-settings-actions">
-        <span className="browser-chrome-test-success" role="status">
-          {verified && <><CheckCircleIcon aria-hidden="true" />{isCdp ? t.cdpConnected : t.connected}</>}
-        </span>
-        <button id={'test-' + id} type="button" className="browser-settings-action"
-          aria-label={testTitle} title={testTitle} aria-busy={testing} disabled={(!isCdp && control.pending) || testing}
-          onClick={() => void testConnection()}>
-          <ArrowPathIcon aria-hidden="true" />{t.testConnection}
-        </button>
-      </div>
-    </div>
-    {error && <p className="browser-chrome-test-error" role="alert">
-      <ExclamationTriangleIcon aria-hidden="true" />{isCdp ? t.cdpDisconnected : t[error]}
-    </p>}
-    <div id={id + '-details'} hidden={!expanded}>{children}</div>
-  </div>;
-}
-
-function ChromeConnectionSettings({ control }: { control: BrowserControl }) {
-  const t = labels[useLanguage()];
-  const automatic = control.view?.automaticPairing;
-  const [failure, setFailure] = useState(false);
-
-  return <section className="browser-settings-card" id="browser-chrome-connections" aria-labelledby="chrome-connections-title">
-    <header className="browser-settings-heading">
-      <div>
-        <h2 id="chrome-connections-title"><WindowIcon aria-hidden="true" />{t.chromeControl}</h2>
-        <p>{t.chromeControlDescription}</p>
-      </div>
-    </header>
-    <ChromeConnectionRow variant="extension" control={control}>
-      {automatic?.available && <div className="browser-chrome-extra-settings">
-        <div className="browser-settings-row">
-          <div><span id="chrome-automatic-pairing-label">{t.automaticPairing}</span><p>{t.automaticHelp}</p></div>
-          <BrowserSettingsSwitch id="chrome-automatic-pairing" aria-labelledby="chrome-automatic-pairing-label"
-            aria-checked={automatic.enabled} disabled={control.pending} onClick={async () => {
-              setFailure(false);
-              if (await control.setAutomaticPairing(!automatic.enabled) === false) setFailure(true);
-            }} />
-        </div>
-        {failure && <p role="alert" className="browser-chrome-test-error">{t.automaticFailed}</p>}
-      </div>}
-      <ChromeConnection control={control} presentation="settings" />
-    </ChromeConnectionRow>
-    <ChromeConnectionRow variant="cdp" control={control}>
-      <div className="browser-chrome-extra-settings browser-chrome-cdp-details">
-        <p>{t.cdpHelp}</p>
-        <ol>
-          <li>{t.cdpEnable} <code>chrome://inspect/#remote-debugging</code></li>
-          <li>{t.cdpAuthorize}</li>
-        </ol>
-      </div>
-    </ChromeConnectionRow>
   </section>;
 }
 
@@ -378,7 +248,7 @@ export function BrowserSettings({ control, disabled, onManage }: {
       {(control.view?.switching || !control.view) && <BrowserControlFeedback control={control} />}
     </section>
     <ChromeExtensionInstall version={control.view?.bundledExtensionVersion} />
-    <ChromeConnectionSettings key={control.sessionId} control={control} />
+    <ChromeConnectionSettings control={control} />
     <section className="browser-settings-card" id="browser-link-settings">
       <header className="browser-settings-heading"><h2><ArrowTopRightOnSquareIcon aria-hidden="true" />{t.linkTargets}</h2></header>
       <div className="browser-settings-card-body">
@@ -393,7 +263,7 @@ export function BrowserSettings({ control, disabled, onManage }: {
             catch { report('links'); }
             finally { lockLinks(false); }
           }}>
-            <option value={BrowserLinkTarget.Embedded}>{t.embedded}</option>
+            <option value={BrowserLinkTarget.Embedded}>{PRODUCT_NAME}</option>
             <option value={BrowserLinkTarget.Chrome}>{t.chrome}</option>
             <option value={BrowserLinkTarget.System}>{item.system}</option>
           </BrowserSettingsSelect>
@@ -404,6 +274,7 @@ export function BrowserSettings({ control, disabled, onManage }: {
     <section className="browser-settings-card" id="browser-embedded-settings">
       <header className="browser-settings-heading"><h2><WindowIcon aria-hidden="true" />{t.builtIn}</h2></header>
       <div className="browser-settings-card-body">
+        <WebpageEmbedSettingsRow />
         <SearchSettings />
         <BrowserProfileSettings />
         <div className="browser-settings-row">

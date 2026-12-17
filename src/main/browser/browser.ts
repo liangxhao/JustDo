@@ -25,6 +25,7 @@ import { browserAnnotation } from './browser-annotation.js';
 import { connectBrowserOptions } from './browser-options.js';
 import { browserDevToolsRequest, browserFrameNavigation, browserPdfViewers } from './browser-navigation.js';
 import { browserNetworkPolicy, embeddedBrowserAddress } from './browser-network-policy.js';
+import type { connectMessageWebpages } from './message-webpages.js';
 import { browserProfiles } from './browser-profile.js';
 import { connectBrowserImport } from './data/browser-import.js';
 import { browserPopup } from '../core/window/browser-popup.js';
@@ -157,7 +158,8 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     started(details: Electron.OnBeforeRequestListenerDetails): void;
     finished(details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails): void;
   }, workspaceFor?: BrowserWorkspaceFor, recordingAccess?: RecordingAccess,
-  workspaceHtml?: (workspace: unknown, path: unknown) => Promise<string | undefined>) {
+  workspaceHtml?: (workspace: unknown, path: unknown) => Promise<string | undefined>,
+  messageWebpageRequest?: ReturnType<typeof connectMessageWebpages>['guard']) {
   const file = resolve(browserDirectory, 'browser-visits.json');
   const profiles = browserProfiles(browserDirectory);
   const isolated = profiles.get();
@@ -212,6 +214,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     const opensPdfViewer = browserPdfViewers(profile);
     const allowNetwork = browserNetworkPolicy(profile);
     profile.webRequest.onBeforeRequest((details, next) => {
+      if (messageWebpageRequest?.(profile, details, next)) return;
       if (details.url.startsWith('devtools:')) {
         next({ cancel: !browserDevToolsRequest(details, profile) });
         return;

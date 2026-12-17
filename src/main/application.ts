@@ -1,12 +1,13 @@
 import { type ChildProcess, fork } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
-import { drawioAppId, drawioUpdateTool } from '../../plugins/extensions/drawio/contracts.js';
+import { drawioAppId, drawioAppServer, drawioUpdateTool } from '../../plugins/extensions/drawio/contracts.js';
 import { createDrawioHost } from './plugins/app/drawioHost.js';
 import { drawingControl } from './plugins/app/drawioControl.js';
 import { ExtensionStore } from './plugins/extensions/extensions.js';
@@ -41,6 +42,8 @@ import { flushFileWrites, replaceFile, writeDocument } from './storage/replace-f
 import { sessionGroups } from './ipc/cowork/groups.js';
 import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../shared/browser/browser-link.js';
 import { connectBrowser } from './browser/browser.js';
+import { connectMessageWebpages } from './browser/message-webpages.js';
+import { defaultBrowserProfile } from '../shared/browser/browser.js';
 import { prepareBrowserAuthenticationTransport, stopBrowserAuthenticationTransport } from './browser/authentication/browserAuthenticationTransport.js';
 import { browserRecordingOrigins, browserRecordingRoot } from './browser/recording/browser-recording-origins.js';
 import { connectChromeControl } from './browser/agent/chrome-control.js';
@@ -73,6 +76,22 @@ import { trustSystemCertificates } from '../node/network/trust.js';
 import { dataPaths, DataLayoutError, prepareDataLayout, type DataPaths } from './storage/data-paths.js';
 import type { McpUiDocument, McpUiResourceResult } from '../shared/plugins/mcp-ui.js';
 import type { DeviceJob } from '../shared/protocol.js';
+import { ExternalAccessChannel } from '../shared/app/external-access.js';
+import {
+  sameConversationBinding, type ExternalConversationBinding, type ExternalConversationCommand, type ExternalConversationNotification,
+  type ExternalConversationReply, type WebsiteAdmissionRequest,
+} from '../shared/external-conversations.js';
+import { chromeExtensionOrigin } from './chrome/chromeConnector.js';
+import { externalAccess } from './clients/appServer/service.js';
+import { desktopConversations } from './clients/shared/desktop-conversations.js';
+import { NativeSessionReader } from './clients/shared/native-session-reader.js';
+import { partitionedConversations } from './clients/shared/partitioned-conversations.js';
+import { ProductSessionCatalog } from './clients/shared/product-session-catalog.js';
+import { ProductScopeLaunchStore } from './clients/shared/product-scope-launch.js';
+import { externalProfileHosts } from './clients/shared/external-profile-hosts.js';
+import { extractChromeDocuments } from './chrome/document-attachments.js';
+import { createChromeWebLaunch } from './chrome/web-launch.js';
+import { chromeConversationOperations } from './chrome/conversation-operations.js';
 
 interface DesktopTest {
   live: boolean;
@@ -95,19 +114,71 @@ let terminal: ReturnType<typeof connectTerminal> | undefined;
 let detachAttachments: Promise<void> | undefined;
 const side = new SideChat();
 let jobs: ReturnType<typeof deviceJobs>;
-let syncBrowser: (sessionId: string) => void;
+let syncBrowser: (sessionId: string) => void = () => {};
+let external: ReturnType<typeof externalAccess> | undefined;
+let desktopViewer: ReturnType<typeof desktopConversations>;
+let chromeWebLaunch: ReturnType<typeof createChromeWebLaunch> | undefined;
+let chromeConversations: ReturnType<typeof chromeConversationOperations> | undefined;
+type ExternalHostBinding = Extract<ExternalConversationBinding, { generation: string }>;
+type ScopedHostLaunch = NonNullable<ReturnType<ModelProfile['launchForScope']>>;
+let externalHostBinding: ExternalHostBinding | undefined;
+let scopeLaunches: ProductScopeLaunchStore;
+let scopedHosts: ReturnType<typeof externalProfileHosts> | undefined;
+const externalReaders = new Set<(event: ExternalConversationNotification, owner?: ExternalHostBinding) => void>();
+const desktopReader = randomUUID();
+let waitForHost: Promise<boolean> | undefined;
+let externalOnly = false;
+let explicitQuit = false;
+let externalIdle: ReturnType<typeof setTimeout> | undefined;
+
+function updateExternalIdle() {
+  clearTimeout(externalIdle);
+  if (!closing && externalOnly && !win?.isVisible() && !external?.hasClients())
+    externalIdle = setTimeout(() => { if (!external?.hasClients() && !win?.isVisible()) void quit(0); }, 15_000);
+}
+
+function externalBinding(scope?: string) {
+  return !scope || externalHostBinding?.scope === scope ? externalHostBinding : scopedHosts?.binding(scope);
+}
+
+function externalHost(owner?: ExternalHostBinding) {
+  if (!owner || sameConversationBinding(externalHostBinding, owner)) return { child: host, ready: waitForHost };
+  return scopedHosts?.owner(owner);
+}
+
+async function externalCommand(command: ExternalConversationCommand, owner?: ExternalHostBinding): Promise<ExternalConversationReply> {
+  const target = externalHost(owner);
+  if (!target && owner) return { ok: false, code: 'profile-inactive' };
+  const child = target?.child;
+  const cleanup = command.action.kind === 'disconnect' || command.action.kind === 'stop';
+  if ((!cleanup && (closing || switching)) || !child?.connected || !target?.ready || !await target.ready || child !== externalHost(owner)?.child ||
+      (!cleanup && (closing || switching))) return { ok: false, code: 'unavailable' };
+  try {
+    const reply = await requestReply(child, command, AbortSignal.timeout(cleanup ? 5000 : 45000));
+    if (!('externalConversation' in reply) || !reply.externalConversation) return { ok: false, code: 'unavailable' };
+    if (reply.externalConversation.ok && command.action.kind === 'rename') desktopViewer.invalidate();
+    return reply.externalConversation;
+  } catch {
+    const { kind } = command.action;
+    return { ok: false, code: kind === 'send' || kind === 'setWorkspace' ? 'unknown'
+      : kind === 'goal-set' || kind === 'goal-clear' ? 'goal-outcome-unknown' : 'unavailable' };
+  }
+}
 let disposeBrowserControl: (() => Promise<void>) | undefined;
 let ui: ReturnType<typeof connectMcpUi> | undefined;
 let uiOwner: string | undefined;
 let workspaceSession = '';
+let activeWorkspace: string | undefined;
 let workspaceRun: string | undefined;
 let workspaceGeneration = 0;
+let resetMessageWebpages: (() => void) | undefined;
 let subtaskOwner: { host: ChildProcess; sessionId: string; childId: string; watchId: string } | undefined;
 let workspaceAppAccess = false;
 let workspaceAppAccessVersion = 0;
 let drawioAvailable = false;
 let workspaceMcpAccess: AbortController | undefined;
 let syncFilesPreview: (() => void) | undefined;
+let syncFilesWorkspace: (() => Promise<void>) | undefined;
 let closing = false;
 let switching = false;
 let pendingExecution = false;
@@ -164,13 +235,18 @@ function forward(state: Snapshot) {
   pendingExecution = !!(state.runId || state.hasRunningAgentTerminals || state.sessions?.some(row => row.running) ||
     state.continuingSubtask ||
     state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
-  if (state.sessionId !== workspaceSession) {
+  const directory = state.workspacePath === null ? undefined : state.workspacePath ?? models.workspace;
+  if (state.sessionId !== workspaceSession || directory !== activeWorkspace) {
+    const directoryChanged = directory !== activeWorkspace;
     closeSubtaskView();
     workspaceSession = state.sessionId;
+    activeWorkspace = directory;
     workspaceGeneration++;
+    resetMessageWebpages?.();
     ui?.reset();
     uiOwner = undefined;
     syncFilesPreview?.();
+    if (directoryChanged) void syncFilesWorkspace?.();
   }
   // Switching away and back cannot revive an export waiting on a dialog or file lock.
   for (const job of pendingExports) {
@@ -207,7 +283,11 @@ function requestReply(child: ChildProcess, command: Command, signal?: AbortSigna
       child.off('close', exited);
       child.off('message', receive);
       signal?.removeEventListener('abort', exited);
-      if (reply?.accepted && (child === host || side.owns(child))) accept(reply);
+      const externalOwner = child === host || scopedHosts?.owns(child);
+      if (reply && command.type === 'externalConversation' && externalOwner && 'externalConversation' in reply && reply.externalConversation)
+        accept(reply);
+      else if (reply?.accepted && command.type === 'configurationBarrier' && externalOwner) accept(reply);
+      else if (reply?.accepted && (child === host || side.owns(child))) accept(reply);
       else if (child === host && reply && 'state' in reply &&
           (command.type === 'send' || command.type === 'steer') && reply.attachmentRejected) reject(attachmentRejected);
       else if (child === host && reply && 'state' in reply && command.type === 'steer' && reply.steerUnavailable)
@@ -252,11 +332,12 @@ function hostNode() {
   return app.isPackaged ? resolve(process.resourcesPath, 'node', 'node.exe') : process.env.HARNESS_NODE;
 }
 
-function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean) {
+function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, profile: string, temporary: boolean,
+  scoped?: ScopedHostLaunch) {
   mkdirSync(profile, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...selected.env, HARNESS_COMPUTER: !temporary && computerEnabled ? '1' : '0', DSH_HOME: profile, DSH_TELEMETRY_DISABLED: '1',
     HARNESS_DESKTOP_EXECUTABLE: !temporary && computerEnabled ? process.execPath : undefined,
-    HARNESS_PROXY: proxies.application(),
+    HARNESS_PROXY: proxies.application(), HARNESS_EXTERNAL_PROFILE: scoped ? '1' : undefined,
     HARNESS_BOOTSTRAP: '1',
     HARNESS_RUNTIME: JSON.stringify(runtimeSettings.current()),
     HARNESS_COMMAND_SANDBOX: !temporary && commandSandbox.mode === CommandMode.Sandbox ? '1' : undefined,
@@ -278,11 +359,14 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
     }
   }
   const mcp = temporary ? undefined : extensions.mcpBootstrap();
-  const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions', ...(mcp?.endpoints ?? [])];
+  const modelProviders = temporary ? undefined : scoped?.modelProviders ?? models.externalProviders();
+  const targets = [selected.env.HARNESS_BASE_URL + '/chat/completions',
+    ...(modelProviders ?? []).map(({ baseURL }) => baseURL + '/chat/completions'), ...(mcp?.endpoints ?? [])];
   const webSearch = temporary ? undefined : webSearchSettings.launch();
   if (webSearch?.search) targets.push(webSearch.search.endpoint);
   if (webSearch?.fetch?.kind === WebFetchMode.Service) targets.push(webSearch.fetch.endpoint);
   const bootstrap = {
+    modelProviders,
     webSearch,
     credentials: mcp?.credentials ?? {},
     mcpCredentials: mcp?.mcpCredentials,
@@ -302,15 +386,76 @@ function spawnHost(selected: NonNullable<ReturnType<ModelProfile['launch']>>, pr
   return child;
 }
 
+type HostMessage = SessionView | Reply | AgentTerminalReply | DeviceJob | ExternalConversationNotification |
+  WebsiteAdmissionRequest | HostStartupMessage | SubtaskViewUpdate | { externalCatalogChanged: true } |
+  import('../shared/plugins/oauth.js').OAuthRequest;
+
+function handleExternalHostMessage(child: ChildProcess, state: HostMessage, binding: ExternalHostBinding | undefined,
+  current: () => boolean) {
+  if ('externalCatalogChanged' in state) {
+    desktopViewer.invalidate();
+    return true;
+  }
+  if ('websiteAdmission' in state) {
+    const decide = (allowed: boolean) => {
+      if (child.connected)
+        child.send({ type: 'websiteAdmission', id: state.websiteAdmission, allowed: allowed && current() } satisfies Command, () => {});
+    };
+    if (current() && chromeWebLaunch) void chromeWebLaunch.admit(state, binding).then(decide, () => decide(false));
+    else decide(false);
+    return true;
+  }
+  if ('externalConversationEvent' in state || 'externalGoalEvent' in state || 'externalWorkspaceEvent' in state) {
+    if ('externalConversationEvent' in state) {
+      chromeConversations?.observe(state, binding);
+      chromeWebLaunch?.observe(state, binding);
+      if (binding) desktopViewer.observe(binding.scope, state);
+    }
+    if ('externalWorkspaceEvent' in state) {
+      chromeConversations?.observeWorkspace(state);
+      desktopViewer.invalidate();
+    }
+    for (const listener of externalReaders) {
+      try { listener(state, binding); } catch { mainLog.warn('ExternalAccess', 'An app-server notification could not be delivered'); }
+    }
+    return true;
+  }
+  if ('mcpTokenRequest' in state) {
+    const send = (access?: import('../shared/plugins/oauth.js').OAuthAccess) => {
+      if (child.connected) child.send({ mcpTokenReply: state.mcpTokenRequest,
+        access: current() ? access : undefined } satisfies import('../shared/plugins/oauth.js').OAuthReply, () => {});
+    };
+    if (current()) void extensions.access(state).then(send, () => send());
+    else send();
+    return true;
+  }
+  if ('deviceJob' in state && (state.source === 'chrome' || state.source === 'external')) {
+    if (state.source === 'chrome' && state.kind === 'browser' && chromeConversations && current())
+      void chromeConversations.browserJob(child, state);
+    else child.send({ type: 'deviceAnswer', id: state.deviceJob,
+      error: { code: 'BROWSER_NOT_DISPATCHED', message: 'This device operation requires an authorized desktop or Chrome page.' } }, () => {});
+    return true;
+  }
+  return false;
+}
+
 function launch() {
   if (closing || host) return;
   const selected = models.launch(layout.harness, runtimeSettings.current().subagentModelId);
   if (!selected) return;
+  const scope = models.partition();
+  const selection = models.scopeSelection();
+  if (scope && selection) void scopeLaunches.remember(scope, selection, !existsSync(resolve(selected.directory, 'active.json')))
+    .catch(() => mainLog.warn('ExternalAccess', 'Could not record the session profile launch settings'));
+  const binding = scope ? { scope, generation: randomUUID() } : undefined;
   const launchedAt = performance.now();
   const elapsed = () => Math.round(performance.now() - launchedAt);
   mainLog.info('Harness', 'Startup requested', { timeoutMs: hostStartupTimeoutMs });
   const child = spawnHost(selected, selected.directory, false);
   host = child;
+  externalHostBinding = binding;
+  let resolveStartup!: (ready: boolean) => void;
+  waitForHost = new Promise<boolean>(resolve => { resolveStartup = resolve; });
   let starting = true;
   let started = false;
   let phase: typeof HostStartupPhase.Modules | HostStartupMessage['startupPhase'] = HostStartupPhase.Modules;
@@ -320,8 +465,10 @@ function launch() {
     mainLog.error('Harness', 'Startup timed out', { phase, elapsedMs: elapsed() });
     child.kill();
   }, hostStartupTimeoutMs);
-  child.on('message', (state: SessionView | Reply | AgentTerminalReply | DeviceJob | HostStartupMessage | SubtaskViewUpdate | import('../shared/plugins/oauth.js').OAuthRequest) => {
+  const current = () => host === child && child.connected && !closing && !switching;
+  child.on('message', (state: HostMessage) => {
     if (host !== child || 'requestId' in state || 'proxyLookup' in state) return;
+    if (handleExternalHostMessage(child, state, binding, current)) return;
     if ('subtaskWatchId' in state) {
       if (!closing && subtaskOwner?.host === child && subtaskOwner.watchId === state.subtaskWatchId &&
           subtaskOwner.sessionId === state.parentId && subtaskOwner.childId === state.childId && !win.isDestroyed())
@@ -340,6 +487,8 @@ function launch() {
       starting = false;
       started = status === Status.Ready || status === Status.Running || status === Status.Stopping;
       clearTimeout(startup);
+      resolveStartup(started);
+      desktopViewer.hostChanged(scope);
       const log = status === Status.Error ? mainLog.error : mainLog.info;
       const failure = status === Status.Error && state.failure &&
         Object.values(HostStartupStep).includes(state.failure.step) && Object.values(HostStartupReason).includes(state.failure.reason)
@@ -347,32 +496,29 @@ function launch() {
       log('Harness', 'Startup completed', { status, phase, elapsedMs: elapsed(), step: failure?.step, reason: failure?.reason });
       return;
     }
-    if ('mcpTokenRequest' in state) {
-      const current = () => host === child && !closing && !switching;
-      const send = (access?: import('../shared/plugins/oauth.js').OAuthAccess) => {
-        if (child.connected) child.send({ mcpTokenReply: state.mcpTokenRequest,
-          access: current() ? access : undefined } satisfies import('../shared/plugins/oauth.js').OAuthReply, () => {});
-      };
-      if (current()) void extensions.access(state).then(send, () => send());
-      else send();
-      return;
-    }
     if ('deviceJob' in state) {
-      if (state.kind === 'drawio' ? availableTools.includes(drawioUpdateTool) :
+      if (!jobs)
+        child.send({ type: 'deviceAnswer', id: state.deviceJob,
+          error: { code: 'BROWSER_NOT_DISPATCHED', message: 'This device operation requires an authorized desktop or Chrome page.' } }, () => {});
+      else if (state.kind === 'drawio' ? availableTools.includes(drawioUpdateTool) :
           state.kind === 'browser' && availableTools.includes(browserToolName)) void jobs.handle(child, state);
       return;
     }
-    jobs.sync(child, state);
+    if (!('status' in state)) return;
+    jobs?.sync(child, state);
     if (!starting && state.status === Status.Ready) started = true;
     forward(withBrand(state));
   });
   child.once('disconnect', () => {
-    if (host === child) jobs.sync();
+    resolveStartup(false);
+    chromeConversations?.hostLost(child);
+    if (host === child) jobs?.sync();
   });
   child.once('error', (error: NodeJS.ErrnoException) => {
     if (host === child) {
       mainLog.error('Harness', 'Process error', { phase, errno: error.errno, uptimeMs: elapsed() });
-      jobs.sync();
+      resolveStartup(false);
+      jobs?.sync();
       forward(offline());
     }
   });
@@ -381,11 +527,14 @@ function launch() {
     const expected = host !== child || closing;
     const log = expected ? mainLog.info : mainLog.warn;
     log('Harness', 'Process exited', { code, signal, phase, uptimeMs: elapsed(), expected });
+    resolveStartup(false);
     if (host !== child) return;
-    jobs.sync();
+    jobs?.sync();
     terminal?.close();
     void side.close();
     host = undefined;
+    externalHostBinding = undefined;
+    desktopViewer.hostChanged(scope);
     forward(offline());
     if (started && !closing) launch();
   });
@@ -398,10 +547,13 @@ async function shutdown() {
   jobs?.sync();
   terminal?.close();
   await side.close();
+  await scopedHosts?.close();
   const child = host;
   if (!child) return;
   subtaskOwner = undefined;
   host = undefined;
+  externalHostBinding = undefined;
+  waitForHost = undefined;
   const done = new Promise<void>(accept => child.once('close', () => accept()));
   const timer = setTimeout(() => child.kill(), 5000);
   try {
@@ -427,6 +579,27 @@ async function connectRenderer() {
   }
 
   proxies.connect(listen, reconfigure);
+  listen(ExternalAccessChannel.Status, () => external?.status());
+  listen(ExternalAccessChannel.Configure, port => external?.configure(port));
+  listen(ExternalAccessChannel.Rotate, () => external?.rotate());
+  listen(ExternalAccessChannel.CopyConfiguration, value => {
+    if (typeof value !== 'string' || !value || value.length > 8192) return false;
+    clipboard.writeText(value);
+    return true;
+  });
+  listen(ExternalAccessChannel.CopyWebSocket, () => {
+    const config = external?.currentWebSocket();
+    if (!config) return false;
+    clipboard.writeText(JSON.stringify(config, null, 2));
+    return true;
+  });
+  listen(ExternalAccessChannel.List, desktopViewer.list);
+  listen(ExternalAccessChannel.MoreOfficial, desktopViewer.moreOfficial);
+  listen(ExternalAccessChannel.Read, desktopViewer.read);
+  listen(ExternalAccessChannel.ReleaseView, desktopViewer.release);
+  listen(ExternalAccessChannel.Preview, desktopViewer.preview);
+  listen(ExternalAccessChannel.OfficialProfile, desktopViewer.officialProfile);
+  listen(ExternalAccessChannel.SelectOfficialProfile, desktopViewer.selectOfficialProfile);
   connectApplication(listen, layout, () => models.launch(layout.harness)?.directory, testing);
   listen(ApplicationChannel.Usage, async (sessionId, days) => {
     const child = host;
@@ -485,14 +658,14 @@ async function connectRenderer() {
   listen(OutboundHeaderPolicyChannel, () => outboundHeaderPolicy.view());
   listen(Channel.ModelProbe, input => models.probe(input, serviceFetch));
   const workspaceFor: BrowserWorkspaceFor = (job, current) => {
-    const workspace = models.workspace;
+    const workspace = activeWorkspace;
     const identity = workspaceIdentity();
     const child = host;
     if (!workspace || !identity || workspaceSession !== job.sessionId || !child?.connected || !jobs.isCurrent(job))
       throw Object.assign(new Error('Select a workspace in the current conversation before using browser file actions.'),
         { code: 'BROWSER_FILE_UNAVAILABLE' });
     const workspaceCurrent = () => !closing && !switching && host === child && child.connected &&
-      workspaceSession === job.sessionId && identity === workspaceIdentity() && models.workspace === workspace;
+      workspaceSession === job.sessionId && identity === workspaceIdentity() && activeWorkspace === workspace;
     return createBrowserWorkspaceFiles({
       workspace, workspaceCurrent,
       current: () => workspaceCurrent() && jobs.isCurrent(job) && current(),
@@ -500,13 +673,26 @@ async function connectRenderer() {
     });
   };
   const recordingOrigins = browserRecordingOrigins(layout.browser);
-  function recordingSession(sessionId: string, current: () => boolean) {
+  function activeHostSession(sessionId: string, current: () => boolean) {
     const child = host;
     const identity = workspaceIdentity();
     if (switching || closing || !child?.connected || !identity || workspaceSession !== sessionId) return;
     return { child, current: () => !switching && !closing && child === host && child.connected &&
       workspaceIdentity() === identity && current() };
   }
+  const messageWebpages = connectMessageWebpages({
+    win, listen, testing, allowed: () => preferences.externalEmbedsAllowed(),
+    prepareProfile: () => browser.prepareProfile(defaultBrowserProfile),
+    proxyCredentials: info => browser.proxyCredentials(info),
+    claim(source) {
+      const session = activeHostSession(source.sessionId, () => true);
+      if (session) return { current: session.current, async verify() {
+        try { await requestReply(session.child, { type: 'webpageEmbedReference', ...source }); return true; }
+        catch { return false; }
+      } };
+    },
+  });
+  resetMessageWebpages = messageWebpages.reset;
   const browser = connectBrowser(win, listen, layout.browser, testing, () => preferences.language(), () => preferences.browserTabLimit(),
     async (sessionId, collect) => {
       const { key, current } = await attachmentDraft(sessionId);
@@ -516,13 +702,13 @@ async function connectRenderer() {
       started: details => control.backgroundNetwork.started(details),
       finished: details => control.backgroundNetwork.finished(details),
     }, workspaceFor, {
-      scope: (sessionId, current) => recordingSession(sessionId, current)?.current,
+      scope: (sessionId, current) => activeHostSession(sessionId, current)?.current,
       workspace(sessionId, current, write) {
-        const workspace = models.workspace;
-        const session = recordingSession(sessionId, current);
+        const workspace = activeWorkspace;
+        const session = activeHostSession(sessionId, current);
         if (!workspace || !session) return;
         const canWrite = () => models.info().execution?.workspaceAccess !== 'read';
-        const valid = () => session.current() && models.workspace === workspace && (!write || canWrite());
+        const valid = () => session.current() && activeWorkspace === workspace && (!write || canWrite());
         const profile = write && models.partition(false);
         const origin = profile && browserRecordingRoot(workspace);
         return { root: workspace, current: valid, files: createBrowserWorkspaceFiles({ workspace, canWrite: canWrite(), current: valid }),
@@ -530,7 +716,7 @@ async function connectRenderer() {
             recordingOrigins.remember({ profile, sessionId, reference }, origin, valid) }) };
       },
       async history(sessionId, messageId, reference, current) {
-        const session = recordingSession(sessionId, current);
+        const session = activeHostSession(sessionId, current);
         const profile = models.partition(false);
         if (!session || !profile) return null;
         const origin = await recordingOrigins.original({ profile, sessionId, reference }, session.current, async () => {
@@ -543,18 +729,20 @@ async function connectRenderer() {
     }, async (workspace, path) => {
       const lease = await files.access(workspace, path);
       return lease?.current() ? lease.file : undefined;
-    });
+    }, messageWebpages.guard);
   const control = connectChromeControl({
     win, listen, embedded: browser, browserDirectory: layout.browser, workspaceFor,
     extensionDirectory: resolve(__dirname, 'chrome-extension'),
     chromeDevToolsEntry: resolve(__dirname, '../node_modules', chromeDevToolsPackageEntry),
     nodePath: hostNode, packaged: app.isPackaged,
     registerNativeHost: !testing && !app.commandLine.hasSwitch('user-data-dir'),
+    discoverAppServer: () => external?.discoverChrome(),
     enabled: () => availableTools.includes(browserToolName),
     maxTabs: () => preferences.browserTabLimit(),
     language: () => preferences.language(),
     withdraw: ticket => jobs.withdraw(ticket),
   });
+  chromeConversations?.setPairing(control.pairForExtension);
   syncBrowser = id => { browser.sync(id); control.sync(id); };
   disposeBrowserControl = async () => {
     try { await control.dispose(); }
@@ -568,15 +756,17 @@ async function connectRenderer() {
     return ui.editorTool(owner.sessionId, name, args, deadline, signal);
   }, () => preferences.language()));
   const confirm = appPermission(win, listen);
-  const files = connectFiles(win, listen, () => models.workspace, workspaceIdentity, () => workspaceSession);
+  const files = connectFiles(win, listen, () => activeWorkspace, workspaceIdentity, () => workspaceSession);
   syncFilesPreview = files.syncPreviewSession;
+  syncFilesWorkspace = files.sync;
   if (!editor) throw new Error('Missing diagram host');
+  const drawingEnabled = () => !closing && drawioAvailable && runtimeSettings.current().mcpAppsEnabled;
   ui = connectMcpUi(win, listen, {
     language: () => preferences.language(),
-    directory: () => models.workspace,
+    directory: () => activeWorkspace,
     owner: () => workspaceSession,
     drawing: editor,
-    drawingEnabled: () => !closing && drawioAvailable && runtimeSettings.current().mcpAppsEnabled,
+    drawingEnabled,
     accessVersion: () => workspaceAppAccess ? workspaceAppAccessVersion : null,
     async load({ sessionId, appId, tool, seq, resultId, file }) {
       const child = host;
@@ -593,26 +783,30 @@ async function connectRenderer() {
       const doc = result.appResult as McpUiDocument;
       return access ? { ...doc, openedFile: openedFileAsset(access, () => workspaceAppAccess && current()) } : doc;
     },
-    async call({ sessionId, appId, tool, seq, file }, server, name, args, signal, lease) {
+    async call({ sessionId, appId, tool, seq, file }, server, name, args, signal, lease, grant) {
       const child = host;
-      const entry = extensions.list().find(item => item.id === appId && item.enabled && item.kind === 'mcp');
+      const bundled = appId === drawioAppId && server === drawioAppServer;
+      const configured = bundled || extensions.list().some(item =>
+        item.id === appId && item.enabled && item.kind === 'mcp' && item.description === server);
       const identity = workspaceIdentity();
       const access = workspaceMcpAccess;
       const current = () => access && access === workspaceMcpAccess &&
         !closing && !switching && !signal.aborted && host === child && child?.connected &&
-        uiOwner === sessionId && workspaceSession === sessionId && identity === workspaceIdentity();
-      if (!lease || !child || !entry || !access || entry.description !== server || !current() ||
-          !await confirm(server, name, args, AbortSignal.any([signal, access.signal])) || !current())
-        throw new Error('App call declined');
-      activeMcpAppCalls++;
-      try {
-        const fileExtension = file && fileAppExtension(file.path);
-        const response = await request(child, { type: 'appCall', sessionId, appId, tool, seq, fileExtension, lease, name, args });
+        uiOwner === sessionId && workspaceSession === sessionId && identity === workspaceIdentity() &&
+        (!bundled || drawingEnabled());
+      if (!lease || !child || !configured || !access || !current()) throw new Error('App call declined');
+      return confirm(server, name, args, AbortSignal.any([signal, access.signal]), async () => {
         if (!current()) throw new Error('App context changed');
-        return response.appResult;
-      } finally {
-        activeMcpAppCalls--;
-      }
+        activeMcpAppCalls++;
+        try {
+          const fileExtension = file && fileAppExtension(file.path);
+          const response = await request(child, { type: 'appCall', sessionId, appId, tool, seq, fileExtension, lease, name, args });
+          if (!current()) throw new Error('App context changed');
+          return response.appResult;
+        } finally {
+          activeMcpAppCalls--;
+        }
+      }, bundled ? grant : undefined);
     },
     async resource({ sessionId, appId, tool, seq, file }, server, operation, signal, lease, resourceGrant) {
       const child = host;
@@ -623,24 +817,27 @@ async function connectRenderer() {
         !closing && !switching && !signal.aborted && host === child && child?.connected &&
         uiOwner === sessionId && workspaceSession === sessionId && identity === workspaceIdentity();
       if (!child || !entry || !access || entry.description !== server || !current()) throw new Error('App resource unavailable');
-      if (operation.method === 'resources/read' && resourceGrant &&
-          (!await confirm(server, operation.method, { uri: operation.uri }, AbortSignal.any([signal, access.signal])) || !current()))
-        throw new Error('App resource declined');
-      activeMcpAppCalls++;
-      try {
-        const fileExtension = file && fileAppExtension(file.path);
-        const response = await request(child, {
-          type: 'appResource', sessionId, appId, tool, seq, fileExtension, lease, request: operation, resourceGrant,
-        });
+      const execute = async () => {
         if (!current()) throw new Error('App context changed');
-        return response.appResult as McpUiResourceResult;
-      } finally {
-        activeMcpAppCalls--;
-      }
+        activeMcpAppCalls++;
+        try {
+          const fileExtension = file && fileAppExtension(file.path);
+          const response = await request(child, {
+            type: 'appResource', sessionId, appId, tool, seq, fileExtension, lease, request: operation, resourceGrant,
+          });
+          if (!current()) throw new Error('App context changed');
+          return response.appResult as McpUiResourceResult;
+        } finally {
+          activeMcpAppCalls--;
+        }
+      };
+      return operation.method === 'resources/read' && resourceGrant
+        ? confirm(server, operation.method, { uri: operation.uri }, AbortSignal.any([signal, access.signal]), execute)
+        : execute();
     },
   });
 
-  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? models.workspace : undefined,
+  terminal = connectTerminal(win, listen, () => !closing && !switching && host?.connected ? activeWorkspace : undefined,
     async (sessionId, action) => {
       const child = host;
       const detaching = action.type === 'detach';
@@ -656,6 +853,7 @@ async function connectRenderer() {
     const pending = attachments.clear();
     detachAttachments = Promise.all([detachAttachments, pending]).then(() => {});
     closeSubtaskView();
+    messageWebpages.reset();
     jobs.sync();
     void side.close();
   }
@@ -697,7 +895,7 @@ async function connectRenderer() {
     if (!directory || switching || !host?.connected || typeof id !== 'string' || !id) throw new Error('Inactive session');
     const state = await request(host, { type: 'read' });
     if (state.sessionId !== id) throw new Error('Inactive session');
-    const ids = new Set(state.sessions?.map(row => row.id));
+    const ids = new Set(state.sessions?.filter(row => !row.source).map(row => row.id));
     for (const draftId of state.draftSessionIds ?? []) ids.add(draftId);
     return sessionGroups(directory, value, ids);
   });
@@ -1229,26 +1427,31 @@ async function connectRenderer() {
     await shutdown();
     extensions.cleanup();
     refreshOutboundHeaderPolicy();
+    forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
     await files.sync();
     if (closing) throw new Error('Closing');
-    forward(models.info().model ? { ...offline(), status: Status.Starting } : offline());
     return launch();
   }
   async function reconfigure(change: () => boolean | Promise<boolean>, afterLaunch?: (child?: ChildProcess) => Promise<void>) {
     if (switching || closing) throw new Error('Cannot configure the model');
     switching = true;
-    const previous = host;
+    const attempted: ChildProcess[] = [];
     try {
-      if (previous?.connected) await request(previous, { type: 'configurationBarrier', locked: true });
+      const scopedChildren = await scopedHosts?.childrenForConfiguration() ?? [];
+      const previous = [host, ...scopedChildren].filter((child): child is ChildProcess => Boolean(child?.connected));
+      for (const child of previous) {
+        attempted.push(child);
+        await request(child, { type: 'configurationBarrier', locked: true }, AbortSignal.timeout(5000));
+      }
       if (!await change()) return modelInfo();
       const child = await restartWorkspaceHost();
       if (afterLaunch) await afterLaunch(child);
       return modelInfo();
     } finally {
-      if (previous?.connected && previous === host) {
-        await request(previous, { type: 'configurationBarrier', locked: false }).catch(() => {});
-      }
+      await Promise.allSettled(attempted.filter(child => child.connected).map(child =>
+        request(child, { type: 'configurationBarrier', locked: false }, AbortSignal.timeout(5000))));
       switching = false;
+      scopedHosts?.resumeRetirement();
     }
   }
   await files.sync();
@@ -1269,7 +1472,10 @@ async function quit(code: number) {
   closing = true;
   extensions?.cancelAuthorization();
   editor?.close();
+  desktopViewer?.close();
   try {
+    await external?.close();
+    await chromeWebLaunch?.close();
     await Promise.all([
       shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(), detachAttachments,
     ]);
@@ -1280,8 +1486,10 @@ async function quit(code: number) {
 
 app.on('before-quit', event => {
   event.preventDefault();
-  if (win && !win.isDestroyed()) win.close();
-  else void quit(0);
+  explicitQuit = true;
+  if (win && !win.isDestroyed()) {
+    try { win.close(); } finally { explicitQuit = false; }
+  } else void quit(0);
 });
 app.on('window-all-closed', () => void quit(0));
 
@@ -1327,12 +1535,25 @@ async function start(test?: DesktopTest) {
   mainLog.info('Desktop', 'Starting', { platform: process.platform, arch: process.arch, electron: process.versions.electron });
   app.setPath('userData', layout.desktop);
   app.setPath('sessionData', layout.desktop);
-  app.on('second-instance', () => {
+  externalOnly = !test && process.argv.includes('--app-server-host');
+  let openRequested = !externalOnly;
+  let initialized = false;
+  let opening: Promise<void> | undefined;
+  const open = () => {
+    externalOnly = false;
+    clearTimeout(externalIdle);
+    openRequested = true;
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
+      return;
     }
+    if (initialized) opening ??= openDesktopWindow(test, evidence);
+  };
+  app.on('second-instance', (_event, argv) => {
+    if (!argv.includes('--app-server-host')) open();
+    void opening?.catch(() => void quit(1));
   });
   await prepareBrowserAuthenticationTransport();
   await app.whenReady();
@@ -1365,6 +1586,137 @@ async function start(test?: DesktopTest) {
   }
   if (test?.live && (!models.info().model || !isLoopback(models.info().baseURL)))
     throw new Error('Live tests require a configured local model');
+  const catalog = new ProductSessionCatalog(resolve(layout.harness, 'profiles'));
+  scopeLaunches = new ProductScopeLaunchStore(layout.settings);
+  desktopViewer = desktopConversations({
+    catalog, profileSetting: resolve(layout.settings, 'external-session-profile.json'),
+    defaultOfficialHome: test ? resolve(layout.root, 'official-dsh') : resolve(process.env.DSH_HOME || resolve(app.getPath('home'), '.dsh')),
+    node: hostNode, activeScope: () => models.partition(),
+    request(scope, source, action) {
+      const owner = externalBinding(scope);
+      return owner ? externalCommand({ type: 'externalConversation', clientId: desktopReader, source, action }, owner)
+        : Promise.resolve({ ok: false, code: 'unavailable' });
+    },
+    async chooseProfile(path) {
+      const selected = await dialog.showOpenDialog(win, {
+        defaultPath: path, properties: ['openDirectory', 'dontAddToRecent'],
+      });
+      return selected.canceled ? undefined : selected.filePaths[0];
+    },
+    update(value) {
+      if (!closing && win && !win.isDestroyed()) win.webContents.send(ExternalAccessChannel.Update, value);
+    },
+  });
+  const chromeWorkspaceHistory = await loadWorkspaceHistory(layout.settings, defaultWorkspace, 'chrome-workspaces.json');
+  const chrome = chromeConversationOperations({
+    window: () => win, workspace: () => models.workspace,
+    hostProcess: owner => {
+      const child = externalHost(owner)?.child;
+      return !closing && child?.connected ? child : undefined;
+    },
+    selectRecentWorkspace: path => chromeWorkspaceHistory.select(path),
+    rememberWorkspace: path => chromeWorkspaceHistory.remember(path),
+  });
+  chromeConversations = chrome;
+  const webLaunch = createChromeWebLaunch({ file: resolve(layout.browser, 'website-conversations.json') });
+  chromeWebLaunch = webLaunch;
+  scopedHosts = externalProfileHosts({
+    enabled: () => !closing && !switching,
+    async load(scope, allowReplacement) {
+      const home = await catalog.home(scope);
+      const original = await scopeLaunches.readAuthority(scope);
+      if (!home || !original || scope === models.partition()) return;
+      const subagentModelId = runtimeSettings.current().subagentModelId;
+      const selected = models.launchForScope(layout.harness, scope, original.selection, subagentModelId);
+      if (selected) return { ...selected, directory: home };
+      if (!allowReplacement) return;
+      const replacement = models.launchForReplacement(layout.harness, scope, original.selection, subagentModelId);
+      if (replacement) return {
+        ...replacement, directory: home,
+        env: { ...replacement.env,
+          HARNESS_REPLACEMENT_WORKSPACE_IDENTITY: original.workspace ? JSON.stringify(original.workspace) : undefined },
+      };
+    },
+    spawn: selected => spawnHost(selected, selected.directory, false, selected),
+    async barrier(child) {
+      const signal = AbortSignal.timeout(5000);
+      try {
+        await request(child, { type: 'configurationBarrier', locked: true }, signal);
+        return true;
+      } catch {
+        if (signal.aborted && child.connected) child.send({ type: 'configurationBarrier', locked: false } satisfies Command, () => {});
+        return false;
+      }
+    },
+    message(child, owner, input) {
+      if (!input || typeof input !== 'object' || 'requestId' in input || 'proxyLookup' in input) return;
+      const current = () => !closing && !switching && externalHost(owner)?.child === child;
+      handleExternalHostMessage(child, input as HostMessage, owner, current);
+    },
+    changed: scope => desktopViewer.hostChanged(scope),
+    disconnected: child => chrome.hostLost(child),
+    startupTimeout: hostStartupTimeoutMs,
+  });
+  let archivedReader: NativeSessionReader | undefined;
+  const scopedConversations = partitionedConversations({ catalog, command: externalCommand,
+    binding: externalBinding, configuredScope: () => models.partition(),
+    open: (scope, allowReplacement) => scopedHosts?.open(scope, allowReplacement) ?? Promise.resolve(undefined),
+    replacement: owner => scopedHosts?.owner(owner)?.replacement === true,
+    async replacementModel(scope, requested) {
+      const selection = await scopeLaunches.read(scope);
+      return selection && models.replacementModel(selection, requested);
+    },
+    native() {
+      const executable = hostNode();
+      if (!executable) throw new Error('Native session reader is unavailable.');
+      return archivedReader ??= new NativeSessionReader(executable);
+    },
+  });
+  external = externalAccess({
+    backend: {
+      command: scopedConversations.command,
+      binding: externalBinding,
+      retain: owner => scopedHosts?.retain(owner) ?? (() => {}),
+      subscribe(listener) {
+        externalReaders.add(listener);
+        return () => externalReaders.delete(listener);
+      },
+      models: owner => owner && !sameConversationBinding(externalHostBinding, owner)
+        ? scopedHosts?.owner(owner)?.models ?? [] : models.externalModels(),
+      async replacementModels(scope) {
+        const selection = await scopeLaunches.read(scope);
+        return selection ? models.replacementModels(selection) : [];
+      },
+    },
+    home: app.getPath('home'), settings: layout.settings, chromeOrigin: chromeExtensionOrigin,
+    launcher: process.platform === 'win32' ? resolve(app.isPackaged ? resolve(process.execPath, '..') : __dirname,
+      PRODUCT_NAME.toLowerCase() + '-cli.exe') : undefined,
+    chromeBinding: {
+      chrome: peer => ({ ...chrome.operations(peer), ...webLaunch.operations(peer) }),
+      recentChromeWorkspaces: () => chromeWorkspaceHistory.list(),
+      prepareChromeSend: chrome.prepare, prepareChromeCreate: chrome.prepareCreate,
+      extractChromeDocuments(files, signal) {
+        const python = pythonRuntime(app.isPackaged, {});
+        if (!python) throw new Error('The packaged document reader is unavailable.');
+        return extractChromeDocuments(files, { pythonExecutable: python.executable,
+          parserPath: resolve(__dirname, 'chrome-document-parser.py'), signal });
+      },
+    },
+    clientsChanged: updateExternalIdle, warning: message => mainLog.warn('ExternalAccess', message),
+  });
+  await external.start();
+  initialized = true;
+  if (openRequested) {
+    open();
+    await opening;
+  } else {
+    launch();
+    updateExternalIdle();
+  }
+}
+
+async function openDesktopWindow(test: DesktopTest | undefined, evidence: string) {
+  await external?.startChrome();
   const windowsChrome = process.platform === 'win32' ? {
     frame: false, titleBarStyle: 'hidden' as const, backgroundColor: windowBackground(await preferences.read()),
   } : {};
@@ -1384,6 +1736,12 @@ async function start(test?: DesktopTest) {
     if (closing || testing) return;
     if (!confirmDiscardDrawings()) {
       event.preventDefault();
+      return;
+    }
+    if (!explicitQuit && external?.hasClients() && !pendingExecution) {
+      event.preventDefault();
+      externalOnly = true;
+      win.hide();
       return;
     }
     if (!pendingExecution) return;
@@ -1449,7 +1807,7 @@ export function runDesktop(test?: DesktopTest) {
   void start(test).catch(error => {
     mainLog.error('Desktop', test ? 'Verification failed' : 'Startup failed', { reason: error instanceof DataLayoutError ? 'data-layout' :
       error instanceof OutboundHeaderLoadError ? 'outbound-headers' : error instanceof ProxyLoadError ? 'proxy' : 'initialization' });
-    if (test) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
+    if (test || process.argv.includes('--app-server-host')) console.error('[DesktopVerify] ' + JSON.stringify(String(error)));
     else if (error instanceof DataLayoutError) dialog.showErrorBox(PRODUCT_NAME,
       '无法准备数据目录。请检查目录和写入权限。\n' +
       'Could not prepare app data. Check the directory and write permissions.\n' +

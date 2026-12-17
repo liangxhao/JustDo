@@ -2,7 +2,7 @@ import { memo, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, 
 import { ArrowDownIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
-import { type MessageHistoryAction, type SessionView, SessionSubtaskStatus, Status } from '@shared/protocol.js';
+import { type AttachmentPreview, type MessageHistoryAction, type SessionView, SessionSubtaskStatus, Status } from '@shared/protocol.js';
 import { AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
 import { drawioUpdateTool } from '../../../../../../plugins/extensions/drawio/contracts.js';
@@ -93,7 +93,7 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
 }
 
 const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
-  onOpenDelivery, onDragDelivery, apps, canOpenApp, model }: {
+  onOpenDelivery, onDragDelivery, apps, canOpenApp, model, previewAttachment }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
@@ -104,6 +104,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   apps?: Snapshot['apps'];
   canOpenApp: boolean;
   model?: string;
+  previewAttachment?: (sessionId: string, messageId: string | number, index: number) => Promise<AttachmentPreview>;
 }) {
   const { user, rows } = turn;
   const language = useLanguage();
@@ -156,7 +157,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                     <Markdown className="chat-message-text" text={userText} userMessage onReference={onReference} />
                     <CopyButton text={userText} floating />
                   </>}
-                  {!!user.attachments?.length && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
+                  {!!user.attachments?.length && <AttachmentList sessionId={sessionId} messageId={user.id}
+                    files={user.attachments} previewAttachment={previewAttachment} />}
                 </div>}
                 <Attribution user row={user} userActions={canChangeUser &&
                   <UserMessageActions edit={() => setEditing(true)} remove={() => setConfirmDelete(true)} />} />
@@ -186,13 +188,15 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   );
 });
 
-export function Conversation({ state, onHistory, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model }: {
+export function Conversation({ state, onHistory, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model,
+  previewAttachment }: {
   state: SessionView; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
   historyWaiting?: boolean;
-  variant?: 'main' | 'side' | 'subtask'; model?: string;
+  variant?: 'main' | 'side' | 'subtask' | 'external'; model?: string;
   onReference?(reference: Reference): void;
   onDragDelivery?: DragDelivery;
   onSummary?: { openTab(tab: SummaryTab): void; openFile(path: string): void };
+  previewAttachment?: (sessionId: string, messageId: string | number, index: number) => Promise<AttachmentPreview>;
 }) {
   const zh = useLanguage() === 'zh';
   const workspace = useContext(FileScope);
@@ -262,7 +266,8 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
               apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
               stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
-              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
+              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model}
+              previewAttachment={previewAttachment} />
           ))}
         </ToolDiffModeProvider></ProcessMode.Provider></div>
       </div>

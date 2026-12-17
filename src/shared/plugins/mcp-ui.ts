@@ -22,6 +22,7 @@ export interface McpUiTarget {
 export interface McpUiDocument {
   server: string;
   callable: string[];
+  whileOpenTools?: readonly string[];
   tools?: McpUiTool[];
   resourceUri?: string;
   lease?: string;

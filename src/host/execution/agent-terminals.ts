@@ -63,11 +63,12 @@ export async function mountAgentTerminals(ctx: Context, sandbox: boolean, approv
       : name === 'terminal_signal' ? `Send ${args.signal} to terminal ${label}`
       : `Close terminal ${label}`;
     if (Buffer.byteLength(description) > maxInputBytes) throw new HarnessError('Terminal input is too large.', 'WORKSPACE_PREVIEW_LIMIT');
-    const directory = () => ctx.fs.resolve(args.cwd ?? '.', { cwd: ctx.workingDirectory.get(agent.session), signal });
+    const workspace = ctx.workingDirectory.get(agent.session);
+    const directory = () => ctx.fs.resolve(args.cwd ?? '.', { cwd: workspace, signal });
     const target = open ? await directory() : undefined;
-    const folder = target ? ctx.fs.processPath(target) : root;
+    const folder = target ? ctx.fs.processPath(target) : workspace;
     const identity = target && await directoryIdentity(folder);
-    const allowed = await approve(relative(root, folder) || '.', description, signal, 'command', undefined, undefined, args.run_in_background);
+    const allowed = await approve(relative(workspace, folder) || '.', description, signal, 'command', undefined, undefined, args.run_in_background);
     signal.throwIfAborted();
     if (!allowed) throw new HarnessError('Action declined. Wait for a new user request.', 'WORKSPACE_APPROVAL_DECLINED');
     if (target && (target.targetKey !== (await directory()).targetKey || identity !== await directoryIdentity(folder))) {

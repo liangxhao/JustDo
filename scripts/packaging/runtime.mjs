@@ -22,7 +22,7 @@ function installation(name, parent) {
 // Renderer dependencies are bundled. Discover the imports used by the separate Node entries.
 export async function hostPackages(app) {
   const { metafile } = await build({
-    entryPoints: ['host.mjs', 'sandbox-check.mjs', 'browser-script-worker.mjs'].map(file => resolve(app, 'dist', file)),
+    entryPoints: ['host.mjs', 'sandbox-check.mjs', 'browser-script-worker.mjs', 'official-sessions.mjs'].map(file => resolve(app, 'dist', file)),
     outdir: resolve(app, 'dist'), bundle: true, packages: 'external', metafile: true,
     format: 'esm', platform: 'node', write: false,
   });

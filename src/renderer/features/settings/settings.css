@@ -148,3 +148,10 @@
 @media (min-width: 1024px) {
   .settings-scroll[data-page=model] { padding: 48px; }
 }
+
+.language-model-editor-modal .external-access-image-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.language-model-editor-modal .external-access-image-input input { width: auto; }

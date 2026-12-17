@@ -9,7 +9,10 @@ import { BackgroundChannel } from '../../shared/cowork/background.js';
 import { PresetChannel } from '../../shared/cowork/presets.js';
 import { ScheduleChannel, ScheduleResultChannel } from '../../shared/cowork/schedules.js';
 import { ProxyChannel } from '../../shared/network/proxy.js';
+import { ExternalAccessChannel } from '../../shared/app/external-access.js';
+import type { ExternalViewerUpdate } from '../../shared/app/external-access.js';
 import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../../shared/browser/browser-link.js';
+import { MessageWebpageChannel } from '../../shared/browser/message-webpages.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
 import { browser } from './browser.js';
 import { files } from './files.js';
@@ -29,6 +32,30 @@ const api: Window['harness'] = {
     stop: kind => ipcRenderer.invoke(Channel.SpeechStop, kind),
   },
   browser, files, terminal,
+  messageWebpages: {
+    open: source => ipcRenderer.invoke(MessageWebpageChannel.Open, source),
+    layout: (id, bounds) => ipcRenderer.invoke(MessageWebpageChannel.Layout, id, bounds),
+    close: id => ipcRenderer.invoke(MessageWebpageChannel.Close, id),
+  },
+  externalAccess: {
+    status: () => ipcRenderer.invoke(ExternalAccessChannel.Status),
+    configure: port => ipcRenderer.invoke(ExternalAccessChannel.Configure, port),
+    rotate: () => ipcRenderer.invoke(ExternalAccessChannel.Rotate),
+    copyConfiguration: value => ipcRenderer.invoke(ExternalAccessChannel.CopyConfiguration, value),
+    copyWebSocket: () => ipcRenderer.invoke(ExternalAccessChannel.CopyWebSocket),
+    list: () => ipcRenderer.invoke(ExternalAccessChannel.List),
+    moreOfficial: () => ipcRenderer.invoke(ExternalAccessChannel.MoreOfficial),
+    read: ref => ipcRenderer.invoke(ExternalAccessChannel.Read, ref),
+    releaseView: ref => { void ipcRenderer.invoke(ExternalAccessChannel.ReleaseView, ref).catch(() => {}); },
+    subscribe(listener) {
+      const receive = (_event: Electron.IpcRendererEvent, update: ExternalViewerUpdate) => listener(update);
+      ipcRenderer.on(ExternalAccessChannel.Update, receive);
+      return () => ipcRenderer.off(ExternalAccessChannel.Update, receive);
+    },
+    preview: (ref, messageId, index) => ipcRenderer.invoke(ExternalAccessChannel.Preview, { ref, messageId, index }),
+    officialProfile: () => ipcRenderer.invoke(ExternalAccessChannel.OfficialProfile),
+    selectOfficialProfile: reset => ipcRenderer.invoke(ExternalAccessChannel.SelectOfficialProfile, reset),
+  },
   openSystemBrowserLink: url => ipcRenderer.invoke(BrowserLinkChannel, url),
   openChromeBrowserLink: url => ipcRenderer.invoke(ChromeBrowserLinkChannel, url),
   mcpUi,
@@ -54,7 +81,7 @@ const api: Window['harness'] = {
     ipcRenderer.on(Channel.AppPermission, receive);
     return () => ipcRenderer.removeListener(Channel.AppPermission, receive);
   },
-  decideApp: (id, allow) => ipcRenderer.invoke(Channel.AppDecision, id, allow),
+  decideApp: (id, decision) => ipcRenderer.invoke(Channel.AppDecision, id, decision),
   side: (id, action, value) => ipcRenderer.invoke(Channel.Side, { id, action, value }),
   watchSide(listener) {
     const receive = (_event: Electron.IpcRendererEvent, id: string, state: Snapshot) => listener(id, state);

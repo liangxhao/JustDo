@@ -13,6 +13,8 @@ import { GroupHeader } from '@/features/cowork/components/sessions/group-header'
 import { SessionMenu, type SessionMenuAction } from '@/features/cowork/components/sessions/session-menu';
 import { SessionDeleteDialog, SessionDialog, type SessionDialogKind } from '@/features/cowork/components/sessions/session-dialog';
 import { useToast } from './toast-context';
+import { externalViewerKey, type ExternalViewerThread } from '@shared/app/external-access.js';
+import { Status } from '@shared/protocol.js';
 import './sidebar.css';
 
 const labels = {
@@ -27,6 +29,7 @@ const labels = {
     resize: '调整会话列表宽度', recent: '最近对话', search: '搜索对话', empty: '没有匹配的对话',
     archive: '归档对话', restore: '取消归档', unread: '标为未读', read: '标为已读', unreadStatus: '未读', archived: '已归档',
     working: '运行中', busy: '请先等待当前回复结束或点击停止。', newChat: '新对话',
+    external: '外部会话', noSessions: '暂无会话',
   },
   en: {
     groups: 'Chat groups', add: 'New group', move: 'Move to group', none: 'Ungrouped', time: 'Group by time',
@@ -40,6 +43,7 @@ const labels = {
     resize: 'Resize chat list', recent: 'Recent chats', search: 'Search chats', empty: 'No matching chats',
     archive: 'Archive conversation', restore: 'Unarchive', unread: 'Mark as unread', read: 'Mark as read', unreadStatus: 'Unread', archived: 'Archived',
     working: 'Running', busy: 'Wait for a reply or stop it first.', newChat: 'New chat',
+    external: 'External conversations', noSessions: 'No conversations',
   },
 };
 
@@ -61,6 +65,9 @@ interface SidebarProps {
   onDelete(ids: string[]): void;
   sessionId: string;
   sessions: Rows;
+  externalRows: ExternalViewerThread[];
+  viewedExternal?: ExternalViewerThread;
+  officialMore: boolean;
   locked: boolean;
   navigationLocked?: boolean;
   busy: boolean;
@@ -70,6 +77,9 @@ interface SidebarProps {
   onSettings(): void;
   onNew(): void;
   onSelect(id: string, hit?: { messageId: string; query: string }): void;
+  onExternalSelect(row: ExternalViewerThread): void;
+  onExternalRefresh(): void;
+  onOfficialMore(): void;
 }
 
 function dayIndex(timestamp: number) {
@@ -103,9 +113,10 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
 }
 
 export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
-  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete }: SidebarProps) {
+  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, externalRows, viewedExternal,
+  onExternalSelect, onExternalRefresh, officialMore, onOfficialMore }: SidebarProps) {
   const showToast = useToast();
-  const home = page === 'chat';
+  const home = page === 'chat' || page === 'external';
   const { shortcuts, showArchivedSessions } = usePreferences();
   const searchKey = shortcuts.search ?? defaultShortcuts.search;
   const newKey = shortcuts.newChat ?? defaultShortcuts.newChat;
@@ -123,7 +134,7 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState<string>();
   const [groupDrop, setGroupDrop] = useState<string>();
-  const [folded, setFolded] = useState<string[]>([]);
+  const [folded, setFolded] = useState<string[]>(['chrome', 'external']);
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [selection, setSelection] = useState<string[]>();
   const [byFolder, setByFolder] = useState(() => localStorage.getItem('sidebar.groupBy') === 'workspace');
@@ -182,13 +193,13 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
     }).catch(() => { if (!stale) setError(true); });
     return () => { stale = true; };
   }, [sessionId, active, workspacePending]);
-  const term = finding && active && home && !collapsed ? query.trim() : '';
+  const term = finding && home && !collapsed ? query.trim() : '';
   useEffect(() => {
-    if (finding && (!active || !search.current?.open)) closeSearch();
-  }, [active, finding, home, collapsed, viewport]);
+    if (finding && (!home || collapsed || !search.current?.open)) closeSearch();
+  }, [finding, home, collapsed, viewport]);
   useEffect(() => {
     setHits(undefined);
-    if (!term) return;
+    if (!term || !sessionId) return;
     let stale = false;
     const timer = setTimeout(() => {
       void window.harness.search(sessionId, term).then(rows => {
@@ -250,6 +261,7 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
     });
   }
   function move(id: string, destination: string) {
+    if (!sessions.some(row => row.id === id && !row.source)) return;
     save(groups.map(group => ({ ...group, members: group.id === destination ?
       [...new Set([...group.members, id])] : group.members.filter(item => item !== id) })));
   }
@@ -300,8 +312,10 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   const buckets = new Map<string, Rows>();
   for (const row of sessions) {
     if (row.archived && !showArchivedSessions) continue;
+    if (row.source === 'chrome' && !row.archived && externalRows.some(item =>
+      item.source === 'chrome' && item.inCurrentScope && item.id === row.id && !item.canContinue)) continue;
     const age = today - dayIndex(row.updatedAt);
-    const key = assigned.get(row.id) ?? (row.pinned ? 'pin' : byFolder ? 'folder' :
+    const key = row.source === 'chrome' ? 'chrome' : assigned.get(row.id) ?? (row.pinned ? 'pin' : byFolder ? 'folder' :
       String(age <= 0 ? 0 : age === 1 ? 1 : age <= 7 ? 2 : age <= 30 ? 3 : 4));
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key)!.push(row);
@@ -311,14 +325,24 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   const listed: string[] = [];
   function section(key: string, name: string, group?: ChatGroup, groupIndex = -1) {
     const rows = buckets.get(key) ?? [];
-    if (!rows.length && !group) return null;
+    const sourceGroup = key === 'external' || key === 'chrome';
+    const readOnly = sourceGroup ? externalRows.filter(row => (!row.archived || showArchivedSessions) &&
+      (key === 'external' ? row.source !== 'chrome' :
+        row.source === 'chrome' && !(row.canContinue && rows.some(candidate => candidate.id === row.id)))) : [];
+    if (!rows.length && !group && !sourceGroup) return null;
     const open = !folded.includes(key);
-    const limit = limits[key] ?? 30;
+    const pageSize = sourceGroup ? 20 : 30;
+    const limit = limits[key] ?? pageSize;
     const shown = open ? rows.slice(0, limit) : [];
+    const shownReadOnly = open ? readOnly.slice(0, limit - shown.length) : [];
     listed.push(...shown.map(row => row.id));
-    const toggleGroup = () => setFolded(current => open ? [...current, key] : current.filter(id => id !== key));
-    const editable = !!loaded && loaded === sessionId && !selection;
-    return <section key={key} className="chat-section" data-session-group={group?.id}
+    const toggleGroup = () => {
+      if (!open && sourceGroup) onExternalRefresh();
+      setFolded(current => open ? [...current, key] : current.filter(id => id !== key));
+    };
+    const editable = !sourceGroup && !!loaded && loaded === sessionId && !selection;
+    const count = rows.length + readOnly.length;
+    return <section key={key} className="chat-section" data-session-group={group?.id} data-source-group={sourceGroup ? key : undefined}
       data-group-drop={group && groupDrop === key ? '' : undefined}
       onDragOver={event => {
         const session = event.dataTransfer.types.includes(sessionDrag);
@@ -357,15 +381,18 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
           <ChevronRightIcon />
           {key === 'folder' && <FolderOpenIcon />}
           <span title={key === 'folder' ? folder : name}>{name}</span>
-          <small>{rows.length}</small>
+          <small>{count}</small>
         </button>
       </div>}
       {open && <div className={group ? 'session-group-panel' : undefined}>
         {shown.map(row => {
-          const selected = row.id === sessionId;
+          const selected = key === 'chrome' && viewedExternal?.source === 'chrome'
+            ? viewedExternal.id === row.id && viewedExternal.canContinue : page === 'chat' && row.id === sessionId;
+          const canReadChrome = row.source === 'chrome' && (row.running || externalRows.some(item =>
+            item.id === row.id && item.source === 'chrome' && item.canContinue));
           const date = new Date(row.updatedAt);
           const editingTitle = !locked && renaming?.owner === sessionId && renaming.id === row.id;
-          return <div className="session-item" key={row.id} draggable={!locked && !selection && !editingTitle && !row.archived}
+          return <div className="session-item" key={row.id} draggable={!row.source && !locked && !selection && !editingTitle && !row.archived}
             onDragStart={event => {
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData(sessionDrag, row.id);
@@ -386,8 +413,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
                 document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(row.id)}"]`)?.focus({ preventScroll: true });
               });
               if (title && title !== row.title) onManage(row.id, { type: 'rename', title });
-            }} /> : <button data-session-id={row.id} disabled={locked && !busy} aria-current={selected ? 'page' : undefined}
-              aria-disabled={(navigationLocked || row.archived) || undefined}
+            }} /> : <button data-session-id={row.id} disabled={locked && !busy && !canReadChrome} aria-current={selected ? 'page' : undefined}
+              aria-disabled={((navigationLocked && !canReadChrome) || row.archived) || undefined}
               onKeyDown={event => {
                 if (selection || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
                 event.preventDefault();
@@ -395,9 +422,9 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
               }}
               title={busy ? t.busy : (row.title || t.newChat) + ' · ' + date.toLocaleString(language)} onClick={() => {
                 setMenu(undefined);
-                if (navigationLocked) return;
+                if (navigationLocked && !canReadChrome) return;
                 if (selection) toggle(row.id);
-                else if (!selected && !row.archived) onSelect(row.id);
+                else if (!selection && !row.archived && (!selected || page === 'external')) onSelect(row.id);
               }}>
               <span>{row.title || t.newChat}</span>
               {((selected && busy) || row.running) && <i aria-label={t.working} />}
@@ -406,7 +433,24 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
             </button>}
           </div>;
         })}
-        {rows.length > limit && <button onClick={() => setLimits({ ...limits, [key]: limit + 30 })}>{t.moreRows}</button>}
+        {shownReadOnly.map(row => {
+          const id = externalViewerKey(row);
+          const selected = viewedExternal && externalViewerKey(viewedExternal) === id;
+          return <div className="session-item" key={id}>
+            <button type="button" data-external-session={id} aria-current={selected ? 'page' : undefined}
+              title={(row.title || t.newChat) + ' · ' + new Date(row.updatedAt).toLocaleString(language)}
+              onClick={() => onExternalSelect(row)}>
+              <span>{row.title || t.newChat}</span>
+              {(row.status === Status.Running || row.status === Status.Stopping) && <i aria-label={t.working} />}
+              {row.archived && <small className="session-archived">{t.archived}</small>}
+            </button>
+          </div>;
+        })}
+        {sourceGroup && !count && <p className="source-group-empty">{t.noSessions}</p>}
+        {(count > limit || (key === 'external' && officialMore)) && <button onClick={() => {
+          if (key === 'external' && count <= limit) onOfficialMore();
+          setLimits(current => ({ ...current, [key]: limit + pageSize }));
+        }}>{t.moreRows}</button>}
       </div>}
     </section>;
   }
@@ -417,6 +461,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   const selected = listed.filter(id => selection?.includes(id));
   const removedGroup = groups.find(group => group.id === deletingGroup);
   const searchable = new Map((finding ? sessions : []).map(row => [row.id, row]));
+  const externalMatches = term ? externalRows.filter(row => !row.archived && !row.canContinue &&
+    row.title.toLocaleLowerCase(language).includes(term.toLocaleLowerCase(language))) : [];
   const results = new Map<string, SessionMatch>();
   if (finding) {
     const queryText = term.trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
@@ -443,9 +489,14 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   }
   return <>
     <Rail scheduleBadge={scheduleBadge} visible={visible} page={page} onHome={() => {
-      setCollapsed(home && !collapsed);
+      setCollapsed(page === 'chat' && !collapsed);
       onPage('chat');
-    }} onPlugins={() => onPage('plugins')} onSchedules={() => onPage('schedules')} onSettings={onSettings} />
+    }} onPlugins={() => onPage('plugins')} onSchedules={() => onPage('schedules')} onExternal={() => {
+      setCollapsed(false);
+      setFolded(current => current.filter(key => key !== 'external'));
+      onExternalRefresh();
+      onPage('external');
+    }} onSettings={onSettings} />
     {visible && <aside id="session-list" style={{ width }}>
       <div role="separator" tabIndex={0} aria-label={t.resize} aria-orientation="vertical"
         aria-valuenow={width} aria-valuemin={minWidth} aria-valuemax={maxWidth}
@@ -494,6 +545,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
         </div>
         {custom}
         {pinned}
+        {section('chrome', 'Chrome')}
+        {section('external', t.external)}
         <div className="list-heading session-history-heading"
           onDragOver={event => event.preventDefault()}
           onDrop={event => {
@@ -520,6 +573,10 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
           event.preventDefault();
           const first = [...results.values()].find(hit => openable(hit.id));
           if (first) openResult(first);
+          else if (externalMatches[0]) {
+            closeSearch();
+            onExternalSelect(externalMatches[0]);
+          }
         }}>
           <label className="search"><MagnifyingGlassIcon />
             <input id="session-search" type="search" value={query} placeholder={t.search} aria-label={t.search}
@@ -530,7 +587,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
           </label>
           <button type="button" onClick={closeSearch}>{t.cancel}</button>
         </form>
-        {!results.size ? <p>{term && !hits ? t.searching : t.empty}</p> : [...results.values()].map(hit => {
+        {!results.size && !externalMatches.length && <p>{term && sessionId && !hits ? t.searching : t.empty}</p>}
+        {[...results.values()].map(hit => {
           const row = searchable.get(hit.id)!;
           return <button type="button" className="search-hit" key={hit.id} disabled={locked}
             onClick={() => {
@@ -540,6 +598,10 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
             {row.title || t.newChat}<small>{row.archived ? t.archived + ' · ' + t.restore : hit.snippet}</small>
           </button>;
         })}
+        {externalMatches.map(row => <button type="button" className="search-hit" key={externalViewerKey(row)}
+          onClick={() => { closeSearch(); onExternalSelect(row); }}>
+          {row.title || t.newChat}<small>{row.source === 'chrome' ? 'Chrome' : t.external}</small>
+        </button>)}
       </dialog>
       {creatingGroup && loaded === sessionId && <CreateGroupDialog colors={groups.map(group => group.color)}
         onDismiss={() => {
@@ -568,7 +630,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
         labels={{ ...t, pin: menuRow.pinned ? t.unpin : t.pinChat, archive: menuRow.archived ? t.restore : t.archive,
           unread: menuRow.unread ? t.read : t.unread }} pinned={!!menuRow.pinned}
         hidden={menuRow.archived ? ['unread', 'pin', 'duplicate'] : undefined}
-        groups={!locked && loaded === sessionId ? groups : []} groupId={assigned.get(menuRow.id)}
+        groups={!menuRow.source && !locked && loaded === sessionId ? groups : []}
+        groupId={menuRow.source ? undefined : assigned.get(menuRow.id)}
         disabled={locked ? { batch: t.busy, pin: t.busy, rename: t.busy, export: t.busy, duplicate: t.busy, delete: t.busy, archive: t.busy, unread: t.busy } : undefined}
         onDismiss={() => setMenu(undefined)} onAction={type => action(menu, menuRow, type)}
         onMove={id => {

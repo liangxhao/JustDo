@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { shell, type BrowserWindow } from 'electron';
+import { clipboard, shell, type BrowserWindow } from 'electron';
 
-import { BrowserChannel } from '../../../shared/browser/browser.js';
+import { BrowserChannel, chromeSetupAddresses } from '../../../shared/browser/browser.js';
 import { chromeExtensionOrigin, createChromeConnector } from '../../chrome/chromeConnector.js';
-import { launchChrome } from '../../chrome/chrome-launch.js';
+import { focusRunningChrome, launchChrome } from '../../chrome/chrome-launch.js';
+import { inspectChromeCdp } from '../../chrome/chrome-setup.js';
 import { createDailyChromeBrowser } from '../../chrome/dailyChromeBrowser.js';
 import { chromeNativeMessaging } from '../../chrome/native-messaging.js';
 import { mainLog } from '../../core/logging/logger.js';
@@ -33,6 +34,7 @@ export function connectChromeControl(options: {
   nodePath(): string | undefined;
   packaged: boolean;
   registerNativeHost: boolean;
+  discoverAppServer?(): string | undefined;
   language(): string;
   maxTabs(): number;
   enabled(): boolean;
@@ -69,6 +71,7 @@ export function connectChromeControl(options: {
   const native = chromeNativeMessaging({
     directory: options.browserDirectory, executable: resolve(extensionDirectory, '../chrome-native/BrowserControlHost.exe'),
     origin: chromeExtensionOrigin, packaged: options.packaged, permitted: options.registerNativeHost,
+    discoverAppServer: options.discoverAppServer,
     async issuePairing() {
       if (!autoPair || disposed) throw new Error('Automatic Chrome pairing is off.');
       return chrome.startPairing(true);
@@ -104,9 +107,9 @@ export function connectChromeControl(options: {
     changed,
   });
 
-  if (preferAutoPair && native.supported) {
-    settings = native.enable().then(() => { autoPair = true; changed(); }).catch(() => {
-      mainLog.warn('BrowserControl', 'Could not start automatic Chrome pairing');
+  if (native.supported && (preferAutoPair || options.discoverAppServer)) {
+    settings = native.enable().then(() => { autoPair = preferAutoPair; changed(); }).catch(() => {
+      mainLog.warn('BrowserControl', 'Could not start Chrome discovery');
     });
   }
 
@@ -142,13 +145,13 @@ export function connectChromeControl(options: {
     return configure(async () => {
       const previous = autoPair;
       if (value) await native.enable();
-      else await native.disable();
+      else if (!options.discoverAppServer) await native.disable();
       try {
         await writeDocument(preference, JSON.stringify({ embeddedAllowed: allowEmbedded, autoPair: value }));
       } catch (error) {
         if (value !== previous) {
           if (previous) await native.enable();
-          else await native.disable();
+          else if (!options.discoverAppServer) await native.disable();
         }
         throw error;
       }
@@ -158,6 +161,10 @@ export function connectChromeControl(options: {
   });
   listen(BrowserChannel.ControlPair, async () => {
     return chrome.startPairing();
+  });
+  listen(BrowserChannel.ControlCopyPairing, async () => {
+    const { endpoint, code } = await chrome.startPairing();
+    clipboard.writeText(endpoint + '/' + code);
   });
   listen(BrowserChannel.ControlReveal, async () => {
     if (!existsSync(manifest)) return false;
@@ -171,11 +178,29 @@ export function connectChromeControl(options: {
     current(value);
     return chrome.focus();
   });
-  listen(BrowserChannel.ControlTestCdp, () => daily.test());
+  listen(BrowserChannel.ControlInspectCdp, () => inspectChromeCdp());
+  listen(BrowserChannel.ControlOpenChromeSetup, page => {
+    if (page !== 'extensions' && page !== 'remoteDebugging') throw new Error('Invalid Chrome setup page');
+    clipboard.writeText(chromeSetupAddresses[page]);
+    return launchChrome();
+  });
+  listen(BrowserChannel.ControlTestCdp, async () => {
+    const connection = daily.test();
+    focusRunningChrome();
+    // Chrome may show its authorization prompt after the connection starts.
+    const refocus = setTimeout(focusRunningChrome, 1_500);
+    refocus.unref();
+    try { await connection; }
+    finally { clearTimeout(refocus); }
+  });
 
   return {
     ...router,
     view: state,
+    pairForExtension: () => {
+      if (!autoPair || disposed) throw new Error('Automatic Chrome pairing is off.');
+      return chrome.startPairing(true);
+    },
     backgroundNetwork: { started: background.requestStarted, finished: background.requestFinished },
     async dispose() {
       disposed = true;

@@ -12,6 +12,7 @@ import { AppearanceSettings } from '@/features/settings/preferences/appearance-s
 import { ProxySettings } from '@/features/settings/preferences/proxy-settings';
 import { OutboundHeaderSettings } from '@/features/settings/preferences/outbound-header-settings';
 import { ShortcutSettings, IntegrationSettings } from '@/features/settings/integrations/tool-settings';
+import { ExternalAccessSettings } from '@/features/settings/integrations/external-access';
 import { BrowserSettings } from '@/features/settings/browser/BrowserSettingsTab';
 import { BrowserDownloadsPage, BrowserHistoryPage } from '@/features/settings/browser/browser-records';
 import type { BrowserControl } from '@/features/browser/BrowserControl';
@@ -44,7 +45,7 @@ const pages = [
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 新建工作树 复选框 显示 Git branch checkout folder storage checkbox show'],
   ['computer', 2, ComputerDesktopIcon, '自动电脑操作', 'Computer use', '电脑操控 整机控制 截图 键盘 鼠标 computer control desktop screenshot keyboard mouse'],
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 Chrome 扩展 配对 目标 history recent pin tab limit proxy network search engine provider downloads extension pairing target'],
-  ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
+  ['external-access', 3, PuzzlePieceIcon, '外部连接', 'External connections', '应用接入 application access CLI ACP Codex app-server WebSocket 工具集成 tool integrations 插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 趋势 缓存 工具 活跃 token usage statistics cache trend tools'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 磁盘 占用 会话 导出 data storage disk sessions export'],
   ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
@@ -57,19 +58,29 @@ const modelCategories = [
   ['output', 'speech-output-model-tab', 'speech-output-model-panel', '语音合成', 'Speech synthesis'],
 ] as const;
 type ModelCategory = typeof modelCategories[number][0];
-export type SettingsTarget = 'general' | 'model' | 'model-context' | BrowserSettingsTarget;
+const externalConnectionTabs = [
+  ['tool-integrations', '工具集成', 'Tool integrations'],
+  ['app-access', '应用接入', 'Application access'],
+] as const;
+type ExternalConnectionTab = typeof externalConnectionTabs[number][0];
+export type SettingsTarget = 'general' | 'model' | 'model-context' | 'computer' | BrowserSettingsTarget;
 const developerClicks = 10;
 const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
 const proxySearchTerms = /代理|\bproxy\b/i;
 const browserSearchTerms = /浏览器|\bbrowser\b/i;
+const toolIntegrationSearchTerms = /工具集成|插件|技能|交互问答|绘图|\b(?:mcp|plugins?|skills?|drawio|tool integrations?)\b/i;
 const copy = {
   zh: { back: '返回', settings: '设置', search: '搜索设置', empty: '没有匹配的设置', plugins: '返回插件管理',
     developer: '开发者模式', developerDescription: '开发与调试相关的高级设置',
     discard: '放弃尚未保存的配置更改？', discardAppearance: '继续后将放弃尚未保存的外观预览。确定继续？',
-    modelCategories: '模型类型', groups: ['个性化', '智能服务', '执行', '连接', '应用'] },
+    externalConnectionsDescription: '管理外部应用接入与工具集成。',
+    browserDescription: '管理浏览器连接、扩展、浏览记录与下载。',
+    modelCategories: '模型类型', groups: ['个性化', '智能服务', '执行', '连接与集成', '应用'] },
   en: { back: 'Back', settings: 'Settings', search: 'Search settings', empty: 'No matching settings', plugins: 'Back to plugins',
     developer: 'Developer mode', developerDescription: 'Advanced settings for development and debugging',
     discard: 'Discard unsaved settings?', discardAppearance: 'Continuing will discard unsaved appearance changes. Continue?',
+    externalConnectionsDescription: 'Manage external application access and tool integrations.',
+    browserDescription: 'Manage browser connections, extensions, history, and downloads.',
     modelCategories: 'Model categories', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
@@ -95,6 +106,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [editingSpeech, setEditingSpeech] = useState(false);
   const [editingSpeechModels, setEditingSpeechModels] = useState(false);
   const [modelCategory, setModelCategory] = useState<ModelCategory>('language');
+  const [externalConnectionTab, setExternalConnectionTab] = useState<ExternalConnectionTab>('app-access');
   const [speechProvider, setSpeechProvider] = useState<string>();
   const [languageDraft, resetLanguageDraft] = useState(0);
   const [editModelContext, setEditModelContext] = useState(false);
@@ -127,6 +139,9 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     }
     if (next !== 'general') setGeneralTitleClicks(0);
     if (next === 'browser') setBrowserView('main');
+    if (next === 'external-access' && query.trim()) {
+      setExternalConnectionTab(toolIntegrationSearchTerms.test(query) ? 'tool-integrations' : 'app-access');
+    }
     select(next);
   };
   const selectModelCategory = (kind: ModelCategory) => {
@@ -264,6 +279,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           </div>}
           {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
+          {browserMain && <p className="browser-settings-description">{t.browserDescription}</p>}
           <div className="browser-settings" hidden={!browserMain}>
             {browserMain && <BrowserSettings control={browserControl} disabled={saving || unsaved} onManage={setBrowserView} />}
             <ProxySettings active={browserMain} scope="browser" edit={editBrowserProxy}
@@ -275,8 +291,31 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {page === 'computer' && <ComputerSettings busy={busy || unsaved || saving} control={computer} lock={lock}
             unavailable={state.computerUseUnavailable} />}
           {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving} lock={lock} />}
-          {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
-            <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
+          {page === 'external-access' && <div className="external-connections">
+            <p className="external-connections-description">{t.externalConnectionsDescription}</p>
+            <div className="external-connection-tabs" role="tablist" aria-label={title}>
+              {externalConnectionTabs.map(([id, zh, en]) => <button type="button" key={id}
+                id={`integration-tab-${id}`} role="tab" aria-controls={`integration-panel-${id}`}
+                aria-selected={externalConnectionTab === id} tabIndex={externalConnectionTab === id ? 0 : -1}
+                onClick={() => setExternalConnectionTab(id)} onKeyDown={event => {
+                  let next: ExternalConnectionTab;
+                  if (event.key === 'Home') next = 'tool-integrations';
+                  else if (event.key === 'End') next = 'app-access';
+                  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    next = id === 'app-access' ? 'tool-integrations' : 'app-access';
+                  } else return;
+                  event.preventDefault();
+                  setExternalConnectionTab(next);
+                  document.getElementById(`integration-tab-${next}`)?.focus();
+                }}>{lang === 'zh' ? zh : en}</button>)}
+            </div>
+            {externalConnectionTabs.map(([id]) => <div key={id} id={`integration-panel-${id}`} role="tabpanel"
+              hidden={externalConnectionTab !== id} aria-labelledby={`integration-tab-${id}`}>
+              {externalConnectionTab === id && (id === 'app-access' ? <ExternalAccessSettings /> :
+                plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
+                  <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
+            </div>)}
+          </div>}
           {page === 'usage' && <UsageSettings key={state.sessionId} state={state} />}
           {page === 'storage' && <StorageSettings state={state} />}
           {page === 'help' && <HelpSettings state={state} />}

@@ -4,7 +4,8 @@ import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { Phase, type AnswerItem, type MessagePhase, type QuestionBatch } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
-import { CopyButton, Markdown, ThinkingMarkdown } from './markdown';
+import { CopyButton, ThinkingMarkdown } from './markdown';
+import { AssistantMarkdown } from './message-webpages';
 import { InlineToolPreview, ToolText } from './tool-preview';
 import { readableToolArguments, readableToolResult, toolArguments } from './tool-reader-data';
 
@@ -250,7 +251,7 @@ function Answer({ row, active }: { row: Row; active: boolean }) {
   return (
     <div data-message-id={row.id} className={streaming ? 'chat-group--streaming' : 'chat-answer'}>
       <div className="chat-bubble__text chat-message-bubble">
-        <Markdown text={row.text} streaming={streaming} />
+        <AssistantMarkdown text={row.text} messageId={row.id} streaming={streaming} />
         {!!row.text && <CopyButton text={row.text} floating />}
       </div>
       {row.phase === Phase.Interrupted && <small>{labels[row.phase]}</small>}

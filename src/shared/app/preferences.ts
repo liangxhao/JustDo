@@ -20,6 +20,7 @@ export interface Appearance {
 }
 
 export interface Preferences extends Appearance {
+  allowExternalEmbedUrls: boolean;
   browserTabLimit: number;
   browserSearchTemplate: string | null;
   browserWebLinkTarget: BrowserLinkTarget;
@@ -43,6 +44,7 @@ export const appearanceDefaults: Appearance = {
 };
 
 export const preferenceDefaults: Preferences = {
+  allowExternalEmbedUrls: true,
   browserTabLimit: browserTabLimit.initial,
   browserSearchTemplate: null,
   browserWebLinkTarget: BrowserLinkTarget.Embedded,

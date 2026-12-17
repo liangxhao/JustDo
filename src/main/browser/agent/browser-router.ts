@@ -33,6 +33,13 @@ const differentRoute = (left: Route | undefined, right: Route) => left && left.d
 const connectionUnavailable = (error: unknown) =>
   error instanceof Error && 'code' in error && error.code === 'BROWSER_CONNECTION_UNAVAILABLE';
 
+function listsChromeTabs(result: string | BrowserToolResult) {
+  try {
+    const { tabs } = JSON.parse(typeof result === 'string' ? result : result.text);
+    return Array.isArray(tabs) && tabs.length > 0;
+  } catch { return false; }
+}
+
 export function browserRouter(options: {
   embedded: BrowserDriver & { profileNames?(): string[]; tabStatus?(profile?: string): { tabCount: number; running: boolean } };
   background?: BrowserDriver & { tabStatus?(runId: string, profile?: string): { tabCount: number; running: boolean } };
@@ -264,7 +271,8 @@ export function browserRouter(options: {
         completed = { route: { target: 'chrome', driver }, runId: pending.runId };
         result = await options.daily.execute(prepared.id);
       }
-      if (!pending.list && revision === version && bound?.runId !== pending.runId) {
+      if ((!pending.list || (completed.route.target === 'chrome' && listsChromeTabs(result))) &&
+          revision === version && bound?.runId !== pending.runId) {
         bound = completed;
         options.changed();
       }

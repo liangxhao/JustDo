@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync, linkSync, mkdirSync, mkdtempDisposableSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
@@ -35,6 +36,8 @@ const output = await build({
       "export { installBrowser } from './plugins/extensions/browser-control/index.ts';" +
       "export * from './plugins/extensions/drawio/contracts.ts';export * from './plugins/extensions/drawio/server.ts';" +
       "export * from './plugins/extensions/drawio/history.ts';" +
+      "export * from './src/main/plugins/app/app-permission.ts';" +
+      "export { Channel, AppPermissionDecision } from './src/shared/protocol.ts';" +
       "export { apply as drawioCanvas, drawioUpdateViewKey } from './plugins/extensions/drawio/index.ts';",
     resolveDir: repo,
   },
@@ -50,7 +53,8 @@ const { registerExtensions, installImportedExtension, readBundle, installBundle,
   installBrowser, importSkill, listInstalledSkills, removeSkill, installLocalSkills, mountCreatorInspection,
   connectDrawioServer, drawioCreateParameters, drawioAppId, drawioAppServer, drawioAppResource,
   drawioCreateTool, drawioManualTool, drawioFileTool, drawioUpdateTool, drawioUpdateViewKey, drawioCanvas,
-  latestDrawioView, readMcpEntries, readRuntimeMcpEntries, MessageProjection, project } = await import(url);
+  latestDrawioView, readMcpEntries, readRuntimeMcpEntries, MessageProjection, project,
+  appPermission, appToolGrant, Channel, AppPermissionDecision } = await import(url);
 hook.deregister();
 
 test('tool cards project recorded inputs without a registry and keep private details out of summaries', () => {
@@ -382,14 +386,63 @@ test('built-in Draw.io publishes exact native results and reopens them on a new 
   assert.notEqual(events[1].data.meta.result.structuredContent.diagramId, receipt.diagramId);
   assert.equal(events[3].data.meta.result.structuredContent.diagramId, receipt.diagramId);
   const source = appServices.get(drawioAppId);
-  const blank = await source.load({ owner: 'current', tool: drawioManualTool });
+  const launch = { owner: 'current', tool: drawioManualTool };
+  const blank = await source.load(launch);
   assert.equal(blank.result.structuredContent.emptyEditor, true);
   assert.equal(blank.resourceUri, drawioAppResource);
+  assert.deepEqual(blank.whileOpenTools, [drawioCreateTool]);
   await assert.rejects(source.load({ owner: 'current', tool: drawioUpdateTool }), /Unknown app/);
   await assert.rejects(source.load({ owner: 'current', tool: drawioFileTool, fileExtension: '.xml' }), /Unknown app/);
   assert.equal((await source.load({ owner: 'current', tool: drawioFileTool, fileExtension: '.drawio' })).result, undefined);
 
   const resumed = (await start(restarted.ctx)).appServices.get(drawioAppId);
+  const approvedView = new Set();
+  const window = new EventEmitter();
+  const prompts = [];
+  window.isDestroyed = () => false;
+  window.webContents = { isDestroyed: () => false, send(channel, prompt) {
+    assert.equal(channel, Channel.AppPermission);
+    if (prompt) prompts.push(prompt);
+  } };
+  let decide;
+  const authorize = appPermission(window, (channel, callback) => {
+    assert.equal(channel, Channel.AppDecision);
+    decide = decision => callback(prompts.at(-1).id, decision);
+  });
+  const execute = (view, doc = blank, tool = drawioCreateTool, service = source, authorizationSignal = signal) =>
+    authorize(doc.server, tool, { xml }, authorizationSignal, () => service.call(launch, doc.lease, tool, { xml }),
+      appToolGrant(doc, drawioAppId, tool, view));
+  const firstCall = execute(approvedView);
+  assert.equal(prompts.at(-1).allowWhileOpen, true);
+  decide(AppPermissionDecision.WhileOpen);
+  assert.equal((await firstCall).isError, undefined);
+  assert.equal((await execute(approvedView)).isError, undefined);
+  assert.equal(prompts.length, 1);
+
+  const noLongerOpen = execute(new Set());
+  assert.equal(prompts.length, 2);
+  decide(AppPermissionDecision.Deny);
+  await assert.rejects(noLongerOpen, /declined/u);
+
+  const newConnection = await resumed.load(launch);
+  const changedConnection = execute(approvedView, newConnection, drawioCreateTool, resumed);
+  assert.equal(prompts.length, 3);
+  decide(AppPermissionDecision.Once);
+  assert.equal((await changedConnection).isError, undefined);
+
+  const otherTool = execute(approvedView, blank, 'open_editor');
+  assert.equal(prompts.at(-1).allowWhileOpen, undefined);
+  assert.equal(prompts.length, 4);
+  decide(AppPermissionDecision.WhileOpen);
+  await assert.rejects(otherTool, /declined/u);
+
+  const expired = new globalThis.AbortController();
+  const closedWhileAwaiting = execute(new Set(), blank, drawioCreateTool, source, expired.signal);
+  assert.equal(prompts.length, 5);
+  expired.abort();
+  decide(AppPermissionDecision.WhileOpen);
+  await assert.rejects(closedWhileAwaiting, /declined/u);
+
   for (const [index, tool] of names.entries()) {
     const seq = 2 * index + 2;
     const view = await resumed.load({ owner: 'restored-session', tool, seq }, Promise.resolve(events));
@@ -790,6 +843,7 @@ test('HTTP MCP rule headers reach tools and resources on the configured endpoint
   await assert.rejects(app.load(launch), /Invalid resource/);
   mime = 'text/html;profile=mcp-app';
   const doc = await app.load(launch);
+  assert.equal(doc.whileOpenTools, undefined);
   assert.equal(doc.html, html);
   assert.deepEqual(doc.tools.map(tool => tool.name), ['status', 'app_only']);
   assert.equal(ctx.tools.get('mcp_good_app_only'), undefined);

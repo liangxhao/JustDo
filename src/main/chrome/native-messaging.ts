@@ -9,6 +9,10 @@ import { writeDocument } from '../storage/replace-file.js';
 
 const exec = promisify(execFile);
 const names = { production: 'com.browser_control.harness', development: 'com.browser_control.harness_dev' } as const;
+const manifestSchemaVersion = 2;
+const nativeHostProtocolVersion = 2;
+const appServerProtocolVersion = 4;
+const discoveryLimit = 4096;
 const registryRoot = 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\';
 
 export function chromeNativeMessaging(options: {
@@ -18,6 +22,7 @@ export function chromeNativeMessaging(options: {
   packaged: boolean;
   permitted: boolean;
   issuePairing(): Promise<{ endpoint: string; code: string }>;
+  discoverAppServer?(): string | undefined;
 }) {
   const supported = process.platform === 'win32' && options.permitted;
   const name = options.packaged ? names.production : names.development;
@@ -29,6 +34,38 @@ export function chromeNativeMessaging(options: {
   const peers = new Set<Socket>();
   let server: ReturnType<typeof createServer> | undefined;
   let registering: Promise<void> | undefined;
+
+  async function respond(line: string) {
+    if (line === 'pair') {
+      try {
+        const { endpoint, code } = await options.issuePairing();
+        return { pairing: endpoint + '/' + code };
+      } catch {
+        return { error: 'unavailable' };
+      }
+    }
+    let value: { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+    try { value = JSON.parse(line); } catch { return { error: 'unavailable' }; }
+    if (!value || value.jsonrpc !== '2.0' || (typeof value.id !== 'string' && typeof value.id !== 'number'))
+      return { error: 'unavailable' };
+    const { id, method, params } = value;
+    const reply = { jsonrpc: '2.0', id };
+    const failure = (code: number, reason: string) => ({ ...reply, error: { code, message: reason, data: { code: reason } } });
+    if (method !== 'codexRuntime/hello' && method !== 'codexRuntime/ensure') return failure(-32601, 'METHOD_NOT_FOUND');
+    if (!params || typeof params !== 'object' || !('constraints' in params) ||
+        !params.constraints || typeof params.constraints !== 'object') return failure(-32602, 'INVALID_PARAMS');
+    const constraints = params.constraints as Record<string, unknown>;
+    if (constraints.nativeHostName !== name || constraints.manifestSchemaVersion !== manifestSchemaVersion ||
+        constraints.requiredNativeHostProtocolVersion !== nativeHostProtocolVersion ||
+        constraints.requiredAppServerProtocolVersion !== appServerProtocolVersion)
+      return failure(-32602, 'UNSUPPORTED_PROTOCOL');
+    if (method === 'codexRuntime/hello') return { ...reply, result: {
+      manifestSchemaVersion, nativeHostProtocolVersion, supportedProtocolVersions: [appServerProtocolVersion],
+    } };
+    const localAppServerUrl = options.discoverAppServer?.();
+    return localAppServerUrl ? { ...reply, result: { localAppServerUrl, runtimeConfig: { protocolVersion: appServerProtocolVersion } } }
+      : failure(-32603, 'APP_NOT_RUNNING');
+  }
 
   async function enable() {
     if (!supported) throw new Error('Automatic Chrome pairing is unavailable on this build.');
@@ -43,15 +80,16 @@ export function chromeNativeMessaging(options: {
         socket.setTimeout(5000, () => socket.destroy());
         socket.once('error', () => socket.destroy());
         socket.once('close', () => peers.delete(socket));
-        let request = '';
+        let request = Buffer.alloc(0);
         const read = (chunk: Buffer) => {
-          if (request.length + chunk.length > 5) { socket.destroy(); return; }
-          request += chunk.toString('ascii');
-          if (!'pair\n'.startsWith(request)) { socket.destroy(); return; }
-          if (request !== 'pair\n') return;
+          if (request.length + chunk.length > discoveryLimit) { socket.destroy(); return; }
+          request = Buffer.concat([request, chunk]);
+          const boundary = request.indexOf(10);
+          if (boundary === -1) return;
           socket.off('data', read);
-          void options.issuePairing().then(
-            ({ endpoint, code }) => socket.end(JSON.stringify({ pairing: endpoint + '/' + code }) + '\n'),
+          if (boundary !== request.length - 1) { socket.destroy(); return; }
+          void respond(request.subarray(0, boundary).toString('utf8')).then(
+            reply => socket.end(JSON.stringify(reply) + '\n'),
             () => socket.end('{"error":"unavailable"}\n'),
           );
         };

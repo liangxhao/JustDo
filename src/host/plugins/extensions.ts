@@ -67,6 +67,7 @@ async function connect(ctx: Context, entry: RuntimeMcpServer, timeout: number, c
   const views = new Map<string, string>();
   const manual = new Map<string, string>();
   const callable = new Map<string, McpUiTool>();
+  const whileOpenTools: string[] = [];
   const leases = mcpAppLeases();
   let connected = false;
   let closed = false;
@@ -87,6 +88,7 @@ async function connect(ctx: Context, entry: RuntimeMcpServer, timeout: number, c
     const transport = bundled ? await bundled.connect() : mcpTransport(entry, credentials, startup.signal, rules);
     await client.connect(transport, { timeout: 8000, signal: startup.signal });
     app.icons = readMcpAppIcons(client.getServerVersion()?.icons);
+    const fixedCatalog = bundled && client.getServerCapabilities()?.tools?.listChanged !== true;
     let uiIcons: PanelApp['icons'];
     let toolIcons: PanelApp['icons'];
     const seen = new Set<string>();
@@ -103,9 +105,10 @@ async function connect(ctx: Context, entry: RuntimeMcpServer, timeout: number, c
       const fileTypes = visible('app') ? fileAppExtensions(tool._meta?.['openai/ui']) : [];
       const globalEntry = visible('app') && hasGlobalAppEntry(tool._meta?.['openai/ui']);
       const icons = readMcpAppIcons(tool.icons);
-      if (enableApps && visible('app')) callable.set(tool.name, {
-        name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations,
-      });
+      if (enableApps && visible('app')) {
+        callable.set(tool.name, { name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations });
+        if (fixedCatalog && nativeParameters && tool.execution?.taskSupport !== 'required') whileOpenTools.push(tool.name);
+      }
       if (enableApps && typeof uri === 'string' && uri.startsWith('ui://') && uri.length <= 2048 &&
           (visible('model') || fileTypes.length || globalEntry)) {
         views.set(name, uri);
@@ -201,6 +204,7 @@ async function connect(ctx: Context, entry: RuntimeMcpServer, timeout: number, c
         return { ...restored, html, server: entry.source, resourceUri: uri, readOnly,
           lease: readOnly ? undefined : leases.issue(launch),
           callable: readOnly ? [] : [...callable.keys()], tools: readOnly ? [] : [...callable.values()],
+          ...(whileOpenTools.length && !readOnly && { whileOpenTools }),
           resourceOrigin: declared ? origin : undefined };
       },
       async call(launch: McpAppLaunch, lease: string, name: string, args: Record<string, unknown>) {

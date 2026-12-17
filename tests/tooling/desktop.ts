@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import { basename, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -135,6 +137,15 @@ async function provider(win: BrowserWindow) {
   const webFetchPath = '/web-fetch-fixture?view=detail';
   const webFetchRequests: { authorization: boolean; cookie: boolean }[] = [];
   const messagePath = '/chat-message-link?from=chat&mode=test';
+  const previewAddress = Object.values(networkInterfaces()).flat().find(entry =>
+    entry?.family === 'IPv4' && !entry.internal && /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(entry.address))?.address;
+  let previewRequests = 0;
+  const preview = createServer((_req, res) => {
+    previewRequests++;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<title>Embedded report fixture</title><main>A real embedded page</main>');
+  });
+  let previewOrigin: string | undefined;
   const server = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === webFetchPath) {
       webFetchRequests.push({ authorization: req.headers.authorization !== undefined, cookie: req.headers.cookie !== undefined });
@@ -228,7 +239,17 @@ async function provider(win: BrowserWindow) {
     };
     const content = JSON.stringify(last.content);
     const file = last.role === 'user' && fileCases.find(test => content.includes(test.prompt));
-    if (last.role === 'user' && content.includes('修改当前采购图')) {
+    if (last.role === 'user' && userText.startsWith('网页内嵌验收')) {
+      const tag = (title: string, url: string) => `[embed url="${url}" title="${title}" height="200" /]`;
+      const url = previewOrigin ?? messageLink;
+      const index = userText.includes('第二张') ? '第二张' : '第一张';
+      emit({ content: [
+        tag('回环页面', messageLink),
+        '`' + tag('代码示例', url) + '`',
+        tag(index + '验收报告', url + '?report=' + encodeURIComponent(index)),
+      ].join('\n\n') });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && content.includes('修改当前采购图')) {
       // Let the renderer bind the canvas to this run before the fixture emits a complete tool call.
       await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
       canvasCall = 'call_' + id;
@@ -450,12 +471,21 @@ async function provider(win: BrowserWindow) {
   const address = await listenOnFetchPort(server, '/__fixture_ready');
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
+  if (previewAddress) {
+    preview.listen(0, previewAddress);
+    await once(preview, 'listening');
+    const previewSocket = preview.address();
+    assert.ok(previewSocket && typeof previewSocket !== 'string');
+    previewOrigin = 'http://' + previewAddress + ':' + previewSocket.port + '/report';
+  }
   return {
     url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst,
     childTool, child, childFollowup, messageLink,
     titleRequests, releaseDelayedTitle: delayedTitle.resume, releaseSupersededTitle: supersededTitle.resume,
     webFetchUrl: origin + webFetchPath, webFetchRequests,
     get messageLinkRequests() { return messageLinkRequests; },
+    previewOrigin,
+    get previewRequests() { return previewRequests; },
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
@@ -467,6 +497,8 @@ async function provider(win: BrowserWindow) {
         guidance, guided, burst, childTool, child, childFollowup]) step.resume();
       server.close();
       server.closeAllConnections();
+      preview.close();
+      preview.closeAllConnections();
     },
   };
 }
@@ -943,6 +975,88 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     })()`);
   }
 
+  async function verifyMessageWebpages() {
+    if (!model) return;
+    await click('#new-session');
+    await check('fresh webpage test conversation', "q('#prompt:enabled') && !root");
+    const webpageSwitch = '#allow-external-webpages';
+    const setWebpageEmbed = async (enabled: boolean) => {
+      await click('#nav-settings');
+      await click('#settings-browser');
+      await check('webpage preference before saving', `q('${webpageSwitch}[aria-checked=${!enabled}]:enabled')`);
+      await click(webpageSwitch);
+      await check('webpage preference saved', `q('${webpageSwitch}[aria-checked=${enabled}]:enabled') &&
+        (await window.harness.preferences()).allowExternalEmbedUrls === ${enabled}`);
+      await click('#close-settings');
+    };
+    const scrollReport = async (title: string) => {
+      await run(`[...document.querySelectorAll('.message-webpage')].find(
+        el => el.querySelector('strong')?.textContent === ${JSON.stringify(title)})?.scrollIntoView({ block: 'center' })`);
+    };
+    await setWebpageEmbed(false);
+    await send('网页内嵌验收 第一张 [embed url="' + (model.previewOrigin ?? model.messageLink) + '" title="用户输入" /]');
+    await reply(1);
+    await check('new embeds are links when disabled and shortcode examples stay literal', `
+      document.querySelectorAll('.message-webpage[data-webpage-state=disabled]').length === 2 &&
+      q('.message-webpage button')?.textContent.includes('在浏览器中打开') && q('.chat-answer code')?.textContent.includes('代码示例')`);
+    assert.equal(model.previewRequests, 0);
+    const mainBrowserLinkRequests = model.messageLinkRequests;
+    if (model.previewOrigin) {
+      const address = model.previewOrigin;
+      assert.equal(await run(`
+        (async () => {
+          const state = await window.harness.state();
+          const user = state.messages.find(row => row.role === 'user');
+          const tagOffset = user.text.indexOf('[embed');
+          return await window.harness.messageWebpages.open({
+            sessionId: state.sessionId, messageId: user.id, offset: tagOffset, url: ${JSON.stringify(address)}
+          });
+        })()
+      `), 'disabled');
+    }
+    await capture('desktop-message-webpage-disabled.png');
+    await setWebpageEmbed(true);
+    await scrollReport('回环页面');
+    await check('loopback webpage is rejected inline', `
+      [...document.querySelectorAll('[data-webpage-state=unavailable] strong')].some(el => el.textContent === '回环页面')`);
+    assert.equal(model.messageLinkRequests, mainBrowserLinkRequests);
+    if (model.previewOrigin) {
+      await scrollReport('第一张验收报告');
+      await check('allowed HTTP page loads inline', "q('.message-webpage[data-webpage-state=ready] strong')?.textContent === '第一张验收报告'");
+      const actualViews = win.contentView.children.filter((view): view is Electron.WebContentsView =>
+        'webContents' in view && (view as Electron.WebContentsView).webContents.getTitle() === 'Embedded report fixture');
+      assert.equal(actualViews.length, 1);
+      const [actual] = actualViews;
+      const visibleBy = Date.now() + 3000;
+      while (!actual.getVisible() && Date.now() < visibleBy) await delay(40);
+      assert.ok(actual.getVisible(), 'The native webpage view is placed inside the visible chat.');
+      assert.ok(actual.getBounds().width > 0 && actual.getBounds().height > 0);
+      assert.equal(await actual.webContents.executeJavaScript("typeof window.harness + ':' + document.querySelector('main').textContent"),
+        'undefined:A real embedded page');
+      assert.equal(await run(`
+        (async () => {
+          const state = await window.harness.state();
+          const user = state.messages.find(row => row.role === 'user');
+          return await window.harness.messageWebpages.open({
+            sessionId: state.sessionId, messageId: user.id,
+            offset: user.text.indexOf('[embed'), url: ${JSON.stringify(model.previewOrigin)}
+          });
+        })()
+      `), 'unavailable');
+      await capture('desktop-message-webpage-enabled.png');
+      await setWebpageEmbed(false);
+      await send('网页内嵌验收 第二张');
+      await reply(2);
+      await check('already opened page survives disabling while the new one stays a link', `
+        q('[data-webpage-state=ready] strong')?.textContent === '第一张验收报告' &&
+        [...document.querySelectorAll('[data-webpage-state=disabled] strong')].some(el => el.textContent === '第二张验收报告')`);
+      assert.ok(!actual.webContents.isDestroyed());
+      await setWebpageEmbed(true);
+    }
+    await click('#new-session');
+    await check('leave webpage test conversation', "q('#prompt:enabled') && !root");
+  }
+
   try {
     if (model) {
       await check('settings', "q('#model-settings[open]')");
@@ -957,6 +1071,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')", 30_000);
+    if (model && process.env.TEST_MESSAGE_WEBPAGES_ONLY === '1') {
+      await verifyMessageWebpages();
+      return;
+    }
     if (model && process.env.TEST_MODEL_SETTINGS_ONLY === '1') {
       await verifyContextCompaction();
       await verifyModelContextSettings(model);
@@ -2338,6 +2456,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await click('#new-session');
         await check('leave computer session', "q('#prompt:enabled') && !root");
       }
+      await verifyMessageWebpages();
       await verifyBrowserTools({ run, click, check, send, reply, capture });
       await verifyBrowserFileTools({ run, click, check, send, reply, capture }, resolve(directory, 'workspace'));
       await verifyAssistants({ run, click, check, send, reply, restart, capture });

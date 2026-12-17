@@ -14,6 +14,7 @@ import { openSystemBrowserLink } from '../../ipc/app/browser-link.js';
 import { mainLog } from '../../core/logging/logger.js';
 import { readMcpExport } from '../../../node/plugins/mcp-ui-export.js';
 import { exportMcpAppFile } from './mcp-ui-export.js';
+import { appToolGrant, type AppToolGrant } from '../app/app-permission.js';
 import { drawioShellURL, shellURL } from './mcp-ui-shell.js';
 import { drawioAssetPolicy, isDrawioDocument, sameEditor } from '../app/drawio-app-policy.js';
 import type { createDrawioHost } from '../app/drawioHost.js';
@@ -30,7 +31,7 @@ interface Services {
   drawingEnabled(): boolean;
   load(target: McpUiTarget): Promise<McpUiDocument & { openedFile?: OpenedFileAsset }>;
   call(target: McpUiTarget, server: string, name: string, args: Record<string, unknown>, signal: AbortSignal,
-    lease?: string): Promise<unknown>;
+    lease: string, grant?: AppToolGrant): Promise<unknown>;
   resource(target: McpUiTarget, server: string, request: McpUiResourceRequest, signal: AbortSignal,
     lease: string, resourceGrant?: string): Promise<McpUiResourceResult>;
 }
@@ -51,6 +52,7 @@ interface Instance {
   modal?: boolean;
   resources?: () => Promise<McpUiState | null>;
   resourceGrants: Map<string, string>;
+  toolApprovals: ReturnType<typeof appToolApprovals>;
   editor?: {
     assets: ReturnType<typeof drawioAssetPolicy>;
     state?: McpUiEditorState;
@@ -60,6 +62,10 @@ interface Instance {
     request?: { id: string; settle(result?: unknown): void };
   };
   openedFile?: OpenedFileAsset;
+}
+
+function appToolApprovals() {
+  return { controller: new AbortController(), grants: new Set<string>() };
 }
 
 const guard = `<!doctype html><meta charset="utf-8">
@@ -268,8 +274,14 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
   function detach(instance: Instance) {
     if (!instance.editor || !canRetainMcpEditor(instance.editor.state)) return void closeInstance(instance);
     instance.editor.detached = true;
+    resetToolApprovals(instance);
     pauseEditor(instance);
     position();
+  }
+
+  function resetToolApprovals(instance: Instance) {
+    instance.toolApprovals.controller.abort();
+    instance.toolApprovals = appToolApprovals();
   }
 
   function pauseEditor(instance: Instance) {
@@ -348,6 +360,7 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
       const readOnly = instance.launchedReadOnly === true || !instance.editor && accessVersion() === null;
       if (readOnly === instance.readOnly) continue;
       instance.readOnly = readOnly;
+      if (readOnly) resetToolApprovals(instance);
       notify(instance, { type: 'readOnly', value: readOnly });
       void publishContext(instance).catch(() => failed(instance));
     }
@@ -551,13 +564,17 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
           await reject(-32602, 'Invalid arguments');
           continue;
         }
-        if (!allowed(instance, view) || instance.readOnly || !doc.lease || !doc.callable.includes(params.name)) {
+        const lease = doc.lease;
+        if (!allowed(instance, view) || instance.readOnly || !lease || !doc.callable.includes(params.name)) {
           await reject(-32000, 'App unavailable');
           continue;
         }
         const { name, arguments: args } = params;
+        const { controller, grants } = instance.toolApprovals;
+        const signal = AbortSignal.any([instance.controller.signal, controller.signal]);
+        const grant = appToolGrant(doc, source.appId, name, grants);
         void respondWhilePending(instance, view, id, true,
-          () => services.call(source, doc.server, name, args ?? {}, instance.controller.signal, doc.lease),
+          () => services.call(source, doc.server, name, args ?? {}, signal, lease, grant),
           'Tool request declined or outcome unknown. Do not retry automatically.').catch(() => failed(instance));
       } else if (method === 'resources/read' || method === 'resources/list' || method === 'resources/templates/list') {
         const request = resourceRequest(method, params);
@@ -607,7 +624,8 @@ export function connectMcpUi(win: BrowserWindow, listen: Listen, services: Servi
         return { resources: [], readOnly: saved.readOnly, sharedHeader: saved.sharedHeader, editorState: saved.editor.state };
       }
     }
-    const instance: Instance = { id, source, controller: new AbortController(), resourceGrants: new Map(), bounds: approved?.bounds };
+    const instance: Instance = { id, source, controller: new AbortController(), resourceGrants: new Map(),
+      toolApprovals: appToolApprovals(), bounds: approved?.bounds };
     instances.set(id, instance);
     let phase = 'resource';
     try {

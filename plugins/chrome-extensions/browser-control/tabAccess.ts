@@ -19,6 +19,9 @@ export function createTabAccess() {
   let paused = new Set<number>();
   let mutation = Promise.resolve();
   const grants = new Map<number, string>();
+  const tabEpochs = new Map<number, number>();
+  const documentEpochs = new Map<number, number>();
+  let revision = 0;
   const tasks = new Map<number, { run: string; windowId?: number; retired?: boolean }>();
   const ready = Promise.all([chromeApi.storage.local.get([modeKey, pauseKey]), chromeApi.storage.session.get([tabGroupKey, taskTabsKey])])
     .then(([settings, session]) => {
@@ -116,7 +119,7 @@ export function createTabAccess() {
 
   function pause(tabId: number, ungroup: boolean) {
     // Revoke before awaiting storage or Chrome's tab group operation.
-    grants.delete(tabId);
+    invalidate(tabId);
     paused.add(tabId);
     return serialize(async () => {
       paused.add(tabId);
@@ -131,12 +134,14 @@ export function createTabAccess() {
   function remove(tabId: number) {
     if (tasks.delete(tabId)) void serialize(persistTasks).catch(() => {});
     grants.delete(tabId);
+    tabEpochs.delete(tabId);
+    documentEpochs.delete(tabId);
     if (paused.delete(tabId)) void serialize(() => chromeApi.storage.local.set({ [pauseKey]: [...paused] })).catch(() => {});
   }
 
   function replace(added: number, removed: number) {
-    grants.delete(removed);
-    grants.delete(added);
+    invalidate(removed);
+    invalidate(added);
     const task = tasks.get(removed);
     if (task) {
       tasks.delete(removed);
@@ -149,7 +154,32 @@ export function createTabAccess() {
     }
   }
 
-  function invalidate(tabId: number) { grants.delete(tabId); }
+  function invalidate(tabId: number) {
+    grants.delete(tabId);
+    tabEpochs.set(tabId, ++revision);
+  }
+
+  function observeDocument(tabId: number) {
+    documentEpochs.set(tabId, ++revision);
+  }
+
+  function capture(tabId: number) {
+    return { tabRevision: tabEpochs.get(tabId) ?? 0, documentRevision: documentEpochs.get(tabId) ?? 0 };
+  }
+
+  function epochIsCurrent(tabId: number, epoch: ReturnType<typeof capture>) {
+    const current = capture(tabId);
+    return current.tabRevision === epoch.tabRevision && current.documentRevision === epoch.documentRevision;
+  }
+
+  async function sharedDocument(tabId: number, epoch: ReturnType<typeof capture>) {
+    await ready;
+    if (!epochIsCurrent(tabId, epoch)) throw new Error('Chrome tab access was revoked.');
+    const tab = await chromeApi.tabs.get(tabId);
+    const found = await entry(tab);
+    if (!found || !epochIsCurrent(tabId, epoch)) throw new Error('Chrome tab is no longer shared.');
+    return found;
+  }
 
   function detach(tabId: number) {
     const task = tasks.get(tabId);
@@ -160,7 +190,7 @@ export function createTabAccess() {
   function changeMode(value: ChromeAccessMode) {
     return serialize(async () => {
       if (mode === value) return;
-      grants.clear();
+      for (const tabId of grants.keys()) invalidate(tabId);
       await chromeApi.storage.local.set({ [modeKey]: value });
       mode = value;
     });
@@ -229,6 +259,10 @@ export function createTabAccess() {
   }
 
   return { ready, pages, requirePage, resume, pause, remove, replace, invalidate, detach, changeMode, release, releaseAll, open,
+    capture, epochIsCurrent, sharedDocument, observeDocument,
+    async listAccessibleTabs() { await ready; return (await chromeApi.tabs.query({})).filter(eligible); },
+    get discoveryRevision() { return revision; },
+    isDenied: (tabId: number) => paused.has(tabId),
     async state(tabId?: number) {
       await ready;
       const tab = tabId !== undefined ? await chromeApi.tabs.get(tabId).catch(() => undefined) : undefined;

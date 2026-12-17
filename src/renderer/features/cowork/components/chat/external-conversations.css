@@ -1,0 +1,18 @@
+.external-conversations {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.external-conversations > header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.external-conversations > header button { width: 30px; height: 30px; }
+.external-conversations > header svg { width: 18px; }
+.external-conversations h2 { flex: 1; min-width: 0; margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.external-conversations > header .external-continue { width: auto; padding-inline: 10px; }
+.external-conversation-transcript { min-width: 0; min-height: 0; flex: 1; padding: 12px; display: flex; flex-direction: column; }

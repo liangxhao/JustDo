@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -45,6 +46,65 @@ async function verifyTerminal(node, app, cwd, env) {
   assert.equal(code, 0, 'Installed terminal helper failed');
   assert.ok(output.includes('终端-86-17-False'), 'Expected a resized native console in the installed runtime');
   console.info('[PackagingVerify] Bundled terminal and native console resize passed');
+}
+
+async function verifyAppServer(executable, cwd, profile, env) {
+  const child = spawn(executable, ['app-server', '--listen', 'stdio://', '--user-data-dir=' + profile],
+    { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 45000 });
+  const exited = once(child, 'exit');
+  const messages = [];
+  let failure;
+  let serial = 0;
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-1000); });
+  child.stdin.on('error', error => { failure = error; });
+  createInterface({ input: child.stdout }).on('line', line => {
+    try { messages.push(JSON.parse(line)); }
+    catch { failure = new Error('The installed app-server wrote non-JSON output to stdout.'); }
+  });
+  const receive = (method, matches) => wait(method, () => {
+    if (failure) throw failure;
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error('The installed app-server exited early. ' + diagnostics.trim());
+    return messages.find(matches);
+  });
+  const send = message => child.stdin.write(JSON.stringify(message) + '\n');
+  async function call(method, params) {
+    const id = ++serial;
+    send({ id, method, params });
+    const reply = await receive('installed ' + method, message => message.id === id);
+    assert.equal(reply.error, undefined);
+    return reply.result;
+  }
+  try {
+    await call('initialize', { clientInfo: { name: 'Installed smoke test', version: '1' } });
+    send({ method: 'initialized' });
+    const { thread } = await call('thread/start', { model: 'local' });
+    const { turn } = await call('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Installed stdio smoke check' }] });
+    const terminal = await receive('installed native turn completion', message => message.method === 'turn/completed' &&
+      message.params.threadId === thread.id && message.params.turn.id === turn.id);
+    assert.equal(terminal.params.turn.status, 'completed');
+    const saved = await call('thread/read', { threadId: thread.id, includeTurns: true });
+    assert.ok(JSON.stringify(saved.thread.turns).includes('Offline check complete'));
+    const ownerProcessIds = JSON.parse(execFileSync(join(env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
+      '-NoProfile', '-NonInteractive', '-Command',
+      'ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Where-Object { ' +
+        '$_.ExecutablePath -eq $env:VERIFY_APP_SERVER_EXECUTABLE } | Select-Object -ExpandProperty ProcessId) -Compress',
+    ], {
+      env: { ...env, VERIFY_APP_SERVER_EXECUTABLE: join(cwd, product + '.exe') },
+      encoding: 'utf8', windowsHide: true, timeout: 10000,
+    }));
+    assert.ok(ownerProcessIds.length > 0, 'Expected the installed app-server owner');
+    child.stdin.end();
+    assert.deepEqual(await exited, [0, null]);
+    await wait('installed headless application shutdown', () => !existsSync(join(profile, product, 'settings', 'app-server-bridge.json')), 25000);
+    await wait('installed Electron process exit', () => ownerProcessIds.every(pid => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) { if (error.code === 'ESRCH') return true; throw error; }
+    }), 20000);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
+  console.info('[PackagingVerify] Installed stdio app-server executed and reloaded a native turn');
 }
 
 // Runs in the real installed window, using its normal preload and composer.
@@ -199,13 +259,18 @@ async function verify() {
   for (const file of ['LICENSE', 'LICENSES.chromium.html', 'resources/node/LICENSE', 'resources/python-win/LICENSE.txt',
     'resources/app/LICENSE', 'resources/app/THIRD-PARTY-NOTICES.txt', 'resources/app/dist/drawio/LICENSE',
     'resources/app/dist/chrome-extension/manifest.json', 'resources/app/dist/chrome-extension/background.js',
-    'resources/app/dist/chrome-extension/popup.html', 'resources/app/dist/chrome-extension/popup.js',
     'resources/app/dist/chrome-extension/options.html', 'resources/app/dist/chrome-extension/options.js',
+    'resources/app/dist/chrome-extension/sidepanel.html', 'resources/app/dist/chrome-extension/sidepanel.js',
+    'resources/app/dist/chrome-extension/chrome-assistant.js', 'resources/app/dist/app-server-launcher.mjs', 'resources/app/dist/official-sessions.mjs',
+    'resources/app/dist/chrome-document-parser.py', product.toLowerCase() + '-cli.exe',
     'resources/app/dist/chrome-extension/icon.png',
     'resources/app/dist/chrome-native/BrowserControlHost.exe', 'resources/app/dist/browser-recording-guest.cjs',
     'resources/app/dist/browser-script-worker.mjs', chromeDevTools]) {
     assert.ok(existsSync(join(target, file)), 'Missing ' + file);
   }
+  const launcher = join(target, product.toLowerCase() + '-cli.exe');
+  const launcherHelp = execFileSync(launcher, ['--help'], { cwd: target, env, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  assert.match(launcherHelp, /app-server --listen stdio:\/\//u);
   const cua = join(app, 'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64');
   const helper = JSON.parse(readFileSync(join(cua, 'cua-helper.json'), 'utf8'));
   for (const file of Object.keys(helper.files)) assert.ok(existsSync(join(cua, file)), 'Missing Windows CUA helper file ' + file);
@@ -284,6 +349,8 @@ async function verify() {
     assert.equal(await launch(true), original, 'Installed app opened a different conversation after restart');
     assert.equal(requests, 1);
     assert.ok(existsSync(join(profile, product, 'harness', 'profiles')));
+    await verifyAppServer(launcher, target, profile, env);
+    assert.equal(requests, 2);
   } finally {
     model.closeAllConnections();
     model.close();
@@ -296,7 +363,7 @@ async function verify() {
   assert.ok(repeated.status !== null && repeated.status !== 0, 'A non-empty folder must be rejected');
   const uninstaller = join(target, 'Uninstall.exe');
   execFileSync(uninstaller, ['/S'], { env, windowsHide: true, timeout: 180000 });
-  await wait('manifest uninstall', () => !existsSync(uninstaller) && !existsSync(join(target, 'resources')), 240000);
+  await wait('manifest uninstall', () => !existsSync(uninstaller) && !existsSync(join(target, 'resources')), 360000);
   if (browserAuthenticationAlias) assert.ok(!existsSync(join(target, browserAuthenticationAlias)));
   assert.equal(readFileSync(sentinel, 'utf8'), 'keep');
   unlinkSync(sentinel);

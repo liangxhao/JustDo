@@ -32,6 +32,7 @@ const oneOf = (...options: string[]) => (value: unknown) => typeof value === 'st
 const flag = (value: unknown) => typeof value === 'boolean';
 
 const valid: Record<keyof Preferences, (value: unknown) => boolean> = {
+  allowExternalEmbedUrls: flag,
   browserTabLimit: value => typeof value === 'number' && Number.isInteger(value) &&
     value >= browserTabLimit.min && value <= browserTabLimit.max,
   browserSearchTemplate: value => value === null || validBrowserSearchTemplate(value),
@@ -84,6 +85,7 @@ export class PreferenceStore {
   }
 
   browserTabLimit() { return this.current.browserTabLimit; }
+  externalEmbedsAllowed() { return this.current.allowExternalEmbedUrls; }
 
   language(): Language {
     const { language } = this.current;

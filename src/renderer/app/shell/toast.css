@@ -70,7 +70,7 @@
 .app-toast-close svg { width: 16px; height: 16px; }
 
 /* Keep the toast in renderer-owned chrome while a native surface can occupy the workspace. */
-:root:has(.workbench:not([hidden]) :is(.workspace:not([hidden]), .mcp-ui-viewport)) > body > .app-toast,
+:root:has(.workbench:not([hidden]) :is(.workspace:not([hidden]), .mcp-ui-viewport, .message-webpage[data-webpage-state=ready])) > body > .app-toast,
 .mcp-ui-expanded > .app-toast {
   --toast-top: 7px;
   --toast-end: 148px;

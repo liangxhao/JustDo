@@ -5,6 +5,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
+import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { buildAppServerLauncher } from './app-server-launcher.mjs';
 import { stagePython } from '../runtime/python.mjs';
 import { BROWSER_AUTHENTICATION_BUILD_FILE } from '../../src/shared/browser/browserAuthentication.ts';
 import { browserAuthenticationAlias, browserAuthenticationRelay, verifyBrowserAuthenticationBuild } from './browser-authentication.mjs';
@@ -99,12 +101,14 @@ async function packageWindows(stage) {
   cpSync(resolve(root, 'LICENSE'), join(app, 'LICENSE'));
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name, version, productName: product, description, main, type, author, license }));
   for (const file of ['main.cjs', 'preload.cjs', 'browser-recording-guest.cjs', 'browser-script-worker.mjs', 'host.mjs', 'sandbox-check.mjs', 'terminal.cjs', 'renderer', 'drawio',
-    'chrome-extension', 'chrome-native', BROWSER_AUTHENTICATION_BUILD_FILE]) {
+    'app-server-launcher.mjs', 'official-sessions.mjs', 'chrome-document-parser.py', 'chrome-native', BROWSER_AUTHENTICATION_BUILD_FILE]) {
     cpSync(resolve(root, 'dist', file), join(app, 'dist', file), { recursive: true });
   }
   if (browserAuthenticationAlias) {
     cpSync(resolve(root, 'src/main/browser/authentication/browserTransportRelay.cjs'), join(payload, browserAuthenticationRelay));
   }
+  await assembleChromeExtension(join(app, 'dist', 'chrome-extension'), { nativeHost: 'packaged' });
+  await buildAppServerLauncher(join(payload, product.toLowerCase() + '-cli.exe'));
   const packages = await hostPackages(app);
   stageTerminal(app);
   stageNotices(app);

@@ -2,7 +2,7 @@ import './desktop.css';
 import '@/shared/components/dialogs.css';
 
 import { FolderIcon, XMarkIcon } from '@heroicons/react/24/outline';
-import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import logo from '../../../resources/icons/logo.png';
 import { drawioAppId, drawioCreateTool, drawioUpdateTool } from '../../../plugins/extensions/drawio/contracts.js';
@@ -34,9 +34,12 @@ import { PlanModeChip, PresetControls, PresetLabel } from '@/features/cowork/com
 import { type ComposerCommand, planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
 import { isPresetCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
+import { ExternalConversationView, useExternalConversationCatalog } from '@/features/cowork/components/chat/external-conversations';
+import { externalViewerKey, type ExternalViewerThread } from '@shared/app/external-access.js';
 import { Conversation } from '@/features/cowork/components/chat/conversation';
 import { FileScope } from '@/features/cowork/components/chat/file-links';
 import { CopyButton, WebLinkScope } from '@/features/cowork/components/chat/markdown';
+import { MessageWebpageScope } from '@/features/cowork/components/chat/message-webpages';
 import { Dictation } from '@/features/speech/speech';
 import { worktreeMessages } from '@/features/cowork/worktree-messages';
 import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker, WorktreeChoice } from '@/features/cowork/components/display/workspace/home';
@@ -142,6 +145,7 @@ function greetingIndex() {
 }
 
 type ComposerDraft = { text: string; command?: '/goal' };
+type ExternalSelection = ExternalViewerThread | { pendingChromeId: string };
 
 export function Desktop() {
   const { browserWebLinkTarget, browserHtmlLinkTarget, showWorktreeCheckbox } = usePreferences();
@@ -156,6 +160,16 @@ export function Desktop() {
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | SettingsTarget>(false);
   const [page, setPage] = useState<DesktopPage>('chat');
+  const [viewedExternal, setViewedExternal] = useState<ExternalSelection>();
+  const { rows: externalRows, officialMore, refresh: refreshExternalCatalog, more: moreOfficial } = useExternalConversationCatalog();
+  const selectedExternal = viewedExternal && ('pendingChromeId' in viewedExternal
+    ? externalRows.find(row => row.source === 'chrome' && row.inCurrentScope && row.id === viewedExternal.pendingChromeId)
+    : externalRows.find(row => externalViewerKey(row) === externalViewerKey(viewedExternal)) ?? viewedExternal);
+  useEffect(() => {
+    if (viewedExternal && 'pendingChromeId' in viewedExternal && selectedExternal) {
+      setViewedExternal(current => current === viewedExternal ? selectedExternal : current);
+    }
+  }, [viewedExternal, selectedExternal]);
   const [showBuiltinPlugins, revealBuiltinPlugins] = useState(false);
   const [pluginReference, setPluginReference] = useState<Reference>();
   const plugins = page === 'plugins';
@@ -197,6 +211,7 @@ export function Desktop() {
   const setFileNavigationCheck = useCallback((check?: () => boolean) => { leaveFile.current = check; }, []);
   const pending = useRef(false);
   const configured = !!model?.model;
+  const workspacePath = state?.workspacePath === null ? undefined : state?.workspacePath ?? model?.workspace;
   const ready = configured && state?.status === Status.Ready && !waiting;
   const busy = state?.status === Status.Running || state?.status === Status.Stopping;
   const planning = planModeEnabled(state?.preset?.plan);
@@ -305,10 +320,24 @@ export function Desktop() {
   }, [settings, showingChat, ready, state?.sessionId]);
 
   const draftId = state?.sessionId;
+  const showEmbeddedPage = useCallback((target: BrowserOpenTarget) => {
+    if (!draftId) return;
+    deliveryOpenGeneration.current++;
+    setPage('chat');
+    showWorkspace(true);
+    openBrowserPage({ sessionId: draftId, target });
+  }, [draftId]);
+  const openEmbeddedPage = useCallback((input: string) => {
+    const url = webAddress(input) ?? localHtmlAddress(input);
+    if (url && url.length <= 4096) showEmbeddedPage(url);
+  }, [showEmbeddedPage]);
+  const webpageScope = useMemo(() => draftId
+    ? { sessionId: draftId, visible: composerVisible && !restarting, open: openEmbeddedPage } : null,
+  [draftId, composerVisible, restarting, openEmbeddedPage]);
   const newConversation = !!draftId && !!state && !state.messages.length && !state.sessions?.some(row => row.id === draftId);
   const selectingWorktree = showWorktreeCheckbox || workspaceAnchor ||
     (worktreeSelection?.sessionId === draftId && worktreeSelection?.action.type === 'switch');
-  const worktreeWorkspace = newConversation && composerVisible && selectingWorktree ? model?.workspace : undefined;
+  const worktreeWorkspace = newConversation && composerVisible && selectingWorktree ? workspacePath : undefined;
   useEffect(() => {
     if (!worktreeWorkspace) {
       setWorktreeInfo(undefined);
@@ -329,7 +358,7 @@ export function Desktop() {
   const composerDraft = draftId ? drafts[draftId] : undefined;
   const goalCommand = composerDraft?.command;
   const promptLabel = goalCommand ? t.goalDraft : planning ? t.planDraft : t.draft;
-  useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, model?.workspace, composerVisible]);
+  useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, workspacePath, composerVisible]);
   const [goalEditor, showGoalEditor] = useState<string>();
   useEffect(() => {
     showGoalEditor(undefined);
@@ -428,7 +457,7 @@ export function Desktop() {
   const canQueue = !goalCommand && status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
   const workspaceSwitchBlocked = locked || state.continuingSubtask === true;
   const workspacePicker = workspaceAnchor && !workspaceSwitchBlocked && !settings;
-  const workspacePath = model.workspace;
+  const workspaceModel = workspacePath === model.workspace ? model : { ...model, workspace: workspacePath };
   const worktreeInspectionResult = worktreeInfo?.workspace === worktreeWorkspace ? worktreeInfo : undefined;
   const worktrees = worktreeInspectionResult?.snapshot;
   const worktreeAction = newConversation && worktreeSelection?.sessionId === sessionId &&
@@ -569,8 +598,31 @@ export function Desktop() {
     });
   }
   function returnToChat() {
+    setViewedExternal(undefined);
     setPage('chat');
     if (approval) requestAnimationFrame(() => document.querySelector<HTMLElement>('#deny-once')?.focus());
+  }
+  function openExternal(thread: ExternalSelection) {
+    if (page === 'chat' && !canChangeSession()) return;
+    setViewedExternal(thread);
+    setPage('external');
+    if ('pendingChromeId' in thread) refreshExternalCatalog();
+  }
+  function openSession(id: string, hit?: { messageId: string; query: string }) {
+    const chrome = externalRows.find(row => row.source === 'chrome' && row.inCurrentScope && row.id === id);
+    if (sessions.some(row => row.id === id && row.source === 'chrome' && row.running)) {
+      return openExternal(chrome ?? { pendingChromeId: id });
+    }
+    if (chrome && (locked || !chrome.canContinue || chrome.status !== Status.Ready)) return openExternal(chrome);
+    const target = hit && { ...hit, sessionId: id };
+    if (id === sessionId) {
+      returnToChat();
+      locate(target);
+    } else changeSession(async () => {
+      await api.select(sessionId, id);
+      returnToChat();
+      locate(target);
+    });
   }
   async function applyMessageHistory(action: MessageHistoryAction) {
     if (!ready || state.continuingSubtask || queued || pending.current) return false;
@@ -617,18 +669,6 @@ export function Desktop() {
     if (workspaceSwitchBlocked || pending.current) return;
     if (newConversation && anchor !== workspaceAnchor) refreshWorktrees(count => count + 1);
     anchorWorkspace(current => current === anchor ? undefined : anchor);
-  }
-
-  function showEmbeddedPage(target: BrowserOpenTarget) {
-    if (!sessionId) return;
-    deliveryOpenGeneration.current++;
-    setPage('chat');
-    showWorkspace(true);
-    openBrowserPage({ sessionId, target });
-  }
-  function openEmbeddedPage(input: string) {
-    const url = webAddress(input) ?? localHtmlAddress(input);
-    if (url && url.length <= 4096) showEmbeddedPage(url);
   }
 
   function revealConversationFile(request: WorkspaceFileRequest & { review?: true }) {
@@ -741,15 +781,17 @@ export function Desktop() {
     });
   }
 
-  const projectPicker = !messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace}
+  const projectPicker = !messages.length && <ProjectPicker path={workspacePath} defaultPath={model.defaultWorkspace}
     disabled={workspaceSwitchBlocked || drawing.open} expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'}
     onSelect={selectWorkspace} />;
 
   return <div className="desktop">
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
+      externalRows={externalRows} viewedExternal={page === 'external' ? selectedExternal : undefined}
+      onExternalSelect={openExternal} onExternalRefresh={refreshExternalCatalog} officialMore={officialMore} onOfficialMore={moreOfficial}
       navigationLocked={state.continuingSubtask || (locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting))}
-      folder={model.workspace} onDelete={removeChats}
+      folder={workspacePath} onDelete={removeChats}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {
@@ -763,18 +805,21 @@ export function Desktop() {
         if (plugins && waiting) return;
         revealBuiltinPlugins(false);
         setPluginReference(undefined);
+        setViewedExternal(undefined);
         setPage(next);
       }}
       onSettings={() => showSettings('general')}
-      onNew={() => changeSession(() => api.newSession(sessionId))}
-      onSelect={(id, hit) => {
-        const target = hit && { ...hit, sessionId: id };
-        if (id === sessionId) locate(target);
-        else changeSession(async () => { await api.select(sessionId, id); locate(target); });
-      }} />
+      onNew={() => changeSession(async () => { await api.newSession(sessionId); returnToChat(); })}
+      onSelect={openSession} />
     {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
       computer={computer} webSearch={webSearch} reference={pluginReference} onReturn={returnToChat}
       onModelSettings={() => showSettings('model')} />}
+    {page === 'external' && <ExternalConversationView
+      key={selectedExternal && externalViewerKey(selectedExternal)} thread={selectedExternal} close={returnToChat}
+      loadingThread={!!viewedExternal && !selectedExternal}
+      continueConversation={selectedExternal?.canContinue && selectedExternal.status === Status.Ready && !workspaceSwitchBlocked &&
+        !sessions.some(row => row.id === selectedExternal.id && row.source === 'chrome' && row.running)
+        ? () => openSession(selectedExternal.id) : undefined} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId}
       sessionTitle={id => id === sessionId ? title : sessions.find(row => row.id === id)?.title}
       canCreate={!!sessionId && configured && status !== Status.Starting}
@@ -792,7 +837,7 @@ export function Desktop() {
           });
         }
       }} />}
-    {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={model}
+    {workspacePicker && <WorkspacePicker anchor={workspaceAnchor} model={workspaceModel}
       worktrees={worktreeInspectionResult?.revision === worktreeInspection ? worktrees : undefined}
       worktreeAction={worktreeAction} onWorktree={newConversation ? chooseWorktree : undefined}
       onDismiss={dismissWorkspace} onSelect={changeWorkspace} />}
@@ -830,7 +875,8 @@ export function Desktop() {
             <img src={logo} alt={state.productName} />
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
-          </div> : <div className="messages" onClick={openTranscriptLink}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
+          </div> : <div className="messages" onClick={openTranscriptLink}><FileScope.Provider value={workspacePath}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
+            <MessageWebpageScope.Provider value={webpageScope}>
             <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued || !!state.continuingSubtask}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
@@ -845,6 +891,7 @@ export function Desktop() {
                 }
               }}
               jump={jump?.sessionId === sessionId ? jump : undefined} />
+            </MessageWebpageScope.Provider>
           </WorkspaceFileApps.Provider></WebLinkScope.Provider></FileScope.Provider></div>}
           <ComposerColumn home={!messages.length}>
             {failedEdit?.sessionId === sessionId && <div className="message-edit-recovery" role="status">
@@ -852,7 +899,7 @@ export function Desktop() {
               <CopyButton text={failedEdit.text} />
               <button type="button" onClick={() => setFailedEdit(undefined)}>{t.dismiss}</button>
             </div>}
-            {approval && runId && <FileApproval key={approval.id} approval={approval} workspace={model.workspace}
+            {approval && runId && <FileApproval key={approval.id} approval={approval} workspace={workspacePath}
               disabled={waiting || status !== Status.Running}
               onDecide={allow => void perform(() => api.approve(runId, approval.id, allow))} />}
             {error && <p role="alert">{error}</p>}
@@ -972,7 +1019,7 @@ export function Desktop() {
         </div>
       </section>
       <Panel key={restarting ? browserOwner : sessionId} state={state} sessionId={restarting ? browserOwner : sessionId}
-        model={model} browserControl={browserControl} locked={locked}
+        model={workspaceModel} browserControl={browserControl} locked={locked}
         fileRequest={fileRequest?.sessionId === sessionId ? fileRequest : undefined}
         onFileOpened={() => openFile(undefined)}
         summaryRequest={summaryRequest?.sessionId === sessionId ? summaryRequest.tab : undefined}

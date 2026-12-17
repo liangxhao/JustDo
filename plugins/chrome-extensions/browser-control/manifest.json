@@ -4,13 +4,57 @@
   "name": "__MSG_extensionName__",
   "description": "__MSG_extensionDescription__",
   "default_locale": "en",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0niPPYAfaPdu89Wz1+nPJz696v/hHXCLbT1c3r8ThEbbQSxS4phaSctme79c50SCvvIlFpt0RclOlPibt6fq+hyPTr3F5KYI/lBeXtrr39rvwMBCV6dBDCFHIB3319skrLJOxc2i83Eq/k4agJaUlJGeAhdJX7yAoonvBd6jarnh0tYUSGKFJCIUqBXutWuDRGUA4vGECMJWYHi0jovRFS8T0edfb5UoeaklFtRU2Tk4nI/KUCvdHVnBx3uqkgM8JD0QISTfoLF0zxYUmFwJXPaBGL4L8qUGSCdnZrjBP6c7p03FHwdDSFH2n0XdCxRKTligjqyj/PlrIHGx9sgVpQIDAQAB",
-  "permissions": ["tabs", "tabGroups", "storage", "webNavigation", "debugger", "alarms", "nativeMessaging"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "icons": { "128": "icon.png" },
-  "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_popup": "popup.html", "default_title": "__MSG_extensionName__", "default_icon": "icon.png" },
-  "options_ui": { "page": "options.html", "open_in_tab": true },
-  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://127.0.0.1:*" }
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "webNavigation",
+    "debugger",
+    "alarms",
+    "nativeMessaging",
+    "activeTab",
+    "scripting",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "__MSG_extensionName__",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://127.0.0.1:*"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "http://*/*",
+      "https://*/*"
+    ]
+  }
 }

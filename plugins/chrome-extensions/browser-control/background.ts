@@ -1,17 +1,26 @@
+import { initializeChromeAssistant } from './chromeAssistant.js';
+import { createSidePanelDocumentAccess } from './sidePanelDocuments.js';
 import { chromeApi } from './chromeApi.js';
 import { withChromeDocument } from './chromeDocument.js';
 import {
-  chromeAddress, chromeDevNativeHost, chromeFrameLimit, chromeMessageLimit, chromeNativeHost, chromeOperationTimeout,
+  chromeAddress, chromeFrameLimit, chromeMessageLimit, chromeOperationTimeout,
   chromeProtocol, chromeSocketPath,
   type ChromeClientMessage, type ChromeDocument, type ChromeHostMessage, type ChromeReply, type ChromeRequest,
 } from './contract.js';
 import { createTabAccess } from './tabAccess.js';
+
+declare const __CHROME_NATIVE_HOST__: string;
 
 interface Connection {
   socket: WebSocket;
   connected: boolean;
   busy?: { abort: AbortController; run?: string };
 }
+
+type PairingSource = 'automatic' | 'manual';
+type BootstrapState = 'waiting' | 'retrying' | 'manual_required' | 'ready';
+type BootstrapResult = BootstrapState | 'paired' | 'existing' | 'disabled' | 'superseded';
+type Pairing = { port: number; code: string };
 
 const access = createTabAccess();
 const automaticKey = 'browserControlAutomatic';
@@ -24,10 +33,18 @@ let refreshRevision = 0;
 let lastPublished = '';
 let automatic = false;
 let connectionRevision = 0;
-let discovering = false;
+let pairedBy: PairingSource | undefined;
+let bootstrapState: BootstrapState = 'waiting';
+let discovery: Promise<BootstrapResult> | undefined;
 let attempts = 0;
 let lastDiscovery = 0;
 let nativeHostSeen = false;
+
+const isPaired = () => !!connection?.connected;
+const relayIdentity = () => connection?.connected ? connection.socket : undefined;
+const assistant = initializeChromeAssistant({
+  ...createSidePanelDocumentAccess(access, relayIdentity), isConnected: isPaired, relayIdentity,
+});
 
 function send(socket: WebSocket, message: ChromeClientMessage) {
   const encoded = JSON.stringify(message);
@@ -138,22 +155,34 @@ async function handle(owner: Connection, command: ChromeRequest): Promise<Chrome
 
 function scheduleRetry() {
   const delay = retryDelays[Math.max(0, attempts - 1)];
-  if (automatic && !connection && nativeHostSeen && delay !== undefined)
+  if (automatic && !connection && pairedBy !== 'manual' && bootstrapState === 'retrying' && nativeHostSeen && delay !== undefined)
     chromeApi.alarms.create(retryAlarm, { delayInMinutes: delay });
 }
 
-const storeDiscovery = () => chromeApi.storage.session.set({ [discoveryKey]: { attempts, lastDiscovery, nativeHostSeen } });
+const storeDiscovery = () => chromeApi.storage.session.set({
+  [discoveryKey]: { attempts, lastDiscovery, nativeHostSeen, bootstrapState, pairedBy },
+});
+const notifyConnection = () => {
+  void chromeApi.runtime.sendMessage({ type: 'browser-control:state-changed' }).catch(() => {});
+};
 
-async function connect(input: unknown, generation = connectionRevision): Promise<boolean> {
+function readPairing(input: unknown): Pairing | undefined {
   const match = typeof input === 'string' && /^http:\/\/127\.0\.0\.1:(\d{1,5})\/([a-f0-9]{32})$/.exec(input.trim());
-  if (!match || Number(match[1]) > 65535 || Number(match[1]) === 0 || connection || generation !== connectionRevision) return false;
-  const socket = new WebSocket('ws://127.0.0.1:' + match[1] + chromeSocketPath);
+  if (!match) return;
+  const port = Number(match[1]);
+  return port > 0 && port <= 65535 ? { port, code: match[2] } : undefined;
+}
+
+async function connect({ port, code }: Pairing, source: PairingSource, generation: number): Promise<boolean> {
+  if (connection || generation !== connectionRevision) return false;
+  const socket = new WebSocket('ws://127.0.0.1:' + port + chromeSocketPath);
   const incoming: Connection = { socket, connected: false };
   connection = incoming;
+  notifyConnection();
   return await new Promise<boolean>(resolve => {
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const timeout = setTimeout(() => socket.close(), 5000);
-    socket.addEventListener('open', () => send(socket, { type: 'pair', code: match[2], version: chromeProtocol }), { once: true });
+    socket.addEventListener('open', () => send(socket, { type: 'pair', code, version: chromeProtocol }), { once: true });
     socket.addEventListener('error', () => socket.close(), { once: true });
     socket.addEventListener('close', event => {
       clearTimeout(timeout);
@@ -164,12 +193,19 @@ async function connect(input: unknown, generation = connectionRevision): Promise
         activePage = undefined;
         lastPublished = '';
         access.releaseAll();
-        void chromeApi.action.setBadgeText({ text: '' }).catch(() => {});
-        if (event.code === 4001) void setAutomatic(false).catch(() => {});
-        else if (incoming.connected && automatic) {
-          nativeHostSeen = true;
+        if (incoming.connected && event.code === 4001) {
+          connectionRevision++;
+          discovery = undefined;
+          pairedBy = undefined;
+          bootstrapState = 'waiting';
+          void setAutomatic(false).catch(() => {});
+          void storeDiscovery().catch(() => {});
+        } else if (incoming.connected && source === 'automatic' && automatic) {
+          bootstrapState = 'retrying';
+          void storeDiscovery().catch(() => {});
           scheduleRetry();
         }
+        assistant.relayChanged();
       }
       resolve(false);
     }, { once: true });
@@ -187,11 +223,13 @@ async function connect(input: unknown, generation = connectionRevision): Promise
         if (message.type !== 'paired' || message.version !== chromeProtocol) return socket.close();
         clearTimeout(timeout);
         incoming.connected = true;
+        pairedBy = source;
+        bootstrapState = 'ready';
         attempts = 0;
-        void storeDiscovery().catch(() => {});
+        if (source === 'manual') void storeDiscovery().catch(() => {});
         // The WebSocket heartbeat keeps the MV3 worker alive only while paired.
         heartbeat = setInterval(() => send(socket, { type: 'keepalive' }), 20000);
-        void chromeApi.action.setBadgeText({ text: 'ON' }).catch(() => {});
+        assistant.relayChanged();
         void chromeApi.alarms.clear(retryAlarm).catch(() => {});
         refreshSoon();
         resolve(true);
@@ -209,59 +247,82 @@ async function connect(input: unknown, generation = connectionRevision): Promise
   });
 }
 
-async function discover(restart = false) {
-  if (!automatic || connection || discovering) return !!connection?.connected;
-  if (restart) attempts = 0;
-  if (attempts > retryDelays.length) return false;
-  discovering = true;
-  attempts++;
-  lastDiscovery = Date.now();
-  const generation = connectionRevision;
+async function findNativePairing(generation: number): Promise<BootstrapResult> {
   let sawNativeHost = false;
+  let state: BootstrapState = 'retrying';
   try {
-    await storeDiscovery().catch(() => {});
-    for (const host of [chromeNativeHost, chromeDevNativeHost]) {
-      if (!automatic || generation !== connectionRevision) return false;
-      const reply = await chromeApi.runtime.sendNativeMessage(host, { type: 'pair', version: chromeProtocol })
-        .catch(() => undefined) as { pairing?: unknown } | undefined;
-      sawNativeHost ||= reply !== undefined;
-      if (reply?.pairing && await connect(reply.pairing, generation)) return true;
+    const reply = await chromeApi.runtime.sendNativeMessage(__CHROME_NATIVE_HOST__, { type: 'pair', version: chromeProtocol })
+      .catch(() => undefined) as { pairing?: unknown; error?: unknown } | undefined;
+    if (!automatic || generation !== connectionRevision) return 'superseded';
+    sawNativeHost = reply !== undefined;
+    const offer = readPairing(reply?.pairing);
+    if (offer) {
+      const connected = await connect(offer, 'automatic', generation);
+      if (generation !== connectionRevision) return 'superseded';
+      if (connected) {
+        state = 'ready';
+        return 'paired';
+      }
+    } else if (sawNativeHost && reply?.error !== 'unavailable') {
+      state = 'manual_required';
     }
-    return false;
+    return state;
   } finally {
-    discovering = false;
     if (generation === connectionRevision) {
-      nativeHostSeen = sawNativeHost;
+      bootstrapState = state;
+      nativeHostSeen ||= sawNativeHost;
+      discovery = undefined;
+      notifyConnection();
       await storeDiscovery().catch(() => {});
-      scheduleRetry();
+      if (generation === connectionRevision) scheduleRetry();
     }
   }
 }
 
+function discover(restart = false): Promise<BootstrapResult> {
+  if (!automatic) return Promise.resolve('disabled');
+  if (connection?.connected) return Promise.resolve('existing');
+  if (discovery) return discovery;
+  if (connection || pairedBy === 'manual') return Promise.resolve('waiting');
+  if (restart) attempts = 0;
+  else if (bootstrapState === 'manual_required' || attempts > retryDelays.length) return Promise.resolve(bootstrapState);
+  attempts++;
+  lastDiscovery = Date.now();
+  discovery = findNativePairing(connectionRevision);
+  notifyConnection();
+  return discovery;
+}
+
 function disconnect() {
   connectionRevision++;
+  discovery = undefined;
   connection?.socket.close();
   connection?.busy?.abort.abort();
   connection = undefined;
   activePage = undefined;
   lastPublished = '';
   access.releaseAll();
-  void chromeApi.action.setBadgeText({ text: '' }).catch(() => {});
 }
 
 const initialized = Promise.all([chromeApi.storage.local.get(automaticKey), chromeApi.storage.session.get(discoveryKey)])
   .then(([settings, session]) => {
     automatic = settings[automaticKey] !== false;
-    const discovery = session[discoveryKey] as { attempts?: unknown; lastDiscovery?: unknown; nativeHostSeen?: unknown } | undefined;
-    if (typeof discovery?.attempts === 'number') attempts = discovery.attempts;
-    if (typeof discovery?.lastDiscovery === 'number') lastDiscovery = discovery.lastDiscovery;
-    nativeHostSeen = discovery?.nativeHostSeen === true;
+    const previous = session[discoveryKey] as Record<string, unknown> | undefined;
+    if (typeof previous?.attempts === 'number') attempts = previous.attempts;
+    if (typeof previous?.lastDiscovery === 'number') lastDiscovery = previous.lastDiscovery;
+    nativeHostSeen = previous?.nativeHostSeen === true;
+    if (previous?.pairedBy === 'manual' || previous?.pairedBy === 'automatic') pairedBy = previous.pairedBy;
+    if (previous?.bootstrapState === 'manual_required') bootstrapState = 'manual_required';
+    else if (pairedBy === 'manual') bootstrapState = 'ready';
+    else if (lastDiscovery) bootstrapState = 'retrying';
   });
 
 async function setAutomatic(value: boolean) {
   automatic = value;
-  await chromeApi.storage.local.set({ [automaticKey]: value });
-  if (!value) await chromeApi.alarms.clear(retryAlarm);
+  const saved = chromeApi.storage.local.set({ [automaticKey]: value });
+  if (!value) await Promise.all([saved, chromeApi.alarms.clear(retryAlarm)]);
+  else await saved;
+  notifyConnection();
 }
 
 interface PopupRequest { action?: string; pairing?: unknown; tabId?: unknown; windowId?: unknown; mode?: unknown }
@@ -271,13 +332,32 @@ async function popup(message: PopupRequest) {
   const tabId = typeof message.tabId === 'number' && Number.isSafeInteger(message.tabId) ? message.tabId : undefined;
   switch (message.action) {
     case 'connect': {
-      if (connection?.connected) return { connected: true };
+      const offer = readPairing(message.pairing);
+      if (!offer) return { ok: false, error: 'Invalid pairing string.' };
       disconnect();
-      return { connected: await connect(message.pairing) };
+      const generation = connectionRevision;
+      pairedBy = undefined;
+      bootstrapState = 'waiting';
+      lastDiscovery = Date.now();
+      assistant.relayChanged();
+      void chromeApi.alarms.clear(retryAlarm).catch(() => {});
+      void storeDiscovery().catch(() => {});
+      const connected = await connect(offer, 'manual', generation);
+      if (!connected || generation !== connectionRevision)
+        return { ok: false, error: 'Invalid pairing string.' };
+      await setAutomatic(true);
+      return { ok: generation === connectionRevision };
     }
     case 'automatic': {
+      const generation = connectionRevision;
       await setAutomatic(true);
-      return { connected: await discover(true) };
+      if (generation !== connectionRevision) return { ok: false };
+      if (!connection && pairedBy === 'manual') {
+        pairedBy = undefined;
+        bootstrapState = 'waiting';
+        void storeDiscovery().catch(() => {});
+      }
+      return { ok: true, result: await discover(true) };
     }
     case 'share': {
       const windowId = message.windowId;
@@ -295,25 +375,43 @@ async function popup(message: PopupRequest) {
     }
     case 'disconnect':
       disconnect();
-      await setAutomatic(false);
-      return {};
+      pairedBy = undefined;
+      bootstrapState = 'waiting';
+      assistant.relayChanged();
+      await Promise.all([setAutomatic(false), storeDiscovery().catch(() => {})]);
+      return { ok: true };
     case 'mode':
-      if (message.mode === 'selected' || message.mode === 'all') {
-        await access.changeMode(message.mode);
-        refreshSoon();
-      }
-      return {};
-    case 'state':
-      if (automatic && !connection && Date.now() - lastDiscovery >= 30_000) void discover(true).catch(() => {});
-      return { connected: !!connection?.connected, automatic, page: activePage?.title, ...await access.state(tabId) };
+      if (!pairedBy || (message.mode !== 'selected' && message.mode !== 'all')) return { ok: false };
+      await access.changeMode(message.mode);
+      refreshSoon();
+      notifyConnection();
+      return { ok: true };
+    case 'state': {
+      if (automatic && !connection && pairedBy !== 'manual' && Date.now() - lastDiscovery >= 30_000)
+        void discover().catch(() => {});
+      const connected = isPaired();
+      const connecting = !!discovery || (!!connection && !connected);
+      return { connected, connecting, paired: pairedBy !== undefined,
+        state: connected ? 'on' : connecting ? 'connecting' : 'off',
+        nativeBootstrap: { disabled: !automatic, state: bootstrapState },
+        page: activePage?.title, ...await access.state(tabId) };
+    }
   }
   return {};
 }
 
+function isTrustedRelayPage(sender: { url?: string; id?: string; tab?: unknown }) {
+  if (sender.id !== chromeApi.runtime.id || !sender.url) return false;
+  const root = chromeApi.runtime.getURL('');
+  return sender.url === root + 'options.html' ||
+    (!sender.tab && (sender.url === root + 'sidepanel.html' || sender.url.startsWith(root + 'sidepanel.html?tabId=')));
+}
+
 chromeApi.runtime.onMessage.addListener((message, sender, reply) => {
-  if ((sender.url !== chromeApi.runtime.getURL('popup.html') && sender.url !== chromeApi.runtime.getURL('options.html')) ||
-      !message || typeof message !== 'object') return;
-  void popup(message).then(reply, () => reply({}));
+  if (assistant.handleMessage(message, sender, reply)) return true;
+  if (!message || typeof message !== 'object' || !isTrustedRelayPage(sender)) return;
+  if (!('action' in message) || typeof message.action !== 'string') return;
+  void popup(message as PopupRequest).then(reply, () => reply({}));
   return true;
 });
 
@@ -326,8 +424,11 @@ chromeApi.tabs.onRemoved.addListener(tabId => { access.remove(tabId); refreshSoo
 chromeApi.tabs.onReplaced.addListener((added, removed) => { access.replace(added, removed); refreshSoon(); });
 chromeApi.tabs.onDetached.addListener(tabId => { access.detach(tabId); refreshSoon(); });
 chromeApi.windows.onFocusChanged.addListener(refreshSoon);
-chromeApi.webNavigation.onCommitted.addListener(({ frameId }) => {
-  if (frameId === 0) refreshSoon();
+chromeApi.webNavigation.onCommitted.addListener(({ frameId, tabId }) => {
+  if (frameId === 0) {
+    access.observeDocument(tabId);
+    refreshSoon();
+  }
 });
 chromeApi.runtime.onStartup.addListener(() => { void initialized.then(() => discover(true)).catch(() => {}); });
 chromeApi.alarms.onAlarm.addListener(alarm => {

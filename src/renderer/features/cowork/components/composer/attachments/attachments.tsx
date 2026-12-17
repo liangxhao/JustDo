@@ -77,6 +77,7 @@ type Source = {
   files: Attachment[];
   sessionId: string;
   messageId: string | number;
+  previewAttachment?: (sessionId: string, messageId: string | number, index: number) => Promise<AttachmentPreview>;
 };
 
 export function AttachmentList(props: Source) {
@@ -88,7 +89,8 @@ export function AttachmentList(props: Source) {
         <MessageFileCard key={index} name={file.name} data-preview={index} disabled={loading}
           title={file.mediaType === LOCAL_FILE_ATTACHMENT ? file.path : file.name}
           aria-label={t.preview + ' · ' + file.name}
-          onClick={() => void open(() => window.harness.preview(props.sessionId, props.messageId, index))} />
+          onClick={() => void open(() =>
+            (props.previewAttachment ?? window.harness.preview)(props.sessionId, props.messageId, index))} />
       ))}
     </div>
     {feedback}

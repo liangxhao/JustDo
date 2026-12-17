@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { type BigIntStats, constants, linkSync, lstatSync, realpathSync, unlinkSync } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { type BigIntStats, linkSync, lstatSync, realpathSync, unlinkSync } from 'node:fs';
+import { opendir } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -9,10 +9,11 @@ import { app, type BrowserWindow, shell } from 'electron';
 import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
 import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
 import { localHtmlNavigationSuffix } from '../../../shared/browser/browser-link.js';
-import { filePreviewKind, isPreviewableDotfile, previewAssetMime } from '../../../shared/preview/file-preview.js';
+import { filePreviewKind, previewAssetMime } from '../../../shared/preview/file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../../../shared/preview/files.js';
 import { connectFilePreviewAssets } from './file-preview-assets.js';
 import { type PreviewFileLease, sameFileVersion } from '../../storage/preview-file.js';
+import { inspectWorkspaceEntry as inspect, isWorkspaceEntryVisible as visible, readWorkspaceFile as read } from '../../storage/workspace-file.js';
 import { localImage, previewImageLimit, remotePreviewImage } from './file-preview-images.js';
 import { launchChrome } from '../../chrome/chrome-launch.js';
 import { showWindowsOpenWithDialog } from '../../core/filesystem/windows-open-with.js';
@@ -35,50 +36,13 @@ interface Snapshot {
   limited: boolean;
 }
 
-function visible(name: string) {
-  const lower = name.toLowerCase();
-  return !!name && (!name.startsWith('.') || isPreviewableDotfile(name)) && !/[. ]$/.test(name) &&
-    !/[\p{Cc}\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/u.test(name) &&
-    !/^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name) &&
-    (lower === '.env' || !/^(?:id_(?:rsa|dsa|ecdsa|ed25519)|credentials|secrets?)(?:\.|$)|\.(?:env|pem|key|pfx|p12)$/i.test(name));
-}
-
 function same(a: BigIntStats, b: BigIntStats) {
   return a.ino === b.ino && a.dev === b.dev;
-}
-
-async function inspect(path: string) {
-  const info = await lstat(path, { bigint: true });
-  if (!(info.isDirectory() || (info.isFile() && info.nlink === 1n)) || relative(path, await realpath(path)))
-    throw new Error('Not a local file or directory');
-  return info;
 }
 
 async function checkRoot(root: Root) {
   const info = await inspect(root.path);
   if (!info.isDirectory() || !same(root.identity, info)) throw new Error('Workspace changed');
-}
-
-async function read(path: string, original: BigIntStats) {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const verify = (info: BigIntStats) => {
-      if (!same(original, info) || info.nlink !== 1n || info.size !== original.size ||
-          info.mtimeNs !== original.mtimeNs || info.ctimeNs !== original.ctimeNs)
-        throw new Error('File changed during reading');
-    };
-    verify(await handle.stat({ bigint: true }));
-    const bytes = Buffer.alloc(Number(original.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
-      if (!bytesRead) throw new Error('Unexpected end of file');
-      offset += bytesRead;
-    }
-    verify(await inspect(path));
-    return bytes;
-  } finally {
-    await handle.close();
-  }
 }
 
 function decode(bytes: Buffer) {
@@ -325,8 +289,14 @@ function compare(base: Snapshot, latest: Snapshot): FileReview {
 export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () => string | undefined,
   currentSession: () => string | undefined = () => undefined, session: () => string | undefined = () => undefined) {
   let active: (Root & { base?: Snapshot; review?: Promise<FileReview> }) | undefined;
+  type WorkspaceLoad = { path: string; done?: Promise<void> };
+  let synchronizing: WorkspaceLoad | undefined;
   const assets = connectFilePreviewAssets(win);
-  win.once('closed', () => { active = undefined; });
+  win.once('closed', () => { active = undefined; synchronizing = undefined; });
+
+  function pendingWorkspace(selected: unknown) {
+    if (synchronizing && selected === synchronizing.path && selected === workspace()) return synchronizing.done;
+  }
 
   function selection(selected: unknown) {
     const root = active;
@@ -337,6 +307,8 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
   }
 
   async function access(selected: unknown, path: unknown, passive = false) {
+    const pending = pendingWorkspace(selected);
+    if (pending) await pending;
     const context = selection(selected);
     const parts = safeParts(path, false, passive);
     if (!context || !parts) return null;
@@ -349,6 +321,8 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
   }
   function serve(channel: string, action: (root: NonNullable<typeof active>, path: string, request: unknown) => Promise<unknown>) {
     listen(channel, async (input, selected) => {
+      const pending = pendingWorkspace(selected);
+      if (pending) await pending;
       const root = active;
       const value = channel === FileChannel.Change ? (input as FileEdit)?.path : input;
       if (!root || selected !== root.path || selected !== workspace() || typeof value !== 'string') return null;
@@ -481,15 +455,23 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
     },
     async sync() {
       const path = workspace();
-      if (active?.path === path) return;
+      if (active && active.path === path) return;
+      if (synchronizing && synchronizing.path === path) return synchronizing.done;
       active = undefined;
+      synchronizing = undefined;
       assets.clear();
       if (!path) return;
-      try {
-        const root = { path, identity: await inspect(path), key: randomUUID() };
-        const base = await scan(root).catch(() => undefined);
-        if (!win.isDestroyed() && workspace() === path) active = { ...root, base };
-      } catch { /* File browsing cannot block chat or authorize a stale workspace. */ }
+      const load: WorkspaceLoad = { path };
+      synchronizing = load;
+      load.done = (async () => {
+        try {
+          const root = { path, identity: await inspect(path), key: randomUUID() };
+          const base = await scan(root).catch(() => undefined);
+          if (synchronizing === load && !win.isDestroyed() && workspace() === path) active = { ...root, base };
+        } catch { /* File browsing cannot block chat or authorize a stale workspace. */ }
+        finally { if (synchronizing === load) synchronizing = undefined; }
+      })();
+      return load.done;
     },
   };
 }

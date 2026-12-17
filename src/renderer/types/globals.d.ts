@@ -8,6 +8,7 @@ interface Window {
       watch(listener: (state: import('@shared/protocol.js').MainWindowState) => void): () => void;
     };
     speech: import('@shared/speech/speech.js').SpeechBridge;
+    messageWebpages: import('@shared/browser/message-webpages.js').MessageWebpageBridge;
     mcpUi: import('@shared/plugins/mcp-ui.js').McpUiBridge;
     application: import('@shared/app/application-settings.js').ApplicationBridge;
     worktrees: import('@shared/cowork/worktrees.js').WorktreeBridge;
@@ -26,8 +27,9 @@ interface Window {
     autoLaunch(enabled: boolean): Promise<import('@shared/app/preferences.js').PreferenceState>;
     modelProbe(input: import('@shared/providers/model-probe.js').ProbeInput): Promise<import('@shared/providers/model-probe.js').ProbeResult>;
     watchPermission(listener: (action: import('@shared/protocol.js').AppPermission | null) => void): () => void;
-    decideApp(id: string, allow: boolean): Promise<void>;
+    decideApp(id: string, decision: import('@shared/protocol.js').AppPermissionDecision): Promise<void>;
     browser: import('@shared/browser/browser.js').BrowserBridge;
+    externalAccess: import('@shared/app/external-access.js').ExternalAccessBridge;
     openSystemBrowserLink(url: string): Promise<boolean>;
     openChromeBrowserLink(url: string): Promise<boolean>;
     files: import('@shared/preview/files.js').FilesBridge;

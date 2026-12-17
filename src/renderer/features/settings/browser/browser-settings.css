@@ -1,4 +1,6 @@
 .browser-settings { min-width: 0; display: grid; gap: 16px; padding-bottom: 32px; }
+.settings-body > .browser-settings-description { margin: 0 0 32px; font-size: 14px; }
+.settings-body:has(> .browser-settings-description) > h1 { margin-bottom: 10px; }
 .browser-settings-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .browser-settings-heading {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px;
@@ -60,6 +62,7 @@
   display: grid; gap: 6px; padding: 12px 16px; color: var(--text-secondary); font-size: 12px; line-height: 20px;
 }
 .settings-body .browser-chrome-install-body p { margin: 0; font: inherit; }
+.browser-chrome-address-copied code { padding: 2px 6px; border-radius: 4px; background: var(--surface-raised); user-select: all; }
 .browser-chrome-install-summary {
   display: flex; width: fit-content; align-items: center; gap: 6px; padding-block: 4px;
   border-radius: 6px; list-style: none; cursor: pointer;
@@ -71,11 +74,14 @@
 }
 .browser-chrome-install-summary svg { width: 14px; height: 14px; }
 details[open] > .browser-chrome-install-summary svg, .browser-chrome-connection-toggle[aria-expanded=true] > svg { transform: none; }
-.browser-chrome-install-steps { margin: 8px 0 0; padding-inline-start: 22px; list-style: decimal; }
-.browser-chrome-install-steps li + li { margin-top: 4px; }
+.settings-body .browser-chrome-install-body .browser-chrome-install-steps { margin-top: 8px; padding-inline-start: 20px; white-space: pre-line; }
 
-.browser-chrome-connection-group { min-width: 0; padding-inline: 16px; }
-.browser-chrome-connection-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 10px; }
+.browser-chrome-connections-body { padding-inline: 16px; }
+.browser-chrome-connection-group { min-width: 0; }
+.browser-chrome-connection-group + .browser-chrome-connection-group {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.browser-chrome-connection-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 12px; }
 .settings-body .browser-settings .browser-chrome-connection-toggle {
   display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0;
   padding: 6px 0; border: 0; border-radius: 6px; background: transparent; color: var(--foreground);
@@ -89,13 +95,61 @@ details[open] > .browser-chrome-install-summary svg, .browser-chrome-connection-
   font-size: 11px; font-weight: 500;
 }
 .settings-body .browser-settings .browser-chrome-test-success { color: var(--primary); }
-span.browser-chrome-test-success { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
-span.browser-chrome-test-success:empty { display: none; }
-.settings-body p.browser-chrome-test-error { display: flex; align-items: start; gap: 6px; margin: 0; padding-bottom: 12px; font-size: 12px; line-height: 20px; }
+span.browser-chrome-test-success { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.settings-body :is(p.browser-chrome-test-error, p.browser-chrome-test-waiting) {
+  display: flex; align-items: start; gap: 6px; margin: 0; padding: 0 0 12px 24px; font-size: 12px; line-height: 20px;
+}
+.settings-body p.browser-chrome-test-waiting { color: var(--primary); }
+.settings-body p.browser-chrome-test-error { color: light-dark(#965510, #f5bf76); }
 :is(.browser-chrome-test-success, .browser-chrome-test-error) svg { width: 16px; height: 16px; flex: none; }
 .browser-chrome-test-error svg { margin-top: 2px; }
-.settings-body .browser-chrome-connection[data-presentation=settings] { padding: 0 0 12px 24px; border: 0; border-radius: 0; }
-.settings-body .browser-chrome-connection[data-presentation=settings] p { margin: 0; font-size: 12px; line-height: 20px; }
+.browser-chrome-connection-details {
+  display: grid; gap: 8px; padding: 0 0 12px 24px; color: var(--text-secondary); font-size: 12px; line-height: 20px;
+}
+.settings-body .browser-chrome-connection-details :is(p, h4) { margin: 0; line-height: 20px; }
+.settings-body .browser-chrome-connection-details p { font-size: 12px; }
+.settings-body .browser-chrome-connection-details h4 { color: var(--foreground); font-size: 13px; font-weight: 600; }
+.settings-body .browser-chrome-connection-details .browser-chrome-test-error { padding: 0; }
+.browser-chrome-automatic, .browser-chrome-manual {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.browser-chrome-automatic { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; }
+.settings-body .browser-chrome-automatic p { margin-top: 4px; white-space: pre-line; }
+.browser-chrome-manual { padding-top: 8px; }
+.browser-chrome-manual-body { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; padding-inline-start: 20px; }
+.browser-chrome-manual-body p { white-space: pre-line; }
+.browser-chrome-manual-body .browser-settings-actions { justify-content: flex-start; }
+.browser-chrome-cdp-status {
+  --chrome-status-color: light-dark(#965510, #f5bf76);
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--chrome-status-color) 30%, transparent);
+  background: color-mix(in srgb, var(--chrome-status-color) 5%, transparent);
+}
+.browser-chrome-cdp-status[data-ready=true] { --chrome-status-color: var(--primary); }
+.browser-chrome-cdp-status > svg { width: 16px; height: 16px; flex: none; color: var(--chrome-status-color); }
+.browser-chrome-cdp-status strong { color: var(--foreground); font-size: 14px; font-weight: 500; }
+.browser-chrome-cdp-port { margin-top: 2px; }
+.browser-chrome-setup-step { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px 12px; padding-block: 10px; }
+.browser-chrome-setup > * + * { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.browser-chrome-setup-marker {
+  display: grid; place-items: center; flex: none; width: 24px; height: 24px;
+  border-radius: 50%; background: var(--surface-raised); font-weight: 600;
+}
+.browser-chrome-setup-step[data-complete=true] .browser-chrome-setup-marker { color: var(--primary); background: var(--primary-muted); }
+.browser-chrome-setup-marker svg { width: 16px; height: 16px; }
+.browser-chrome-setup-content { flex: 1 0 calc(100% - 36px); min-width: 0; }
+.browser-chrome-setup-step > button { margin-inline-start: 36px; }
+.browser-chrome-address-copied {
+  padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--primary) 20%, transparent);
+  border-radius: 12px; background: color-mix(in srgb, var(--primary) 5%, transparent);
+  color: var(--foreground); font-size: 13px; box-shadow: 0 1px 2px #0001;
+}
+@media (min-width: 640px) {
+  .browser-chrome-manual-body { flex-direction: row; align-items: center; justify-content: space-between; }
+  .browser-chrome-manual-body .browser-settings-actions { flex-shrink: 0; }
+  .browser-chrome-setup-content { flex: 1 1 0%; }
+  .browser-chrome-setup-step > button { margin-inline-start: 0; }
+}
 
 .browser-settings-select { position: relative; display: block; width: fit-content; max-width: min(320px, 50%); flex: none; }
 .browser-settings-select > svg {
@@ -106,6 +160,7 @@ span.browser-chrome-test-success:empty { display: none; }
   height: 36px; padding: 6px 12px; border-radius: 8px; background: var(--surface); font-size: 14px; line-height: 20px;
 }
 .settings-body .browser-settings .browser-settings-select select { appearance: none; padding-right: 36px; cursor: pointer; }
+.settings-body .browser-settings #browser-link-settings select { field-sizing: content; min-width: 104px; }
 .settings-body .browser-settings .browser-settings-select select:enabled:hover { border-color: var(--primary); background: var(--surface-raised); }
 .settings-body .browser-settings .browser-settings-switch {
   display: flex; flex: none; align-items: center; width: 40px; height: 24px; padding: 2px; border: 0;
@@ -132,10 +187,6 @@ span.browser-chrome-test-success:empty { display: none; }
   .browser-custom-search .browser-settings-actions { max-width: 100%; }
 }
 
-.browser-chrome-connection-group + .browser-chrome-connection-group { border-top: 1px solid var(--border); }
-.browser-chrome-extra-settings { padding: 0 0 12px 24px; font-size: 12px; line-height: 20px; }
-.browser-chrome-extra-settings .browser-settings-row { padding-inline: 0; }
-.browser-chrome-cdp-details ol { margin: 4px 0 0; padding-inline-start: 20px; list-style: decimal; }
 .browser-profile-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .browser-profile-new input {
   box-sizing: border-box;

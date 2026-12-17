@@ -6,12 +6,13 @@ import { observeTabOpenings } from './chromeTabObservation.js';
 type Frame = { id: string; loaderId: string; url: string; urlFragment?: string };
 const pageFunction = '(' + pageTask.toString() + ')';
 const worldName = 'Shared browser page';
+const debuggerTails = new Map<number, Promise<void>>();
 
 function frameUrl(frame: Frame) {
   return chromeAddress(frame.url + (frame.urlFragment ?? ''));
 }
 
-export async function withChromeDocument<T>(tabId: number, page: ChromeDocument, assertCurrent: () => Promise<unknown>,
+async function withAttachedChromeDocument<T>(tabId: number, page: ChromeDocument, assertCurrent: () => Promise<unknown>,
   revoke: () => void, operate: (document: ReturnType<typeof createDocument>) => Promise<T>) {
   const api = chromeApi.debugger;
   const tabTarget = { tabId };
@@ -44,6 +45,19 @@ export async function withChromeDocument<T>(tabId: number, page: ChromeDocument,
   } finally {
     if (attached && !detached) await api.detach(target).catch(() => {});
     api.onDetach.removeListener(onDetach);
+  }
+}
+
+export async function withChromeDocument<T>(tabId: number, page: ChromeDocument, assertCurrent: () => Promise<unknown>,
+  revoke: () => void, operate: (document: ReturnType<typeof createDocument>) => Promise<T>) {
+  const previous = debuggerTails.get(tabId) ?? Promise.resolve();
+  const next = previous.then(() => withAttachedChromeDocument(tabId, page, assertCurrent, revoke, operate));
+  const tail = next.then(() => {}, () => {});
+  debuggerTails.set(tabId, tail);
+  try {
+    return await next;
+  } finally {
+    if (debuggerTails.get(tabId) === tail) debuggerTails.delete(tabId);
   }
 }
 
@@ -127,5 +141,29 @@ function createDocument(send: Send, frame: Frame, assertCurrent: () => Promise<u
     return { data: captured.data, mimeType: format === 'png' ? 'image/png' : 'image/jpeg' };
   }
 
-  return { evaluate, click, screenshot };
+  async function fixedExpression(expression: string, markDispatch?: () => void) {
+    const { executionContextId } = await send<{ executionContextId?: number }>('Page.createIsolatedWorld', {
+      frameId: frame.id, worldName,
+    });
+    if (!Number.isSafeInteger(executionContextId)) throw new Error('Chrome isolated world unavailable');
+    await verify();
+    markDispatch?.();
+    const result = await send<{ exceptionDetails?: unknown; result?: { value?: unknown } }>('Runtime.evaluate', {
+      contextId: executionContextId, expression, returnByValue: true, awaitPromise: true,
+    });
+    if (result.exceptionDetails) throw new Error('Chrome action failed in the shared document');
+    await verify();
+    return result.result?.value;
+  }
+
+  async function pointerClick(x: number, y: number, onDispatch: () => void) {
+    const pointer = { x, y, button: 'left', clickCount: 1 };
+    await verify();
+    onDispatch();
+    await send('Input.dispatchMouseEvent', { ...pointer, type: 'mousePressed', buttons: 1 });
+    await verify();
+    await send('Input.dispatchMouseEvent', { ...pointer, type: 'mouseReleased', buttons: 0 });
+  }
+
+  return { evaluate, click, screenshot, fixedExpression, pointerClick };
 }

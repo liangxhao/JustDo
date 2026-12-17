@@ -15,12 +15,15 @@ export type CatalogPlugin = Plugin & {
 
 /** Register an application adapter as a real Cordis Loader entry. */
 export async function mountExtension<T>(ctx: Context, id: string, module: string, enabled: boolean,
-  activate: (scope: Context) => T | Promise<T>, inject: string[] = [], meta?: PluginLocalizedMeta): Promise<T | undefined> {
+  activate: (scope: Context) => T | Promise<T>, inject: string[] = [],
+  presentation?: PluginLocalizedMeta & { needsWorkspace?: boolean }): Promise<T | undefined> {
   let result: T | undefined;
+  const { needsWorkspace, ...meta } = presentation ?? {};
   const adapter = {
     name: id,
     inject,
-    meta,
+    meta: presentation && meta,
+    needsWorkspace,
     async apply(scope: Context) { result = await activate(scope); },
   };
   ctx.loader.builtins[module] = adapter;

@@ -284,7 +284,7 @@ export function createChromeConnector({ changed }: { changed?(state: ChromeConne
     if (turn.selected?.grant === id) turn.usedShared = true;
   }
 
-  async function prepare(value: unknown, zh = false, job?: Pick<DeviceJob, 'runId'> & { source?: 'schedule' }) {
+  async function prepare(value: unknown, zh = false, job?: Pick<DeviceJob, 'runId' | 'source'>) {
     const command = (value ?? {}) as Record<string, unknown>;
     if (peer?.readyState !== WebSocket.OPEN) throw command.action === 'open' ? disconnectedBeforeOpen() : unavailable();
     const nested = command.request && typeof command.request === 'object' ? command.request as Record<string, unknown> : undefined;

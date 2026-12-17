@@ -187,6 +187,28 @@ test('Chrome starts with the extension and uses CDP only for a new unbound run',
   assert.deepEqual(calls, ['extensionopen', 'embedded:first', 'extension:first', 'cdp:first']);
 });
 
+test('listing a shared Chrome tab binds the browser for the run while an empty tab list does not', async () => {
+  let tabs = [];
+  const driver = path => ({
+    async prepare() { return { id: path, path, content: 'List tabs' }; },
+    async execute() { return { text: JSON.stringify({ tabs }) }; },
+    cancel() {}, invalidate() {},
+  });
+  const router = browserRouter({
+    embedded: driver('embedded'), chrome: { ...driver('chrome'), state: () => ({ connected: true }) },
+    embeddedAllowed: () => true, enabled: () => true, changed() {}, withdraw() {},
+  });
+  const job = { sessionId: 'chat', runId: 'first' };
+  router.sync(job.sessionId);
+  const list = async () => router.execute((await router.prepare({ action: 'tabs', browser: 'chrome' }, job)).id);
+  const useEmbedded = () => router.prepare({ action: 'snapshot', browser: 'embedded' }, job);
+  await list();
+  assert.equal((await useEmbedded()).path, 'embedded');
+  tabs = [{ targetId: 'shared' }];
+  await list();
+  await assert.rejects(useEmbedded(), { code: 'BROWSER_TARGET_SELECTED' });
+});
+
 test('scheduled browser runs use offscreen tabs even when foreground mode is requested', async () => {
   const calls = [];
   const driver = path => ({

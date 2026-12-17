@@ -27,7 +27,7 @@ const hook = registerHooks({
 const { HostSubprocess, mountWorkspace, workspaceCommandTool } = await import(url);
 hook.deregister();
 
-async function fixture(t, approve, timeoutMs, outputBytes) {
+async function fixture(t, approve, timeoutMs, outputBytes, sessionApprovals) {
   const testRoot = join(repo, 'build/tests');
   await mkdir(testRoot, { recursive: true });
   const directory = await mkdtemp(join(testRoot, 'native-workspace-'));
@@ -44,8 +44,14 @@ async function fixture(t, approve, timeoutMs, outputBytes) {
   await ctx.plugin(Tools);
   await ctx.plugin(NativeTools);
   await ctx.plugin(HostSubprocess);
-  const workspace = await mountWorkspace(ctx, folder, 'command', false, approve, false, timeoutMs, outputBytes);
-  ctx.on('tools/execute', workspace.execute, { global: true });
+  await ctx.plugin({
+    name: 'workspace-fixture',
+    inject: ['tools'],
+    async apply(scope) {
+      const workspace = await mountWorkspace(scope, folder, 'command', false, approve, false, timeoutMs, outputBytes, sessionApprovals);
+      scope.on('tools/execute', workspace.execute, { global: true });
+    },
+  });
   async function call(name, args) {
     const outcome = await ctx.tools.execute({ signal: globalThis.AbortSignal.timeout(5000),
       calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }],
@@ -54,6 +60,42 @@ async function fixture(t, approve, timeoutMs, outputBytes) {
   }
   return { directory, folder, call };
 }
+
+test('a native foreground command fingerprint changes with timeout and ambient environment', async t => {
+  const fingerprints = [];
+  let changeDuringApproval = false;
+  const { call } = await fixture(t, async (_path, _content, _signal, kind, _before, _replace, _background, fingerprint) => {
+    assert.equal(kind, 'command');
+    assert.match(fingerprint, /^[a-f0-9]{64}$/u);
+    fingerprints.push(fingerprint);
+    if (changeDuringApproval) process.env.WORKSPACE_APPROVAL_FIXTURE_ENV = 'different during review';
+    return true;
+  }, undefined, undefined, () => true);
+  const command = process.platform === 'win32' ? "Write-Output 'approval-fixture'" : "printf 'approval-fixture'";
+  const run = async (timeoutMs = 2000) => {
+    const outcome = await call(workspaceCommandTool, { command, description: 'Print the fixture marker', timeoutMs });
+    assert.equal(outcome.isError, false, JSON.stringify(outcome));
+    assert.match(JSON.stringify(outcome.content), /approval-fixture/u);
+  };
+  const saved = process.env.WORKSPACE_APPROVAL_FIXTURE_ENV;
+  try {
+    await run();
+    await run();
+    await run(2500);
+    process.env.WORKSPACE_APPROVAL_FIXTURE_ENV = (saved ?? '') + ' changed';
+    await run();
+    changeDuringApproval = true;
+    const changed = await call(workspaceCommandTool, { command, description: 'Print the fixture marker', timeoutMs: 2000 });
+    assert.equal(changed.isError, true);
+    assert.match(JSON.stringify(changed.content), /plan changed during approval/u);
+  } finally {
+    if (saved === undefined) delete process.env.WORKSPACE_APPROVAL_FIXTURE_ENV;
+    else process.env.WORKSPACE_APPROVAL_FIXTURE_ENV = saved;
+  }
+  assert.equal(fingerprints[0], fingerprints[1]);
+  assert.notEqual(fingerprints[0], fingerprints[2]);
+  assert.notEqual(fingerprints[0], fingerprints[3]);
+});
 
 test('native write applies only to the file version shown in the approval', async t => {
   const { folder, call } = await fixture(t, async (path, after, _signal, kind, before) => {
