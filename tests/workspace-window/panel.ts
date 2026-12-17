@@ -53,6 +53,8 @@ export async function verifyPanel(win: BrowserWindow, { run, click, check, captu
       buttons.every((button, index) => button.getAttribute('aria-selected') === String(index === ${selected}));
   })()`);
   await tabs('workspace opens with a single selected launcher', ['home'], 0);
+  await check('chat header has no workspace opener while the panel is open',
+    "q('#panel-hide:enabled')?.checkVisibility() && !q('[data-testid=toggle-workspace]')");
   const keys = await run<string[]>("Array.from(document.querySelectorAll('.panel-tools button'), button => button.id)");
   assert.deepEqual(keys, ['tool-review', 'tool-terminal', 'tool-files', 'tool-chat']);
   const apps = await run<string[]>("Array.from(document.querySelectorAll('.panel-apps > button'), button => button.id)");
@@ -141,8 +143,12 @@ export async function verifyPanel(win: BrowserWindow, { run, click, check, captu
   await click('#panel-close');
   await tabs('closing the rightmost tab selects its left neighbor', ['home'], 0);
   await click('#panel-close');
-  await check('closing the last tab hides the workspace', "!q('[data-testid=right-workspace]')");
+  await check('closing the last tab restores the workspace opener',
+    "q('#right-workspace[hidden]') && q('[data-testid=toggle-workspace][aria-controls=right-workspace]')?.checkVisibility()");
+  await run("q('[data-testid=toggle-workspace]').focus()");
   await click('[data-testid=toggle-workspace]');
   await tabs('reopening starts with one fresh tab', ['home'], 0);
+  await check('opening moves focus from the removed button to the selected tab',
+    "!q('[data-testid=toggle-workspace]') && document.activeElement === q('#right-workspace [role=tab][aria-selected=true]')");
   await check('launcher restored for browsing', "q('#launch-url')?.checkVisibility() && q('#launch-url').value === ''");
 }

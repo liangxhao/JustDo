@@ -1381,7 +1381,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyPanel(win, { run, click, check, capture });
       await verifyBrowser({ run, click, check, capture });
       await verifyToolSettings({ run, click, check, capture });
-      await click('[data-testid=toggle-workspace]');
+      await click('#panel-hide');
       await verifyPreferences({ run, click, check, capture, restart });
       await click('#nav-settings');
       await check('general settings open', "q('#settings-general[aria-current=page]')");
@@ -2086,7 +2086,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         q('[data-chat-variant=side] .chat-minimap__item:nth-child(2)[aria-current=true]')`);
       await capture('desktop-side-chat.png');
       assert.deepEqual((await state()).messages, beforeSide.messages);
-      await click('[data-testid=toggle-workspace]');
+      await click('#panel-hide');
       await check('collapsed right panel', "!q('[data-testid=right-workspace]') && !q('#side-prompt').checkVisibility()");
       await click('[data-testid=toggle-workspace]');
       await check('restored right panel', "q('#side-prompt')?.checkVisibility() && q('.side-chat .chat-group--user')");

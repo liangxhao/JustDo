@@ -104,7 +104,7 @@ export async function verifyMcpFile({ run, click, check }: Pick<Harness, 'run' |
   await click('#choose-workspace');
   await check('connect the file app to a workspace',
     "q('#workspace-badge') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'", 60_000);
-  if (!await run<boolean>("q('#tool-files')?.checkVisibility() === true")) await click('[data-testid=toggle-workspace]');
+  await showLauncher({ run, click, check });
   await check('file tree launcher with file app', "q('#tool-files:enabled')");
   await click('#tool-files');
   await verifyAppIcon('[data-file="文件应用.xlsx"]');

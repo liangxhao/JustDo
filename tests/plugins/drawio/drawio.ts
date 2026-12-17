@@ -181,7 +181,7 @@ export async function verifyDrawing({ run, click, check, send, reply, capture, d
     "document.querySelector('#status')?.textContent.includes('尚未保存') && document.querySelector('#undo')?.checkVisibility()",
   ) && await current.canvas.executeJavaScript(`document.body?.textContent.includes(${JSON.stringify(updatedLabel)})`));
   await capture('desktop-drawio-updated.png');
-  await click('[data-testid=toggle-workspace]');
+  await click('#panel-hide');
   await until('hide dirty native editor', () => !current.view.getVisible());
   assert.equal(current.page.isDestroyed(), false);
   await click('[data-testid=toggle-workspace]');

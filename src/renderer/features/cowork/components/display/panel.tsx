@@ -640,7 +640,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
         event.preventDefault();
         setWidth(clamp(steps[event.key as keyof typeof steps]));
       }} />}
-    <aside ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
+    <aside id="right-workspace" ref={root} className="workspace panel" hidden={hidden} data-testid={hidden ? undefined : 'right-workspace'} data-full={full}
       aria-label={t.tools} style={{ flexBasis: panelWidth }}>
     <WorkspaceTabs tabs={displayTabs.map(tab => ({ ...tab, select: () => {
       onWorkspaceNavigation();

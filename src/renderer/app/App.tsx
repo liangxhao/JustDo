@@ -42,7 +42,7 @@ import { CopyButton, WebLinkScope } from '@/features/cowork/components/chat/mark
 import { MessageWebpageScope } from '@/features/cowork/components/chat/message-webpages';
 import { Dictation } from '@/features/speech/speech';
 import { worktreeMessages } from '@/features/cowork/worktree-messages';
-import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker, WorktreeChoice } from '@/features/cowork/components/display/workspace/home';
+import { chatWidthProgress, ComposerColumn, ProjectPicker, WorktreeChoice } from '@/features/cowork/components/display/workspace/home';
 import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
@@ -896,10 +896,16 @@ export function Desktop() {
           </button>}
           {messages.length > 0 && <div id="chat-actions" />}
           {!!state.jobs?.length && <BackgroundJobs sessionId={sessionId} jobs={state.jobs} />}
-          <button ref={workspaceToggle} data-testid="toggle-workspace" aria-expanded={!!workspace} aria-label={t.workspace}
-            title={t.workspace} onClick={() => workspace ? hideWorkspace() : showWorkspace(true)}>
-            {!workspace ? <NewPanelIcon /> : <WorkspaceSidebarIcon />}
-          </button>
+          {!workspace && <button type="button" ref={workspaceToggle} data-testid="toggle-workspace"
+            aria-controls="right-workspace" aria-expanded={false} aria-label={t.workspace} title={t.workspace}
+            onClick={event => {
+              const moveFocus = document.activeElement === event.currentTarget;
+              showWorkspace(true);
+              if (moveFocus) requestAnimationFrame(() => {
+                if (document.activeElement === document.body)
+                  document.querySelector<HTMLButtonElement>('#right-workspace [role=tab][aria-selected=true]')?.focus({ preventScroll: true });
+              });
+            }}><WorkspaceSidebarIcon /></button>}
         </header>
         <div className="thread" data-empty={!messages.length}>
           {!messages.length ? <div className="welcome">
@@ -1069,8 +1075,7 @@ export function Desktop() {
           requestAnimationFrame(() => {
             const button = workspaceToggle.current;
             const focused = document.activeElement;
-            if (button?.getAttribute('aria-expanded') === 'false' &&
-                (!focused || focused === document.body || focused.closest('[data-testid=right-workspace]'))) {
+            if (button && (!focused || focused === document.body || focused.closest('#right-workspace'))) {
               button.focus({ preventScroll: true });
             }
           });

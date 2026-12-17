@@ -66,7 +66,7 @@ export async function verifyTerminal({ run, click, check, capture, directory }: 
   }
   await run("q('.panel-grip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))");
   await paste(windows ? "Write-Output ('保留-' + $sample)" : 'echo "保留-$sample"');
-  await click('[data-testid=toggle-workspace]');
+  await click('#panel-hide');
   await check('collapsed terminal', "!q('#terminal-output')?.checkVisibility()");
   await click('[data-testid=toggle-workspace]');
   await click('#nav-plugins');

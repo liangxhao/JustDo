@@ -912,7 +912,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       "!q('#model-settings') && q('#prompt:enabled')");
     assert.ok(await run<boolean>("(await window.harness.state()).registeredTools?.includes('browser')"));
     await waitFor('page survives same connection', () => !page.isDestroyed() && view.getVisible());
-    await click('[data-testid=toggle-workspace]');
+    await click('#panel-hide');
     await waitFor('hide collapsed browser', () => !view.getVisible() && page.isAudioMuted());
     await click('[data-testid=toggle-workspace]');
     await waitFor('restore existing browser tab', () => view.getVisible() && page.getURL() === base + '2');
@@ -1183,7 +1183,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       assert.ok(result?.role === 'tool' && result.isError, result?.text);
     }
 
-    const sidebar = "q('[data-testid=toggle-workspace][aria-expanded=true]')";
+    const sidebar = "q('[data-testid=right-workspace]')";
     const emptyBrowser = '(await window.harness.browser.state()).tabs.length === 0';
     if (await run<boolean>('!!' + sidebar)) await click('#panel-hide');
     await check('browser is closed before first use', '!' + sidebar + ' && ' + emptyBrowser);
