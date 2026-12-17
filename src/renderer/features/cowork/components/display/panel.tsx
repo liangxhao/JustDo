@@ -733,7 +733,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
               onClick={event => onWorkspace(event.currentTarget)}>{t.chooseFolder}</button>
           </div> :
             tab === 'review' ? <Review workspace={model.workspace} focus={reviewFile} /> :
-            tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} agentTerminals={state.agentTerminals} /> :
+            tab === 'terminal' ? <Terminal sessionId={state.sessionId} workspace={model.workspace} agentTerminals={state.agentTerminals}
+              visible={visible && !hidden && page === tab} /> :
             tab === 'chat' ? <SideChat model={model.model} active={visible && !hidden && page === tab} onOpenUrl={navigate} /> :
             tab === 'subtasks' ? <SubtaskList tasks={state.subtasks ?? noSubtasks} open={openSubtask} /> :
             tab === 'sources' || tab === 'deliverables' ? (page === tab &&

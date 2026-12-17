@@ -1,4 +1,4 @@
-import { CommandLineIcon, StopIcon } from '@heroicons/react/24/outline';
+import { StopIcon } from '@heroicons/react/24/outline';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -8,15 +8,13 @@ import { i18nService } from '@/services/i18n';
 
 const labels = {
   zh: {
-    title: '助手终端', agent: '助手控制，输入即接管', user: '你正在控制，助手仍可读取输出',
-    released: '你正在控制', handBack: '交还助手', close: '终止进程',
+    title: '助手终端', handBack: '交还助手', stop: '终止进程', close: '关闭终端',
     confirm: '前台程序可能会接收助手的输入。', accept: '确认交还', cancel: '取消',
     exited: '进程已退出', failed: '终端连接已中断。', rejected: '输入未确认，请先检查终端。',
   },
   en: {
-    title: 'Agent terminal', agent: 'Agent controls this terminal. Type to take over.',
-    user: 'You are in control. The agent can still read the output.', released: 'You are in control',
-    handBack: 'Return to agent', close: 'End process',
+    title: 'Agent terminal',
+    handBack: 'Return to agent', stop: 'End process', close: 'Close terminal',
     confirm: 'The foreground program may receive agent input.', accept: 'Confirm return', cancel: 'Cancel',
     exited: 'Process exited', failed: 'Terminal disconnected.', rejected: 'Input unconfirmed. Check the terminal first.',
   },
@@ -145,21 +143,23 @@ export function AgentShell({ sessionId, terminal }: { sessionId: string; termina
     finally { setBusy(false); }
   }
 
-  return <section className="local-terminal" aria-label={t.title}>
-    <div className="terminal-bar">
-      <CommandLineIcon /><strong>{terminal.title}</strong>
-      {terminal.control === 'user' && !terminal.agentReleased && terminal.state === 'running' &&
+  const running = terminal.state === 'running';
+  const closeLabel = running ? t.stop : t.close;
+  return <section className="local-terminal" aria-label={t.title} data-has-screen="true">
+    <div className="terminal-screen"><div dir="ltr" ref={box} /></div>
+    <div className="terminal-actions">
+      {running && terminal.control === 'user' && !terminal.agentReleased &&
         <button type="button" disabled={busy} onClick={() => void handBack(false)}>{t.handBack}</button>}
-      <button type="button" disabled={busy} title={t.close} aria-label={t.close} onClick={() => void close()}><StopIcon /></button>
+      <button type="button" disabled={busy} title={closeLabel} aria-label={closeLabel} onClick={() => void close()}><StopIcon /></button>
     </div>
-    {terminal.state === 'running' && <p>{terminal.control === 'agent' ? t.agent : terminal.agentReleased ? t.released : t.user}</p>}
-    {terminal.state === 'exited' && <p>{t.exited}{terminal.exitCode === null ? '' : ' ' + terminal.exitCode}</p>}
-    {confirming && <div className="terminal-line">
+    {running && confirming && <div className="terminal-confirmation">
       <p>{t.confirm}</p>
       <button type="button" disabled={busy} onClick={() => void handBack(true)}>{t.accept}</button>
       <button type="button" disabled={busy} onClick={() => setConfirming(false)}>{t.cancel}</button>
     </div>}
-    <div className="terminal-screen"><div dir="ltr" ref={box} /></div>
-    {(status || terminal.state === 'failed') && <p role="status">{status ? t[status] : t.failed}</p>}
+    {(status || !running) && <div className="terminal-feedback" role="status">
+      {status ? t[status] : terminal.state === 'failed' ? t.failed :
+        t.exited + (terminal.exitCode === null ? '' : ' ' + terminal.exitCode)}
+    </div>}
   </section>;
 }

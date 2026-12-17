@@ -125,7 +125,7 @@ export function connectTerminal(win: BrowserWindow, listen: Listen, workspace: (
       if (shell.output.length >= 65536) child.stdout.pause();
       flush(shell);
     });
-    return { sessionId: session, id, shell: windows ? 'Windows PowerShell' : '/bin/sh' };
+    return { sessionId: session, id };
   });
 
   listen(TerminalChannel.Read, (ticket) => {

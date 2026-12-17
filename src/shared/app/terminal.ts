@@ -9,8 +9,6 @@ export const TerminalChannel = {
   Agent: 'terminal:agent',
 } as const;
 
-export const MAX_LINE = 8192;
-
 export interface TerminalSize { cols: number; rows: number }
 
 export interface TerminalTicket {
@@ -26,7 +24,7 @@ export interface TerminalOutput {
 
 export interface TerminalBridge {
   agent(sessionId: string, action: AgentTerminalAction): Promise<AgentTerminalResult>;
-  start(sessionId: string): Promise<(TerminalTicket & { shell: string }) | null>;
+  start(sessionId: string): Promise<TerminalTicket | null>;
   read(ticket: TerminalTicket): Promise<TerminalOutput>;
   write(ticket: TerminalTicket, data: string): Promise<boolean>;
   resize(ticket: TerminalTicket, size: TerminalSize): Promise<boolean>;
