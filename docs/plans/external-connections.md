@@ -48,7 +48,7 @@ flowchart LR
 | `src/main/chrome/` | 专有发现、Chrome 来源、页面上下文、会话绑定、网站回执、文件服务及浏览器授权归 Chrome。复用 dev 的能力表和 Chrome 错误契约。通用协议模块维持单向依赖 |
 | `src/host/session/` 与 `src/host/execution/` | 负责原生会话的创建、恢复、准入、运行身份、事件、取消、问答和审批。复用已有 run、投影、会话持久化和 detached/resident 逻辑，建立按会话访问的入口。前台界面订阅运行事件，前台选择无需成为外部执行条件 |
 | `src/node/`、`src/shared/` 与构建脚本 | 本机 broker、纯流与渲染契约、Windows 启动器、离线扩展组装。插件接收生成模块或纯契约，避免越界引用桌面源码。Markdown、流投影及问答的宿主适配沿用 dev 的构建分工 |
-| `src/renderer/features/settings/` 与会话导航 | 恢复「设置 → 外部连接 → 应用接入」及浏览器设置的真实安装信息。CLI 和 ACP 显示官方命令、可复制配置和实际可用状态。临时外部视图复用会话渲染但无写入口。Chrome 用户沿用原侧栏、会话分组和正常桌面续聊 |
+| `src/renderer/features/settings/` 与会话导航 | 恢复「设置 → 外部连接」的应用接入配置及浏览器设置的真实安装信息。CLI 和 ACP 显示官方命令、可复制配置和实际可用状态。临时外部视图复用会话渲染但无写入口。Chrome 用户沿用原侧栏、会话分组和正常桌面续聊 |
 
 ### DSH 会话、模型和工作目录
 

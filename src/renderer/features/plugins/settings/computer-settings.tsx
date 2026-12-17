@@ -54,7 +54,6 @@ export function ComputerSettings({ busy, control, unavailable, lock }: {
       </div>
       {enabled === undefined ? <span className="computer-settings-switch-placeholder" aria-hidden="true" /> :
         <input id="computer-enabled" type="checkbox" role="switch" className="pref-switch"
-          data-dialog-focus
           aria-labelledby="computer-control-label" aria-describedby="computer-control-description"
           checked={enabled} disabled={busy || saving || !supported}
           onChange={event => void update(event.currentTarget.checked)} />}

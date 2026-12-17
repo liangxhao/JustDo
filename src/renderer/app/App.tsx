@@ -1098,8 +1098,7 @@ export function Desktop() {
     </MessageAppProvider>
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
-    {settings && <Settings initial={settings} model={model} state={state} plugins={plugins} computer={computer} browserControl={browserControl}
-      onPlugins={() => { showSettings(false); revealBuiltinPlugins(false); setPage('plugins'); }}
+    {settings && <Settings initial={settings} model={model} state={state} computer={computer} browserControl={browserControl}
       onOpenHistory={openEmbeddedPage}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {

@@ -2,7 +2,7 @@
 
 ## CLI、ACP 与 Codex 客户端
 
-「设置 → 外部连接 → 应用接入」提供 CLI 示例和连接配置。先安装官方 DeepSeek Harness CLI，即可使用 `dsh headless` 和 `dsh acp`。两条命令可以在 DeepDesk 关闭时运行，使用各自的 DSH profile。Windows ACP 客户端如果只接受可执行程序，可将启动命令设为受支持的 `node.exe`，参数填写官方 CLI 的 `lib/bin.js` 完整路径和 `acp`。DeepDesk 的 Windows 启动器用于 Codex app-server。
+「设置 → 外部连接」提供 CLI 示例和应用接入配置。先安装官方 DeepSeek Harness CLI，即可使用 `dsh headless` 和 `dsh acp`。两条命令可以在 DeepDesk 关闭时运行，使用各自的 DSH profile。Windows ACP 客户端如果只接受可执行程序，可将启动命令设为受支持的 `node.exe`，参数填写官方 CLI 的 `lib/bin.js` 完整路径和 `acp`。DeepDesk 的 Windows 启动器用于 Codex app-server。
 
 ```text
 deepdesk-cli.exe app-server --listen stdio://
@@ -23,7 +23,7 @@ app-server 在需要时启动无窗口 DeepDesk，继续使用本产品保存的
 
 左侧会话列表的「外部会话」汇总官方 CLI、ACP 和通用 app-server 会话，点开后显示只读历史和原生附件。「Chrome」汇总普通侧栏及网站发起的 Chrome 会话。当前运行分区内空闲的 Chrome 会话可在桌面继续，正在由 Chrome 执行或属于其他分区的会话可打开只读视图。来源组按原生归属显示，归组不依赖手动拖拽。
 
-官方 CLI 和 ACP 共享相应 DSH_HOME 中的原生记录。桌面默认读取启动环境指定的 DSH_HOME 或用户的 `.dsh` 目录。使用其他目录时，从「设置 → 外部连接 → 应用接入」选择 DSH_HOME。会话按页从已授权的 DSH_HOME 读取，支持压缩或明文 JSONL。app-server 和 Chrome 的旧分区从产品索引发现，打开时读取原生历史。正在运行的受管会话由当前 Host 推送更新。
+官方 CLI 和 ACP 共享相应 DSH_HOME 中的原生记录。桌面默认读取启动环境指定的 DSH_HOME 或用户的 `.dsh` 目录。使用其他目录时，从「设置 → 外部连接」选择 DSH_HOME。会话按页从已授权的 DSH_HOME 读取，支持压缩或明文 JSONL。app-server 和 Chrome 的旧分区从产品索引发现，打开时读取原生历史。正在运行的受管会话由当前 Host 推送更新。
 
 通用客户端可在 `thread/list` 找到旧分区的同源线程，通过 `thread/read`、`thread/turns/list` 和 `thread/items/list` 查阅。`thread/resume` 和 Chrome 侧栏打开线程时，可以按需启动会话所属的 Host。原配置仍有效时，旧会话可与当前配置的会话分别执行。原模型停用或凭据变更时，Chrome 可以用「选择模型继续」明确授权兼容的已配置模型，通用客户端通过 `thread/resume` 显式指定 `model`。授权仅用于该会话，保留原生会话 ID、历史和目录。所选路由的服务地址、凭据或认证头发生变化后需要再次确认。无法核实原助手、执行策略或目录，或有上一轮结果未确认时，保留历史查看。运行、审批、文件交付和网站回执以会话所属的 Host 实例为准。
 

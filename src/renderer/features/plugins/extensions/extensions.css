@@ -23,9 +23,6 @@
 .plugin-hub-group-action[id^=import-] { gap: 6px; padding-inline: 10px; }
 .plugin-hub-group-action:disabled { opacity: .55; }
 .plugin-hub-group-action svg { width: 16px; height: 16px; }
-.extension-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
-.extension-filters input { flex: 1 1 190px; min-width: 0; }
-.extension-filters select { flex: 0 0 auto; }
 .extension-empty { margin: 0; padding: 12px 8px; color: var(--text-secondary); font-size: 12px; }
 .extension-manager [role=alert], .plugin-hub-detail [role=alert] { color: var(--destructive); font-size: 13px; }
 
@@ -85,7 +82,7 @@
   color: var(--text-secondary);
   font-size: 12px;
 }
-.transfer-json-label textarea, .extension-filters :is(input, select) {
+.transfer-json-label textarea {
   display: block;
   min-width: 0;
   width: 100%;
@@ -97,8 +94,7 @@
   font: inherit;
   font-size: 13px;
 }
-.extension-filters select { width: auto; }
-.transfer-json-label textarea:focus-visible, .extension-filters :is(input, select):focus-visible {
+.transfer-json-label textarea:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }

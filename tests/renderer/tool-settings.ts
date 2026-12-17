@@ -62,8 +62,8 @@ export async function verifyToolSettings({ run, click, check, capture }: Harness
   await click('#browser-record-back');
   await check('browser history back restores the manage button focus', "document.activeElement === q('#manage-browser-history')");
   await click('#settings-external-access');
-  await check('application access is the default external connections tab',
-    "q('#integration-tab-app-access[aria-selected=true]') && q('#integration-panel-app-access')?.checkVisibility()");
+  await check('external connections opens application access directly',
+    "q('.external-access-settings')?.checkVisibility() && !q('.settings-scroll[data-page=external-access] [role=tablist]')");
   const connections = await run<ExternalAccessStatus>('window.harness.externalAccess.status()');
   await click('.external-cli-profile summary');
   await check('application access shows the live desktop connection state', `
@@ -117,12 +117,5 @@ export async function verifyToolSettings({ run, click, check, capture }: Harness
     (await window.harness.externalAccess.status()).configuredPort === ${connections.configuredPort} &&
     (await window.harness.externalAccess.status()).webSocketUrl === ${JSON.stringify(connections.webSocketUrl)}
   `);
-
-  await click('#integration-tab-tool-integrations');
-  await check('extension controls', "q('#import-plugin:enabled') && q('#import-skill:enabled') && q('#add-mcp:enabled')");
-  await click('#add-mcp');
-  await check('MCP connection form', "q('#mcp-name')?.checkVisibility() && q('#mcp-url')?.checkVisibility()");
-  await capture('desktop-settings-integrations.png');
-  await click('#cancel-mcp-form');
   await close();
 }

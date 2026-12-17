@@ -4,7 +4,6 @@ import { useState } from 'react';
 import {
   defaultShortcuts, keyBinding, sendShortcuts, shortcutActions, type ShortcutAction, type Shortcuts, validShortcuts,
 } from '@shared/app/shortcuts.js';
-import { ExtensionManager } from '@/features/plugins/extensions/ExtensionsManager';
 import { i18nService } from '@/services/i18n';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
 import './tool-settings.css';
@@ -19,8 +18,6 @@ const labels = {
     invalid: '请选择可用组合。按住 Ctrl，可搭配 Alt 或 Shift，再按字母、数字、逗号或反引号。保留系统编辑键。',
     conflict: (name: string) => '此快捷键已用于“' + name + '”。请先清除该绑定，或使用其他组合。',
     saveFailed: '保存失败，原设置未更改。请重试。',
-    builtins: '内置工具', manage: '管理插件', tools: '查看和调整浏览器操作、交互问答及绘图工具。',
-    external: '外部扩展', trust: '仅安装可信来源的插件。插件代码有本机访问权限。助手可直接调用已启用的 MCP 工具。',
   },
   en: {
     newChat: 'New chat', search: 'Search chats', settings: 'Open settings', home: 'New browser tab',
@@ -31,8 +28,6 @@ const labels = {
     invalid: 'Hold Ctrl, optionally with Alt or Shift, and press a letter, digit, comma or backtick. Standard editing keys are reserved.',
     conflict: (name: string) => 'Already used for “' + name + '”. Clear that shortcut or choose another combination.',
     saveFailed: 'Could not save your changes. Try again.',
-    builtins: 'Built-in tools', manage: 'Manage plugins', tools: 'Manage browser actions, interactive questions and diagram tools.',
-    external: 'External extensions', trust: 'Only install trusted plugins. Their code can access your device. The assistant can call tools from enabled MCP servers directly.',
   },
 };
 
@@ -125,20 +120,4 @@ export function ShortcutSettings() {
       </div>;
     })}
   </section>;
-}
-
-export function IntegrationSettings({ state, busy, onPlugins }: { state: Snapshot; busy: boolean; onPlugins(): void }) {
-  const t = labels[i18nService.getLanguage()];
-  return <>
-    <section className="settings-card tool-settings">
-      <div className="settings-row">
-        <div><strong>{t.builtins}</strong><p>{t.tools}</p></div>
-        <button type="button" id="settings-open-plugins" onClick={onPlugins}>{t.manage}</button>
-      </div>
-    </section>
-    <section className="settings-card tool-settings">
-      <div className="settings-row"><div><strong>{t.external}</strong><p>{t.trust}</p></div></div>
-      <ExtensionManager state={state} locked={busy || !!state.runId} />
-    </section>
-  </>;
 }

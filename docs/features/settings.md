@@ -17,17 +17,17 @@
 | 执行 | 运行设置 | 流式空闲超时、单次请求输出上限、新会话默认预设和 MCP 工具调用超时 |
 | 执行 | 沙箱与隔离 | [任务执行方式](#沙箱与隔离)，核验 Windows 写入隔离并切换本机或沙盒执行 |
 | 执行 | [工作树](worktrees.md) | 指定存放位置，创建和切换同仓库的检出 |
-| 执行 | [自动电脑操作](../plugins/extensions/computer/integration.md) | 与扩展卡片及其配置窗口共用同一开关，切换时自动保存 |
+| 执行 | [自动电脑操作](../plugins/extensions/computer/integration.md) | 与扩展卡片共用同一开关，切换时自动保存 |
 | 执行 | [浏览器](browser.md) | 设置助手网页控制、消息链接打开位置、浏览器代理、搜索、标签上限与下载方式，管理浏览历史及本次启动的下载 |
-| 连接 | [工具集成](tool-settings.md) | 管理本地插件、技能及 MCP 连接 |
+| 连接 | [外部连接](external-connections.md) | 查看 DSH CLI、ACP 和 Codex app-server 的应用接入配置 |
 | 应用 | [用量统计、会话存储、帮助与关于](application-settings.md) | 分区用量趋势、磁盘占用、导出、版本和本地帮助 |
 | 开发者模式 | [代理设置](proxy.md)、[全局出站请求头策略](outbound-headers.md) | 在通用页连续点击标题 10 次，打开应用代理设置，查看已加载的手动及扩展策略 |
 
-子智能体、Agent 循环、终端和网页搜索与获取的设置入口位于各自的扩展卡片。[系统内置扩展的设置](../plugins/README.md#系统内置扩展的设置)
+扩展、技能和 MCP 连接在[插件页](../plugins/README.md)管理。子智能体、Agent 循环、终端和网页搜索与获取的设置入口位于各自的[扩展卡片](../plugins/README.md#系统内置扩展的设置)。
 
 ## 外部连接
 
-「应用接入」提供官方 DSH CLI、ACP 和 Codex app-server 的配置。浏览器设置可查看或打开随包的 Chrome 扩展。连接方式、凭据与会话查看见[外部连接](external-connections.md)。
+「外部连接」直接显示应用接入配置，包括官方 DSH CLI、ACP 和 Codex app-server。浏览器设置可查看或打开随包的 Chrome 扩展。连接方式、凭据与会话查看见[外部连接](external-connections.md)。
 
 ## 应用代理与浏览器代理
 

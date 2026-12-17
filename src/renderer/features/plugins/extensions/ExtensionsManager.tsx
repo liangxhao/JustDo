@@ -30,10 +30,9 @@ const copy = {
     extensionSourceHint: '选择要导入的扩展来源。请仅选择可信来源的扩展。',
     skillSourceHint: '选择要导入的技能来源。',
     title: '用户安装', add: '导入扩展', skill: '导入技能', mcp: '+ 自定义', createMcp: '新建 MCP 服务', cancel: '取消',
-    edit: '编辑 MCP 服务', all: '全部类型', search: '搜索名称、描述或地址', none: '没有找到匹配的插件',
-    pluginType: '插件', skillType: '技能', reconnect: '重新连接',
+    edit: '编辑 MCP 服务', none: '没有找到匹配的插件', reconnect: '重新连接',
     save: '保存', active: '启用', update: '更新', remove: '移除',
-    empty: { all: '尚无安装项目。', plugin: '尚未导入扩展', skill: '尚未导入技能', mcp: '尚未添加自定义 MCP 服务' },
+    empty: { plugin: '尚未导入扩展', skill: '尚未导入技能', mcp: '尚未添加自定义 MCP 服务' },
     turnOff: '停用', details: '查看详情', version: '版本', components: '组合包组件', included: '随组合包加载',
     tools: '可用工具', test: '测试 MCP 服务', testSaved: '测试已保存的配置', testShort: '测试', testing: '测试中',
     testPass: '可用', testFailed: '不可用', testAll: '全部测试',
@@ -41,7 +40,7 @@ const copy = {
     transfer: '导入 / 导出',
     confirm: '确认从本机移除此扩展？', failed: '操作失败，请检查文件、服务地址或是否已安装同名项目。',
     unavailable: '加载失败，请检查扩展或服务连接。', enabled: '已加载', disabled: '已停用', waiting: '等待连接',
-    readOnly: '此项由 Harness 配置管理，无法在这里编辑。', builtinSkills: '系统内置技能', discoveredSkills: '本机发现的技能',
+    readOnly: '此项由 Harness 配置管理，无法在这里编辑。',
   },
   en: {
     authorize: 'Authorize in browser and save', revoke: 'Revoke access', forget: 'Clear local authorization',
@@ -57,10 +56,9 @@ const copy = {
     extensionSourceHint: 'Choose the source for the extension. Import only from sources you trust.',
     skillSourceHint: 'Choose the source for the skill.',
     title: 'User installed', add: 'Import extension', skill: 'Import skill', mcp: '+ Custom', createMcp: 'New MCP server', cancel: 'Cancel',
-    edit: 'Edit MCP server', all: 'All types', search: 'Search names, descriptions or URLs',
-    none: 'No matching plugins', pluginType: 'Extensions', skillType: 'Skills', reconnect: 'Reconnect',
+    edit: 'Edit MCP server', none: 'No matching plugins', reconnect: 'Reconnect',
     save: 'Save', active: 'Enable', update: 'Update', remove: 'Remove',
-    empty: { all: 'Nothing installed yet.', plugin: 'No extensions imported', skill: 'No imported skills', mcp: 'No custom MCP servers added' },
+    empty: { plugin: 'No extensions imported', skill: 'No imported skills', mcp: 'No custom MCP servers added' },
     turnOff: 'Disable', details: 'View details', version: 'Version', components: 'Bundle components', included: 'Enabled in bundle',
     tools: 'Available tools', test: 'Test MCP server', testSaved: 'Test saved configuration', testShort: 'Test', testing: 'Testing',
     testPass: 'Available', testFailed: 'Unavailable', testAll: 'Test All',
@@ -68,7 +66,7 @@ const copy = {
     transfer: 'Import / Export',
     confirm: 'Remove this extension from this device?', failed: 'Check the file, server URL or duplicate name.',
     unavailable: 'Load failed. Check this extension or server.', enabled: 'Loaded', disabled: 'Disabled', waiting: 'Waiting for connection',
-    readOnly: 'This item is managed by its Harness configuration.', builtinSkills: 'Built-in skills', discoveredSkills: 'Discovered skills',
+    readOnly: 'This item is managed by its Harness configuration.',
   },
 };
 
@@ -77,7 +75,7 @@ type ImportKind = Exclude<Kind, 'mcp'>;
 export type BuiltinMcpProbeTarget = Pick<ExtensionInfo, 'id' | 'name' | 'enabled'>;
 type ProbeTarget = ExtensionInfo | BuiltinMcpProbeTarget;
 type Overlay = { kind: 'connection'; id?: string; draft?: McpEndpoint } | { kind: 'details'; id: string } | { kind: 'transfer' }
-  | { kind: 'skill'; name: string; managedId?: string }
+  | { kind: 'skill'; managedId: string }
   | { kind: 'configuration'; id: string; revision: string }
   | { kind: 'import'; source: ImportKind } | { kind: 'bulk'; servers: ProbeTarget[] };
 
@@ -90,7 +88,7 @@ const nameOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base
 
 export function ExtensionManager({ state, locked, category, searchQuery, hasBuiltinMatches,
   builtinMcp = [], renderBuiltinMcp }: {
-  state: Snapshot; locked: boolean; category?: Kind; searchQuery?: string; hasBuiltinMatches?: boolean;
+  state: Snapshot; locked: boolean; category: Kind; searchQuery: string; hasBuiltinMatches: boolean;
   builtinMcp?: BuiltinMcpProbeTarget[]; renderBuiltinMcp?: (probeButton: (id: string) => ReactNode) => ReactNode;
 }) {
   const t = copy[i18nService.getLanguage()];
@@ -103,8 +101,6 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const [failed, setFailed] = useState(false);
   const [overlay, open] = useState<Overlay>();
   const [formAuth, setFormAuth] = useState('');
-  const [query, search] = useState('');
-  const [kindFilter, filter] = useState<Kind | ''>('');
   const [probeResults, setProbeResults] = useState<Partial<Record<string, McpProbe | 'pending'>>>({});
   const [probeDetail, setProbeDetail] = useState<McpProbeTarget>();
   const requests = useRef(new Map<string, symbol>());
@@ -112,30 +108,23 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const [probingAll, setProbingAll] = useState(false);
   const selected = overlay && 'id' in overlay ? items.find(item => item.id === overlay.id) : undefined;
   const busy = locked || working || loading || state.status === Status.Starting;
-  const currentKind = category ?? kindFilter;
-  const term = (searchQuery ?? query).trim().toLowerCase();
-  const visible = items.filter(item => item.kind !== 'skill' && (!currentKind || item.kind === currentKind) &&
+  const term = searchQuery.trim().toLowerCase();
+  const visible = items.filter(item => item.kind !== 'skill' && item.kind === category &&
     [item.name, item.description, item.version, ...(item.bundleComponents ?? []).flatMap(row => [row.id, row.name])]
       .join(' ').toLowerCase().includes(term))
     .sort((a, b) => nameOrder.compare(a.name, b.name) || a.id.localeCompare(b.id));
   const activeSkills = new Map((state.discoveredSkills ?? []).flatMap(skill => skill.managedId ? [[skill.managedId, skill]] : []));
-  const installedSkills = items.flatMap<DiscoveredSkill>(item => item.kind === 'skill'
+  const installedSkills = items.flatMap<DiscoveredSkill & { managedId: string }>(item => item.kind === 'skill'
     ? [{ name: item.name, description: item.description, managedId: item.id, modelInvocable: activeSkills.get(item.id)?.modelInvocable }]
     : []);
-  const selectedSkill = overlay?.kind === 'skill' ? (overlay.managedId ? installedSkills : state.discoveredSkills ?? [])
-    .find(skill => skill.name === overlay.name && skill.managedId === overlay.managedId) : undefined;
+  const selectedSkill = overlay?.kind === 'skill' ? installedSkills.find(skill => skill.managedId === overlay.managedId) : undefined;
   const tokens = term.split(/\s+/);
   const skillMatches = (skill: DiscoveredSkill) => {
     const label = (skill.name + ' ' + skill.description).toLowerCase();
     return tokens.every(token => label.includes(token));
   };
-  const importedSkills = !currentKind || currentKind === 'skill' ? installedSkills.filter(skillMatches)
+  const importedSkills = category === 'skill' ? installedSkills.filter(skillMatches)
     .sort((a, b) => nameOrder.compare(a.name, b.name)) : [];
-  const settingsSkills = !category && (!currentKind || currentKind === 'skill') ? (state.discoveredSkills ?? [])
-    .filter(skill => !skill.managedId && skillMatches(skill)).sort((a, b) => nameOrder.compare(a.name, b.name)) : [];
-  const skillCard = (skill: DiscoveredSkill) => <SkillCard key={skill.managedId ?? skill.name} skill={skill}
-    registered={!!state.registeredTools?.includes('skill') && (!skill.managedId || activeSkills.has(skill.managedId))}
-    onOpen={() => { clearFeedback(); open({ kind: 'skill', name: skill.name, managedId: skill.managedId }); }} />;
 
   useEffect(() => {
     let mounted = true;
@@ -185,7 +174,6 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
     try {
       setItems(await window.harness.install(input));
       open(undefined);
-      if (input.type === 'connect' || input.type === 'import') { search(''); filter(''); }
     } catch {
       if (oauth || input.type === 'revoke') report(oauth ? 'authFailed' : 'revokeFailed');
       else {
@@ -270,14 +258,14 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
     disabled={busy || !!overlay} onClick={() => { clearFeedback(); open({ kind: 'transfer' }); }}>
     <ArrowsRightLeftIcon aria-hidden="true" />{t.transfer}
   </button>;
-  const showActions = !category || !term;
+  const showActions = !term;
   const controls = (showActions || category === 'mcp') && <div className="extension-buttons">
-    {showActions && (['plugin', 'skill'] as const).filter(kind => !category || category === kind).map(kind =>
-      <button key={kind} type="button" id={'import-' + kind} className="plugin-hub-group-action" aria-haspopup="dialog" disabled={busy || !!overlay}
-        onClick={() => { clearFeedback(); open({ kind: 'import', source: kind }); }}>
-        <ArrowUpTrayIcon aria-hidden="true" />{kind === 'plugin' ? t.add : t.skill}
-      </button>)}
-    {(!category || category === 'mcp') && <>
+    {showActions && category !== 'mcp' &&
+      <button type="button" id={'import-' + category} className="plugin-hub-group-action" aria-haspopup="dialog" disabled={busy || !!overlay}
+        onClick={() => { clearFeedback(); open({ kind: 'import', source: category }); }}>
+        <ArrowUpTrayIcon aria-hidden="true" />{category === 'plugin' ? t.add : t.skill}
+      </button>}
+    {category === 'mcp' && <>
       {showActions && <button type="button" id="add-mcp" className="plugin-hub-group-action" aria-haspopup="dialog" disabled={busy || !!overlay}
         onClick={() => connect()}>{t.mcp}</button>}
       {transferAction}
@@ -295,23 +283,16 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
   const canRevoke = selected?.oauth && selected.authorized && !selected.readOnly;
   const canReconnect = selected?.enabled && state.extensionErrors?.includes(selected.id);
   const count = visible.length + importedSkills.length;
-  const showEmpty = !loading && count === 0 && !(term && (hasBuiltinMatches || settingsSkills.length > 0));
-  const showGroup = !category || !term || controls || count > 0 || showEmpty;
+  const showEmpty = !loading && count === 0 && !(term && hasBuiltinMatches);
+  const showGroup = !term || controls || count > 0 || showEmpty;
 
   return <><section className="extension-manager" aria-label={t.title}>
-    {!category && controls}
-    {!category && <div className="extension-filters">
-      <input id="extension-query" type="search" placeholder={t.search} aria-label={t.search}
-        value={query} onChange={event => search(event.target.value)} />
-      <select aria-label={t.all} value={kindFilter} onChange={event => filter(event.target.value as Kind | '')}>
-        <option value="">{t.all}</option><option value="plugin">{t.pluginType}</option>
-        <option value="skill">{t.skillType}</option><option value="mcp">MCP</option>
-      </select>
-    </div>}
     {!overlay && feedback}
-    {showGroup && <PluginGroup title={t.title} count={count} actions={category && controls} searching={!!category && !!term}>
+    {showGroup && <PluginGroup title={t.title} count={count} actions={controls} searching={!!term}>
       {count > 0 && <div className="plugin-hub-grid">
-        {importedSkills.map(skillCard)}
+        {importedSkills.map(skill => <SkillCard key={skill.managedId} skill={skill}
+          registered={!!state.registeredTools?.includes('skill') && activeSkills.has(skill.managedId)}
+          onOpen={() => { clearFeedback(); open({ kind: 'skill', managedId: skill.managedId }); }} />)}
         {visible.map(item => {
           const { Icon, tone } = artwork[item.kind];
           const editableMcp = item.kind === 'mcp' && !item.readOnly;
@@ -358,14 +339,8 @@ export function ExtensionManager({ state, locked, category, searchQuery, hasBuil
           </article>;
         })}
       </div>}
-      {showEmpty && <p className="extension-empty" role="status">{term ? t.none : t.empty[currentKind || 'all']}</p>}
+      {showEmpty && <p className="extension-empty" role="status">{term ? t.none : t.empty[category]}</p>}
     </PluginGroup>}
-    {!category && [
-      { title: t.builtinSkills, skills: settingsSkills.filter(skill => skill.bundled) },
-      { title: t.discoveredSkills, skills: settingsSkills.filter(skill => !skill.bundled) },
-    ].map(({ title, skills }) => skills.length > 0 && <PluginGroup key={title} title={title} count={skills.length} searching={!!term}>
-      <div className="plugin-hub-grid">{skills.map(skillCard)}</div>
-    </PluginGroup>)}
     {overlay?.kind === 'import' &&
       <PluginDetail className="extension-import" title={overlay.source === 'plugin' ? t.add : t.skill}
         icon={<ArrowUpTrayIcon aria-hidden="true" />} tone={artwork[overlay.source].tone} onClose={close}>

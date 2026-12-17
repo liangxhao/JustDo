@@ -756,9 +756,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         drawio?.checkVisibility() && !drawio.querySelector('.plugin-configure') &&
         ${JSON.stringify(entries)}.every(([id, title], index) => {
           const card = cards[index];
+          const gear = card?.querySelector('.plugin-configure');
           return card?.dataset.pluginId === id && card.querySelector('h3')?.textContent === title &&
-            card.querySelector('.plugin-configure')?.getAttribute('aria-label') === '配置 · ' + title &&
-            card.querySelector('.plugin-configure')?.checkVisibility() &&
+            (id === 'computer' ? !gear : gear?.getAttribute('aria-label') === '配置 · ' + title && gear.checkVisibility()) &&
             card.querySelector('.plugin-hub-state:not(.plugin-configure)')?.checkVisibility() &&
             (!['subagent', 'agent-loop', 'terminal'].includes(id) || card.querySelector('.plugin-hub-state[role=img]')) &&
             card.checkVisibility() && document.querySelectorAll('[data-plugin-id=' + id + ']').length === 1;
@@ -788,12 +788,6 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             Boolean(dialog?.querySelector('#' + field)?.checkVisibility()));
       })()`);
       await closeBuiltinSettings(id);
-    }
-    if (process.platform === 'win32') {
-      await openBuiltinSettings('computer');
-      await check('computer settings and the card switch start off',
-        `q('${builtinSettings} #computer-enabled:enabled')?.checked === false`);
-      await closeBuiltinSettings('computer');
     }
   }
 
@@ -856,10 +850,6 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
   async function verifyComputerDisabledOnCard() {
     await check('the card switch reflects the disabled application setting',
       `q('${computerCardSwitch}[aria-checked=false]')?.checkVisibility()`);
-    await openBuiltinSettings('computer');
-    await check('plugin configuration reflects the disabled application setting',
-      `q('${builtinSettings} #computer-enabled:enabled')?.checked === false`);
-    await closeBuiltinSettings('computer');
   }
 
   async function verifyDirectFetch(fixture: NonNullable<typeof model>) {
@@ -2410,10 +2400,6 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         };
         await openBuiltinPlugins();
         await enableComputerFromCard();
-        await openBuiltinSettings('computer');
-        await check('computer settings reflect the plugin quick switch',
-          `q('${builtinSettings} #computer-enabled:enabled')?.checked === true`);
-        await closeBuiltinSettings('computer');
         await click('#nav-home');
         await computerTool('listApps');
         await capture('desktop-computer-approval.png');

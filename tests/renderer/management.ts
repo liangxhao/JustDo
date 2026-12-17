@@ -852,20 +852,15 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await check('skill package controls', "q('#import-skill:enabled')");
     await click('#import-skill');
     await click('#import-skill-dir');
-    await check('skill directory installed', "q('#import-skill:enabled') && q('[data-plugin-id=imported-skill-with-files] .plugin-hub-card-title')?.textContent === 'with-files'");
-    await click('#nav-home');
-    await click('#nav-settings');
-    await click('#settings-integrations');
-    const skillCard = '#model-settings [data-plugin-id=imported-skill-with-files]';
-    await check('tool integrations shows the imported skill', "q('" + skillCard + " .plugin-hub-card-title')?.textContent === 'with-files'");
+    const skillCard = '[data-plugin-id=imported-skill-with-files]';
+    await check('skill directory installed',
+      `q('#import-skill:enabled') && q('${skillCard} .plugin-hub-card-title')?.textContent === 'with-files'`);
     await click(skillCard + ' .plugin-hub-card-opener');
-    await check('tool integrations can manage the imported skill', "q('.plugin-hub-detail[open] .open-extension-folder:enabled') && " +
+    await check('the plugin page can manage the imported skill', "q('.plugin-hub-detail[open] .open-extension-folder:enabled') && " +
       "document.querySelectorAll('.plugin-hub-detail[open] .update-extension:enabled').length === 2 && " +
       "q('.plugin-hub-detail[open] .remove-extension:enabled')");
     await run("(() => {const confirm=window.confirm;window.confirm=()=>true;try{q('.remove-extension').click();}finally{window.confirm=confirm;}})()");
-    await check('removing an imported skill updates tool integrations', "q('#import-skill:enabled') && !q('" + skillCard + "')");
-    await click('#close-settings');
-    await click('#nav-plugins');
+    await check('removing an imported skill updates the plugin list', `q('#import-skill:enabled') && !q('${skillCard}')`);
     await click('#plugin-tab-mcp');
     await check('remove MCP', "q('.edit-mcp')");
     await click('.edit-mcp');

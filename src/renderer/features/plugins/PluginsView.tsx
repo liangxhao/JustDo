@@ -71,7 +71,8 @@ function managedSettingId(entry: PluginCatalogEntry) {
 
 type Category = typeof categories[number]['key'];
 type PluginSelection = { kind: 'entry'; id: PluginCatalogEntry['entryId'] }
-  | { kind: 'setting' | 'configuration'; id: BuiltinPluginSettingsId }
+  | { kind: 'setting'; id: typeof builtinSettings[number]['id'] }
+  | { kind: 'configuration'; id: BuiltinPluginSettingsId }
   | { kind: 'skill'; id: string };
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
@@ -141,7 +142,7 @@ export function Catalog({ model, state, waiting, showBuiltins, computer, webSear
   const settings = builtinSettings.map(({ id, Icon, [language]: [name, description] }) => ({
     id, Icon, name, description, entry: catalog.find(entry => managedSettingId(entry) === id),
   }));
-  const configuredBuiltins = category === 'plugin' ? settings.filter(({ id, name, description, entry }) =>
+  const visibleBuiltins = category === 'plugin' ? settings.filter(({ id, name, description, entry }) =>
     matches(id, name, description, entry?.moduleName ?? '', id === 'computer' ? '电脑操控 computer control' : '')) : [];
   const visible = rows.filter(row => (category === 'plugin' || category === 'mcp' && row.entry.mcpApp) && !managedSettingId(row.entry) &&
     matches(row.id, row.name, row.description, row.entry.moduleName))
@@ -150,7 +151,8 @@ export function Catalog({ model, state, waiting, showBuiltins, computer, webSear
     .sort((a, b) => collator.compare(a.name, b.name));
   const selected = selection?.kind === 'entry' ? rows.find(row => row.entry.entryId === selection.id) : undefined;
   const selectedSetting = selection?.kind === 'setting' ? settings.find(row => row.id === selection.id) : undefined;
-  const selectedConfiguration = selection?.kind === 'configuration' ? settings.find(row => row.id === selection.id) : undefined;
+  const configurationId = selection?.kind === 'configuration' ? selection.id : undefined;
+  const selectedConfiguration = configurationId && settings.find(row => row.id === configurationId);
   const selectedSkill = selection?.kind === 'skill' ? state.discoveredSkills?.find(skill => skill.name === selection.id) : undefined;
   const pending = active && (state.approval || state.question);
   const computerLoaded = computer.enabled === true && catalog.some(entry => managedSettingId(entry) === 'computer' && entry.fiberPhase === 'active');
@@ -204,21 +206,21 @@ export function Catalog({ model, state, waiting, showBuiltins, computer, webSear
   }
 
   function builtins(probeButton?: (id: string) => ReactNode) {
-    const count = configuredBuiltins.length + visible.length;
+    const count = visibleBuiltins.length + visible.length;
     if (!count) return null;
     return <PluginGroup title={t.builtin} count={count} collapsible
       defaultExpanded={category === 'plugin' && showBuiltins} searching={!!term}>
-      {computer.failure && configuredBuiltins.some(item => item.id === 'computer') && <div className="plugin-hub-note" role="alert">
+      {computer.failure && visibleBuiltins.some(item => item.id === 'computer') && <div className="plugin-hub-note" role="alert">
         {computer.failure === 'load' ? t.computerLoadFailed : t.computerSaveFailed}
       </div>}
       <div className="plugin-hub-grid">
-        {configuredBuiltins.map(row => {
+        {visibleBuiltins.map(row => {
           const { id, Icon, name, description } = row;
           return <PluginCard key={'setting:' + id}
             id={id} source="harness" title={name} description={description} tone="violet"
             icon={<Icon aria-hidden="true" />} registered={builtinRegistered[id]} onOpen={() => select({ kind: 'setting', id })}
             actions={<>
-              <PluginConfigureButton name={name} onOpen={() => select({ kind: 'configuration', id })} />
+              {id !== 'computer' && <PluginConfigureButton name={name} onOpen={() => select({ kind: 'configuration', id })} />}
               {configuredState(row)}
             </>} />;
         })}
@@ -262,7 +264,7 @@ export function Catalog({ model, state, waiting, showBuiltins, computer, webSear
           </div>}
           {error && !(selectedSkill && error === 'changeFailed') && <div className="plugin-hub-note" role="alert">{t[error]}</div>}
           <ExtensionManager state={state} locked={busy} category={category} searchQuery={query}
-            hasBuiltinMatches={configuredBuiltins.length > 0 || visible.length > 0 ||
+            hasBuiltinMatches={visibleBuiltins.length > 0 || visible.length > 0 ||
               category === 'skill' && visibleSkills.some(skill => !skill.managedId)}
             builtinMcp={builtinMcp} renderBuiltinMcp={category === 'mcp' ? builtins : undefined} />
           {category === 'plugin' && builtins()}
@@ -282,9 +284,9 @@ export function Catalog({ model, state, waiting, showBuiltins, computer, webSear
       folderId={detail.entry?.hasFolder ? detail.entry.entryId : undefined} onClose={() => select(undefined)}>
       <StaticMarkdown className="plugin-hub-detail-description" text={detail.description} />
     </PluginDetail>}
-    {selectedConfiguration && <BuiltinPluginSettingsDialog key={selectedConfiguration.id} id={selectedConfiguration.id}
+    {configurationId && selectedConfiguration && <BuiltinPluginSettingsDialog key={configurationId} id={configurationId}
       title={selectedConfiguration.name} icon={<selectedConfiguration.Icon aria-hidden="true" />}
-      busy={busy} model={model} computer={computer} computerUnavailable={state.computerUseUnavailable} webSearch={webSearch}
+      busy={busy} model={model} webSearch={webSearch}
       onClose={() => select(undefined)} />}
     {selectedSkill && <SkillDetail skill={selectedSkill} disabled={busy} saving={editing}
       feedback={error === 'changeFailed' && <p role="alert">{t.changeFailed}</p>}
