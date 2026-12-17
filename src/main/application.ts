@@ -469,11 +469,11 @@ async function connectRenderer() {
   });
   listen(Channel.AutoLaunch, enabled => preferences.setAutoLaunch(enabled));
   listen(WebSearchSettingsChannel, async input => {
-    if (input !== undefined) await reconfigure(() => {
+    if (input !== undefined) await webSearchSettings.save(input, write => reconfigure(() => {
       requireIdleIntegrations();
       if (!confirmDiscardDrawings()) throw new Error('Unsaved drawing');
-      return webSearchSettings.save(input);
-    });
+      return write();
+    }));
     return webSearchSettings.current();
   });
   listen(OutboundHeaderChannel, async update => {

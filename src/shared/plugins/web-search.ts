@@ -20,6 +20,7 @@ export interface WebSearchConfiguration extends WebSearchEndpoints {
 }
 
 export interface WebSearchSettings extends WebSearchConfiguration {
+  enabled: boolean;
   hasSearchApiKey: boolean;
   hasFetchApiKey: boolean;
 }
@@ -29,15 +30,21 @@ export interface WebSearchUpdate extends WebSearchConfiguration {
   fetchApiKey?: string;
 }
 
+export type WebSearchChange = WebSearchUpdate | { type: 'setEnabled'; enabled: boolean };
+
 export interface WebSearchLaunch {
   search?: { endpoint: string; apiKey?: string };
   fetch?: { kind: typeof WebFetchMode.Direct } | { kind: typeof WebFetchMode.Service; endpoint: string; apiKey?: string };
 }
 
 export const maxWebSearchApiKeyLength = 4096;
-export const webSearchDefaults: Readonly<WebSearchConfiguration> = {
-  searchEndpoint: '', fetchEndpoint: '', fetchMode: WebFetchMode.Direct,
+export const webSearchDefaults: Readonly<WebSearchConfiguration & { enabled: boolean }> = {
+  searchEndpoint: '', fetchEndpoint: '', fetchMode: WebFetchMode.Direct, enabled: true,
 };
+
+export function hasWebProvider(settings: WebSearchConfiguration) {
+  return settings.searchEndpoint !== '' || settings.fetchMode !== WebFetchMode.Off;
+}
 
 export function isWebFetchMode(value: unknown): value is WebFetchMode {
   return value === WebFetchMode.Direct || value === WebFetchMode.Service || value === WebFetchMode.Off;

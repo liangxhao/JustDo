@@ -183,22 +183,16 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     const savedCatalog = readFileSync(modelFile, 'utf8');
     const getRuntime = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
     const defaults = await getRuntime();
-    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768, maxParallelToolCalls: 2,
-      maxActiveSubagents: 3, subagentMaxDepth: 2, workspaceCommandTimeoutSeconds: 15, workspaceCommandOutputBytes: 4096 };
-    await run("input('#max-parallel-tools', '0')");
+    const runtime = { ...defaults, streamIdleSeconds: 120, maxOutputTokens: 768 };
+    await run("input('#stream-idle-timeout', '0')");
     await click('#save-runtime-settings');
-    await check('invalid runtime input stays in the form', "q('#max-parallel-tools:invalid')?.checkVisibility()");
+    await check('invalid runtime input stays in the form', "q('#stream-idle-timeout:invalid')?.checkVisibility()");
     assert.deepEqual(await getRuntime(), defaults);
     await assert.rejects(run(`window.harness.runtimeSettings(${JSON.stringify({ ...runtime, maxOutputTokens: 0 })})`));
     await click('#cancel-runtime-settings');
-    await check('cancel restores the saved runtime values', "q('#max-parallel-tools:valid')?.value === '10'");
+    await check('cancel restores the saved runtime values', "q('#stream-idle-timeout:valid')?.value === '300'");
     await run("input('#stream-idle-timeout', '120')");
     await run("input('#max-output-tokens', '768')");
-    await run("input('#max-parallel-tools', '2')");
-    await run("input('#max-active-subagents', '3')");
-    await run("input('#subagent-max-depth', '2')");
-    await run("input('#workspace-command-timeout', '15')");
-    await run("input('#workspace-command-output', '4096')");
     await click('#save-runtime-settings');
     await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
       (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
@@ -345,7 +339,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await click('#nav-settings');
     await click('#settings-runtime');
     await check('saved runtime settings after restart and model switch',
-      "q('#max-output-tokens:enabled')?.value === '768' && q('#workspace-command-timeout:enabled')?.value === '15'");
+      `q('#max-output-tokens:enabled')?.value === '768' && q('#stream-idle-timeout:enabled')?.value === '${fastTimeout.streamIdleSeconds}'`);
     await click('.runtime-settings-footer .runtime-defaults');
     await click('#save-runtime-settings');
     await check('restored runtime defaults', `q('#max-output-tokens:enabled')?.value === '' &&

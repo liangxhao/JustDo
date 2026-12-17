@@ -8,9 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { type BrowserWindow, dialog, shell } from 'electron';
 
 import { HostStartupReason, HostStartupStep } from '../../src/shared/agents/host-startup.js';
+import type { RuntimeSettings } from '../../src/shared/agents/runtime-settings.js';
 import { Channel, type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
+import { loadWebSearchSettings } from '../../src/main/plugins/web-search/settings.js';
 import { openSessionMenu, verifyManagement } from '../renderer/management.js';
 import { verifyMessageHistory } from '../renderer/message-history.js';
 import { sessionTitleRequestContent, titleScenarios, verifySessionTitles } from '../renderer/session-titles.js';
@@ -627,20 +629,59 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     return last.text;
   }
 
+  const builtinSettings = '.builtin-plugin-settings[open]';
+  const builtinGear = (id: string) => `[data-plugin-id=${id}] .plugin-configure`;
+  async function openBuiltinSettings(id: string) {
+    const gear = builtinGear(id);
+    await check(id + ' card configuration button is available', `q('${gear}:enabled')?.checkVisibility()`);
+    await run(`q('${gear}').focus()`);
+    await click(gear);
+    await check(id + ' configuration opens within the plugins view',
+      `q('${builtinSettings}')?.checkVisibility() && !q('#model-settings[open]')`);
+  }
+  async function closeBuiltinSettings(id: string) {
+    await click(builtinSettings + ' header button:enabled');
+    await check(id + ' configuration returns focus to its gear in the plugins view',
+      `!q('${builtinSettings}') && document.activeElement === q('${builtinGear(id)}')`);
+  }
+
   async function verifyWebSettings() {
     const card = '[data-plugin-id=web-search]';
     const opener = card + ' .plugin-hub-card-opener';
     await run(`q('${opener}').focus()`);
     await click(opener);
-    await check('web card opens its details', `q('.plugin-hub-detail[open] h2')?.textContent === '网页搜索与获取' && !q('#web-search-settings')`);
+    await check('web card opens its details', `q('.plugin-hub-detail[open] h2')?.textContent === '网页搜索与获取' && !q('${builtinSettings}')`);
     await click('.plugin-hub-detail[open] header button');
     await check('closing web details returns focus to the card', `document.activeElement === q('${opener}')`);
-    await click(card + ' .plugin-configure');
+    await openBuiltinSettings('web-search');
     await check('web configuration opens separate tool provider fields', `
-      q('#web-search-settings')?.checkVisibility() && q('#web-search-provider') && q('#web-fetch-provider')`);
-    await verifyWebSearchSettings({ run, click, check, directory });
-    await click('#close-settings');
-    await check('web configuration returns to extensions', `!q('#model-settings[open]') && q('${opener}')?.checkVisibility()`);
+      q('${builtinSettings} #web-search-provider') === document.activeElement &&
+      q('${builtinSettings} #web-fetch-provider')?.checkVisibility()`);
+    await verifyWebSearchSettings({
+      run, click, check, directory,
+      async verifyMasterSwitch(configured) {
+        const toggle = card + ' [role=switch]';
+        await closeBuiltinSettings('web-search');
+        await click(toggle + '[aria-checked=true]:enabled');
+        await check('the web switch disables both tools', `
+          q('${toggle}[aria-checked=false]:enabled')?.checkVisibility() &&
+          (await window.harness.webSearchSettings()).enabled === false &&
+          (await window.harness.state()).registeredTools?.includes('ask_user_question') &&
+          !(await window.harness.state()).registeredTools?.some(tool => tool === 'web_search' || tool === 'web_fetch')`, 60_000);
+        const disabled = await loadWebSearchSettings(dataPaths(directory).settings);
+        assert.deepEqual(disabled.current(), { ...configured, enabled: false });
+        assert.deepEqual(disabled.launch(), {});
+        await click(toggle + '[aria-checked=false]:enabled');
+        await check('the web switch restores both configured tools', `await (async () => {
+          const { registeredTools } = await window.harness.state();
+          return q('${toggle}[aria-checked=true]:enabled')?.checkVisibility() &&
+            (await window.harness.webSearchSettings()).enabled === true &&
+            ['web_search', 'web_fetch'].every(tool => registeredTools?.includes(tool));
+        })()`, 60_000);
+        await openBuiltinSettings('web-search');
+      },
+    });
+    await closeBuiltinSettings('web-search');
   }
 
   async function verifyBuiltinConfigurationCards() {
@@ -661,9 +702,108 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
           const card = cards[index];
           return card?.dataset.pluginId === id && card.querySelector('h3')?.textContent === title &&
             card.querySelector('.plugin-configure')?.getAttribute('aria-label') === '配置 · ' + title &&
+            card.querySelector('.plugin-configure')?.checkVisibility() &&
+            card.querySelector('.plugin-hub-state:not(.plugin-configure)')?.checkVisibility() &&
+            (!['subagent', 'agent-loop', 'terminal'].includes(id) || card.querySelector('.plugin-hub-state[role=img]')) &&
             card.checkVisibility() && document.querySelectorAll('[data-plugin-id=' + id + ']').length === 1;
-        }) && ${process.platform === 'win32' ? "!!group.querySelector('[data-plugin-id=computer] [role=switch]:enabled[aria-checked=false]')" : 'true'};
+        }) && !!group.querySelector('[data-plugin-id=web-search] [role=switch]:enabled[aria-checked=true]') &&
+          ${process.platform === 'win32' ? "!!group.querySelector('[data-plugin-id=computer] [role=switch]:enabled[aria-checked=false]')" : 'true'};
     })()`);
+  }
+
+  const pluginRuntimeFields = [
+    ['subagent', ['max-active-subagents', 'subagent-max-depth', 'subagent-model']],
+    ['agent-loop', ['max-parallel-tools']],
+    ['terminal', ['workspace-command-timeout', 'workspace-command-output']],
+  ] as const;
+  const globalRuntimeFields = ['stream-idle-timeout', 'max-output-tokens', 'mcp-tool-timeout', 'runtime-default-preset'];
+  const onlyGlobalRuntimeFields = `${JSON.stringify(globalRuntimeFields)}.every(id => q('#' + id)?.checkVisibility()) &&
+    !q('${pluginRuntimeFields.flatMap(([, fields]) => fields.map(field => '#' + field)).join(', ')}') &&
+    !q('#settings-web-search')`;
+  async function verifyBuiltinRuntimeSettings() {
+    const allFields = [...globalRuntimeFields, ...pluginRuntimeFields.flatMap<string>(([, fields]) => fields)];
+    for (const [id, fields] of pluginRuntimeFields) {
+      await openBuiltinSettings(id);
+      await check(id + ' configuration shows its own fields and focuses the first one', `(() => {
+        const dialog = q('${builtinSettings}');
+        const fields = ${JSON.stringify(fields)};
+        return document.activeElement === dialog?.querySelector('#' + fields[0] + ':enabled') &&
+          ${JSON.stringify(allFields)}.every(field => fields.includes(field) ===
+            Boolean(dialog?.querySelector('#' + field)?.checkVisibility()));
+      })()`);
+      await closeBuiltinSettings(id);
+    }
+    if (process.platform === 'win32') {
+      await openBuiltinSettings('computer');
+      await check('computer settings and the card switch start off',
+        `q('${builtinSettings} #computer-enabled:enabled')?.checked === false`);
+      await closeBuiltinSettings('computer');
+    }
+  }
+
+  async function verifyBuiltinRuntimeSaving() {
+    const current = () => run<RuntimeSettings>('window.harness.runtimeSettings()');
+    const before = await current();
+    const value = before.maxParallelToolCalls === 2 ? 3 : 2;
+    const field = builtinSettings + ' #max-parallel-tools';
+    const save = builtinSettings + ' #save-runtime-settings';
+    await openBuiltinSettings('agent-loop');
+    await check('agent loop configuration reads the saved limit',
+      `q('${field}:enabled')?.value === '${before.maxParallelToolCalls}'`);
+    await run(`input('${field}', '0')`);
+    await click(save);
+    await check('agent loop retains invalid input for correction', `q('${field}:invalid')?.checkVisibility()`);
+    assert.deepEqual(await current(), before);
+    const timeout = before.mcpToolTimeoutSeconds + 1;
+    await run(`window.harness.runtimeSettings({ mcpToolTimeoutSeconds: ${timeout} })`);
+    await check('agent loop accepts input after an independent settings change', `q('${field}:enabled')?.checkVisibility()`);
+    await run(`input('${field}', '${value}')`);
+    await click(save + ':enabled');
+    await check('saving agent loop updates the native runtime limit',
+      `q('${save}:disabled') && (await window.harness.runtimeSettings()).maxParallelToolCalls === ${value}`, 60_000);
+    assert.deepEqual(await current(), { ...before, mcpToolTimeoutSeconds: timeout, maxParallelToolCalls: value });
+    await closeBuiltinSettings('agent-loop');
+    await openBuiltinSettings('agent-loop');
+    await check('reopening agent loop configuration shows the saved limit', `q('${field}:enabled')?.value === '${value}'`);
+    await closeBuiltinSettings('agent-loop');
+  }
+
+  const computerCardSwitch = '[data-plugin-id=computer] [role=switch]:enabled';
+  const computerGlobalSwitch = '#model-settings[open] #computer-enabled:enabled';
+  async function openGlobalComputerSettings() {
+    await click('#nav-settings');
+    await check('the application settings include computer control', "q('#settings-computer:enabled')?.checkVisibility()");
+    await click('#settings-computer');
+  }
+
+  async function enableComputerFromCard() {
+    await check('computer control is off on the plugins page',
+      `q('${computerCardSwitch}[aria-checked=false]')?.checkVisibility()`);
+    await click(computerCardSwitch + '[aria-checked=false]');
+    await check('the card switch enables the native computer tool', `
+      q('${computerCardSwitch}[aria-checked=true]')?.checkVisibility() &&
+      (await window.harness.state()).registeredTools?.includes('cua')`, 60_000);
+    await openGlobalComputerSettings();
+    await check('application settings reflect the enabled card switch', `q('${computerGlobalSwitch}')?.checked === true`);
+    await click('#close-settings');
+  }
+
+  async function disableComputerFromGlobalSettings() {
+    await openGlobalComputerSettings();
+    await click(computerGlobalSwitch + ':checked');
+    await check('application settings disable the native computer tool', `
+      q('${computerGlobalSwitch}')?.checked === false &&
+      !(await window.harness.state()).registeredTools?.includes('cua')`, 60_000);
+    await click('#close-settings');
+  }
+
+  async function verifyComputerDisabledOnCard() {
+    await check('the card switch reflects the disabled application setting',
+      `q('${computerCardSwitch}[aria-checked=false]')?.checkVisibility()`);
+    await openBuiltinSettings('computer');
+    await check('plugin configuration reflects the disabled application setting',
+      `q('${builtinSettings} #computer-enabled:enabled')?.checked === false`);
+    await closeBuiltinSettings('computer');
   }
 
   async function verifyDirectFetch(fixture: NonNullable<typeof model>) {
@@ -736,10 +876,32 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       verifySessionTitles({ run, click, check, send, reply, restart, profiles, ...fixture });
     if (model && (process.env.TEST_WEB_SEARCH_ONLY === '1' || process.env.TEST_PLUGIN_SETTINGS_ONLY === '1')) {
       await verifyDirectFetch(model);
+      if (process.env.TEST_PLUGIN_SETTINGS_ONLY === '1') {
+        await click('#nav-settings');
+        await click('#settings-runtime');
+        await check('application settings expose application runtime controls', onlyGlobalRuntimeFields);
+        await click('#close-settings');
+      }
       await openBuiltinPlugins();
       await verifyBuiltinConfigurationCards();
       await verifyWebSettings();
       if (process.env.TEST_PLUGIN_SETTINGS_ONLY === '1') {
+        await verifyBuiltinRuntimeSettings();
+        await verifyBuiltinRuntimeSaving();
+        if (process.platform === 'win32') {
+          await enableComputerFromCard();
+          await disableComputerFromGlobalSettings();
+          await verifyComputerDisabledOnCard();
+          await enableComputerFromCard();
+          await click(computerCardSwitch + '[aria-checked=true]');
+          await check('the card switch disables the native computer tool', `
+            q('${computerCardSwitch}[aria-checked=false]')?.checkVisibility() &&
+            !(await window.harness.state()).registeredTools?.includes('cua')`, 60_000);
+          await openGlobalComputerSettings();
+          await check('application settings stay available and reflect the disabled card switch',
+            `q('${computerGlobalSwitch}')?.checked === false`);
+          await click('#close-settings');
+        }
         await verifyBuiltinGroup('skill', 'bundled-skill-browser-automation', 'browser-automation');
         await verifyBuiltinGroup('mcp', 'drawio', 'Draw.io');
         await click('#plugin-tab-plugin');
@@ -1009,8 +1171,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('find runtime', "q('#settings-runtime') && !q('#settings-shortcuts')");
       await click('#settings-runtime');
       await check('standalone runtime settings', `q('#stream-idle-timeout:enabled')?.value === '300' &&
-        q('#max-output-tokens:enabled')?.value === '' && q('#max-parallel-tools:enabled')?.value === '10' &&
-        q('#mcp-tool-timeout:enabled')?.value === '30' &&
+        q('#max-output-tokens:enabled')?.value === '' && q('#mcp-tool-timeout:enabled')?.value === '30' &&
+        ${onlyGlobalRuntimeFields} &&
         !q('#context-window, #request-timeout, #instructions, #workspace-access, #save-model')`);
       await run("input('#settings-search', '')");
       await check('runtime settings and full navigation visible', "q('#settings-shortcuts')?.checkVisibility() && q('#save-runtime-settings:disabled')");
@@ -1039,16 +1201,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             card.querySelector('.plugin-hub-description').textContent.includes('选择工作目录后可用');
         })`);
       await capture('desktop-plugins.png');
-      for (const [id, field] of [
-        ['subagent', 'max-active-subagents'], ['agent-loop', 'max-parallel-tools'], ['terminal', 'workspace-command-timeout'],
-      ]) {
-        const opener = `[data-plugin-id=${id}] .plugin-hub-card-opener`;
-        await click(`[data-plugin-id=${id}] .plugin-configure`);
-        await check(id + ' configuration opens the matching runtime field', `
-          q('#settings-runtime[aria-current=page]') && document.activeElement === q('#${field}:enabled')`);
-        await click('#close-settings');
-        await check(id + ' configuration returns to extensions', `!q('#model-settings[open]') && q('${opener}')?.checkVisibility()`);
-      }
+      await verifyBuiltinRuntimeSettings();
       await verifyWebSettings();
       await verifyBuiltinGroup('skill', 'bundled-skill-browser-automation', 'browser-automation');
       await check('Browser Control provides a bundled discoverable skill',
@@ -1982,12 +2135,6 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await verifyDrawing({ run, click, check, send, reply, capture, directory });
       if (process.platform === 'win32') {
         assert.ok(!(await state()).registeredTools?.includes('cua'));
-        const computerSwitch = '[data-plugin-id=computer] [role=switch]:enabled';
-        const openComputerSettings = async () => {
-          await click('#nav-settings');
-          await check('computer page', "q('#settings-computer')");
-          await click('#settings-computer');
-        };
         const computerTool = async (method: string, params = {}) => {
           await send('browser-test ' + JSON.stringify({ name: 'cua', args: { method, params } }));
           await check('official computer consent for ' + method, `
@@ -1995,13 +2142,11 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
             (await window.harness.state()).approval?.kind === 'computer'`);
         };
         await openBuiltinPlugins();
-        await check('computer control is off by default on the plugins page', `q('${computerSwitch}[aria-checked=false]')?.checkVisibility()`);
-        await click(computerSwitch);
-        await check('the quick switch enables the native computer tool', `q('${computerSwitch}[aria-checked=true]')?.checkVisibility() &&
-          (await window.harness.state()).registeredTools?.includes('cua')`, 60_000);
-        await click('[data-plugin-id=computer] .plugin-configure');
-        await check('computer settings reflects the plugin quick switch', "q('#computer-enabled:enabled')?.checked === true");
-        await click('#close-settings');
+        await enableComputerFromCard();
+        await openBuiltinSettings('computer');
+        await check('computer settings reflect the plugin quick switch',
+          `q('${builtinSettings} #computer-enabled:enabled')?.checked === true`);
+        await closeBuiltinSettings('computer');
         await click('#nav-home');
         await computerTool('listApps');
         await capture('desktop-computer-approval.png');
@@ -2037,13 +2182,9 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         await click('#stop button');
         await check('stop clears pending official computer approval', `
           !q('#pending-approval') && q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted'`);
-        await openComputerSettings();
-        await click('#computer-enabled:enabled');
-        await check('disabling computer control withdraws the native tool', "q('#computer-enabled:enabled')?.checked === false && " +
-          "!(await window.harness.state()).registeredTools?.includes('cua')", 60_000);
-        await click('#close-settings');
+        await disableComputerFromGlobalSettings();
         await openBuiltinPlugins();
-        await check('the plugin quick switch reflects the disabled settings value', `q('${computerSwitch}[aria-checked=false]')?.checkVisibility()`);
+        await verifyComputerDisabledOnCard();
         await click('#nav-home');
         await click('#new-session');
         await check('leave computer session', "q('#prompt:enabled') && !root");

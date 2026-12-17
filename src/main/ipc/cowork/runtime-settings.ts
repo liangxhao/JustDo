@@ -16,7 +16,8 @@ export async function loadRuntimeSettings(root: string) {
   return {
     current: () => settings,
     async save(input: unknown) {
-      const next = validateRuntimeSettings(input);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid runtime settings');
+      const next = validateRuntimeSettings({ ...settings, ...input });
       if (Object.keys(next).every(key => next[key as keyof RuntimeSettings] === settings[key as keyof RuntimeSettings]))
         return false;
       await writeDocument(filename, JSON.stringify(next));

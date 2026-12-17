@@ -159,8 +159,8 @@ export async function createRuntime(approveWorkspace: ApproveWorkspace,
   const executeComputerUse = await mountExtension(ctx, 'computer', '@deepseek-ai/dsh-computer-use', computer,
     scope => mountComputerUse(scope, process.env.HARNESS_DESKTOP_EXECUTABLE), [], {
       title: { zh: '自动电脑操作', en: 'Computer use' },
-      description: { zh: '经用户确认后操作 Windows 应用。可在设置中启用。',
-        en: 'Operate Windows apps after user confirmation. Enable this feature in Settings.' },
+      description: { zh: '经用户确认后操作 Windows 应用。可在扩展页启用。',
+        en: 'Operate Windows apps after user confirmation. Enable this extension from its card.' },
     }).catch(() => {
     console.warn('[ComputerUse] Could not load the Windows provider');
     return undefined;

@@ -11,9 +11,10 @@ interface Controls {
   click(selector: string): Promise<void>;
   check(step: string, expression: string, timeout?: number): Promise<void>;
   directory: string;
+  verifyMasterSwitch(configured: WebSearchSettings): Promise<void>;
 }
 
-export async function verifyWebSearchSettings({ run, click, check, directory }: Controls) {
+export async function verifyWebSearchSettings({ run, click, check, directory, verifyMasterSwitch }: Controls) {
   const select = '#web-search-provider';
   const fetchSelect = '#web-fetch-provider';
   const endpoint = '#web-search-provider-endpoint';
@@ -56,6 +57,14 @@ export async function verifyWebSearchSettings({ run, click, check, directory }: 
   const stored = await readFile(config, 'utf8');
   assert.ok(!stored.includes(fixtureKey));
   assert.ok(JSON.parse(stored).encryptedSearchApiKey);
+
+  await verifyMasterSwitch(view);
+  await check('web settings retain their independent provider selections after re-enabling', `
+    q('${select}:enabled')?.value === 'service' && q('${endpoint}')?.value === ${JSON.stringify(address)} &&
+    q('${key}')?.value === '' && q('${fetchSelect}')?.value === 'direct' && q('${save}:disabled')`);
+  const restored = await loadWebSearchSettings(dataPaths(directory).settings);
+  assert.deepEqual(restored.current(), view);
+  assert.deepEqual(restored.launch().search, { endpoint: address, apiKey: fixtureKey });
 
   await run(`input('${endpoint}', ${JSON.stringify(replacement)})`);
   await click(save + ':enabled');
@@ -107,6 +116,20 @@ export async function verifyWebSearchSettings({ run, click, check, directory }: 
   assert.deepEqual(restoredService.launch().fetch, savedFetch);
   await restoredService.save({ searchEndpoint: replacement, fetchEndpoint: address, fetchMode: 'service' });
   assert.deepEqual((await loadWebSearchSettings(legacyRoot)).launch().fetch, savedFetch);
+
+  await restoredService.save({ type: 'setEnabled', enabled: false });
+  const unexpectedReconfigure = () => assert.fail('Only a change to live web providers should reconfigure the host');
+  await restoredService.save({ searchEndpoint: address, fetchEndpoint: address, fetchMode: 'service' }, unexpectedReconfigure);
+  await restoredService.save({ type: 'setEnabled', enabled: false }, unexpectedReconfigure);
+  assert.deepEqual(restoredService.launch(), {});
+  assert.equal((await loadWebSearchSettings(legacyRoot)).current().searchEndpoint, address);
+  await restoredService.save({ type: 'setEnabled', enabled: true }, async write => {
+    assert.deepEqual(restoredService.launch(), {});
+    await write();
+    assert.deepEqual(restoredService.launch().fetch, savedFetch);
+  });
+  await restoredService.save({ type: 'setEnabled', enabled: true }, unexpectedReconfigure);
+
   await writeFile(legacyFile, JSON.stringify({ searchEndpoint: '', fetchEndpoint: '' }));
   const restoredOff = await loadWebSearchSettings(legacyRoot);
   assert.equal(restoredOff.current().fetchMode, 'off');

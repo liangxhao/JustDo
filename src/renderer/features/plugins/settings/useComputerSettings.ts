@@ -6,7 +6,7 @@ export function useComputerSettings(active: boolean) {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || enabled !== undefined) return;
     let current = true;
     void window.harness.computer().then(value => {
       if (!current) return;
@@ -14,7 +14,7 @@ export function useComputerSettings(active: boolean) {
       setFailure(undefined);
     }, () => { if (current) setFailure('load'); });
     return () => { current = false; };
-  }, [active]);
+  }, [active, enabled]);
 
   async function update(value: boolean) {
     setSaving(true);

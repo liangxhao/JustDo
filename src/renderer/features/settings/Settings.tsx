@@ -5,7 +5,6 @@ import {
 } from '@heroicons/react/24/outline';
 import { useEffect, useRef, useState } from 'react';
 import type { ModelInfo, ModelChange } from '@shared/protocol.js';
-import type { RuntimeSettingsFocus } from '@shared/agents/runtime-settings.js';
 import type { SpeechKind } from '@shared/speech/speech.js';
 import { i18nService } from '@/services/i18n';
 import { ConversationSettings, GeneralSettings } from '@/features/settings/preferences/preferences';
@@ -26,9 +25,8 @@ import { WorktreeSettings } from '@/features/settings/runtime/worktrees';
 import { GitBranchIcon } from '@/shared/components/icons/git-branch-icon';
 import { SpeechSettings } from '@/features/settings/speech/speech-settings';
 import { SpeechModelSettings } from '@/features/settings/models/speech-model-settings';
-import { ComputerSettings } from '@/features/settings/computer/computer-settings';
-import type { ComputerSettingsControl } from '@/features/settings/computer/useComputerSettings';
-import { WebSearchSettingsPanel } from '@/features/settings/web-search/WebSearchSettingsPanel';
+import { ComputerSettings } from '@/features/plugins/settings/computer-settings';
+import type { ComputerSettingsControl } from '@/features/plugins/settings/useComputerSettings';
 import { SandboxSettings } from '@/features/settings/runtime/sandbox-settings';
 import { WindowTitleBar } from '@/app/shell/window/WindowTitleBar';
 import './settings.css';
@@ -41,13 +39,12 @@ const pages = [
   ['speech', 0, MicrophoneIcon, '语音', 'Speech', '识别 朗读 转写 录音 音色 合成 voice transcription speech audio tts stt'],
   ['model', 1, CubeIcon, '模型', 'Model', '语言模型 语音识别 语音合成 音色 供应商 地址 密钥 连接 language models speech recognition synthesis voices provider API key endpoint test'],
   ['agents', 1, CpuChipIcon, '助手', 'Assistants', '角色 归档 指令 管理 role archive agent'],
-  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 并行 终端 子智能体 工具 MCP 代码工作视图 会话预设 PTC stream idle timeout output parallel tools terminal subagents agent loop session presets'],
+  ['runtime', 2, Squares2X2Icon, '运行设置', 'Runtime', '流式 空闲 超时 最大输出 token 工具 MCP 代码工作视图 会话预设 PTC stream idle timeout output tools session presets'],
   ['security', 2, ShieldCheckIcon, '沙箱与隔离', 'Sandbox & isolation', '权限与安全 沙箱模式 沙盒执行 本机执行 任务执行方式 security sandbox permissions'],
   ['worktrees', 2, GitBranchIcon, '工作树', 'Worktrees', '仓库 工作目录 存储目录 分支 检出 新建工作树 复选框 显示 Git branch checkout folder storage checkbox show'],
   ['computer', 2, ComputerDesktopIcon, '自动电脑操作', 'Computer use', '电脑操控 整机控制 截图 键盘 鼠标 computer control desktop screenshot keyboard mouse'],
   ['browser', 2, GlobeAltIcon, '浏览器', 'Browser', '最近访问 历史 固定 标签上限 浏览器代理 网络 地址栏 搜索引擎 搜索服务 下载 Chrome 扩展 配对 目标 history recent pin tab limit proxy network search engine provider downloads extension pairing target'],
   ['integrations', 3, PuzzlePieceIcon, '工具集成', 'Integrations', '插件 技能 MCP 交互问答 绘图 浏览器操作 plugins skills ask draw drawio'],
-  ['web-search', 3, GlobeAltIcon, '网页搜索与获取', 'Web search and fetch', '网页 提供方 web search fetch provider'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 趋势 缓存 工具 活跃 token usage statistics cache trend tools'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 磁盘 占用 会话 导出 data storage disk sessions export'],
   ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
@@ -60,11 +57,7 @@ const modelCategories = [
   ['output', 'speech-output-model-tab', 'speech-output-model-panel', '语音合成', 'Speech synthesis'],
 ] as const;
 type ModelCategory = typeof modelCategories[number][0];
-export type SettingsTarget = 'general' | 'model' | 'computer' | 'web-search' | RuntimeSettingsFocus | BrowserSettingsTarget;
-
-function isRuntimeFocus(target: SettingsTarget): target is RuntimeSettingsFocus {
-  return target === 'agent-loop' || target === 'terminal' || target === 'subagent';
-}
+export type SettingsTarget = 'general' | 'model' | BrowserSettingsTarget;
 const developerClicks = 10;
 const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
 const proxySearchTerms = /代理|\bproxy\b/i;
@@ -89,8 +82,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const lang = i18nService.getLanguage();
   const t = copy[lang];
   const label = lang === 'zh' ? 3 : 4;
-  const [page, select] = useState<Page>(isRuntimeFocus(initial) ? 'runtime'
-    : initial === 'browser-history' || initial === 'browser-downloads' ? 'browser' : initial);
+  const [page, select] = useState<Page>(initial === 'browser-history' || initial === 'browser-downloads' ? 'browser' : initial);
   const [browserView, setBrowserView] = useState<'main' | 'history' | 'downloads'>(
     initial === 'browser-history' ? 'history' : initial === 'browser-downloads' ? 'downloads' : 'main');
   const browserMain = page === 'browser' && browserView === 'main';
@@ -99,7 +91,6 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [dirty, edit] = useState(false);
   const [editingRole, setEditingRole] = useState(false);
   const [editingRuntime, setEditingRuntime] = useState(false);
-  const [editingWebSearch, setEditingWebSearch] = useState(false);
   const [editingSpeech, setEditingSpeech] = useState(false);
   const [editingSpeechModels, setEditingSpeechModels] = useState(false);
   const [modelCategory, setModelCategory] = useState<ModelCategory>('language');
@@ -110,7 +101,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [editingHeaders, editHeaders] = useState(false);
   const [editingAppearance, editAppearance] = useState(false);
   const editingProxy = appProxy || browserProxy;
-  const unsaved = dirty || editingRole || editingSpeech || editingSpeechModels || editingProxy || editingHeaders || editingRuntime || editingWebSearch;
+  const unsaved = dirty || editingRole || editingSpeech || editingSpeechModels || editingProxy || editingHeaders || editingRuntime;
   const [saving, lock] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -125,11 +116,10 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const selectPage = (next: Page) => {
     if (next !== page) {
       const discard = (page === 'agents' && editingRole) || (page === 'runtime' && editingRuntime) ||
-        (page === 'speech' && editingSpeech) || (page === 'model' && editingSpeechModels) || (page === 'web-search' && editingWebSearch);
+        (page === 'speech' && editingSpeech) || (page === 'model' && editingSpeechModels);
       if (discard && !window.confirm(t.discard)) return;
       setEditingRole(false);
       setEditingRuntime(false);
-      setEditingWebSearch(false);
       setEditingSpeech(false);
       setEditingSpeechModels(false);
     }
@@ -268,8 +258,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
                 lock={lock} editing={setEditingSpeechModels} footer={footer} />
             </div>
           </div>}
-          {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock}
-            model={model} focus={isRuntimeFocus(initial) ? initial : undefined} />}
+          {page === 'runtime' && <RuntimeSettings busy={busy} footer={footer} editing={setEditingRuntime} lock={lock} />}
           {page === 'security' && <SandboxSettings busy={busy || unsaved || saving} lock={lock} />}
           <div className="browser-settings" hidden={!browserMain}>
             {browserMain && <BrowserSettings control={browserControl} disabled={saving || unsaved} onManage={setBrowserView} />}
@@ -284,7 +273,6 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
           {page === 'worktrees' && <WorktreeSettings busy={busy || unsaved || saving} lock={lock} />}
           {page === 'integrations' && (plugins ? <button className="primary-action" onClick={() => leave(onClose)}>{t.plugins}</button> :
             <IntegrationSettings state={state} busy={busy || unsaved} onPlugins={() => leave(onPlugins)} />)}
-          {page === 'web-search' && <WebSearchSettingsPanel busy={busy || saving} footer={footer} editing={setEditingWebSearch} lock={lock} />}
           {page === 'usage' && <UsageSettings key={state.sessionId} state={state} />}
           {page === 'storage' && <StorageSettings state={state} />}
           {page === 'help' && <HelpSettings state={state} />}

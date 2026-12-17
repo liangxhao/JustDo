@@ -21,6 +21,8 @@ import {
 } from '@shared/protocol.js';
 import { attachmentError, AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
 import { Catalog } from '@/features/plugins/PluginsView';
+import { useComputerSettings } from '@/features/plugins/settings/useComputerSettings';
+import { useWebSearchSettings } from '@/features/plugins/settings/useWebSearchSettings';
 import { ComposerAddMenu } from '@/features/cowork/components/composer/composer-add-menu';
 import { ComposerContext } from '@/features/cowork/components/composer/composer-context';
 import { ComposerModelPicker } from '@/features/cowork/components/composer/composer-model-picker';
@@ -40,7 +42,6 @@ import { chatWidthProgress, ComposerColumn, NewPanelIcon, ProjectPicker, Worktre
 import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
-import { useComputerSettings } from '@/features/settings/computer/useComputerSettings';
 import { AssistantPicker } from '@/features/agents/assistants';
 import { meetsSendShortcut } from '@shared/app/shortcuts.js';
 import { usePreferences } from '@/services/rendererPreferences';
@@ -156,6 +157,7 @@ export function Desktop() {
   const [pluginReference, setPluginReference] = useState<Reference>();
   const plugins = page === 'plugins';
   const computer = useComputerSettings(plugins || !!settings);
+  const webSearch = useWebSearchSettings(plugins);
   const showingChat = page === 'chat';
   const composerVisible = showingChat && !settings;
   const [workspace, showWorkspace] = useState(false);
@@ -772,7 +774,8 @@ export function Desktop() {
       }} />
     {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
     {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
-      reference={pluginReference} computer={computer} onReturn={returnToChat} onSettings={showSettings} />}
+      computer={computer} webSearch={webSearch} reference={pluginReference} onReturn={returnToChat}
+      onModelSettings={() => showSettings('model')} />}
     {page === 'schedules' && <SchedulePage controller={scheduleController} sessionId={sessionId}
       sessionTitle={id => id === sessionId ? title : sessions.find(row => row.id === id)?.title}
       canCreate={!!sessionId && configured && status !== Status.Starting}

@@ -6,15 +6,17 @@ import { type ReactNode, useEffect, useState } from 'react';
 
 import { type DiscoveredSkill, Status, type ModelInfo } from '@shared/protocol.js';
 import type { PluginCatalogEntry } from '@shared/plugins/catalog.js';
+import { hasWebProvider } from '@shared/plugins/web-search.js';
 import { i18nService } from '@/services/i18n';
 import { ExtensionManager } from '@/features/plugins/extensions/ExtensionsManager';
+import { BuiltinPluginSettingsDialog, type BuiltinPluginSettingsId } from '@/features/plugins/settings/BuiltinPluginSettingsDialog';
+import type { ComputerSettingsControl } from '@/features/plugins/settings/useComputerSettings';
+import type { WebSearchSettingsControl } from '@/features/plugins/settings/useWebSearchSettings';
 import { SkillCard, SkillDetail } from '@/features/plugins/skills/skill-presentation';
 import { PluginCard, PluginConfigureButton, PluginDetail, PluginGroup, PluginState } from '@/features/plugins/shared/plugin-hub';
 import { StaticMarkdown } from '@/features/cowork/components/chat/markdown';
 import { AppIcon } from '@/shared/components/app-icon';
 import type { Reference } from '@/features/cowork/components/composer/references';
-import type { ComputerSettingsControl } from '@/features/settings/computer/useComputerSettings';
-import type { SettingsTarget } from '@/features/settings/Settings';
 
 const copy = {
   zh: {
@@ -69,7 +71,7 @@ function managedSettingId(entry: PluginCatalogEntry) {
 
 type Category = typeof categories[number]['key'];
 type PluginSelection = { kind: 'entry'; id: PluginCatalogEntry['entryId'] }
-  | { kind: 'setting'; id: typeof builtinSettings[number]['id'] }
+  | { kind: 'setting' | 'configuration'; id: BuiltinPluginSettingsId }
   | { kind: 'skill'; id: string };
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
@@ -77,12 +79,11 @@ function catalogId(entryId: string) {
   return entryId.split(':').at(-1) ?? entryId;
 }
 
-export function Catalog({ model, state, waiting, showBuiltins, reference, computer, onReturn, onSettings }: {
+export function Catalog({ model, state, waiting, showBuiltins, computer, webSearch, reference, onReturn, onModelSettings }: {
   model: ModelInfo; state: Snapshot; waiting: boolean;
-  showBuiltins: boolean;
-  computer: ComputerSettingsControl;
+  showBuiltins: boolean; computer: ComputerSettingsControl; webSearch: WebSearchSettingsControl;
   reference?: Reference;
-  onReturn(): void; onSettings(target: SettingsTarget): void;
+  onReturn(): void; onModelSettings(): void;
 }) {
   const language = i18nService.getLanguage();
   const t = copy[language];
@@ -94,7 +95,8 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
   const [error, setError] = useState<'failed' | 'changeFailed'>();
   const applying = waiting || state.status === Status.Starting;
   const active = !!state.runId;
-  const busy = applying || active || editing || computer.saving;
+  const changing = editing || computer.saving || webSearch.saving;
+  const busy = applying || active || changing;
 
   useEffect(() => {
     if (applying || !state.sessionId) return;
@@ -148,16 +150,18 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
     .sort((a, b) => collator.compare(a.name, b.name));
   const selected = selection?.kind === 'entry' ? rows.find(row => row.entry.entryId === selection.id) : undefined;
   const selectedSetting = selection?.kind === 'setting' ? settings.find(row => row.id === selection.id) : undefined;
+  const selectedConfiguration = selection?.kind === 'configuration' ? settings.find(row => row.id === selection.id) : undefined;
   const selectedSkill = selection?.kind === 'skill' ? state.discoveredSkills?.find(skill => skill.name === selection.id) : undefined;
   const pending = active && (state.approval || state.question);
   const computerLoaded = computer.enabled === true && catalog.some(entry => managedSettingId(entry) === 'computer' && entry.fiberPhase === 'active');
   const computerStatus = !computer.supported ? t.requiresWindows : applying || computer.saving ? t.applying
-    : computerLoaded ? t.registered : computer.enabled ? t.unavailable : t.disabled;
+    : computerLoaded ? t.registered : computer.enabled === false ? t.disabled : t.unavailable;
   const builtinRegistered = {
     subagent: catalog.some(entry => managedSettingId(entry) === 'subagent' && entry.fiberPhase === 'active'),
     'web-search': !!state.registeredTools?.some(name => name === 'web_search' || name === 'web_fetch'),
     'agent-loop': !!state.sessionId && !applying,
-    terminal: !!state.registeredTools?.some(name => name === 'pwsh' || name === 'bash'),
+    terminal: catalog.some(entry => entry.entryId === 'agent-terminal' && entry.moduleName === 'cordis:@deepseek-ai/dsh-tool-terminal' &&
+      entry.fiberPhase === 'active'),
     computer: computerLoaded,
   };
 
@@ -172,6 +176,33 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
 
   const builtinMcp = category === 'mcp' ? rows.filter(({ entry }) => entry.mcpApp).map(({ entry, id, name }) =>
     ({ id, name, enabled: entry.enabled && entry.fiberPhase === 'active' })) : [];
+
+  function nativeState(name: string, loaded: boolean, entry?: PluginCatalogEntry, unavailable?: string) {
+    const disabled = entry?.enabled === false && (entry.editable || unavailable === undefined);
+    const status = applying ? t.applying : loaded ? t.registered : disabled ? t.disabled : (unavailable ?? t.unavailable);
+    return <PluginState label={name + ' · ' + status} checked={entry?.editable ? entry.enabled : loaded}
+      locked={!entry?.editable} disabled={busy} onToggle={entry?.editable ? () => void change(() => window.harness.pluginCatalog({
+        type: 'setEnabled', entryId: entry.entryId, enabled: !entry.enabled,
+      })) : undefined} />;
+  }
+
+  function configuredState({ id, name, entry }: typeof settings[number]) {
+    if (id === 'computer') return <PluginState label={name + ' · ' + computerStatus} checked={computer.enabled === true}
+      busy={computer.saving} disabled={busy || computer.enabled === undefined}
+      locked={!computer.supported} onToggle={() => void computer.update(!computer.enabled)} />;
+    if (id === 'web-search') {
+      const settings = webSearch.settings;
+      const enabled = settings?.enabled;
+      const status = applying || webSearch.saving ? t.applying : enabled === false ? t.disabled
+        : builtinRegistered[id] ? t.registered : t.unavailable;
+      return <PluginState label={name + ' · ' + status} checked={enabled ?? builtinRegistered[id]}
+        busy={webSearch.saving} disabled={changing || !settings || ((active || applying) && hasWebProvider(settings))}
+        onToggle={() => void change(() => webSearch.save({ type: 'setEnabled', enabled: !enabled }))} />;
+    }
+    const unavailable = (id === 'terminal' || id === 'subagent') && !model.workspace ? t.needsWorkspace : t.unavailable;
+    return nativeState(name, builtinRegistered[id], entry, unavailable);
+  }
+
   function builtins(probeButton?: (id: string) => ReactNode) {
     const count = configuredBuiltins.length + visible.length;
     if (!count) return null;
@@ -181,27 +212,23 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
         {computer.failure === 'load' ? t.computerLoadFailed : t.computerSaveFailed}
       </div>}
       <div className="plugin-hub-grid">
-        {configuredBuiltins.map(({ id, Icon, name, description }) => <PluginCard key={'setting:' + id}
-          id={id} source="harness" title={name} description={description} tone="violet"
-          icon={<Icon aria-hidden="true" />} registered={builtinRegistered[id]} onOpen={() => select({ kind: 'setting', id })}
-          actions={<>
-            <PluginConfigureButton name={name} onOpen={() => onSettings(id)} />
-            {id === 'computer' && <PluginState label={name + ' · ' + computerStatus} checked={computer.enabled === true}
-              busy={computer.saving} disabled={busy || computer.enabled === undefined}
-              onToggle={computer.supported ? () => void computer.update(!computer.enabled) : undefined} />}
-          </>} />)}
+        {configuredBuiltins.map(row => {
+          const { id, Icon, name, description } = row;
+          return <PluginCard key={'setting:' + id}
+            id={id} source="harness" title={name} description={description} tone="violet"
+            icon={<Icon aria-hidden="true" />} registered={builtinRegistered[id]} onOpen={() => select({ kind: 'setting', id })}
+            actions={<>
+              <PluginConfigureButton name={name} onOpen={() => select({ kind: 'configuration', id })} />
+              {configuredState(row)}
+            </>} />;
+        })}
         {visible.map(row => {
           const { entry, id, name, description } = row;
           const loaded = entry.fiberPhase === 'active';
-          const status = applying ? t.applying : loaded ? t.registered : entry.enabled ? t.unavailable : t.disabled;
           return <PluginCard key={entry.entryId} id={id} source={entry.moduleName.startsWith('cordis:@deepseek-ai/') ||
             entry.moduleName.startsWith('@deepseek-ai/') ? 'harness' : 'desktop'} registered={loaded} title={name}
             description={description} icon={icon(row)} tone="violet" onOpen={() => select({ kind: 'entry', id: entry.entryId })}
-            actions={<>{probeButton?.(id)}<PluginState label={name + ' · ' + status} checked={entry.editable ? entry.enabled : loaded}
-              locked={!entry.editable} disabled={busy}
-              onToggle={entry.editable ? () => void change(() => window.harness.pluginCatalog({
-                type: 'setEnabled', entryId: entry.entryId, enabled: !entry.enabled,
-              })) : undefined} /></>} />;
+            actions={<>{probeButton?.(id)}{nativeState(name, loaded, entry)}</>} />;
         })}
       </div>
     </PluginGroup>;
@@ -231,7 +258,7 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
             <button type="button" id={state.approval ? 'return-to-approval' : 'return-to-question'} className="plugin-hub-action"
               data-primary="true" onClick={onReturn}>{state.approval ? t.approve : t.answer}</button>
           </div> : note && <div className="plugin-hub-note" role="status">
-            {model.model ? note : <button type="button" className="plugin-hub-action" onClick={() => onSettings('model')}>{note}</button>}
+            {model.model ? note : <button type="button" className="plugin-hub-action" onClick={onModelSettings}>{note}</button>}
           </div>}
           {error && !(selectedSkill && error === 'changeFailed') && <div className="plugin-hub-note" role="alert">{t[error]}</div>}
           <ExtensionManager state={state} locked={busy} category={category} searchQuery={query}
@@ -255,6 +282,10 @@ export function Catalog({ model, state, waiting, showBuiltins, reference, comput
       folderId={detail.entry?.hasFolder ? detail.entry.entryId : undefined} onClose={() => select(undefined)}>
       <StaticMarkdown className="plugin-hub-detail-description" text={detail.description} />
     </PluginDetail>}
+    {selectedConfiguration && <BuiltinPluginSettingsDialog key={selectedConfiguration.id} id={selectedConfiguration.id}
+      title={selectedConfiguration.name} icon={<selectedConfiguration.Icon aria-hidden="true" />}
+      busy={busy} model={model} computer={computer} computerUnavailable={state.computerUseUnavailable} webSearch={webSearch}
+      onClose={() => select(undefined)} />}
     {selectedSkill && <SkillDetail skill={selectedSkill} disabled={busy} saving={editing}
       feedback={error === 'changeFailed' && <p role="alert">{t.changeFailed}</p>}
       onClose={() => { if (!editing) select(undefined); }}

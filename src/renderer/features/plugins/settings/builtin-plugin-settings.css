@@ -1,0 +1,9 @@
+.builtin-plugin-settings { width: min(calc(100% - 32px), 616px); }
+.builtin-plugin-settings > footer { padding: 0; }
+.builtin-plugin-settings > footer:not(:has(button)) { display: none; }
+.builtin-plugin-settings-actions { width: 100%; }
+.builtin-plugin-settings-actions > .language-model-footer { padding: 12px 24px 16px; }
+.builtin-plugin-settings-content { width: 100%; }
+.builtin-plugin-settings-content .settings-card { margin: 0 0 12px; padding-inline: 16px; }
+.builtin-plugin-settings-content form > p:first-child { margin: 0 0 12px; }
+.builtin-plugin-settings-content form > p:last-child { margin-bottom: 0; }

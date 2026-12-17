@@ -13,15 +13,13 @@ const copy = {
     model: '模型请求', modelHelp: '适用于主对话和临时侧聊的新请求。',
     streamIdleSeconds: ['流式空闲超时', '模型一直未发送数据时结束这次请求。计时从开始等待首包或下一段数据时算起。'],
     maxOutputTokens: ['单次请求最大输出', '限制每次模型请求的输出 token 数。留空时使用模型与适配器的默认值。'],
-    tools: '工具执行', toolsHelp: '调整工具的并行数量和调用时限。',
+    tools: '工具执行',
     developerTools: '显示代码工作视图',
     developerToolsHint: '在会话预设菜单中显示 PTC 和精简模式。关闭后，隐藏的新会话默认预设会恢复为标准。',
     preset: '新会话默认预设', presetHint: '新建主会话时使用。', standard: '标准', chat: '聊天', ptc: 'PTC', minimal: '精简', cordis: '创造',
     maxParallelToolCalls: ['并行工具数上限', '限制每一步同时运行的工具中，声明支持并行的调用数量。填 1 时串行执行。'],
-    terminal: '终端命令',
     workspaceCommandTimeoutSeconds: ['工作目录命令时限', '限制助手通过 PowerShell 或 Bash 执行单次命令的时间。'],
     workspaceCommandOutputBytes: ['每个输出流的内存上限', '限制前台命令的标准输出与标准错误各自保留在内存中的字节数，超出时由运行时保留有界的临时输出。'],
-    subagent: '子智能体',
     maxActiveSubagents: ['子智能体并行上限', '限制每个主会话的所有委派层级中同时运行的只读子智能体数量。'],
     subagentMaxDepth: ['最大委派深度', '填 1 时只有主会话可以委派。填 2 或 3 时，只读子智能体可以向下再委派。'],
     subagentModel: '子智能体默认模型', subagentModelHint: '可选择主会话提供方下已启用的模型。',
@@ -39,16 +37,14 @@ const copy = {
     model: 'Model requests', modelHelp: 'Applies to new requests in main and temporary chats.',
     streamIdleSeconds: ['Stream idle timeout', 'End a request when the model sends no data. The timer runs while waiting for the first or next chunk.'],
     maxOutputTokens: ['Maximum output per request', 'Limit output tokens per model request. Leave blank to use the model and adapter defaults.'],
-    tools: 'Tool execution', toolsHelp: 'Set tool concurrency and call time limits.',
+    tools: 'Tool execution',
     developerTools: 'Show coding view',
     developerToolsHint: 'Show PTC and Minimal in the preset menus. Turning it off resets a hidden default to Standard.',
     preset: 'Default session preset', presetHint: 'Applied when creating a main conversation.',
     standard: 'Standard', chat: 'Chat', ptc: 'PTC', minimal: 'Minimal', cordis: 'Creator',
     maxParallelToolCalls: ['Parallel tool limit', 'Limit the number of tools that declare parallel support and can run together per step. Set to 1 for serial execution.'],
-    terminal: 'Terminal commands',
     workspaceCommandTimeoutSeconds: ['Workspace command time limit', 'Limit the time the assistant can spend executing one PowerShell or Bash command.'],
     workspaceCommandOutputBytes: ['Memory limit per output stream', 'Set how many bytes of standard output and standard error a foreground command retains in memory. Excess output may be kept in a bounded temporary file.'],
-    subagent: 'Subagents',
     maxActiveSubagents: ['Parallel subagent limit', 'Limit the read-only subagents that can run at once across all delegation levels of a main conversation.'],
     subagentMaxDepth: ['Maximum delegation depth', 'Set to 1 to allow delegation from the main conversation. Set to 2 or 3 to let read-only subagents delegate further.'],
     subagentModel: 'Default subagent model', subagentModelHint: 'Choose an enabled model from the main conversation’s provider.',
@@ -77,9 +73,12 @@ const fields = {
 type Field = keyof typeof fields;
 type Draft = Record<Field, string> & Pick<Settings, 'defaultSessionPreset' | 'developerTools' | 'mcpAppsEnabled' | 'subagentModelId'>;
 
-const focusFields = {
-  'agent-loop': 'maxParallelToolCalls', terminal: 'workspaceCommandTimeoutSeconds', subagent: 'maxActiveSubagents',
-} as const satisfies Record<RuntimeSettingsFocus, Field>;
+const scopeFields = {
+  global: ['streamIdleSeconds', 'maxOutputTokens', 'mcpToolTimeoutSeconds', 'mcpAppsEnabled', 'developerTools', 'defaultSessionPreset'],
+  'agent-loop': ['maxParallelToolCalls'],
+  terminal: ['workspaceCommandTimeoutSeconds', 'workspaceCommandOutputBytes'],
+  subagent: ['maxActiveSubagents', 'subagentMaxDepth', 'subagentModelId'],
+} as const satisfies Record<'global' | RuntimeSettingsFocus, readonly (keyof Draft)[]>;
 
 function asDraft(settings: Readonly<Settings>): Draft {
   return {
@@ -98,12 +97,33 @@ function asDraft(settings: Readonly<Settings>): Draft {
   };
 }
 
-export function RuntimeSettings({ busy, footer, editing, lock, focus, model }: {
+function asSettings(draft: Draft): Settings {
+  return {
+    streamIdleSeconds: Number(draft.streamIdleSeconds),
+    maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),
+    maxParallelToolCalls: Number(draft.maxParallelToolCalls),
+    maxActiveSubagents: Number(draft.maxActiveSubagents),
+    subagentMaxDepth: Number(draft.subagentMaxDepth),
+    subagentModelId: draft.subagentModelId,
+    mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
+    mcpAppsEnabled: draft.mcpAppsEnabled,
+    workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
+    workspaceCommandOutputBytes: Number(draft.workspaceCommandOutputBytes),
+    defaultSessionPreset: draft.defaultSessionPreset,
+    developerTools: draft.developerTools,
+  };
+}
+
+function pick<T, Key extends keyof T>(source: T, keys: readonly Key[]): Pick<T, Key> {
+  return Object.fromEntries(keys.map(key => [key, source[key]])) as Pick<T, Key>;
+}
+
+export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global', model }: {
   busy: boolean; footer: HTMLElement | null; editing(value: boolean): void; lock(value: boolean): void;
-  focus?: RuntimeSettingsFocus; model?: ModelInfo;
+  scope?: keyof typeof scopeFields; model?: ModelInfo;
 }) {
   const t = copy[useLanguage()];
-  const [saved, setSaved] = useState<Draft>();
+  const [saved, setSaved] = useState<Settings>();
   const [draft, setDraft] = useState<Draft>();
   const [attempt, retry] = useState(0);
   const [loadError, setLoadError] = useState(false);
@@ -111,7 +131,10 @@ export function RuntimeSettings({ busy, footer, editing, lock, focus, model }: {
   const [status, setStatus] = useState<'saved' | 'failed'>();
   const form = useRef<HTMLFormElement>(null);
   const loaded = draft !== undefined;
-  const dirty = !!draft && !!saved && (Object.keys(draft) as (keyof Draft)[]).some(key => draft[key] !== saved[key]);
+  const visibleFields = scopeFields[scope];
+  const settings = draft && asSettings(draft);
+  const changed = settings && saved ? visibleFields.filter(key => settings[key] !== saved[key]) : [];
+  const dirty = changed.length > 0;
 
   useEffect(() => {
     let current = true;
@@ -119,40 +142,26 @@ export function RuntimeSettings({ busy, footer, editing, lock, focus, model }: {
     void window.harness.runtimeSettings().then(value => {
       if (current) {
         setDraft(asDraft(value));
-        setSaved(asDraft(value));
+        setSaved(value);
       }
     }, () => { if (current) setLoadError(true); });
     return () => { current = false; };
   }, [attempt]);
   useEffect(() => { editing(dirty); }, [dirty, editing]);
   useEffect(() => {
-    if (!loaded || !focus) return;
-    const input = form.current?.querySelector<HTMLInputElement>('#' + fields[focusFields[focus]].id);
-    input?.scrollIntoView({ block: 'center' });
+    if (!loaded || scope === 'global') return;
+    const input = form.current?.querySelector<HTMLInputElement>('#' + fields[scopeFields[scope][0]].id);
     input?.focus({ preventScroll: true });
-  }, [focus, loaded]);
+  }, [scope, loaded]);
 
   async function save() {
-    if (!draft || !dirty || busy || saving) return;
+    if (!settings || !dirty || busy || saving) return;
     lock(true);
     setSaving(true);
     setStatus(undefined);
     try {
-      const result = await window.harness.runtimeSettings({
-        streamIdleSeconds: Number(draft.streamIdleSeconds),
-        maxOutputTokens: draft.maxOutputTokens === '' ? null : Number(draft.maxOutputTokens),
-        maxParallelToolCalls: Number(draft.maxParallelToolCalls),
-        maxActiveSubagents: Number(draft.maxActiveSubagents),
-        subagentMaxDepth: Number(draft.subagentMaxDepth),
-        subagentModelId: draft.subagentModelId,
-        mcpToolTimeoutSeconds: Number(draft.mcpToolTimeoutSeconds),
-        mcpAppsEnabled: draft.mcpAppsEnabled,
-        workspaceCommandTimeoutSeconds: Number(draft.workspaceCommandTimeoutSeconds),
-        workspaceCommandOutputBytes: Number(draft.workspaceCommandOutputBytes),
-        defaultSessionPreset: draft.defaultSessionPreset,
-        developerTools: draft.developerTools,
-      });
-      setSaved(asDraft(result));
+      const result = await window.harness.runtimeSettings(pick(settings, changed));
+      setSaved(result);
       setDraft(asDraft(result));
       setStatus('saved');
     } catch {
@@ -194,76 +203,75 @@ export function RuntimeSettings({ busy, footer, editing, lock, focus, model }: {
 
   return <>
     <form ref={form} id="runtime-settings" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <section aria-labelledby="runtime-model-title">
-        <h2 id="runtime-model-title">{t.model}</h2><p>{t.modelHelp}</p>
-        <div className="settings-card">{row('streamIdleSeconds')}{row('maxOutputTokens')}</div>
-      </section>
-      <section aria-labelledby="runtime-tools-title">
-        <h2 id="runtime-tools-title">{t.tools}</h2><p>{t.toolsHelp}</p>
-        <div className="settings-card">{row('maxParallelToolCalls')}{row('mcpToolTimeoutSeconds')}
-          <div className="settings-row">
-            <div><label htmlFor="runtime-mcp-apps">{t.mcpApps}</label><p id="runtime-mcp-apps-hint">{t.mcpAppsHint}</p></div>
-            <select id="runtime-mcp-apps" aria-describedby="runtime-mcp-apps-hint" disabled={disabled}
-              value={draft.mcpAppsEnabled ? 'enabled' : 'disabled'}
-              onChange={event => change({ ...draft, mcpAppsEnabled: event.currentTarget.value === 'enabled' })}>
-              <option value="enabled">{t.enabled}</option><option value="disabled">{t.disabled}</option>
-            </select>
+      {scope === 'global' && <>
+        <section aria-labelledby="runtime-model-title">
+          <h2 id="runtime-model-title">{t.model}</h2><p>{t.modelHelp}</p>
+          <div className="settings-card">{row('streamIdleSeconds')}{row('maxOutputTokens')}</div>
+        </section>
+        <section aria-labelledby="runtime-tools-title">
+          <h2 id="runtime-tools-title">{t.tools}</h2>
+          <div className="settings-card">{row('mcpToolTimeoutSeconds')}
+            <div className="settings-row">
+              <div><label htmlFor="runtime-mcp-apps">{t.mcpApps}</label><p id="runtime-mcp-apps-hint">{t.mcpAppsHint}</p></div>
+              <select id="runtime-mcp-apps" aria-describedby="runtime-mcp-apps-hint" disabled={disabled}
+                value={draft.mcpAppsEnabled ? 'enabled' : 'disabled'}
+                onChange={event => change({ ...draft, mcpAppsEnabled: event.currentTarget.value === 'enabled' })}>
+                <option value="enabled">{t.enabled}</option><option value="disabled">{t.disabled}</option>
+              </select>
+            </div>
+            <div className="settings-row">
+              <div><label htmlFor="runtime-developer-tools">{t.developerTools}</label>
+                <p id="runtime-developer-tools-hint">{t.developerToolsHint}</p></div>
+              <input id="runtime-developer-tools" type="checkbox" role="switch" className="pref-switch"
+                aria-describedby="runtime-developer-tools-hint" checked={draft.developerTools} disabled={disabled}
+                onChange={event => {
+                  const developerTools = event.currentTarget.checked;
+                  const defaultSessionPreset = !developerTools && requiresDeveloperTools(draft.defaultSessionPreset)
+                    ? Preset.Standard : draft.defaultSessionPreset;
+                  change({ ...draft, developerTools, defaultSessionPreset });
+                }} />
+            </div>
+            <div className="settings-row">
+              <div><label htmlFor="runtime-default-preset">{t.preset}</label><p>{t.presetHint}</p></div>
+              <select id="runtime-default-preset" value={draft.defaultSessionPreset} disabled={disabled}
+                onChange={event => {
+                  const value = event.currentTarget.value;
+                  if (isPresetId(value)) change({ ...draft, defaultSessionPreset: value });
+                }}>
+                {Object.values(Preset).filter(id => draft.developerTools || !requiresDeveloperTools(id))
+                  .map(id => <option key={id} value={id}>{t[id]}</option>)}
+              </select>
+            </div>
           </div>
-          <div className="settings-row">
-            <div><label htmlFor="runtime-developer-tools">{t.developerTools}</label>
-              <p id="runtime-developer-tools-hint">{t.developerToolsHint}</p></div>
-            <input id="runtime-developer-tools" type="checkbox" role="switch" className="pref-switch"
-              aria-describedby="runtime-developer-tools-hint" checked={draft.developerTools} disabled={disabled}
-              onChange={event => {
-                const developerTools = event.currentTarget.checked;
-                const defaultSessionPreset = !developerTools && requiresDeveloperTools(draft.defaultSessionPreset)
-                  ? Preset.Standard : draft.defaultSessionPreset;
-                change({ ...draft, developerTools, defaultSessionPreset });
-              }} />
-          </div>
-          <div className="settings-row">
-            <div><label htmlFor="runtime-default-preset">{t.preset}</label><p>{t.presetHint}</p></div>
-            <select id="runtime-default-preset" value={draft.defaultSessionPreset} disabled={disabled}
-              onChange={event => {
-                const value = event.currentTarget.value;
-                if (isPresetId(value)) change({ ...draft, defaultSessionPreset: value });
-              }}>
-              {Object.values(Preset).filter(id => draft.developerTools || !requiresDeveloperTools(id))
-                .map(id => <option key={id} value={id}>{t[id]}</option>)}
-            </select>
-          </div>
+        </section>
+      </>}
+      {scope === 'agent-loop' && <div className="settings-card">{row('maxParallelToolCalls')}</div>}
+      {scope === 'terminal' && <div className="settings-card">
+        {row('workspaceCommandTimeoutSeconds')}{row('workspaceCommandOutputBytes')}
+      </div>}
+      {scope === 'subagent' && <div className="settings-card">{row('maxActiveSubagents')}{row('subagentMaxDepth')}
+        <div className="settings-row">
+          <div><label htmlFor="subagent-model">{t.subagentModel}</label><p id="subagent-model-hint">{t.subagentModelHint}</p></div>
+          <select id="subagent-model" aria-describedby="subagent-model-hint" disabled={disabled}
+            value={draft.subagentModelId ?? ''} onChange={event => change({ ...draft, subagentModelId: event.currentTarget.value || null })}>
+            <option value="">{t.inherit}</option>
+            {unavailableModel && <option value={draft.subagentModelId ?? ''}>{t.modelUnavailable}</option>}
+            {subagentModels.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+          </select>
         </div>
-      </section>
-      <section aria-labelledby="runtime-terminal-title">
-        <h2 id="runtime-terminal-title">{t.terminal}</h2>
-        <div className="settings-card">{row('workspaceCommandTimeoutSeconds')}{row('workspaceCommandOutputBytes')}</div>
-      </section>
-      <section aria-labelledby="runtime-subagent-title">
-        <h2 id="runtime-subagent-title">{t.subagent}</h2>
-        <div className="settings-card">{row('maxActiveSubagents')}{row('subagentMaxDepth')}
-          <div className="settings-row">
-            <div><label htmlFor="subagent-model">{t.subagentModel}</label><p id="subagent-model-hint">{t.subagentModelHint}</p></div>
-            <select id="subagent-model" aria-describedby="subagent-model-hint" disabled={disabled}
-              value={draft.subagentModelId ?? ''} onChange={event => change({ ...draft, subagentModelId: event.currentTarget.value || null })}>
-              <option value="">{t.inherit}</option>
-              {unavailableModel && <option value={draft.subagentModelId ?? ''}>{t.modelUnavailable}</option>}
-              {subagentModels.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
-            </select>
-          </div>
-        </div>
-      </section>
+      </div>}
       {busy && <p role="status">{t.busy}</p>}
       {dirty && !busy && <p>{t.reconnect}</p>}
       {status === 'saved' && <p role="status">{t.saved}</p>}
       {status === 'failed' && <p role="alert">{t.failed}</p>}
     </form>
-    {footer && createPortal(<footer className="language-model-footer runtime-settings-footer">
+    {footer && createPortal(<div className="language-model-footer runtime-settings-footer">
       <button type="button" className="runtime-defaults" disabled={disabled}
-        onClick={() => change(asDraft(runtimeSettingsDefaults))}>{t.defaults}</button>
-      <button id="cancel-runtime-settings" type="button" disabled={!dirty || saving} onClick={() => change(saved)}>{t.cancel}</button>
+        onClick={() => change({ ...draft, ...pick(asDraft(runtimeSettingsDefaults), visibleFields) })}>{t.defaults}</button>
+      <button id="cancel-runtime-settings" type="button" disabled={!dirty || saving} onClick={() => change(saved && asDraft(saved))}>{t.cancel}</button>
       <button id="save-runtime-settings" type="submit" form="runtime-settings" disabled={!dirty || disabled} aria-busy={saving}>
         {saving ? t.saving : t.save}
       </button>
-    </footer>, footer)}
+    </div>, footer)}
   </>;
 }

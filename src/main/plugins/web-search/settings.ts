@@ -2,13 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { safeStorage } from 'electron';
 
-import { normalizeWebSearchApiKey, validateWebFetchMode, validateWebSearchEndpoints, WebFetchMode, webSearchDefaults,
+import { hasWebProvider, normalizeWebSearchApiKey, validateWebFetchMode, validateWebSearchEndpoints, WebFetchMode, webSearchDefaults,
   type WebSearchConfiguration, type WebSearchLaunch, type WebSearchSettings, type WebSearchUpdate } from '../../../shared/plugins/web-search.js';
 import { mainLog } from '../../core/logging/logger.js';
 import { writeDocument } from '../../storage/replace-file.js';
 
-type Stored = WebSearchConfiguration & { encryptedSearchApiKey?: string; encryptedFetchApiKey?: string };
+type Stored = WebSearchConfiguration & { enabled: boolean; encryptedSearchApiKey?: string; encryptedFetchApiKey?: string };
 type Operation = keyof WebSearchLaunch;
+type ApplyLiveChange = (write: () => Promise<boolean>) => Promise<unknown>;
+
+function usesWebProvider(settings: Stored) {
+  return settings.enabled && hasWebProvider(settings);
+}
 
 function requireSecureStorage() {
   if (!safeStorage.isEncryptionAvailable() ||
@@ -22,14 +27,15 @@ function credentialScope(operation: Operation, endpoint: string) {
 
 function readStored(input: unknown): Stored {
   const endpoints = validateWebSearchEndpoints(input);
-  const { fetchMode: savedMode, encryptedSearchApiKey, encryptedFetchApiKey } = input as Stored;
+  const { fetchMode: savedMode, enabled = webSearchDefaults.enabled, encryptedSearchApiKey, encryptedFetchApiKey } = input as Stored;
   const fetchMode = validateWebFetchMode(savedMode === undefined
     ? (endpoints.fetchEndpoint ? WebFetchMode.Service : WebFetchMode.Off)
     : savedMode, endpoints.fetchEndpoint);
   const valid = (value: unknown, endpoint: string) => value === undefined || (endpoint && typeof value === 'string' && !!value);
+  if (typeof enabled !== 'boolean') throw new Error('Invalid web tool status');
   if (!valid(encryptedSearchApiKey, endpoints.searchEndpoint) || !valid(encryptedFetchApiKey, endpoints.fetchEndpoint))
     throw new Error('Invalid stored web service credentials');
-  return { ...endpoints, fetchMode, encryptedSearchApiKey, encryptedFetchApiKey };
+  return { ...endpoints, fetchMode, enabled, encryptedSearchApiKey, encryptedFetchApiKey };
 }
 
 function updateKey(operation: Operation, endpoint: string, value: unknown, previous?: string) {
@@ -68,32 +74,50 @@ export async function loadWebSearchSettings(root: string) {
       mainLog.warn('WebSearch', 'Could not read saved settings');
     }
   }
+  function updatedSettings(input: unknown): Stored {
+    if (input && typeof input === 'object' && 'type' in input) {
+      if (input.type !== 'setEnabled' || !('enabled' in input) || typeof input.enabled !== 'boolean')
+        throw new Error('Invalid web tool status');
+      return { ...settings, enabled: input.enabled };
+    }
+    const endpoints = validateWebSearchEndpoints(input);
+    const { fetchMode: requestedMode, searchApiKey, fetchApiKey } = input as WebSearchUpdate;
+    const { searchEndpoint, fetchEndpoint } = endpoints;
+    const fetchMode = validateWebFetchMode(requestedMode, fetchEndpoint);
+    const encryptedSearchApiKey = updateKey('search', searchEndpoint, searchApiKey,
+      searchEndpoint && searchEndpoint === settings.searchEndpoint ? settings.encryptedSearchApiKey : undefined);
+    const encryptedFetchApiKey = updateKey('fetch', fetchEndpoint, fetchApiKey,
+      fetchEndpoint && fetchEndpoint === settings.fetchEndpoint ? settings.encryptedFetchApiKey : undefined);
+    return { ...settings, ...endpoints, fetchMode, encryptedSearchApiKey, encryptedFetchApiKey };
+  }
+  let pending = Promise.resolve();
   return {
     current(): WebSearchSettings {
-      const { searchEndpoint, fetchEndpoint, fetchMode, encryptedSearchApiKey, encryptedFetchApiKey } = settings;
-      return { searchEndpoint, fetchEndpoint, fetchMode, hasSearchApiKey: !!encryptedSearchApiKey, hasFetchApiKey: !!encryptedFetchApiKey };
+      const { searchEndpoint, fetchEndpoint, fetchMode, enabled, encryptedSearchApiKey, encryptedFetchApiKey } = settings;
+      return { searchEndpoint, fetchEndpoint, fetchMode, enabled, hasSearchApiKey: !!encryptedSearchApiKey, hasFetchApiKey: !!encryptedFetchApiKey };
     },
     launch(): WebSearchLaunch {
+      if (!settings.enabled) return {};
       const service = settings.fetchMode === WebFetchMode.Service
         ? launchEndpoint('fetch', settings.fetchEndpoint, settings.encryptedFetchApiKey) : undefined;
       return { search: launchEndpoint('search', settings.searchEndpoint, settings.encryptedSearchApiKey),
         fetch: settings.fetchMode === WebFetchMode.Direct ? { kind: WebFetchMode.Direct }
           : service && { kind: WebFetchMode.Service, ...service } };
     },
-    async save(input: unknown) {
-      const endpoints = validateWebSearchEndpoints(input);
-      const { fetchMode: requestedMode, searchApiKey, fetchApiKey } = input as WebSearchUpdate;
-      const { searchEndpoint, fetchEndpoint } = endpoints;
-      const fetchMode = validateWebFetchMode(requestedMode, fetchEndpoint);
-      const encryptedSearchApiKey = updateKey('search', searchEndpoint, searchApiKey,
-        searchEndpoint && searchEndpoint === settings.searchEndpoint ? settings.encryptedSearchApiKey : undefined);
-      const encryptedFetchApiKey = updateKey('fetch', fetchEndpoint, fetchApiKey,
-        fetchEndpoint && fetchEndpoint === settings.fetchEndpoint ? settings.encryptedFetchApiKey : undefined);
-      const next = { ...endpoints, fetchMode, encryptedSearchApiKey, encryptedFetchApiKey };
-      if (Object.keys(next).every(key => next[key as keyof Stored] === settings[key as keyof Stored])) return false;
-      await writeDocument(filename, JSON.stringify(next));
-      settings = next;
-      return true;
+    save(input: unknown, apply?: ApplyLiveChange) {
+      const result = pending.then(async () => {
+        const next = updatedSettings(input);
+        if (Object.keys(next).every(key => next[key as keyof Stored] === settings[key as keyof Stored])) return;
+        const write = async () => {
+          await writeDocument(filename, JSON.stringify(next));
+          settings = next;
+          return true;
+        };
+        if (apply && (usesWebProvider(settings) || usesWebProvider(next))) await apply(write);
+        else await write();
+      });
+      pending = result.catch(() => {});
+      return result;
     },
   };
 }

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { MAX_OUTBOUND_TARGET, normalizeOutboundTarget } from '@shared/network/outbound-headers.js';
 import { isWebFetchMode, maxWebSearchApiKeyLength, normalizeWebSearchApiKey, WebFetchMode, type WebSearchEndpoints,
   type WebSearchSettings } from '@shared/plugins/web-search.js';
 import { useLanguage } from '@/services/i18n';
+import type { WebSearchSettingsControl } from './useWebSearchSettings';
 import './web-search-settings.css';
 
 const copy = {
@@ -45,76 +46,63 @@ const editableEndpoint = (url: string, mode: WebFetchMode = url ? WebFetchMode.S
 const draftFrom = ({ searchEndpoint, fetchEndpoint, fetchMode }: WebSearchSettings): Draft => ({
   searchEndpoint: editableEndpoint(searchEndpoint), fetchEndpoint: editableEndpoint(fetchEndpoint, fetchMode),
 });
+const endpointFrom = ({ mode, url }: EndpointDraft) => mode === WebFetchMode.Service
+  ? (normalizeOutboundTarget(url) ? new URL(url.trim()).href : undefined) : '';
 
-export function WebSearchSettingsPanel({ busy, footer, editing, lock }: {
-  busy: boolean; footer?: HTMLElement | null; editing(value: boolean): void; lock(value: boolean): void;
+export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
+  busy: boolean; footer?: HTMLElement | null; editing(value: boolean): void; control: WebSearchSettingsControl;
 }) {
   const t = copy[useLanguage()];
-  const [draft, setDraft] = useState<Draft>();
-  const [saved, setSaved] = useState<WebSearchSettings>();
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [attempt, retry] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const { settings: saved, saving, loadFailed, retry, save: saveSettings } = control;
+  const [edits, setEdits] = useState<Draft>();
   const [status, setStatus] = useState<'saved' | 'failed'>();
+  const firstField = useRef<HTMLSelectElement>(null);
   const savedDraft = saved && draftFrom(saved);
-  const dirty = !!draft && !!savedDraft && fields.some(key =>
-    draft[key].mode !== savedDraft[key].mode || (draft[key].mode === WebFetchMode.Service &&
-      (draft[key].url !== savedDraft[key].url || !!draft[key].apiKey.trim() || draft[key].clearKey)));
-
-  useEffect(() => {
-    let current = true;
-    setLoadFailed(false);
-    void window.harness.webSearchSettings().then(value => {
-      if (!current) return;
-      setSaved(value);
-      setDraft(draftFrom(value));
-    }, () => { if (current) setLoadFailed(true); });
-    return () => { current = false; };
-  }, [attempt]);
+  const draft = edits ?? savedDraft;
+  const endpoints = draft && { searchEndpoint: endpointFrom(draft.searchEndpoint), fetchEndpoint: endpointFrom(draft.fetchEndpoint) };
+  const dirty = !!edits && !!savedDraft && !!endpoints && fields.some(key =>
+    edits[key].mode !== savedDraft[key].mode || (edits[key].mode === WebFetchMode.Service &&
+      (endpoints[key] !== savedDraft[key].url || !!edits[key].apiKey.trim() || edits[key].clearKey)));
+  const loaded = saved !== undefined;
   useEffect(() => { editing(dirty); }, [dirty, editing]);
+  useEffect(() => { if (loaded) firstField.current?.focus({ preventScroll: true }); }, [loaded]);
 
   if (loadFailed) return <div className="settings-card">
-    <p role="alert">{t.loadFailed}</p><button className="secondary-action" onClick={() => retry(value => value + 1)}>{t.retry}</button>
+    <p role="alert">{t.loadFailed}</p><button type="button" className="secondary-action" onClick={retry}>{t.retry}</button>
   </div>;
-  if (!draft || !saved) return <p role="status">{t.loading}</p>;
+  if (!draft || !saved || !endpoints) return <p role="status">{t.loading}</p>;
 
   const disabled = busy || saving;
-  const invalid = fields.some(key => draft[key].mode === WebFetchMode.Service && !normalizeOutboundTarget(draft[key].url));
+  const invalid = fields.some(key => endpoints[key] === undefined);
   const invalidKey = fields.some(key => draft[key].mode === WebFetchMode.Service && normalizeWebSearchApiKey(draft[key].apiKey) === undefined);
-  const update = (next: Draft) => { setDraft(next); setStatus(undefined); };
+  const update = (next?: Draft) => { setEdits(next); setStatus(undefined); };
   async function save(value: Draft) {
     if (!dirty || disabled || invalid || invalidKey) return;
     const updateKey = ({ mode, apiKey, clearKey }: EndpointDraft) =>
       mode === WebFetchMode.Service ? (clearKey ? '' : apiKey.trim() || undefined) : undefined;
-    lock(true);
-    setSaving(true);
     setStatus(undefined);
     try {
-      const result = await window.harness.webSearchSettings({
+      await saveSettings({
         searchEndpoint: value.searchEndpoint.mode === WebFetchMode.Service ? value.searchEndpoint.url : '',
         fetchEndpoint: value.fetchEndpoint.mode === WebFetchMode.Service ? value.fetchEndpoint.url : '',
         fetchMode: value.fetchEndpoint.mode,
         searchApiKey: updateKey(value.searchEndpoint),
         fetchApiKey: updateKey(value.fetchEndpoint),
       });
-      setSaved(result);
-      setDraft(draftFrom(result));
+      setEdits(undefined);
       setStatus('saved');
     } catch {
       setStatus('failed');
-    } finally {
-      setSaving(false);
-      lock(false);
     }
   }
 
-  const actions = <footer className="language-model-footer">
-    <button type="button" disabled={!dirty || disabled} onClick={() => update(draftFrom(saved))}>{t.cancel}</button>
+  const actions = <div className="language-model-footer">
+    <button type="button" disabled={!edits || saving} onClick={() => update()}>{t.cancel}</button>
     <button id="save-web-search-settings" type="submit" form="web-search-settings" disabled={!dirty || disabled || invalid || invalidKey}
       aria-busy={saving}>
       {saving ? t.saving : t.save}
     </button>
-  </footer>;
+  </div>;
   return <>
     <form id="web-search-settings" onSubmit={event => { event.preventDefault(); void save(draft); }}>
       <p>{t.hint}</p>
@@ -125,11 +113,12 @@ export function WebSearchSettingsPanel({ busy, footer, editing, lock }: {
         const id = search ? 'web-search-provider' : 'web-fetch-provider';
         const hint = search ? t.searchHint : mode === WebFetchMode.Direct ? t.directHint : t.fetchHint;
         const hasKey = (search ? saved.hasSearchApiKey : saved.hasFetchApiKey) &&
-          URL.parse(url.trim())?.href === saved[key];
+          endpoints[key] === saved[key];
         return <section className="settings-card" key={key}>
           <div className="settings-row">
             <div><label htmlFor={id}>{t[key]}</label><p id={id + '-hint'}>{hint}</p></div>
-            <select id={id} value={mode} disabled={disabled} aria-describedby={id + '-hint'}
+            <select id={id} ref={search ? firstField : undefined} value={mode} disabled={disabled} aria-describedby={id + '-hint'}
+              data-dialog-focus={search ? '' : undefined}
               onChange={event => {
                 const next = event.currentTarget.value;
                 if (isWebFetchMode(next) && (!search || next !== WebFetchMode.Direct))
