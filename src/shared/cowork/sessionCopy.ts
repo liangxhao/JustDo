@@ -3,8 +3,6 @@ export const CoworkSessionCopyIpc = {
 } as const;
 
 export const SessionCopyErrorCode = {
-  RuntimeActive: 'runtime_active',
-  RuntimeUnknown: 'runtime_unknown',
   SourceUnavailable: 'source_unavailable',
   SourceRestricted: 'source_restricted',
   GatewayUnavailable: 'gateway_unavailable',

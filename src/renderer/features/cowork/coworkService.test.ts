@@ -1503,13 +1503,13 @@ test('copies and selects a session returned by Main', async () => {
 });
 
 test.each([
-  { code: SessionCopyErrorCode.RuntimeUnknown, rejected: false },
+  { code: SessionCopyErrorCode.SourceUnavailable, rejected: false },
   { code: SessionCopyErrorCode.CreationUnconfirmed, rejected: true },
 ])('preserves the copy failure category ($code) without changing selection', async ({ code, rejected }) => {
   const source = { id: 'copy-failure-source', title: 'Source', status: 'idle' } as CoworkSession;
   const copySession = rejected
     ? vi.fn().mockRejectedValue(new Error('response lost'))
-    : vi.fn().mockResolvedValue({ success: false, errorCode: code, error: 'unverified activity' });
+    : vi.fn().mockResolvedValue({ success: false, errorCode: code, error: 'source unavailable' });
   const failure = vi.fn();
   vi.stubGlobal('window', { electron: { cowork: { copySession } } });
   const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);

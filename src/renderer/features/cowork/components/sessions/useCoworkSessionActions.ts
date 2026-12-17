@@ -1,5 +1,5 @@
 import { SessionCopyErrorCode } from '@shared/cowork/sessionCopy';
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect } from 'react';
 
 import { coworkService } from '@/features/cowork/coworkService';
 import type { CoworkSession } from '@/features/cowork/coworkTypes';
@@ -12,8 +12,6 @@ import { i18nService } from '@/services/i18n';
 
 const copyFailureTranslation = (code: SessionCopyErrorCode | undefined): string => {
   switch (code) {
-    case SessionCopyErrorCode.RuntimeActive: return 'coworkCopyWaitForCompletion';
-    case SessionCopyErrorCode.RuntimeUnknown: return 'coworkCopyRuntimeUnknown';
     case SessionCopyErrorCode.SourceUnavailable: return 'coworkCopySourceUnavailable';
     case SessionCopyErrorCode.SourceRestricted: return 'coworkCopySourceRestricted';
     case SessionCopyErrorCode.GatewayUnavailable: return 'coworkCopyGatewayUnavailable';
@@ -23,27 +21,12 @@ const copyFailureTranslation = (code: SessionCopyErrorCode | undefined): string 
   }
 };
 
-/** Presentation can narrow a transcript action without changing native execution authority. */
-export function getSessionTranscriptActionError(
-  action: 'copy' | 'export',
-  sessionId: string,
-  runtimeRunning: boolean,
-): string | undefined {
-  const presentation = appBrowserRegistry.sessionPresentation(sessionId);
-  if (runtimeRunning || presentation.status === 'running')
-    return action === 'copy' ? 'coworkCopyWaitForCompletion' : 'coworkExportWaitForCompletion';
-  if (action === 'copy' ? presentation.copyAllowed === false : presentation.exportAllowed === false)
-    return action === 'copy' ? 'coworkCopySessionFailed' : 'coworkExportFailed';
-  return undefined;
-}
-
 interface CoworkSessionActionsOptions {
   setPendingSessionListAction: React.Dispatch<
     React.SetStateAction<CoworkSessionListActionDetail | null>
   >;
   pendingSessionListAction: CoworkSessionListActionDetail | null;
   currentSession: CoworkSession | null;
-  currentSessionRuntimeRunning: boolean;
   sessionTranscriptMutationRef: React.MutableRefObject<SessionTranscriptMutation | null>;
   setSessionTranscriptMutation: React.Dispatch<
     React.SetStateAction<SessionTranscriptMutation | null>
@@ -55,15 +38,10 @@ export function useCoworkSessionActions({
   setPendingSessionListAction,
   pendingSessionListAction,
   currentSession,
-  currentSessionRuntimeRunning,
   sessionTranscriptMutationRef,
   setSessionTranscriptMutation,
   sessionTranscriptMutation,
 }: CoworkSessionActionsOptions) {
-  const pluginRevision = useSyncExternalStore(
-    appBrowserRegistry.subscribe,
-    appBrowserRegistry.getContextRevision,
-  );
   useEffect(() => {
     const handleSessionListAction = (event: Event) => {
       const detail = (event as CustomEvent<CoworkSessionListActionDetail>).detail;
@@ -82,23 +60,18 @@ export function useCoworkSessionActions({
       setPendingSessionListAction(null);
       return;
     }
-    const actionError = getSessionTranscriptActionError(
-      pendingSessionListAction.action,
-      currentSession.id,
-      currentSessionRuntimeRunning,
-    );
-    if (actionError) {
+    if (sessionTranscriptMutationRef.current) return;
+    if (appBrowserRegistry.sessionPresentation(currentSession.id).copyAllowed === false) {
       window.dispatchEvent(
         new CustomEvent('app:showToast', {
-          detail: i18nService.t(actionError),
+          detail: i18nService.t('coworkCopySessionFailed'),
         }),
       );
       setPendingSessionListAction(null);
       return;
     }
 
-    if (sessionTranscriptMutationRef.current) return;
-    const operation = { kind: 'copy' as const, sessionId: currentSession.id };
+    const operation = { sessionId: currentSession.id };
     setPendingSessionListAction(null);
     sessionTranscriptMutationRef.current = operation;
     setSessionTranscriptMutation(operation);
@@ -122,9 +95,7 @@ export function useCoworkSessionActions({
       });
   }, [
     currentSession,
-    currentSessionRuntimeRunning,
     pendingSessionListAction,
-    pluginRevision,
     sessionTranscriptMutation,
     setPendingSessionListAction,
     sessionTranscriptMutationRef,
@@ -133,6 +104,5 @@ export function useCoworkSessionActions({
 }
 
 export type SessionTranscriptMutation = {
-  kind: 'copy' | 'fork' | 'message';
   sessionId: string;
 };

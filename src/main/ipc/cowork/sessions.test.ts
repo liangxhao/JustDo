@@ -8,7 +8,7 @@ import {
   SESSION_SUMMARY_BATCH_LIMIT,
   SessionDirectoryIpc,
 } from '../../../shared/cowork/sessionDirectory';
-import { CoworkSessionForkIpc } from '../../../shared/cowork/sessionFork';
+import { CoworkSessionForkIpc, SessionForkErrorCode } from '../../../shared/cowork/sessionFork';
 import { SessionRunBeginErrorCode } from '../../../shared/cowork/sessionRun';
 import { SessionRunIpc } from '../../../shared/cowork/sessionRun';
 import { CoworkSessionSearchIpc } from '../../../shared/cowork/sessionSearch';
@@ -172,56 +172,6 @@ test.each([ExternalSessionSource.Cli, ExternalSessionSource.HistoricalAppServer]
     expect(timing).not.toHaveProperty('endedAt');
   },
 );
-
-test.each(['copy', 'fork'] as const)('%s retains native external activity checks without treating the source as a new send', async action => {
-  const source = { id: 'external-source', agentId: 'main', title: 'Source', external: {} };
-  const createSession = vi.fn();
-  const getSessionRuntimeStatus = vi.fn().mockResolvedValue({
-    known: true, mainRunning: true, subagentRunning: false, running: true,
-  });
-  const requestGateway = vi.fn();
-  registerCoworkSessionHandlers({
-    getCoworkStore: () => ({ getSession: () => source, createSession }) as unknown as CoworkStore,
-    getCoworkEngineRouter: () => ({ getSessionRuntimeStatus }) as unknown as CoworkEngineRouter,
-    requestGateway, setSessionPermissionMode: vi.fn(),
-  });
-  const channel = action === 'copy' ? CoworkSessionCopyIpc.Copy : CoworkSessionForkIpc.Fork;
-  const branch = mocks.handle.mock.calls.find(([name]) => name === channel)![1] as IpcHandler;
-
-  await expect(branch(null, { sessionId: source.id, title: 'Branch', entryId: 'entry' }))
-    .resolves.toMatchObject({ success: false });
-
-  expect(getSessionRuntimeStatus).toHaveBeenCalledExactlyOnceWith(source.id, {
-    includeSubagents: true, forceRefresh: true, fullScan: true,
-  });
-  expect(createSession).not.toHaveBeenCalled();
-  expect(requestGateway).not.toHaveBeenCalled();
-});
-
-test.each(['copy', 'fork'] as const)('%s verifies only the source conversation and preserves unknown custody', async action => {
-  const source = { id: 'source', agentId: 'main', title: 'Source' };
-  const createSession = vi.fn();
-  const getSessionRuntimeStatus = vi.fn().mockResolvedValue({
-    known: false, mainRunning: false, subagentRunning: false, running: false,
-  });
-  const requestGateway = vi.fn();
-  registerCoworkSessionHandlers({
-    getCoworkStore: () => ({ getSession: () => source, createSession }) as unknown as CoworkStore,
-    getCoworkEngineRouter: () => ({ getSessionRuntimeStatus }) as unknown as CoworkEngineRouter,
-    requestGateway, setSessionPermissionMode: vi.fn(),
-  });
-  const channel = action === 'copy' ? CoworkSessionCopyIpc.Copy : CoworkSessionForkIpc.Fork;
-  const branch = mocks.handle.mock.calls.find(([name]) => name === channel)![1] as IpcHandler;
-
-  await expect(branch(null, { sessionId: 'source', title: 'Branch', entryId: 'entry' }))
-    .resolves.toMatchObject({ success: false });
-
-  expect(getSessionRuntimeStatus).toHaveBeenCalledExactlyOnceWith('source', {
-    includeSubagents: true, forceRefresh: true, targeted: true,
-  });
-  expect(createSession).not.toHaveBeenCalled();
-  expect(requestGateway).not.toHaveBeenCalled();
-});
 
 test.each(['present', 'missing-workspace', 'missing', 'removed-during-defaults', 'database-error'])(
   'returns an explicit product session lookup result for %s', async kind => {
@@ -596,9 +546,7 @@ test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
       getCoworkStore: () => ({ getSession: () => ({ id: 'source', agentId: 'main',
         executionMode: 'local', cwd: 'E:\\project', permissionMode: 'full',
       }), createSession }) as unknown as CoworkStore,
-      getCoworkEngineRouter: () => ({ getSessionRuntimeStatus: vi.fn().mockResolvedValue({
-        known: true, running: false,
-      }) }) as unknown as CoworkEngineRouter,
+      getCoworkEngineRouter: () => ({}) as CoworkEngineRouter,
       setSessionPermissionMode: vi.fn(), requestGateway,
     });
     const handler = mocks.handle.mock.calls.find(([name]) => name === channel)![1] as IpcHandler;
@@ -637,44 +585,23 @@ test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
   },
 );
 
-test.each([
-  { known: false, running: false, code: SessionCopyErrorCode.RuntimeUnknown },
-  { known: true, running: true, code: SessionCopyErrorCode.RuntimeActive },
-])('reports $code before creating any copy', async ({ known, running, code }) => {
-  const createSession = vi.fn();
-  const requestGateway = vi.fn();
-  registerCoworkSessionHandlers({
-    getCoworkStore: () => ({ getSession: () => ({ id: 'source' }), createSession }) as unknown as CoworkStore,
-    getCoworkEngineRouter: () => ({
-      getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known, running }),
-    }) as unknown as CoworkEngineRouter,
-    setSessionPermissionMode: vi.fn(),
-    requestGateway,
-  });
-  const handler = mocks.handle.mock.calls.find(([name]) => name === CoworkSessionCopyIpc.Copy)![1] as IpcHandler;
-  await expect(handler(null, { sessionId: 'source', title: 'Copy' }))
-    .resolves.toMatchObject({ success: false, errorCode: code });
-  expect(createSession).not.toHaveBeenCalled();
-  expect(requestGateway).not.toHaveBeenCalled();
-});
-
 test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
-  'verifies an imported source identity before %s rather than treating its binding as a worktree',
+  'checks the imported source identity without preparing it for %s',
   async channel => {
     const source = {
       id: 'history',
       nativeSessionKey: 'agent:main:justdo:old',
       historyBinding: { sessionKey: 'agent:main:justdo:old', nativeSessionId: 'original' },
     };
-    const store = { getSession: () => source, createSession: vi.fn() };
-    const router = {
-      getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
-      prepareSession: vi.fn().mockResolvedValue({
-        sessionKey: source.nativeSessionKey,
-        gatewaySessionId: 'replacement',
-      }),
+    const store = {
+      getSession: () => source,
+      applyHistorySessionDefaults: vi.fn().mockReturnValue(false),
+      createSession: vi.fn(),
     };
-    const requestGateway = vi.fn();
+    const router = {
+      prepareSession: vi.fn(),
+    };
+    const requestGateway = vi.fn().mockResolvedValue({ session: { sessionId: 'replacement' } });
     registerCoworkSessionHandlers({
       getCoworkStore: () => store as unknown as CoworkStore,
       getCoworkEngineRouter: () => router as unknown as CoworkEngineRouter,
@@ -688,9 +615,12 @@ test.each([CoworkSessionCopyIpc.Copy, CoworkSessionForkIpc.Fork])(
       success: false,
       error: expect.stringContaining('historical source identity changed'),
     });
-    expect(router.prepareSession).toHaveBeenCalledWith('history');
+    expect(router.prepareSession).not.toHaveBeenCalled();
     expect(store.createSession).not.toHaveBeenCalled();
-    expect(requestGateway).not.toHaveBeenCalled();
+    expect(requestGateway).toHaveBeenCalledExactlyOnceWith(
+      'sessions.describe',
+      expect.objectContaining({ key: source.nativeSessionKey }),
+    );
   },
 );
 
@@ -1502,11 +1432,17 @@ test('releases a closed pre-send sender only through the exact guard client cont
   ).resolves.toMatchObject({ success: false });
 });
 
-test('copies an idle session from its canonical transcript', async () => {
+test.each([
+  ['idle', 'copies the current transcript while idle'],
+  ['child', 'copies the current transcript while only a child task is running'],
+  ['active', 'copies the completed prefix directly while the source is running'],
+  ['race', 'copies the completed prefix if the main task starts after the source read'],
+  ['replaced', 'rejects a copy if the source changes before fallback'],
+] as const)('%s: %s', async activity => {
   const source = {
     id: 'source-session',
     title: 'Source',
-    status: 'idle' as const,
+    status: activity === 'idle' ? 'idle' : 'running',
     pinned: false,
     cwd: 'E:\\workspace\\project',
     executionMode: 'local' as const,
@@ -1517,7 +1453,7 @@ test('copies an idle session from its canonical transcript', async () => {
     createdAt: 1,
     updatedAt: 1,
   };
-  const copied = { ...source, id: 'copied-session', title: 'Source (copy)' };
+  const copied = { ...source, id: 'copied-session', title: 'Source (copy)', status: 'idle' };
   const store = {
     getSession: vi.fn().mockReturnValue(source),
     createSession: vi.fn().mockReturnValue(copied),
@@ -1527,7 +1463,6 @@ test('copies an idle session from its canonical transcript', async () => {
     deleteSession: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi.fn().mockResolvedValue({
       sessionKey: 'agent:main:justdo:copied-session',
       gatewaySessionId: 'gateway-copy',
@@ -1545,6 +1480,7 @@ test('copies an idle session from its canonical transcript', async () => {
     tokensUsed: 0,
     continuationTurns: 0,
   };
+  let sourceSessionId = 'gateway-source';
   const requestGateway = vi.fn(async (method: string, params?: unknown) => {
     if (method === 'chat.history') {
       if ((params as { cursor?: string })?.cursor)
@@ -1567,7 +1503,11 @@ test('copies an idle session from its canonical transcript', async () => {
       const key = (params as { key?: string } | undefined)?.key;
       return key === 'agent:main:justdo:copied-session'
         ? { session: { sessionId: 'gateway-copy', goal: copiedGoal } }
-        : { session: { pluginExtensions: [] } };
+        : { session: {
+            sessionId: sourceSessionId,
+            hasActiveRun: activity === 'active',
+            hasActiveSubagentRun: activity === 'child',
+          } };
     }
     if (method === 'sessions.goal.clear') {
       const identity = params as {
@@ -1578,9 +1518,19 @@ test('copies an idle session from its canonical transcript', async () => {
       copiedGoal = null;
       return { ...identity, action: 'clear', status: 'cleared' };
     }
+    if ((activity === 'race' || activity === 'replaced') && !(params as { forkFrom?: string }).forkFrom) {
+      if (activity === 'replaced') sourceSessionId = 'replacement';
+      throw Object.assign(
+        new Error('Parent session agent:main:justdo:source-session is still active; try again in a moment.'),
+        { gatewayCode: 'UNAVAILABLE' },
+      );
+    }
     return {
       key: 'agent:main:justdo:copied-session',
       sessionId: 'gateway-copy',
+      entry: {
+        forkSource: { sessionKey: 'agent:main:justdo:source-session', sessionId: 'gateway-source' },
+      },
     };
   });
   registerCoworkSessionHandlers({
@@ -1593,7 +1543,20 @@ test('copies an idle session from its canonical transcript', async () => {
     ([channel]) => channel === CoworkSessionCopyIpc.Copy,
   )?.[1] as IpcHandler;
 
-  await expect(handler({}, { sessionId: source.id, title: copied.title })).resolves.toEqual({
+  const result = await handler({}, { sessionId: source.id, title: copied.title });
+  const creationCalls = requestGateway.mock.calls.filter(([method]) => method === 'sessions.create');
+  if (activity === 'replaced') {
+    expect(result).toMatchObject({
+      success: false,
+      error: 'The source session identity changed before the copy could be confirmed.',
+    });
+    expect(creationCalls).toHaveLength(1);
+    expect(store.deleteSession).toHaveBeenCalledExactlyOnceWith(copied.id);
+    expect(router.prepareSession).not.toHaveBeenCalled();
+    return;
+  }
+
+  expect(result).toEqual({
     success: true,
     session: copied,
   });
@@ -1607,13 +1570,20 @@ test('copies an idle session from its canonical transcript', async () => {
     source.modelRef,
     undefined, undefined, undefined, { captureExecutionDefault: false },
   );
-  expect(requestGateway).toHaveBeenCalledWith('sessions.create', {
+  const expectedCreate = {
     key: 'agent:main:justdo:copied-session',
     parentSessionKey: 'agent:main:justdo:source-session',
     fork: true,
     cwd: source.cwd,
     permissionMode: 'workspace',
-  });
+  };
+  const completedPrefixCreate = { ...expectedCreate, forkFrom: 'last-completed' };
+  expect(creationCalls).toEqual(activity === 'race'
+    ? [
+        ['sessions.create', expectedCreate],
+        ['sessions.create', completedPrefixCreate],
+      ]
+    : [['sessions.create', activity === 'active' ? completedPrefixCreate : expectedCreate]]);
   expect(router.prepareSession).toHaveBeenCalledWith(copied.id, { pendingBranchPreparation: true });
   expect(requestGateway).toHaveBeenCalledWith(
     'sessions.goal.clear',
@@ -1636,7 +1606,7 @@ test('copies an idle session from its canonical transcript', async () => {
   expect(store.clearSessionBranchPending).toHaveBeenCalledWith(copied.id);
 });
 
-test('retains the target identity when the copy creation response is lost', async () => {
+test.each(['initial creation', 'completed-prefix creation'] as const)('retains the target identity when the copy response for %s is lost', async attempt => {
   const source = {
     id: 'source-session',
     title: 'Source',
@@ -1659,46 +1629,19 @@ test('retains the target identity when the copy creation response is lost', asyn
     deleteSession: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi.fn(),
     onSessionDeleted: vi.fn(),
   } as unknown as CoworkEngineRouter;
-  registerCoworkSessionHandlers({
-    getCoworkStore: () => store,
-    getCoworkEngineRouter: () => router,
-    setSessionPermissionMode: vi.fn(),
-    requestGateway: vi.fn(async (method: string) => {
-      if (method === 'sessions.describe') return { session: { pluginExtensions: [] } };
-      throw new Error('fork failed');
-    }),
+  const requestGateway = vi.fn(async (method: string, params?: unknown) => {
+    if (method === 'sessions.describe') return { session: { sessionId: 'gateway-source' } };
+    if (attempt === 'completed-prefix creation' && !(params as { forkFrom?: string }).forkFrom) {
+      throw Object.assign(
+        new Error('Parent session agent:main:justdo:source-session is still active; try again in a moment.'),
+        { gatewayCode: 'UNAVAILABLE' },
+      );
+    }
+    throw new Error('response lost');
   });
-  const handler = mocks.handle.mock.calls.find(
-    ([channel]) => channel === CoworkSessionCopyIpc.Copy,
-  )?.[1] as IpcHandler;
-
-  await expect(handler({}, { sessionId: source.id, title: copied.title })).resolves.toEqual({
-    success: false,
-    error: 'fork failed',
-    errorCode: SessionCopyErrorCode.CreationUnconfirmed,
-    session: { ...copied, status: 'error', branchCreationPending: true },
-  });
-  expect(store.deleteSession).not.toHaveBeenCalled();
-  expect(router.onSessionDeleted).not.toHaveBeenCalled();
-});
-
-test('refuses to copy when aggregate runtime activity cannot be verified', async () => {
-  const store = {
-    getSession: vi.fn().mockReturnValue({
-      id: 'source-session',
-      cwd: 'E:\\workspace\\project',
-      agentId: 'main',
-    }),
-    createSession: vi.fn(),
-  } as unknown as CoworkStore;
-  const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: false, running: false }),
-  } as unknown as CoworkEngineRouter;
-  const requestGateway = vi.fn();
   registerCoworkSessionHandlers({
     getCoworkStore: () => store,
     getCoworkEngineRouter: () => router,
@@ -1709,15 +1652,58 @@ test('refuses to copy when aggregate runtime activity cannot be verified', async
     ([channel]) => channel === CoworkSessionCopyIpc.Copy,
   )?.[1] as IpcHandler;
 
+  await expect(handler({}, { sessionId: source.id, title: copied.title })).resolves.toEqual({
+    success: false,
+    error: 'response lost',
+    errorCode: SessionCopyErrorCode.CreationUnconfirmed,
+    session: { ...copied, status: 'error', branchCreationPending: true },
+  });
+  expect(store.deleteSession).not.toHaveBeenCalled();
+  expect(router.onSessionDeleted).not.toHaveBeenCalled();
+  expect(requestGateway.mock.calls.filter(([method]) => method === 'sessions.create'))
+    .toHaveLength(attempt === 'initial creation' ? 1 : 2);
+});
+
+test('reports the Gateway rejection when the source main task prevents a Fork', async () => {
+  const source = { id: 'source', agentId: 'main', title: 'Source' };
+  const target = { ...source, id: 'target' };
+  const store = {
+    getSession: () => source,
+    createSession: vi.fn().mockReturnValue(target),
+    markSessionBranchPending: vi.fn(),
+    deleteSession: vi.fn(),
+  } as unknown as CoworkStore;
+  const router = {
+    prepareSession: vi.fn(),
+    onSessionDeleted: vi.fn(),
+  } as unknown as CoworkEngineRouter;
+  const requestGateway = vi.fn(async (method: string) => {
+    if (method === 'sessions.describe') return { session: { sessionId: 'source-native' } };
+    throw Object.assign(new Error('Fork is unavailable while the agent is working.'), {
+      gatewayCode: 'UNAVAILABLE',
+    });
+  });
+  registerCoworkSessionHandlers({
+    getCoworkStore: () => store,
+    getCoworkEngineRouter: () => router,
+    setSessionPermissionMode: vi.fn(),
+    requestGateway,
+  });
+  const handler = mocks.handle.mock.calls.find(
+    ([channel]) => channel === CoworkSessionForkIpc.Fork,
+  )?.[1] as IpcHandler;
+
   await expect(
-    handler({}, { sessionId: 'source-session', title: 'Source (copy)' }),
+    handler({}, { sessionId: source.id, title: 'Fork', entryId: 'answer' }),
   ).resolves.toEqual({
     success: false,
-    errorCode: SessionCopyErrorCode.RuntimeUnknown,
-    error: 'The current session activity could not be verified. Try again in a moment.',
+    errorCode: SessionForkErrorCode.SourceBusy,
+    error: 'Fork is unavailable while the agent is working.',
   });
-  expect(store.createSession).not.toHaveBeenCalled();
-  expect(requestGateway).not.toHaveBeenCalled();
+  expect(store.deleteSession).toHaveBeenCalledExactlyOnceWith(target.id);
+  expect(router.prepareSession).not.toHaveBeenCalled();
+  expect(requestGateway.mock.calls.map(([method]) => method))
+    .toEqual(['sessions.describe', 'sessions.fork']);
 });
 
 test('preserves the preparation failure when native recovery lookup is incomplete', async () => {
@@ -1745,7 +1731,6 @@ test('preserves the preparation failure when native recovery lookup is incomplet
     }),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi.fn().mockRejectedValue(new Error('adoption failed')),
     onSessionDeleted: vi.fn().mockImplementation(() => {
       throw new Error('runtime cleanup failed');
@@ -1774,11 +1759,11 @@ test('preserves the preparation failure when native recovery lookup is incomplet
   expect(router.onSessionDeleted).not.toHaveBeenCalled();
 });
 
-test('forks after a historical assistant response by cutting before the next user entry', async () => {
+test('forks from an exact historical assistant response while only a child task is running', async () => {
   const source = {
     id: 'source-session',
     title: 'Source',
-    status: 'idle' as const,
+    status: 'running' as const,
     pinned: false,
     cwd: 'E:\\workspace\\project',
     executionMode: 'local' as const,
@@ -1793,6 +1778,7 @@ test('forks after a historical assistant response by cutting before the next use
     ...source,
     id: 'forked-session',
     title: 'Fork',
+    status: 'idle',
     forkSource: { sessionId: source.id, title: source.title, entryId: 'entry-1' },
   };
   const store = {
@@ -1804,7 +1790,9 @@ test('forks after a historical assistant response by cutting before the next use
     deleteSession: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
+    getSessionRuntimeStatus: vi.fn().mockResolvedValue({
+      known: true, running: true, mainRunning: false, subagentRunning: true,
+    }),
     prepareSession: vi.fn().mockResolvedValue({
       sessionKey: 'agent:main:justdo:forked-session',
       gatewaySessionId: 'gateway-fork',
@@ -1906,6 +1894,7 @@ test('forks after a historical assistant response by cutting before the next use
     }),
   );
   expect(store.deleteSession).not.toHaveBeenCalled();
+  expect(router.getSessionRuntimeStatus).not.toHaveBeenCalled();
   expect(store.copyTerminalSessionRuns).toHaveBeenCalledWith(
     source.id,
     forked.id,
@@ -1913,11 +1902,14 @@ test('forks after a historical assistant response by cutting before the next use
   );
 });
 
-test('forks the latest completed assistant response at its exact entry', async () => {
+test('forks the latest completed assistant response of an imported source without preparing it', async () => {
+  const sourceKey = 'agent:main:justdo:imported-history';
   const source = {
     id: 'source-session',
     title: 'Source',
-    cwd: 'E:\\workspace\\project',
+    cwd: os.tmpdir(),
+    nativeSessionKey: sourceKey,
+    historyBinding: { sessionKey: sourceKey, nativeSessionId: 'gateway-source' },
     executionMode: 'local' as const,
     permissionMode: 'ask' as const,
     activeSkillIds: [],
@@ -1926,13 +1918,14 @@ test('forks the latest completed assistant response at its exact entry', async (
     updatedAt: 1,
   };
   const forked = {
-    ...source,
     id: 'forked-session',
+    agentId: source.agentId,
     title: 'Fork',
     forkSource: { sessionId: source.id, title: source.title, entryId: 'assistant-entry' },
   };
   const store = {
     getSession: vi.fn().mockReturnValue(source),
+    applyHistorySessionDefaults: vi.fn().mockReturnValue(false),
     createSession: vi.fn().mockReturnValue(forked),
     markSessionBranchPending: vi.fn(),
     clearSessionBranchPending: vi.fn(),
@@ -1940,7 +1933,6 @@ test('forks the latest completed assistant response at its exact entry', async (
     deleteSession: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi.fn().mockResolvedValue({
       sessionKey: 'agent:main:justdo:forked-session',
       gatewaySessionId: 'gateway-fork',
@@ -1966,7 +1958,18 @@ test('forks the latest completed assistant response at its exact entry', async (
       };
     }
     if (method === 'sessions.describe') {
-      return { session: { sessionId: 'gateway-fork', goal: null } };
+      const key = (params as { key: string }).key;
+      return key === sourceKey
+        ? { session: { sessionId: source.historyBinding.nativeSessionId } }
+        : { session: {
+            sessionId: 'gateway-fork',
+            goal: null,
+            forkSource: {
+              sessionKey: sourceKey,
+              sessionId: source.historyBinding.nativeSessionId,
+              entryId: 'assistant-entry',
+            },
+          } };
     }
     return { sessionKey: 'agent:main:justdo:forked-session' };
   });
@@ -1991,11 +1994,14 @@ test('forks the latest completed assistant response at its exact entry', async (
     ),
   ).resolves.toEqual({ success: true, session: forked });
   expect(requestGateway).toHaveBeenCalledWith('sessions.fork', {
-    sessionKey: 'agent:main:justdo:source-session',
+    sessionKey: sourceKey,
     agentId: 'main',
     entryId: 'assistant-entry',
     targetKey: 'agent:main:justdo:forked-session',
     includeEntry: true,
+  });
+  expect(router.prepareSession).toHaveBeenCalledExactlyOnceWith(forked.id, {
+    pendingBranchPreparation: true,
   });
   expect(store.copyTerminalSessionRuns).toHaveBeenCalledWith(
     source.id,
@@ -2027,7 +2033,6 @@ test('rolls back a fork when Gateway returns a different target key', async () =
     deleteSession: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi.fn(),
     onSessionDeleted: vi.fn(),
   } as unknown as CoworkEngineRouter;
@@ -2093,7 +2098,6 @@ test.each(['copy', 'fork'] as const)(
       copyTerminalSessionRuns: vi.fn(),
     } as unknown as CoworkStore;
     const router = {
-      getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
       prepareSession: vi.fn().mockResolvedValue({
         sessionKey: 'agent:main:justdo:target',
         gatewaySessionId: 'replacement',
@@ -2159,7 +2163,6 @@ test('does not clear a replacement session Goal after a copy', async () => {
     copyTerminalSessionRuns: vi.fn(),
   } as unknown as CoworkStore;
   const router = {
-    getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
     prepareSession: vi
       .fn()
       .mockResolvedValue({ sessionKey: 'agent:main:justdo:target', gatewaySessionId: 'original' }),
@@ -2219,7 +2222,6 @@ test.each(['copy', 'fork'] as const)(
         updateSession: vi.fn(),
       } as unknown as CoworkStore;
       const router = {
-        getSessionRuntimeStatus: vi.fn().mockResolvedValue({ known: true, running: false }),
         onSessionDeleted: vi.fn(),
         prepareSession: vi.fn(),
       } as unknown as CoworkEngineRouter;

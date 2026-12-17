@@ -572,6 +572,7 @@ export class JustDoChatElement extends LitElement {
   private activeTurnClockTimer: ReturnType<typeof setInterval> | null = null;
   private retryCountdownAt?: number;
   private actionableUserEntryId: string | null = null;
+  private assistantForkAvailable = false;
   private userMessageHistoryActionsAvailable = false;
   private forkEligibilityMessages: GatewayMessage[] = [];
   private actionEligibilitySource: GatewayMessage[] | null = null;
@@ -1016,15 +1017,19 @@ export class JustDoChatElement extends LitElement {
       : !isStreaming && checkingRuns !== undefined &&
         lastSourceMessage !== activePersistedMessages[activePersistedMessages.length - 1] &&
         !hiddenRetryRunIds.has(retryMessageRunId(lastSourceMessage) ?? '');
-    this.userMessageHistoryActionsAvailable = Boolean(
+    const historyActionsAvailable = Boolean(
       ctrl &&
       ctrl.state.connected &&
-      !retryBusy &&
-      !isStreaming &&
       !ctrl.state.chatLoading &&
       !ctrl.state.historyLoadingOlder &&
-      !ctrl.state.compactionInFlight &&
-      ctrl.state.pendingUserMessage === null,
+      !ctrl.state.compactionInFlight,
+    );
+    this.assistantForkAvailable = historyActionsAvailable && Boolean(this.onAssistantMessageFork);
+    this.userMessageHistoryActionsAvailable = Boolean(
+      historyActionsAvailable &&
+      !retryBusy &&
+      !isStreaming &&
+      ctrl?.state.pendingUserMessage === null,
     );
     this.actionableUserEntryId = this.userMessageHistoryActionsAvailable
       ? openClawEntryId(latestUserMessage(this.forkEligibilityMessages))
@@ -2906,10 +2911,6 @@ export class JustDoChatElement extends LitElement {
     });
   }
 
-  private get assistantForkAvailable(): boolean {
-    return this.userMessageHistoryActionsAvailable && Boolean(this.onAssistantMessageFork);
-  }
-
   /**
    * Allows only entries on the implementation side of the latest Plan reset.
    * The Gateway validates and includes the selected assistant entry atomically.
@@ -3112,6 +3113,7 @@ export class JustDoChatElement extends LitElement {
         readingAnchorKey,
         childAnchorKey,
         this.readToolImages(),
+        this.assistantForkAvailable,
         this.userMessageHistoryActionsAvailable,
         this.actionableUserEntryId,
         this.forkEligibilityMessages,

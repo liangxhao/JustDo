@@ -9,8 +9,8 @@ import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMc
 import { useState } from 'react';
 
 import { useAutomaticErrorRetryActivity } from '@/features/cowork/components/chat/useAutomaticErrorRetryActivity';
-import { getSessionTranscriptActionError } from '@/features/cowork/components/sessions/useCoworkSessionActions';
 import type { CoworkSessionSummary } from '@/features/cowork/coworkTypes';
+import { appBrowserRegistry } from '@/features/plugins/app/runtime';
 import { i18nService } from '@/services/i18n';
 import { store } from '@/store';
 
@@ -39,15 +39,24 @@ export function useSessionExport(
 
   const canExport = (sessionId: string): boolean => {
     const source = visibleDirectory.find(session => session.id === sessionId);
+    if (!source) {
+      showExportToast('coworkExportHistoryUnavailable');
+      return false;
+    }
+    const presentation = appBrowserRegistry.sessionPresentation(sessionId);
     const running =
       isSessionExportRuntimeActive(store.getState().cowork.sessionRuntimeActivity?.[sessionId], source) ||
-      (target?.id === sessionId && targetRetrying);
-    const error = source
-      ? getSessionTranscriptActionError('export', sessionId, running)
-      : 'coworkExportHistoryUnavailable';
-    if (!error) return true;
-    showExportToast(error);
-    return false;
+      (target?.id === sessionId && targetRetrying) ||
+      presentation.status === 'running';
+    if (running) {
+      showExportToast('coworkExportWaitForCompletion');
+      return false;
+    }
+    if (presentation.exportAllowed === false) {
+      showExportToast('coworkExportFailed');
+      return false;
+    }
+    return true;
   };
 
   const openExport = (sessionId: string) => {

@@ -175,9 +175,9 @@ describe('CoworkSessionItem context menu session actions', () => {
     expect(onCopy).toHaveBeenCalledTimes(1);
   });
 
-  it('disables export and copy while the session runtime is active', () => {
+  it('allows copy from the session menu while the session runtime is active', () => {
     i18nService.setLanguage('en', { persist: false });
-    renderSessionItem({ isRuntimeRunning: true });
+    const { onCopy } = renderSessionItem({ isRuntimeRunning: true });
 
     const exportItem = screen.getByRole('menuitem', { name: 'Export' });
     const copyItem = screen.getByRole('menuitem', { name: 'Copy current session' });
@@ -185,10 +185,9 @@ describe('CoworkSessionItem context menu session actions', () => {
     expect(exportItem.getAttribute('title')).toBe(
       'Wait for the current response to finish before exporting',
     );
-    expect(copyItem.hasAttribute('disabled')).toBe(true);
-    expect(copyItem.getAttribute('title')).toBe(
-      'Wait for the current response to finish before copying',
-    );
+    expect(copyItem.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(copyItem);
+    expect(onCopy).toHaveBeenCalledOnce();
   });
 
   it('offers export when realtime inactivity supersedes a saved running status', () => {

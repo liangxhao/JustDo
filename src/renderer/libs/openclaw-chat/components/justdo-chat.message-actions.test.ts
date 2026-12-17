@@ -268,6 +268,19 @@ describe('justdo-chat last user message actions', () => {
       block: 'center',
       inline: 'nearest',
     });
+
+    controller.state.chatSending = true;
+    notifyController(controller);
+    await chat.updateComplete;
+
+    expect(chat.shadowRoot?.querySelectorAll('.user-message-action')).toHaveLength(0);
+    const streamingForkButtons = chat.shadowRoot?.querySelectorAll<HTMLButtonElement>(
+      '.assistant-message-action--fork',
+    );
+    expect(streamingForkButtons).toHaveLength(1);
+    streamingForkButtons?.[0]?.click();
+    expect(onFork).toHaveBeenCalledTimes(2);
+    expect(onFork).toHaveBeenLastCalledWith('implementation-assistant');
   });
 
   test('hides edit and withdraw when a native reset follows the last user message', async () => {

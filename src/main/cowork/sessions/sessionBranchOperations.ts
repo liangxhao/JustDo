@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 
 import { type CopyCoworkSessionInput, SessionCopyErrorCode } from '../../../shared/cowork/sessionCopy';
-import type { ForkCoworkSessionInput } from '../../../shared/cowork/sessionFork';
+import { type ForkCoworkSessionInput, SessionForkErrorCode } from '../../../shared/cowork/sessionFork';
 import { normalizeSessionGoal } from '../../../shared/cowork/sessionGoal';
 import { toOpenClawSessionPermissionMode } from '../../../shared/security/approvals';
 import { assertUnboundSessionExecution } from '../../agents/sessionExecutionPreparation';
@@ -9,6 +9,7 @@ import { t } from '../../core/i18n';
 import type { CoworkSession, CoworkStore } from '../../data/coworkStore';
 import type { CoworkEngineRouter } from '../../engine';
 import { buildManagedSessionKey, DEFAULT_MANAGED_AGENT_ID } from '../../openclaw/sessions/openclawSessionKeys';
+import { isHistoryWorkspaceAvailable } from './historyWorkspace';
 import {
   hasSessionBranchCreationResponse,
   readSessionBranchRunIds,
@@ -17,11 +18,11 @@ import {
 } from './sessionBranching';
 
 type SessionBranchStore = Pick<CoworkStore,
-  'getSession' | 'createSession' | 'markSessionBranchPending' | 'clearSessionBranchPending' |
+  'getSession' | 'applyHistorySessionDefaults' | 'createSession' | 'markSessionBranchPending' | 'clearSessionBranchPending' |
   'copyTerminalSessionRuns' | 'deleteSession' | 'updateSession'
 >;
 type SessionBranchRouter = Pick<CoworkEngineRouter,
-  'getSessionRuntimeStatus' | 'prepareSession' | 'onSessionDeleted'
+  'prepareSession' | 'onSessionDeleted'
 >;
 
 export interface SessionBranchOperationDependencies {
@@ -31,14 +32,41 @@ export interface SessionBranchOperationDependencies {
   isManagedSession?: (sessionId: string) => boolean | undefined;
 }
 
-type SessionBranchOperationResult =
+type SessionBranchOperationResult<ErrorCode> =
   | { success: true; session: CoworkSession }
-  | { success: false; session?: CoworkSession; error: string; errorCode?: SessionCopyErrorCode };
+  | { success: false; session?: CoworkSession; error: string; errorCode?: ErrorCode };
 
-type GatewayRequest = SessionBranchGatewayRequest;
+function readBranchSource(store: SessionBranchStore, sessionId: string): CoworkSession | null {
+  const source = store.getSession(sessionId);
+  return source?.historyBinding && store.applyHistorySessionDefaults(sessionId)
+    ? store.getSession(sessionId)
+    : source;
+}
+
+async function assertBranchSource(
+  source: CoworkSession,
+  sessionKey: string,
+  nativeSession: Record<string, unknown> | null | undefined,
+): Promise<void> {
+  assertUnboundSessionExecution(nativeSession);
+  if (source.historyBinding) {
+    if (sessionKey !== source.historyBinding.sessionKey ||
+      nativeSession?.sessionId !== source.historyBinding.nativeSessionId)
+      throw new Error('The historical source identity changed before creating a branch.');
+    if (!(await isHistoryWorkspaceAvailable(source.cwd)))
+      throw new Error('The historical workspace is unavailable. Select an existing folder before continuing.');
+  }
+}
+
+function isGatewayUnavailable(error: unknown, message: string): boolean {
+  return error instanceof Error &&
+    'gatewayCode' in error &&
+    error.gatewayCode === 'UNAVAILABLE' &&
+    error.message === message;
+}
 
 const clearInheritedSessionGoal = async (
-  requestGateway: GatewayRequest,
+  requestGateway: SessionBranchGatewayRequest,
   options: { sessionKey: string; gatewaySessionId: string; agentId: string },
 ): Promise<void> => {
   const described = await requestGateway<{
@@ -93,11 +121,11 @@ const clearInheritedSessionGoal = async (
 export async function copyCoworkSession(
   { getCoworkStore, getCoworkEngineRouter, requestGateway, isManagedSession }: SessionBranchOperationDependencies,
   input: CopyCoworkSessionInput,
-): Promise<SessionBranchOperationResult> {
+): Promise<SessionBranchOperationResult<SessionCopyErrorCode>> {
   const { sessionId: sourceSessionId, title } = input;
   const store = getCoworkStore();
   const router = getCoworkEngineRouter();
-  const source = store.getSession(sourceSessionId);
+  const source = readBranchSource(store, sourceSessionId);
   if (!source) {
     return { success: false, errorCode: SessionCopyErrorCode.SourceUnavailable, error: 'Source session not found.' };
   }
@@ -126,44 +154,19 @@ export async function copyCoworkSession(
   let creationResponseReceived = false;
   let creationRequestIssued = false;
   try {
-    const runtime = await router.getSessionRuntimeStatus(sourceSessionId, {
-      includeSubagents: true,
-      forceRefresh: true,
-      ...(source.external ? { fullScan: true } : { targeted: true }),
-    });
-    if (!runtime.known) {
-      return {
-        success: false,
-        errorCode: SessionCopyErrorCode.RuntimeUnknown,
-        error: 'The current session activity could not be verified. Try again in a moment.',
-      };
-    }
-    if (runtime.running) {
-      return {
-        success: false,
-        errorCode: SessionCopyErrorCode.RuntimeActive,
-        error: 'Wait for the current session to finish before copying.',
-      };
-    }
-    if (source.historyBinding) {
-      const prepared = await router.prepareSession(sourceSessionId);
-      if (
-        prepared.sessionKey !== source.historyBinding.sessionKey ||
-        prepared.gatewaySessionId !== source.historyBinding.nativeSessionId
-      )
-        throw new Error('The historical source identity changed before copying.');
-    }
-
     const parentSessionKey =
       source.nativeSessionKey ||
       buildManagedSessionKey(sourceSessionId, source.agentId || DEFAULT_MANAGED_AGENT_ID);
-    if (isManagedSession?.(sourceSessionId))
-      throw new Error('collaborationCopyUnavailable');
-    const described = await requestGateway<{ session?: Record<string, unknown> }>(
+    const describeSource = () => requestGateway<{ session?: Record<string, unknown> | null }>(
       'sessions.describe',
       { key: parentSessionKey },
     );
-    assertUnboundSessionExecution(described.session);
+    const { session: nativeSource } = await describeSource();
+    await assertBranchSource(source, parentSessionKey, nativeSource);
+    const nativeSourceId = typeof nativeSource?.sessionId === 'string'
+      ? nativeSource.sessionId
+      : undefined;
+    const completedPrefix = nativeSource?.hasActiveRun === true && !!nativeSourceId;
     copiedSession = store.createSession(
       title,
       source.cwd,
@@ -180,17 +183,46 @@ export async function copyCoworkSession(
     );
     store.markSessionBranchPending(copiedSession.id);
     creationRequestIssued = true;
-    const created = await requestGateway<{
-      key?: unknown;
-      sessionId?: unknown;
-      entry?: { sessionId?: unknown };
-    }>('sessions.create', {
+    const createInput = {
       key: copiedSessionKey,
       parentSessionKey,
       fork: true,
       cwd: source.cwd,
       permissionMode: toOpenClawSessionPermissionMode(source.permissionMode),
-    });
+      ...(completedPrefix ? { forkFrom: 'last-completed' } : {}),
+    };
+    type CreatedSession = {
+      key?: unknown;
+      sessionId?: unknown;
+      entry?: { sessionId?: unknown; forkSource?: { sessionId?: unknown; sessionKey?: unknown } };
+    };
+    let expectedSourceId = completedPrefix ? nativeSourceId : source.historyBinding?.nativeSessionId;
+    let created: CreatedSession;
+    try {
+      created = await requestGateway<CreatedSession>('sessions.create', createInput);
+    } catch (error) {
+      // This specific response precedes native creation. A lost response
+      // still belongs to branch recovery.
+      if (
+        completedPrefix ||
+        !isGatewayUnavailable(error, `Parent session ${parentSessionKey} is still active; try again in a moment.`)
+      ) throw error;
+
+      creationRequestIssued = false;
+      const { session } = await describeSource();
+      if (
+        !nativeSourceId ||
+        session?.sessionId !== nativeSourceId ||
+        session.lifecycleRevision !== nativeSource?.lifecycleRevision
+      ) throw new Error('The source session identity changed before the copy could be confirmed.');
+      assertUnboundSessionExecution(session);
+      expectedSourceId = nativeSourceId;
+      creationRequestIssued = true;
+      created = await requestGateway<CreatedSession>('sessions.create', {
+        ...createInput,
+        forkFrom: 'last-completed',
+      });
+    }
     creationResponseReceived = true;
     const gatewaySessionId =
       typeof created.sessionId === 'string'
@@ -202,6 +234,10 @@ export async function copyCoworkSession(
     if (!gatewaySessionId || returnedKey !== copiedSessionKey) {
       throw new Error('OpenClaw did not create the requested copied session.');
     }
+    if (expectedSourceId &&
+      (created.entry?.forkSource?.sessionId !== expectedSourceId ||
+        created.entry.forkSource.sessionKey !== parentSessionKey))
+      throw new Error('OpenClaw did not confirm the source identity of the copied session.');
     // Adopting the explicit key verifies the copied workspace and permission
     // boundary and records the runtime key in the adapter cache.
     const prepared = await router.prepareSession(copiedSession.id, {
@@ -229,6 +265,7 @@ export async function copyCoworkSession(
     store.clearSessionBranchPending(copiedSession.id);
     return { success: true, session: copiedSession };
   } catch (error) {
+    const creationAcknowledged = creationResponseReceived || hasSessionBranchCreationResponse(error);
     const retainedSession =
       copiedSession && copiedSessionKey
         ? await recoverFailedSessionBranch({
@@ -237,15 +274,14 @@ export async function copyCoworkSession(
             router,
             session: copiedSession,
             sessionKey: copiedSessionKey,
-            creationResponseReceived:
-              creationResponseReceived || hasSessionBranchCreationResponse(error),
+            creationResponseReceived: creationAcknowledged,
             creationRequestIssued,
           })
         : undefined;
     return {
       success: false,
       ...(retainedSession ? { session: retainedSession } : {}),
-      errorCode: creationRequestIssued && !creationResponseReceived && !hasSessionBranchCreationResponse(error)
+      errorCode: creationRequestIssued && !creationAcknowledged
         ? SessionCopyErrorCode.CreationUnconfirmed
         : creationResponseReceived ? SessionCopyErrorCode.PreparationFailed : undefined,
       error: error instanceof Error ? error.message : 'Failed to copy session.',
@@ -256,11 +292,11 @@ export async function copyCoworkSession(
 export async function forkCoworkSession(
   { getCoworkStore, getCoworkEngineRouter, requestGateway, isManagedSession }: SessionBranchOperationDependencies,
   input: ForkCoworkSessionInput,
-): Promise<SessionBranchOperationResult> {
+): Promise<SessionBranchOperationResult<SessionForkErrorCode>> {
   const { sessionId: sourceSessionId, title, entryId } = input;
   const store = getCoworkStore();
   const router = getCoworkEngineRouter();
-  const source = store.getSession(sourceSessionId);
+  const source = readBranchSource(store, sourceSessionId);
   if (!source) return { success: false, error: 'Source session not found.' };
   if (source.executionSelection) return { success: false, error: t('agentExecutionBranchUnavailable') };
   if (source.branchCreationPending)
@@ -282,33 +318,10 @@ export async function forkCoworkSession(
   let creationResponseReceived = false;
   let creationRequestIssued = false;
   try {
-    const runtime = await router.getSessionRuntimeStatus(sourceSessionId, {
-      includeSubagents: true,
-      forceRefresh: true,
-      ...(source.external ? { fullScan: true } : { targeted: true }),
-    });
-    if (!runtime.known) {
-      return {
-        success: false,
-        error: 'The current session activity could not be verified. Try again in a moment.',
-      };
-    }
-    if (runtime.running) {
-      return { success: false, error: 'Wait for the current session to finish before forking.' };
-    }
-    if (source.historyBinding) {
-      const prepared = await router.prepareSession(sourceSessionId);
-      if (
-        prepared.sessionKey !== source.historyBinding.sessionKey ||
-        prepared.gatewaySessionId !== source.historyBinding.nativeSessionId
-      )
-        throw new Error('The historical source identity changed before forking.');
-    }
-
     const sourceRouting = await requestGateway<{ session?: Record<string, unknown> | null }>(
       'sessions.describe', { key: sourceSessionKey, agentId: source.agentId || DEFAULT_MANAGED_AGENT_ID },
     );
-    assertUnboundSessionExecution(sourceRouting.session);
+    await assertBranchSource(source, sourceSessionKey, sourceRouting.session);
     forkedSession = store.createSession(
       title,
       source.cwd,
@@ -339,7 +352,12 @@ export async function forkCoworkSession(
       throw new Error('OpenClaw did not create the requested forked session.');
     }
 
-    const described = await requestGateway<{ session?: { sessionId?: unknown } | null }>(
+    const described = await requestGateway<{
+      session?: {
+        sessionId?: unknown;
+        forkSource?: { sessionKey?: unknown; sessionId?: unknown; entryId?: unknown };
+      } | null;
+    }>(
       'sessions.describe',
       { key: forkedSessionKey },
     );
@@ -347,6 +365,11 @@ export async function forkCoworkSession(
     if (typeof gatewaySessionId !== 'string' || !gatewaySessionId.trim()) {
       throw new Error('OpenClaw did not return the forked session identity.');
     }
+    if (source.historyBinding &&
+      (described.session?.forkSource?.sessionId !== source.historyBinding.nativeSessionId ||
+        described.session.forkSource.sessionKey !== sourceSessionKey ||
+        described.session.forkSource.entryId !== entryId))
+      throw new Error('OpenClaw did not confirm the historical source identity of the forked session.');
     const prepared = await router.prepareSession(forkedSession.id, {
       pendingBranchPreparation: true,
     });
@@ -373,6 +396,8 @@ export async function forkCoworkSession(
     store.clearSessionBranchPending(forkedSession.id);
     return { success: true, session: forkedSession };
   } catch (error) {
+    const sourceBusy = creationRequestIssued && !creationResponseReceived &&
+      isGatewayUnavailable(error, 'Fork is unavailable while the agent is working.');
     const retainedSession =
       forkedSession && forkedSessionKey
         ? await recoverFailedSessionBranch({
@@ -383,12 +408,13 @@ export async function forkCoworkSession(
             sessionKey: forkedSessionKey,
             creationResponseReceived:
               creationResponseReceived || hasSessionBranchCreationResponse(error),
-            creationRequestIssued,
+            creationRequestIssued: creationRequestIssued && !sourceBusy,
           })
         : undefined;
     return {
       success: false,
       ...(retainedSession ? { session: retainedSession } : {}),
+      ...(sourceBusy ? { errorCode: SessionForkErrorCode.SourceBusy } : {}),
       error: error instanceof Error ? error.message : 'Failed to fork session.',
     };
   }

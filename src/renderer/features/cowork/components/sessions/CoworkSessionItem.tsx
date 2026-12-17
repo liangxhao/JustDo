@@ -475,13 +475,11 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
               label: i18nService.t('coworkCopySession'),
               onClick: handleCopyClick,
               tone: 'neutral' as const,
-              disabled: isRuntimeRunning || (!!session.nativeSessionKey && !session.historyBinding),
+              disabled: !!session.nativeSessionKey && !session.historyBinding,
               title:
                 session.nativeSessionKey && !session.historyBinding
                   ? i18nService.t('nativeBoundSessionCopyUnavailable')
-                  : isRuntimeRunning
-                    ? i18nService.t('coworkCopyWaitForCompletion')
-                    : undefined,
+                  : undefined,
             },
           ]
         : []),
@@ -537,7 +535,6 @@ const CoworkSessionItem: React.FC<CoworkSessionItemProps> = ({
     moveToGroupLabel,
     sessionDetailsLabel,
     togglePinnedLabel,
-    isRuntimeRunning,
     exportRunning,
   ]);
 

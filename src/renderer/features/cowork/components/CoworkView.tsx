@@ -22,6 +22,7 @@ import { type BrowserRecordingDraft, recordingImagesInStepOrder } from '@shared/
 import { DEFAULT_MAX_RETAINED_DISPLAY_TABS } from '@shared/cowork/displayTabRetention';
 import { getMessageTitleInput } from '@shared/cowork/messageInput';
 import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
+import { SessionForkErrorCode } from '@shared/cowork/sessionFork';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
 import { isGoalEditCommand, resolveSlashInput, SlashCommandExecution } from '@shared/cowork/slashCommands';
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
@@ -2281,7 +2282,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     setPendingSessionListAction,
     pendingSessionListAction,
     currentSession,
-    currentSessionRuntimeRunning,
     sessionTranscriptMutationRef,
     setSessionTranscriptMutation,
     sessionTranscriptMutation,
@@ -2889,38 +2889,23 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     const handleAssistantMessageFork = async (entryId: string): Promise<boolean> => {
       const sourceSession = currentSession;
       const sourceSessionId = sourceSession.id;
-      if (sourceSessionId.startsWith('temp-') || sessionTranscriptMutationRef.current) {
-        return false;
-      }
-      const operation = { kind: 'fork' as const, sessionId: sourceSessionId };
+      if (sessionTranscriptMutationRef.current) return false;
+      const operation = { sessionId: sourceSessionId };
       sessionTranscriptMutationRef.current = operation;
       setSessionTranscriptMutation(operation);
       try {
-        const runtime = await coworkService.getSessionRuntimeStatus(sourceSessionId, {
-          includeSubagents: true,
-          forceRefresh: true,
-          fullScan: true,
-        });
-        if (currentSessionIdRef.current !== sourceSessionId) return false;
-        if (!runtime.known || runtime.running) {
-          window.dispatchEvent(
-            new CustomEvent('app:showToast', {
-              detail: i18nService.t(
-                runtime.running
-                  ? 'coworkForkWaitForCompletion'
-                  : 'coworkMessageHistoryActivityUnknown',
-              ),
-            }),
-          );
-          return false;
-        }
         const canNavigate = await requestFilePreviewTransition();
         if (!canNavigate || currentSessionIdRef.current !== sourceSessionId) return false;
-        const forked = await coworkService.forkSession(sourceSession, entryId);
+        let failureCode: SessionForkErrorCode | undefined;
+        const forked = await coworkService.forkSession(sourceSession, entryId, code => {
+          failureCode = code;
+        });
         if (!forked) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', {
-              detail: i18nService.t('coworkForkSessionFailed'),
+              detail: i18nService.t(failureCode === SessionForkErrorCode.SourceBusy
+                ? 'coworkForkWaitForCompletion'
+                : 'coworkForkSessionFailed'),
             }),
           );
           return false;
@@ -2992,7 +2977,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       if (currentSessionIdRef.current !== sourceSessionId || sessionTranscriptMutationRef.current) {
         return false;
       }
-      const operation = { kind: 'message' as const, sessionId: sourceSessionId };
+      const operation = { sessionId: sourceSessionId };
       sessionTranscriptMutationRef.current = operation;
       setSessionTranscriptMutation(operation);
       try {
@@ -3769,7 +3754,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 sessionTranscriptMutation === null &&
                 !currentSession.executionSelection &&
                 (!currentSession.nativeSessionKey || !!currentSession.historyBinding) &&
-                !currentSessionRuntimeRunning &&
                 !currentSession.id.startsWith('temp-')
                   ? handleAssistantMessageFork
                   : undefined

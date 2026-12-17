@@ -2,6 +2,7 @@ import type { NativeSessionDispatchRequest } from '@shared/cowork/nativeSessionD
 import { SessionCopyErrorCode } from '@shared/cowork/sessionCopy';
 import type { SessionDetailStats } from '@shared/cowork/sessionDetails';
 import { SESSION_SUMMARY_BATCH_LIMIT } from '@shared/cowork/sessionDirectory';
+import type { SessionForkErrorCode } from '@shared/cowork/sessionFork';
 import {
   type BeginSessionRunInput,
   SessionRunBeginErrorCode,
@@ -1168,6 +1169,7 @@ export class CoworkService {
   async forkSession(
     session: CoworkSession,
     entryId: string,
+    onFailure?: (code: SessionForkErrorCode | undefined) => void,
   ): Promise<{
     session: CoworkSession;
     draft: ReturnType<typeof parseEditorDraftPayload>;
@@ -1194,6 +1196,7 @@ export class CoworkService {
       }
       if (result.session) store.dispatch(addSession({ session: result.session, select: false }));
       console.error('Failed to fork session:', result.error);
+      onFailure?.(result.errorCode);
       return null;
     } catch (error) {
       console.error('Failed to fork session:', error);

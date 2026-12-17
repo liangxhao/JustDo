@@ -1109,6 +1109,7 @@ interface IElectronAPI {
       success: boolean;
       /** On failure, an existing target retained for inspection; it is not a successful fork. */
       session?: CoworkSession;
+      errorCode?: import('../../shared/cowork/sessionFork').SessionForkErrorCode;
       error?: string;
     }>;
     deleteSessions: (

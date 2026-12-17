@@ -7,18 +7,11 @@ import type { AppSessionPresentation } from '../../../../../../plugins/sdk/app-p
 
 const fixture = vi.hoisted(() => ({
   presentation: {} as AppSessionPresentation,
-  revision: 0,
-  listeners: new Set<() => void>(),
   copy: vi.fn(),
 }));
 vi.mock('@/features/plugins/app/runtime', () => ({
   appBrowserRegistry: {
     sessionPresentation: () => fixture.presentation,
-    getContextRevision: () => fixture.revision,
-    subscribe: (listener: () => void) => {
-      fixture.listeners.add(listener);
-      return () => fixture.listeners.delete(listener);
-    },
   },
 }));
 vi.mock('@/features/cowork/coworkService', () => ({
@@ -47,7 +40,6 @@ function options() {
       createdAt: 1,
       updatedAt: 1,
     },
-    currentSessionRuntimeRunning: false,
     sessionTranscriptMutationRef: { current: null },
     setSessionTranscriptMutation: vi.fn(),
     sessionTranscriptMutation: null,
@@ -57,7 +49,6 @@ function options() {
 
 beforeEach(() => {
   fixture.presentation = {};
-  fixture.revision = 0;
   fixture.copy.mockReset().mockResolvedValue(null);
 });
 afterEach(cleanup);
@@ -71,8 +62,17 @@ it('rechecks current plugin copy restrictions after selecting an idle source', (
   expect(props.sessionTranscriptMutationRef.current).toBeNull();
 });
 
+it('copies when the source presentation reports active work', async () => {
+  fixture.presentation = { status: 'running' };
+  const props = options();
+  await act(async () => {
+    renderHook(() => useCoworkSessionActions(props));
+  });
+  expect(fixture.copy).toHaveBeenCalledExactlyOnceWith(props.currentSession, expect.any(Function));
+});
+
 it.each([
-  [SessionCopyErrorCode.RuntimeUnknown, 'coworkCopyRuntimeUnknown'],
+  [SessionCopyErrorCode.SourceUnavailable, 'coworkCopySourceUnavailable'],
   [SessionCopyErrorCode.CreationUnconfirmed, 'coworkCopyCreationUnconfirmed'],
 ])('shows the specific copy failure for %s and releases the action', async (code, message) => {
   fixture.copy.mockImplementation(async (_session, onFailure) => {
