@@ -1171,6 +1171,17 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     await propose('navigate', { url: site + '/denied-first' }, '/denied-first');
     await check('pending first navigation has no open tab', '!' + sidebar + ' && ' + emptyBrowser);
     assert.equal(requestedPaths.has('/denied-first'), false);
+    const tool = `(() => {
+      const calls = Array.from(document.querySelectorAll('.chat-tool > summary strong'));
+      return calls.findLast(title => title.textContent === 'browser')?.closest('details');
+    })()`;
+    await run(`${tool}?.querySelector('summary[aria-expanded=false]')?.click()`);
+    await check('browser tool card shows the recorded navigation arguments', `(() => {
+      const code = ${tool}?.querySelector('.process-summary__tool-args pre');
+      if (!code) return false;
+      const args = JSON.parse(code.textContent);
+      return args.action === 'navigate' && args.url === ${JSON.stringify(site + '/denied-first')};
+    })()`);
     await finish(false);
     await check('denial leaves browser closed', '!' + sidebar + ' && ' + emptyBrowser);
     assert.equal(requestedPaths.has('/denied-first'), false);

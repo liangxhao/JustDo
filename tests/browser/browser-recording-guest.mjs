@@ -15,7 +15,7 @@ const identity = { epoch: 3, documentId: 'a'.repeat(32), sequence: 1 };
 test('recording guest retains useful evidence and bounds untrusted fields', () => {
   const event = parseRecordingGuestEvent({
     ...identity, action: RecordingAction.Input, value: 'Printer paper',
-    url: 'https://inventory.test/search?department=office&token=do-not-record#hidden',
+    url: 'https://inventory.test/search?department=office&auth=optional&token=do-not-record#hidden',
     target: {
       tag: 'input', role: 'searchbox', name: 'Catalog query', selector: '#query', html: '<input id="query">',
       state: { disabled: false, value: 'raw-field-value' },
@@ -24,7 +24,7 @@ test('recording guest retains useful evidence and bounds untrusted fields', () =
     },
   });
   assert.equal(event.value, 'Printer paper');
-  assert.equal(event.url, 'https://inventory.test/search?department=office');
+  assert.equal(event.url, 'https://inventory.test/search?department=office&auth=optional');
   assert.equal(event.target.selector, '#query');
   assert.deepEqual(event.target.locators, []);
   assert.deepEqual(event.target.state, { disabled: false });

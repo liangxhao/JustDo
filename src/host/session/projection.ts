@@ -6,6 +6,7 @@ import { Phase, type SessionView } from '../../shared/protocol.js';
 import { diagramXml } from '../../../plugins/extensions/drawio/index.js';
 import { COMPLETIONS_PROVIDER, responseRanges } from '../providers/model.js';
 import { browserScreenshot } from './attachments.js';
+import { toolArgumentDetails } from './tool-argument-details.js';
 import { appResultIdentity, viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
@@ -166,19 +167,21 @@ export function resultPhase({ error, message }: SessionEvent<'tool/result'>['dat
   return message.isError ? Phase.Failed : Phase.Completed;
 }
 
-// Only expose inputs understood by the desktop. Diagram XML goes through
-// diagramXml on successful dispatch, never through a live argument preview.
-const publicToolNames = new Set(['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash',
+// These tools have structured UI or an established search/export summary.
+const specializedInputs = new Set(['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', 'pwsh', 'bash',
   'ask_user_question', 'skill', 'read_skill_file', 'load_skill', 'present']);
 
 const boundedText = (value: unknown): value is string =>
   typeof value === 'string' && Buffer.byteLength(value) <= 65536 && !value.includes('\0');
 
-function publicArguments(call: Call['data'], includePreview: boolean): Pick<Row, 'args' | 'toolPreview'> {
-  if (!publicToolNames.has(call.name) || call.arguments.length > 800_000) return {};
+function projectToolInput(call: Call['data'], includePreview: boolean, includeArgumentDetails: boolean):
+  Pick<Row, 'args' | 'argumentDetails' | 'toolPreview'> {
+  const specialized = specializedInputs.has(call.name);
+  if ((!specialized && !includeArgumentDetails) || call.arguments.length > 800_000) return {};
   try {
     const input: unknown = JSON.parse(call.arguments);
     if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+    if (!specialized) return { argumentDetails: toolArgumentDetails(input as Record<string, unknown>) };
     const { file_path, path, workdir, pattern, include, questions, name, content, old_string, new_string, command,
       offset, limit, replace_all, description, timeoutMs, input: patch } = input as Record<string, unknown>;
     if (call.name === 'ask_user_question') {
@@ -297,7 +300,7 @@ export class MessageProjection {
     return [...this.rows, ...tail];
   }
 
-  append(event: SessionEvent) {
+  append(event: SessionEvent, includeArgumentDetails = true) {
     if (event.type === 'deliverables/presented') {
       const prefix = this.sessionId + ':' + event.data.turn + ':';
       const index = this.rows.findLastIndex(row => row.id.startsWith(prefix) && row.toolName === 'present' && row.callId === event.data.callId);
@@ -348,7 +351,7 @@ export class MessageProjection {
       this.rows[index] = {
         id: proposal?.id ?? this.scope(event.data) + ':call:' + event.seq,
         role: 'tool', text: '', timestamp: proposal?.timestamp ?? event.time, model: proposal?.model,
-        toolName: name, callId, ...publicArguments(event.data, this.workspaceTools.includes(name)), phase: Phase.Running,
+        toolName: name, callId, ...projectToolInput(event.data, this.workspaceTools.includes(name), includeArgumentDetails), phase: Phase.Running,
       };
     } else if (event.type === 'tool/result') {
       const { message, error } = event.data;
@@ -395,9 +398,10 @@ export class MessageProjection {
   }
 }
 
-export function project(sessionId: string, events: readonly SessionEvent[], workspaceTools: readonly string[] = []) {
+export function project(sessionId: string, events: readonly SessionEvent[], workspaceTools: readonly string[] = [],
+  { includeArgumentDetails = true } = {}) {
   const projection = new MessageProjection(sessionId, '', workspaceTools);
-  for (const event of events) projection.append(event);
+  for (const event of events) projection.append(event, includeArgumentDetails);
   const points = historyPoints(events);
   return projection.finish().map(row => row.role === 'user' ? {
     ...row,

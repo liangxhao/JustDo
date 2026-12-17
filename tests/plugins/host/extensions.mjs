@@ -31,6 +31,7 @@ const output = await build({
       "export * from './src/node/plugins/mcp-profile.ts';" +
       "export * from './src/node/plugins/mcp.ts';export * from './src/host/plugins/mcp-history.ts';" +
       "export * from './src/host/plugins/local-skills.ts';export * from './src/host/presets/creator.ts';" +
+      "export { MessageProjection, project } from './src/host/session/projection.ts';" +
       "export { installBrowser } from './plugins/extensions/browser-control/index.ts';" +
       "export * from './plugins/extensions/drawio/contracts.ts';export * from './plugins/extensions/drawio/server.ts';" +
       "export * from './plugins/extensions/drawio/history.ts';" +
@@ -49,8 +50,67 @@ const { registerExtensions, installImportedExtension, readBundle, installBundle,
   installBrowser, importSkill, listInstalledSkills, removeSkill, installLocalSkills, mountCreatorInspection,
   connectDrawioServer, drawioCreateParameters, drawioAppId, drawioAppServer, drawioAppResource,
   drawioCreateTool, drawioManualTool, drawioFileTool, drawioUpdateTool, drawioUpdateViewKey, drawioCanvas,
-  latestDrawioView, readMcpEntries, readRuntimeMcpEntries } = await import(url);
+  latestDrawioView, readMcpEntries, readRuntimeMcpEntries, MessageProjection, project } = await import(url);
 hook.deregister();
+
+test('tool cards project recorded inputs without a registry and keep private details out of summaries', () => {
+  const calls = [
+    { name: 'browser', args: { action: 'start' } },
+    { name: 'browser', args: { action: 'open', targetUrl: 'about:blank' }, failed: true },
+    { name: 'browser', args: { action: 'open', targetUrl: 'https://user:private@example.test/report?page=1&token=private#token' },
+      expected: { action: 'open', targetUrl: 'https://example.test/report?page=1' } },
+    { name: 'browser', args: { action: 'open', targetUrl: 'https://example.test/redirect?next=https%3A%2F%2Fu%3Aprivate%40target.test%2Fpath' },
+      expected: { action: 'open', targetUrl: 'https://example.test/redirect?next=https%3A%2F%2Ftarget.test%2Fpath' } },
+    { name: 'browser', args: { action: 'snapshot', targetId: 'tab-1', interactive: false } },
+    { name: 'browser', args: { action: 'act', request: { kind: 'type', targetId: 'tab-1', ref: 'e3', text: 'private' } },
+      expected: { action: 'act', request: { kind: 'type', targetId: 'tab-1', ref: 'e3', text: '[redacted]' } } },
+    { name: 'cua', args: { method: 'typeText', params: { text: 'private', app: 'editor' } },
+      expected: { method: 'typeText', params: { text: '[redacted]', app: 'editor' } } },
+    { name: 'mcp_unregistered_table', args: { arguments: { filter: 'recent\nopen', limit: 0, apiKey: 'private', privateKey: 'private',
+      payload: '{"password":"private"}', links: { 'https://user:private@example.test/settings': true } } },
+      expected: { arguments: { filter: 'recent\nopen', limit: 0, apiKey: '[redacted]', privateKey: '[redacted]',
+        payload: '{"password":"[redacted]"}', links: { 'https://example.test/settings': true } } } },
+    { name: 'run_code', args: { code: 'private', description: 'Example' },
+      expected: { code: '[redacted]', description: 'Example' } },
+    { name: 'arbitrary_extension_info', args: {} },
+  ];
+  const events = [];
+  const projection = new MessageProjection('session', '', []);
+  for (const [index, { name, args, expected = args, failed = false }] of calls.entries()) {
+    const callId = 'call-' + index;
+    const step = { turn: 1, step: index };
+    const seq = events.length + 1;
+    const call = { type: 'tool/call', seq, data: { ...step, name, callId, arguments: JSON.stringify(args) } };
+    const result = { type: 'tool/result', seq: seq + 1, sourceEventSeqs: [seq], data: {
+      ...step, message: { toolCallId: callId, content: [{ type: 'text', text: 'Tool result' }], isError: failed },
+      ...(failed && { error: { code: 'INVALID_INPUT' } }),
+    } };
+    events.push(call, result);
+    projection.append(call);
+    projection.waiting(callId, true);
+    assert.deepEqual(JSON.parse(projection.snapshot().at(-1).argumentDetails), expected);
+    projection.append(result);
+  }
+  const restored = project('session', events);
+  assert.deepEqual(restored, projection.snapshot());
+  assert.deepEqual(restored.map(row => JSON.parse(row.argumentDetails)), calls.map(({ args, expected = args }) => expected));
+  assert.equal(restored[1].text, 'INVALID_INPUT');
+  const summaries = project('session', events, [], { includeArgumentDetails: false });
+  assert.ok([...restored, ...summaries].every(row => row.args === undefined));
+  assert.ok(summaries.every(row => row.argumentDetails === undefined));
+});
+
+test('large generic tool inputs keep valid bounded JSON after escaping and a useful prefix', () => {
+  const records = Array.from({ length: 120 }, () => ({ done: false, description: '\\'.repeat(500) + '\0'.repeat(500) }));
+  const [row] = project('session', [{ type: 'tool/call', seq: 1, data: {
+    turn: 1, step: 0, name: 'unregistered_list', callId: 'call', arguments: JSON.stringify({ mode: 'list', records }),
+  } }]);
+  const details = JSON.parse(row.argumentDetails);
+  assert.equal(details.mode, 'list');
+  assert.equal(details.records[0].done, false);
+  assert.equal(details.records.at(-1), '…');
+  assert.ok(row.argumentDetails.length <= 8192);
+});
 
 async function fixture(t) {
   const root = join(repo, 'build', 'tests');

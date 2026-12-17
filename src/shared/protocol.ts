@@ -191,6 +191,7 @@ export interface SessionView {
     toolName?: string;
     callId?: string;
     args?: string;
+    argumentDetails?: string;
     isError?: boolean;
     diagramXml?: string;
     toolPreview?: ToolPreview;

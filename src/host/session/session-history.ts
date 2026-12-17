@@ -11,7 +11,7 @@ type Conversation = { title: string; messages: SessionView['messages'] };
 export async function storedConversation(ctx: Context, id: string): Promise<Conversation> {
   const source = await ctx.sessionData.open(SessionId(id), { mode: 'read' });
   const events = await source.readEvents(undefined, source.persistedEventCount);
-  return { title: foldSessionTitle(events)?.title ?? '', messages: project(id, events) };
+  return { title: foldSessionTitle(events)?.title ?? '', messages: project(id, events, [], { includeArgumentDetails: false }) };
 }
 
 export async function forkData(ctx: Context, parent: string, child: string, messageId?: string) {

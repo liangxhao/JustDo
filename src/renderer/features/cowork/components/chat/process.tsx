@@ -182,13 +182,15 @@ function ToolDetails({ row, phase, status, fields }: {
 }) {
   const { zh, labels } = usePhaseLabels();
   const { searching } = useContext(ProcessMode);
-  const args = readableToolArguments(row.args, fields, row.toolPreview);
+  const details = row.argumentDetails;
+  const formattedDetails = useMemo(() => readableToolArguments(details, toolArguments(details)), [details]);
+  const args = formattedDetails ?? readableToolArguments(row.args, fields, row.toolPreview);
   const result = readableToolResult(row.text, row.toolName, fields, phase === Phase.Completed && !row.isError);
   const waitingResult = zh ? '正在等待结果' : 'Waiting for result';
   return <>
     <div className="process-summary__tool-args">
       <div className="process-summary__detail-label">{zh ? '工具参数' : 'Tool Input'}</div>
-      <ToolText text={args ?? ''} copiedText={row.toolPreview ? args : row.args} language="json" compact searching={searching}
+      <ToolText text={args ?? ''} copiedText={details ?? (row.toolPreview ? args : row.args)} language="json" compact searching={searching}
         empty={phase === Phase.Preparing ? labels[phase] : (zh ? '暂无可显示的参数' : 'No displayable parameters')} />
     </div>
     <div className="process-summary__tool-result" data-tool-error={row.isError || undefined}>
