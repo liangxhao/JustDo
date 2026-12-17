@@ -31,7 +31,9 @@ export function TurnChangeCounts({ file }: { file: TurnChangedFile }) {
   if (file.binary || file.oversized) {
     return <span className="turn-change-counts">{file.binary ? t.binary : t.oversized}</span>;
   }
-  return <span className="turn-change-counts"><span data-added>+{file.added}</span><span data-deleted>−{file.deleted}</span></span>;
+  return <span className="turn-change-counts">
+    <span data-added={file.added}>+{file.added}</span><span data-deleted={file.deleted}>−{file.deleted}</span>
+  </span>;
 }
 
 export function TurnReview({ sessionId, request, active, onOpenFile }: {

@@ -105,14 +105,18 @@
 .thread[data-empty=false] {
   --conversation-gutter: clamp(30px, (100cqi - 440px) / 4, 48px);
   --conversation-available: calc(100cqi - 2 * var(--conversation-gutter));
+  --conversation-reading-width: calc(58rem + var(--chat-width, 60cqi) - 60cqi);
   --conversation-column: clamp(
     min(320px, var(--conversation-available)),
     100cqi - (100cqi - var(--chat-width, 60cqi)) * var(--chat-width-progress, 0),
-    var(--conversation-available)
+    min(var(--conversation-available), var(--conversation-reading-width))
   );
   --conversation-avatar-size: 32px;
   --conversation-avatar-gap: 12px;
   --conversation-avatar-lane: calc(var(--conversation-avatar-size) + var(--conversation-avatar-gap));
+}
+html[data-layout=bubble] .thread[data-empty=false] {
+  --conversation-reading-width: 940px;
 }
 @container conversation (max-width: 550px) {
   .thread[data-empty=false] {

@@ -91,6 +91,12 @@ export async function verifyRichChat({ run, click, check, capture }: Harness) {
 
   const code = '.chat-answer .markdown-code-reader:has(code.language-json)';
   const table = '.chat-answer .markdown-table-reader';
+  await check('document code shares the composer width without overlapping the reply copy button', `(() => {
+    const code = chat('${code}').getBoundingClientRect();
+    const copy = chat('.chat-answer:has(.markdown-code-reader) .chat-message-copy').getBoundingClientRect();
+    const composer = q('.thread > .composer').getBoundingClientRect();
+    return Math.abs(code.left - composer.left) < 1 && Math.abs(code.right - composer.right) < 1 && copy.left >= code.right - 1;
+  })()`);
   const action = (scope: string, zh: string, en: string) =>
     `${scope} button:is([aria-label="${zh}"], [aria-label="${en}"])`;
   await click(action(code, 'JSON 树', 'JSON tree'));

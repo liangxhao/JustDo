@@ -1,9 +1,10 @@
-import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
+import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, DocumentDuplicateIcon } from '@heroicons/react/24/outline';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { TurnChangedFile, TurnChangesSummary } from '@shared/cowork/turn-changes.js';
 import { useLanguage } from '@/services/i18n';
+import { WorkspaceFileIcon } from '../shared/file-type-icon';
 import { TurnChangeCounts, TurnDiff } from '../preview/turn-review';
 import { readTurnDiff, type TurnDiffState, type TurnReviewRequest } from '../preview/turn-review-request';
 import './turn-changes-card.css';
@@ -119,7 +120,7 @@ export function TurnChangesCard({ sessionId, seq, open }: {
   };
   return <section ref={card} className="chat-turn-changes" data-turn-changes={seq} aria-label={title}>
     <header className="chat-turn-change-heading">
-      <span className="chat-turn-change-icon"><DocumentTextIcon aria-hidden="true" /></span>
+      <DocumentDuplicateIcon className="chat-turn-change-icon" aria-hidden="true" />
       <strong>{title}</strong>
       <button type="button" className="chat-turn-change-review" onClick={() => review(first.index)}>
         {t.open}<ArrowRightIcon aria-hidden="true" />
@@ -129,6 +130,7 @@ export function TurnChangesCard({ sessionId, seq, open }: {
       {(expanded ? summary.files : summary.files.slice(0, collapsedRows)).map(file => <li key={file.index}>
         <button type="button" className="chat-turn-change-row" title={file.path} {...previewHandlers(file)} data-turn-change-index={file.index}
           aria-label={t.openFile(file.path)} onClick={() => review(file.index)}>
+          <WorkspaceFileIcon name={file.path} />
           <span className="chat-turn-change-path">{file.path}</span><TurnChangeCounts file={file} />
         </button>
       </li>)}

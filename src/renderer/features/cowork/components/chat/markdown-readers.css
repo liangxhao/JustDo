@@ -46,6 +46,28 @@
   color: inherit;
 }
 
+[data-chat-variant=main] .markdown-code-reader {
+  border-radius: 10px;
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+}
+
+[data-chat-variant=main] .markdown-code-reader > .markdown-reader-header {
+  min-height: 36px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+}
+
+[data-chat-variant=main] .markdown-code-reader .markdown-reader-title { gap: 6px; }
+[data-chat-variant=main] .markdown-code-reader .markdown-reader-actions > button {
+  flex-basis: 28px;
+  width: 28px;
+  height: 28px;
+}
+
 .markdown-reader-title,
 .markdown-reader-actions {
   display: flex;
@@ -109,6 +131,7 @@
 }
 
 .markdown-reader[data-expanded=true] > :is(.markdown-code-source, .markdown-json-tree) { max-height: none; }
+[data-chat-variant=main] .markdown-code-reader > :is(.markdown-code-source, .markdown-json-tree) { padding: 10px 12px; }
 .markdown-reader .markdown-code-source.chat-pre--wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown-code-source > code { background: none; font: inherit; color: inherit; }
 .markdown-reader .markdown-code-source[data-box-drawing] {

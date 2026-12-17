@@ -24,7 +24,13 @@ export async function verifyTurnReview({ run, click, check, capture, directory }
   const diff = '[data-turn-review] .file-line';
   await check('the changed-files card shows its count and file row separately',
     `q('${card} header strong')?.textContent === '已改动 1 个文件' && q('${review}:enabled') &&
-      q('${change} .chat-turn-change-path')?.textContent === '项目记录.txt' && !q('${card} .chat-turn-change-toggle')`);
+      q('${change} .chat-turn-change-path')?.textContent === '项目记录.txt' && q('${change} .workspace-file-icon') &&
+      !q('${card} .chat-turn-change-toggle')`);
+  await check('the changed-files card aligns with the main composer', `(() => {
+    const card = q('${card}').getBoundingClientRect();
+    const composer = q('.thread > .composer').getBoundingClientRect();
+    return Math.abs(card.left - composer.left) < 1 && Math.abs(card.right - composer.right) < 1;
+  })()`);
   writeFileSync(path, '用户后来手动编辑');
   try {
     await run(`q('${change}').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))`);

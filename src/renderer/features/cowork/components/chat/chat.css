@@ -146,7 +146,13 @@
   opacity: 1;
 }
 
-html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { padding-right: 34px; }
+html:not([data-layout=bubble]) [data-chat]:not([data-chat-variant=main]) .chat-bubble__text:has(> .chat-message-copy) {
+  padding-right: 34px;
+}
+
+html:not([data-layout=bubble]) [data-chat-variant=main] .chat-bubble__text > .chat-message-copy {
+  inset-inline-end: -24px;
+}
 
 .chat-group--assistant .chat-content {
   padding-right: 4.3cqi;
@@ -398,6 +404,24 @@ html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { pa
   border-color: color-mix(in srgb, var(--primary) 33%, transparent);
 }
 
+[data-chat-variant=main] .completed-process > summary {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: transparent;
+}
+
+[data-chat-variant=main] .completed-process > summary > svg:first-child {
+  padding: 0;
+  width: 15px;
+  height: 15px;
+  background: none;
+  color: inherit;
+}
+
+[data-chat-variant=main] .completed-process:is([open], :hover) > summary {
+  background: var(--surface-raised);
+}
+
 .process-summary-group > summary > span + span {
   border-inline-start: 1px solid var(--border);
   padding-left: 8px;
@@ -442,13 +466,11 @@ html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { pa
   gap: 20px;
 }
 
-.chat-content > .completed-process + :not(.chat-meta) {
-  margin-top: 19px;
-}
-
 .chat-content > :not(.chat-meta) + :not(.chat-meta) {
   margin-top: 12px;
 }
+
+[data-chat]:not([data-chat-variant=main]) .chat-content > .completed-process + :not(.chat-meta) { margin-top: 19px; }
 
 .chat-thinking-heading {
   display: flex;
@@ -759,7 +781,7 @@ html:not([data-layout=bubble]) .chat-bubble__text:has(> .chat-message-copy) { pa
 [data-chat] .hljs-string, [data-chat] .hljs-regexp, [data-chat] .hljs-addition { color: light-dark(#168057, #7dd9b2); }
 [data-chat] .hljs-title, [data-chat] .hljs-built_in, [data-chat] .hljs-type { color: light-dark(#3d60c3, #8fb7ff); }
 
-html[data-layout=bubble] .chat-list { max-width: 940px; }
+html[data-layout=bubble] [data-chat]:not([data-chat-variant=main]) .chat-list { max-width: 940px; }
 html[data-layout=bubble] .chat-bubble__text {
   padding: 10px 14px;
   background: var(--surface);
