@@ -164,7 +164,7 @@ async function verifyAnnotationTools({ run, click, check }: Harness, owner: Brow
     })()`);
     await click(action);
     await check('annotation preserves the browser capture guard',
-      `q('.browser-annotation-feedback[role=alert]') && !q('${stage}')`);
+      `q('.app-toast [role=alert]')?.textContent.includes('无法标注此网页') && !q('${stage}')`);
     assert.equal(view.getVisible(), true);
   } finally {
     await page.executeJavaScript("document.querySelector('#annotation-sensitive-fixture')?.remove()");

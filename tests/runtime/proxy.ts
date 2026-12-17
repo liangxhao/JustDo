@@ -155,18 +155,22 @@ export async function verifyProxy({ run, click, check, send, reply, capture }: H
     }
     await check('apply proxy enabled', "q('#app-proxy-save:enabled')");
     await click('#app-proxy-save');
-    await check('proxy saved', "q('#app-proxy-saved') && q('#close-settings:enabled')");
+    const savedToast = "q('#model-settings .app-toast:popover-open [role=status]')?.textContent === '代理设置已保存。'";
+    await check('proxy saved', savedToast);
     if (mode === 'manual') {
-      await check('password never echoed', "q('#app-proxy-password:enabled')?.value === '' && q('#app-proxy-bypass:enabled') && (await window.harness.state()).status === 'ready'");
+      await check('password never echoed', "q('#app-proxy-password:enabled')?.value === '' && q('#app-proxy-bypass:enabled') && (await window.harness.state()).status === 'ready'", 60_000);
+      await run("q('#model-settings .app-toast-close')?.click()");
       await run("input('#app-proxy-bypass','*.internal.invalid, localhost')");
-      await check('retain stored password', "q('#app-proxy-save:enabled') && !q('#app-proxy-saved')");
+      await check('retain stored password', "q('#app-proxy-save:enabled') && q('#app-proxy .proxy-manual-fields')?.textContent.includes('留空保留已保存的密码')");
       await click('#app-proxy-save');
-      await check('proxy password retained', "q('#app-proxy-saved') && q('#close-settings:enabled') && q('#app-proxy-password:enabled')?.value === ''");
+      await check('proxy edit saved', savedToast);
+      await check('proxy password retained after reconnection', "q('#app-proxy-password:enabled')?.value === ''", 60_000);
       await run("q('#app-proxy-save').scrollIntoView({block:'end'})");
       await capture('desktop-application-proxy.png');
     }
+    await check('proxy settings can close', "q('#close-settings:enabled')");
     await click('#close-settings');
-    await check('host after proxy update', "!q('#model-settings') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'");
+    await check('host after proxy update', "!q('#model-settings') && q('#prompt:enabled') && (await window.harness.state()).status === 'ready'", 60_000);
   }
   async function openPolicy() {
     await openDeveloper('出站请求头');

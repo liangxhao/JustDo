@@ -5,6 +5,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useToast } from '@/app/shell/toast-context';
 
 import {
   BrowserClearCategory, BrowserOption, type BrowserFindResult, type BrowserOptionRequest, browserZoom,
@@ -149,6 +150,7 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
   onSettings(section: BrowserSettingsTarget): void; onRecording(): void;
 }) {
   const t = labels[useLanguage()];
+  const showToast = useToast();
   const id = state?.activeId;
   const url = state?.url;
   const key = id && url && active ? id + ':' + state.documentRevision + ':' + url : undefined;
@@ -162,7 +164,6 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
   const clearPreview = useCallback(() => setPreview(undefined), []);
   const [panel, showPanel] = useState<{ key: string; type: 'find' | 'clear' | 'import' | 'logins' }>();
   const [zoom, setZoom] = useState<number>(browserZoom.default);
-  const [feedback, report] = useState<{ key: string; message: string; error?: true }>();
   const menu = key && anchor?.key === key ? anchor : undefined;
   const menuTarget = menu?.element;
   const shown = key && panel?.key === key ? panel.type : undefined;
@@ -228,26 +229,24 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
     const revision = ++sequence.current;
     if (request.type !== BrowserOption.Zoom) {
       dismiss();
-      report(undefined);
       // File capture and printing use the native guest after the overlapping menu is gone.
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     }
     if (tracked.current !== key || revision !== sequence.current) return;
     const reply = await window.harness.browser.options.command({ ...target, ...request }).catch(() => undefined);
     if (tracked.current !== key || revision !== sequence.current) return;
-    if (!reply?.ok && !reply?.cancelled) report({ key, message: t.failed, error: true });
-    else if (reply?.printFromPdfToolbar) report({ key, message: t.printFromPdfToolbar });
+    if (!reply?.ok && !reply?.cancelled) showToast(t.failed, 'error');
+    else if (reply?.printFromPdfToolbar) showToast(t.printFromPdfToolbar);
     else if (reply?.zoomFactor !== undefined) {
       setZoom(reply.zoomFactor);
       if (request.type === BrowserOption.Zoom && request.factor !== undefined && reply.zoomFactor !== zoom && menu && !menu.docked)
         openMenu(current => current === menu ? { ...menu, docked: true } : current);
     }
-    else if (reply?.ok && request.type === BrowserOption.Screenshot) report({ key, message: t.saved });
+    else if (reply?.ok && request.type === BrowserOption.Screenshot) showToast(t.saved, 'success');
   }
 
   function show(type: NonNullable<typeof panel>['type']) {
     dismiss(false);
-    report(undefined);
     if (key) showPanel({ key, type });
   }
 
@@ -311,11 +310,10 @@ export function useBrowserMenu({ state, active, blocked, onSettings, onRecording
   const content = <>
     {shown === 'find' && target && <BrowserFindBar key={key} t={t} target={target} close={closePanel} />}
     {shown === 'clear' && target && key && <ClearBrowserData t={t} target={target} close={closePanel}
-      done={() => { closePanel(); report({ key, message: t.cleared }); }} />}
+      done={() => { closePanel(); showToast(t.cleared, 'success'); }} />}
     {shown === 'import' && target && <BrowserImportDialog {...target} profile={state?.tabs.find(tab => tab.id === target.tabId)?.profile}
       bridge={window.harness.browser.imports} close={closePanel} />}
     {shown === 'logins' && target && <BrowserLoginFillDialog {...target} bridge={window.harness.browser.imports} close={closePanel} />}
-    {key && feedback?.key === key && <p className="browser-option-feedback" role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
     {menuNode}
   </>;
   return { toolbar, content, docked: !!menu?.docked, obscuresPage: !!menu && !menu.docked,

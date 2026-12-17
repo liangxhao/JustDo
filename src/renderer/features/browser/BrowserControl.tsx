@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { BrowserControlView } from '@shared/browser/browser.js';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import './browser-control.css';
 
 const labels = {
@@ -113,9 +114,10 @@ export function ChromeConnection({ control, onSettings, presentation = 'sidebar'
 }) {
   const t = labels[useLanguage()];
   const { sessionId, view, pending } = control;
+  const showToast = useToast();
   const [pairing, setPairing] = useState<{ sessionId: string; value: Pairing }>();
   const [activity, setActivity] = useState<'pairing' | 'focus' | 'disconnect'>();
-  const [feedback, setFeedback] = useState<'copied' | 'failed' | 'expired'>();
+  const [feedback, setFeedback] = useState<'failed' | 'expired'>();
   const connected = !!view?.chrome.connected;
   const shared = view?.chrome.page;
   const api = window.harness.browser.control;
@@ -176,8 +178,9 @@ export function ChromeConnection({ control, onSettings, presentation = 'sidebar'
         if (displayed.expiresAt <= Date.now()) { setFeedback('expired'); return; }
         try {
           await navigator.clipboard.writeText(displayed.endpoint + '/' + displayed.code);
-          setFeedback('copied');
-        } catch { setFeedback('failed'); }
+          setFeedback(undefined);
+          showToast(t.copied, 'success');
+        } catch { showToast(t.failed, 'error'); }
       }}><ClipboardDocumentIcon aria-hidden="true" />{t.copy}</button>
     </div>}
     <div className="browser-chrome-actions">
@@ -192,6 +195,6 @@ export function ChromeConnection({ control, onSettings, presentation = 'sidebar'
       {connected && <button type="button" data-chrome-action="disconnect" disabled={frozen}
         onClick={() => void connectionAction('disconnect')}>{t.disconnect}</button>}
     </div>
-    {feedback && <p role={feedback === 'failed' || feedback === 'expired' ? 'alert' : 'status'}>{t[feedback]}</p>}
+    {feedback && <p role="alert">{t[feedback]}</p>}
   </section>;
 }

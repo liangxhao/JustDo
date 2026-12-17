@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { demoLimit, type BrowserRecording, type DemonstrationAction } from '@shared/browser/browser.js';
 import type { SelectedAttachment } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 
 export const demonstrationCopy = {
   zh: {
@@ -21,7 +22,7 @@ export type DemoDraft = (value: string, images?: SelectedAttachment[]) => void;
 export function Capture({ data, act }: { data: BrowserRecording; act(action: DemonstrationAction): Promise<boolean> }) {
   const t = demonstrationCopy[useLanguage()];
   const [busy, lock] = useState(false);
-  const [failed, report] = useState(false);
+  const showToast = useToast();
   const count = data.steps.filter(row => row.kind === 'picture').length;
   return <div id="browser-recording">
     <span>{t.step} {data.steps.length}/{demoLimit.steps}</span>
@@ -29,9 +30,8 @@ export function Capture({ data, act }: { data: BrowserRecording; act(action: Dem
     {data.pictures && <button id="browser-capture" disabled={data.paused || busy || count >= demoLimit.pictures || data.steps.length >= demoLimit.steps}
       onClick={async () => {
         lock(true);
-        report(!await act('capture'));
+        if (!await act('capture')) showToast(t.denied, 'error');
         lock(false);
       }}><CameraIcon /> {t.capture} {count}/{demoLimit.pictures}</button>}
-    {failed && <span role="alert">{t.denied}</span>}
   </div>;
 }

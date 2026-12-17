@@ -12,6 +12,7 @@ import { CreateGroupDialog, DeleteGroupDialog } from '@/features/cowork/componen
 import { GroupHeader } from '@/features/cowork/components/sessions/group-header';
 import { SessionMenu, type SessionMenuAction } from '@/features/cowork/components/sessions/session-menu';
 import { SessionDeleteDialog, SessionDialog, type SessionDialogKind } from '@/features/cowork/components/sessions/session-dialog';
+import { useToast } from './toast-context';
 import './sidebar.css';
 
 const labels = {
@@ -19,7 +20,7 @@ const labels = {
     groups: '对话分组', add: '新建分组', move: '移动到分组', none: '未分组', time: '按时间分组', folder: '按工作区分组',
     noFolder: '未设置工作区', days: ['今天', '昨天', '过去 7 天', '过去 30 天', '更早'],
     batch: '批量操作', all: '全选', duplicate: '复制当前会话', copyId: '复制主会话 ID', export: '导出',
-    details: '会话详情', diagnostics: '诊断', copiedId: '主会话 ID 已复制',
+    details: '会话详情', diagnostics: '诊断', copiedId: '主会话 ID 已复制', copyFailed: '未能复制主会话 ID。', exported: '会话已导出。',
     failure: '操作失败，请重试', moreRows: '加载更多', searching: '搜索中…',
     more: '管理对话', rename: '重命名', pin: '置顶', pinChat: '置顶对话', unpin: '取消置顶', remove: '删除', delete: '删除对话',
     cancel: '取消',
@@ -32,6 +33,7 @@ const labels = {
     folder: 'Group by workspace', noFolder: 'No workspace', days: ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Earlier'],
     batch: 'Batch actions', all: 'Select All', duplicate: 'Duplicate conversation', copyId: 'Copy main session ID', export: 'Export',
     details: 'Session details', diagnostics: 'Diagnostics', copiedId: 'Main session ID copied',
+    copyFailed: 'Could not copy the main session ID.', exported: 'Conversation exported.',
     failure: 'Action failed. Try again.', moreRows: 'Load more', searching: 'Searching…',
     more: 'Manage chat', rename: 'Rename', pin: 'Pin', pinChat: 'Pin conversation', unpin: 'Unpin', remove: 'Delete', delete: 'Delete conversation',
     cancel: 'Cancel',
@@ -57,7 +59,6 @@ interface SidebarProps {
   draftIds?: string[];
   onManage(id: string, action: SessionAction): void;
   onDelete(ids: string[]): void;
-  onNotice(message: string): void;
   sessionId: string;
   sessions: Rows;
   locked: boolean;
@@ -102,7 +103,8 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
 }
 
 export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
-  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, onNotice }: SidebarProps) {
+  onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete }: SidebarProps) {
+  const showToast = useToast();
   const home = page === 'chat';
   const { shortcuts, showArchivedSessions } = usePreferences();
   const searchKey = shortcuts.search ?? defaultShortcuts.search;
@@ -239,7 +241,9 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
     setLoaded('');
     void window.harness.groups(sessionId, currentGroups).then(saved => {
       if (generation === version.current) setGroups(saved);
-    }).catch(() => setError(true)).finally(() => {
+    }).catch(() => {
+      if (generation === version.current) showToast(t.failure, 'error');
+    }).finally(() => {
       if (generation !== version.current) return;
       saving.current = false;
       setLoaded(sessionId);
@@ -286,7 +290,8 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
       case 'archive': onManage(row.id, { type: 'archive', archived: !row.archived }); break;
       case 'unread': onManage(row.id, { type: 'unread', unread: !row.unread }); break;
       case 'copyId':
-        void window.harness.copySessionId(target.owner, row.id).then(() => onNotice(t.copiedId), () => setError(true));
+        void window.harness.copySessionId(target.owner, row.id)
+          .then(() => showToast(t.copiedId, 'success'), () => showToast(t.copyFailed, 'error'));
         break;
     }
   }
@@ -578,7 +583,9 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
             requestAnimationFrame(() => actions.target.anchor.trigger.focus({ preventScroll: true }));
           }} onExport={format => {
             setActions(undefined);
-            if (!locked) void window.harness.exportSession(sessionId, dialogRow.id, format).catch(() => setError(true)).finally(() => {
+            if (!locked) void window.harness.exportSession(sessionId, dialogRow.id, format).then(saved => {
+              if (saved) showToast(t.exported, 'success');
+            }, () => showToast(t.failure, 'error')).finally(() => {
               if (document.activeElement === document.body) actions.target.anchor.trigger.focus({ preventScroll: true });
             });
           }} />}

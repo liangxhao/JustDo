@@ -17,6 +17,7 @@ import { FileBreadcrumb, workspaceName } from './file-breadcrumb';
 import { FilePreviewContent } from './file-preview';
 import { FileTree, WorkspaceFileIcon } from './file-tree';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { McpUi } from '@/features/cowork/components/mcpApps/mcp-ui';
 import { useMessageApps } from '@/features/cowork/components/mcpApps/message-app-scope';
 import { drawioAppId } from '@/features/cowork/components/mcpApps/drawio-editors';
@@ -431,17 +432,16 @@ function patchFor({ path, before, after, status }: FileChange, t: typeof labels.
 function Difference({ change, split, wrap }: { change: FileChange; split: boolean; wrap: boolean }) {
   const t = labels[useLanguage()];
   const patch = useMemo(() => patchFor(change, t), [change, t]);
-  const [notice, setNotice] = useState('');
+  const showToast = useToast();
   if (typeof patch === 'string') return <p>{patch}</p>;
   return <div id="review-diff" data-mode={split ? 'split' : 'unified'} data-wrap={wrap}>
     <div className="file-toolbar">
-      <span role="status">{notice}</span>
       <button title={t.copy} aria-label={t.copy} onClick={async () => {
         try {
           // formatPatch adjusts the start lines of empty ranges in place.
           await navigator.clipboard.writeText(formatPatch(structuredClone(patch)));
-          setNotice(t.copied);
-        } catch { setNotice(t.failed); }
+          showToast(t.copied, 'success');
+        } catch { showToast(t.failed, 'error'); }
       }}><ClipboardDocumentIcon />{t.copy}</button>
     </div>
     <div className="file-code"><div>{patch.hunks.map((hunk, i) =>

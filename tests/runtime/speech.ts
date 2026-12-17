@@ -161,7 +161,7 @@ export async function verifySpeech({ run, click, check, capture }: Harness) {
     await press('#speech-input');
     await press('#speech-output');
     await press('#speech-save');
-    await check('speech preferences saved', "q('.voice-footer [role=status]') && q('#close-settings:enabled')");
+    await check('speech preferences saved', "q('#model-settings .app-toast [role=status]')?.textContent.includes('已保存') && q('#close-settings:enabled')");
     await press('#close-settings');
     await check('speech tools hidden', "!q('#model-settings') && !q('#dictate') && !q('.speak-button')");
     assert.deepEqual(await run('window.harness.speech.catalog().then(value => value.settings)'), {});

@@ -12,6 +12,7 @@ import {
 import { ATTACHMENT_IMAGE_BYTES } from '@shared/protocol.js';
 import type { DemoDraft } from '@/features/browser/recording/browser-demonstration';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { Dictation } from '@/features/speech/speech';
 import './browser-annotation.css';
 
@@ -335,7 +336,7 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
   const [anchor, setMenu] = useState<HTMLButtonElement>();
   const [pending, setPending] = useState(false);
   const [view, show] = useState<ActiveFrame>();
-  const [notification, notify] = useState<{ text: string; error?: true }>();
+  const showToast = useToast();
   const current = useRef<ActiveFrame>(undefined);
   const actionButton = useRef<HTMLButtonElement>(null);
   const epoch = useRef(0);
@@ -354,7 +355,6 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
     setMenu(undefined);
     setPending(false);
     show(undefined);
-    notify(undefined);
     return finish;
   }, [id, sessionId, url, revision, available, finish]);
   useEffect(() => {
@@ -371,15 +371,9 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
   }, [anchor, cancel, view]);
-  useEffect(() => {
-    if (!notification) return;
-    const timer = window.setTimeout(() => notify(undefined), 4500);
-    return () => window.clearTimeout(timer);
-  }, [notification]);
   async function activate(tool: AnnotationTool, fromMenu: boolean) {
     choose(tool);
     if (fromMenu) flushSync(() => setMenu(undefined));
-    notify(undefined);
     if (view) {
       if (!fromMenu) cancel();
       return;
@@ -405,7 +399,7 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
       show(active);
       frame = undefined;
     } catch {
-      if (epoch.current === stamp) notify({ text: t.failed, error: true });
+      if (epoch.current === stamp) showToast(t.failed, 'error');
     } finally {
       if (frame) void bridge.end(id, frame.revision).catch(() => {});
       if (epoch.current === stamp) setPending(false);
@@ -420,9 +414,6 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
       aria-haspopup="menu" aria-expanded={!!anchor} disabled={!available || pending}
       onClick={event => setMenu(anchor ? undefined : event.currentTarget)}><ChevronDownIcon /></button>
     {anchor && <ToolMenu anchor={anchor} chosen={chosen} choose={tool => void activate(tool, true)} dismiss={() => setMenu(undefined)} t={t} />}
-    {notification && <span className="browser-annotation-feedback" role={notification.error ? 'alert' : 'status'}>
-      {notification.text}
-    </span>}
   </div>;
   const overlay = view && <Stage key={chosen + view.frame.revision} tool={chosen} frame={view.frame} t={t} cancel={cancel}
     inspect={point => bridge.inspect(view.id, view.frame.revision, point)}
@@ -437,7 +428,7 @@ export function useBrowserAnnotation({ id, sessionId, url, revision, available, 
       if (!files.length) return false;
       onDraft(text, files);
       cancel();
-      notify({ text: t.added });
+      showToast(t.added, 'success');
       return true;
     }} />;
   return { toolbar, overlay, active: !!view };

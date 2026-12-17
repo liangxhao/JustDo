@@ -7,6 +7,7 @@ import {
 } from '@shared/network/outbound-headers.js';
 import { MAX_LANGUAGE_HEADER_VALUE } from '@shared/providers/language-models.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { OutboundHeaderPolicyDialog, policyCopy } from './outbound-header-policy';
 import './outbound-header-settings.css';
 
@@ -91,24 +92,24 @@ export function OutboundHeaderSettings({ busy, lock, edit }: SettingsProps) {
   const t = copy[language];
   const policy = policyCopy[language];
   const [open, setOpen] = useState<'policy' | 'rules'>();
-  const [saved, setSaved] = useState(false);
+  const showToast = useToast();
   return <section id="outbound-header-settings" className="outbound-header-settings" aria-labelledby="outbound-header-heading">
     <div className="settings-row">
       <div><strong id="outbound-header-heading">{policy.title}</strong><p>{t.summary}</p>
-        {saved ? <p role="status">{t.saved}</p> : busy && !open && <p>{t.busy}</p>}</div>
+        {busy && !open && <p>{t.busy}</p>}</div>
       <div className="outbound-header-actions">
         <button type="button" id="view-outbound-header-policy" aria-haspopup="dialog" onClick={() => setOpen('policy')}>
           <CodeBracketSquareIcon aria-hidden="true" />{policy.view}
         </button>
         <button type="button" id="open-outbound-header-rules" aria-haspopup="dialog" disabled={busy}
-          onClick={() => { setSaved(false); setOpen('rules'); }}>
+          onClick={() => setOpen('rules')}>
           {t.manage}
         </button>
       </div>
     </div>
     {open === 'policy' && <OutboundHeaderPolicyDialog onClose={() => setOpen(undefined)} />}
     {open === 'rules' && <OutboundHeaderRulesDialog busy={busy} edit={edit} lock={lock}
-      onClose={() => setOpen(undefined)} onSaved={() => { setSaved(true); setOpen(undefined); }} />}
+      onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); showToast(t.saved, 'success'); }} />}
   </section>;
 }
 

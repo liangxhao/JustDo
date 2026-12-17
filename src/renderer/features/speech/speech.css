@@ -26,8 +26,6 @@
 .speech-test label { font-size: 13px; font-weight: 500; }
 .speech-test textarea { width: 100%; resize: vertical; font-size: 13px; }
 .voice-footer { align-items: center; }
-.voice-footer p[role] { margin: 0 auto 0 0; font-size: 13px; color: var(--text-secondary); }
-.voice-footer p[role=alert] { color: var(--destructive); }
 @container voice-settings (max-width: 550px) {
   .voice-setting-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }

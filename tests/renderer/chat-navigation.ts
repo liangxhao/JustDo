@@ -195,7 +195,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await check('queued item can guide current step', "q('#steer-queued:enabled') && q('#queued-input').textContent.includes('guide.txt')");
   await click('#steer-queued');
   await check('native accepted steering without starting a second run',
-    "q('.notice')?.textContent.includes('引导已接纳') && !q('#queued-input') && " +
+    "q('.app-toast [role=status]')?.textContent.includes('引导已接纳') && !q('#queued-input') && " +
     "(await window.harness.state()).runId === " + JSON.stringify(guideRun));
   assert.equal(requestCount(), beforeRequests + 1);
   resumeGuide();
@@ -219,7 +219,7 @@ export async function verifyChatNavigation({ run, click, check, capture, send, r
   await click('#queue-next');
   await check('stop fixture can guide', "q('#steer-queued:enabled')");
   await click('#steer-queued');
-  await check('stop fixture guide enters native inbox', "q('.notice')?.textContent.includes('引导已接纳') && q('#stop button:enabled')");
+  await check('stop fixture guide enters native inbox', "q('.app-toast [role=status]')?.textContent.includes('引导已接纳') && q('#stop button:enabled')");
   await click('#stop button');
   await check('cancelled native inbox guide did not become another turn',
     "q('#prompt:enabled') && (await window.harness.state()).outcome === 'aborted' && " +

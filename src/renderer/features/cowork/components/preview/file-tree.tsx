@@ -9,6 +9,7 @@ import { type TreeError, type TreeMutation, workspaceParent } from '@shared/prev
 import type { FileOpenAction, FolderPage } from '@shared/preview/files.js';
 import { WorkspaceFileIcon } from '@/features/cowork/components/shared/file-type-icon';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import './file-tree.css';
 
 export { WorkspaceFileIcon } from '@/features/cowork/components/shared/file-type-icon';
@@ -161,6 +162,7 @@ function MutationDialog({ edit, active, error, dismiss, submit }: {
 export function FileTree({ workspace, revision, selected, select, beforeMutation, onMutationPathsChange, changed, focusPath,
   focusRevision, hidden, active = true, onRefresh, fileApps }: FileTreeProps) {
   const t = copy[useLanguage()];
+  const showToast = useToast();
   const bridge = window.harness.files;
   const windows = navigator.platform.startsWith('Win');
   const tree = useRef<HTMLDivElement>(null);
@@ -184,7 +186,6 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
   const [edit, setEdit] = useState<Edit>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TreeError>();
-  const [status, setStatus] = useState<'copied' | 'moved'>();
   current.current = workspace;
   visible.current = shown;
   mutationHandlers.current = { beforeMutation, changed };
@@ -280,7 +281,6 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
     context.current = origin;
     setMenu({ row, x, y });
     setError(undefined);
-    setStatus(undefined);
     updateClipboard();
   }
 
@@ -295,7 +295,6 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
 
   function start(kind: Edit['kind'], row?: Row) {
     setError(undefined);
-    setStatus(undefined);
     const path = kind === 'create-directory' ? targetDirectory(row) : row?.path;
     if (path === undefined) return;
     setEdit({ kind, path, name: kind === 'rename' ? row?.name ?? '' : '' });
@@ -310,7 +309,6 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
     operating.current = true;
     setBusy(true);
     setError(undefined);
-    setStatus(undefined);
     let locked = false;
     try {
       const prepared = await bridge.tree.prepare(workspace, request);
@@ -351,33 +349,30 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
 
   async function transfer(row: Row, mode: 'copy' | 'move') {
     setError(undefined);
-    setStatus(undefined);
     try {
       const result = await bridge.tree.transfer(workspace, row.path, mode);
       if (current.current !== workspace) return;
-      if (result) setStatus(mode === 'move' ? 'moved' : 'copied');
-      else setError('failed');
+      if (result) showToast(mode === 'move' ? t.moved : t.copied, 'success');
+      else showToast(t.failed, 'error');
       updateClipboard();
-    } catch { if (current.current === workspace) setError('failed'); }
+    } catch { if (current.current === workspace) showToast(t.failed, 'error'); }
   }
 
   async function copyPath(path: string) {
     setError(undefined);
-    setStatus(undefined);
     try {
       if (!await bridge.tree.copyPath(workspace, path)) throw new Error();
       if (current.current !== workspace) return;
-      setStatus('copied');
+      showToast(t.copied, 'success');
       updateClipboard();
-    } catch { if (current.current === workspace) setError('failed'); }
+    } catch { if (current.current === workspace) showToast(t.failed, 'error'); }
   }
 
   function openSystem(path: string, action: FileOpenAction) {
     setError(undefined);
-    setStatus(undefined);
-    void bridge.open(workspace, path, action).then(result => {
-      if (!result && current.current === workspace) setError('failed');
-    }).catch(() => { if (current.current === workspace) setError('failed'); });
+    void bridge.open(workspace, path, action).catch(() => false).then(result => {
+      if (!result && current.current === workspace) showToast(t.failed, 'error');
+    });
   }
 
   function keyboard(event: KeyboardEvent<HTMLDivElement>) {
@@ -483,7 +478,6 @@ export function FileTree({ workspace, revision, selected, select, beforeMutation
         }} /></label>
     </div>
     {!edit && error && <p className="file-tree-feedback" role="alert">{t[error]}</p>}
-    {!edit && status && <p className="file-tree-feedback" role="status">{t[status]}</p>}
     <div className="file-tree-rows" id="workspace-file-tree" role="tree" aria-label={t.title} ref={tree}
       tabIndex={rows.length ? -1 : 0} onKeyDown={keyboard}
       onContextMenu={event => {

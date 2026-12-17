@@ -9,7 +9,6 @@
 #storage-page .storage-path button { display: grid; place-items: center; flex: none; width: 29px; height: 29px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); }
 #storage-page .storage-path button:enabled:hover { background: var(--surface-raised); color: var(--foreground); }
 #storage-page svg, #copy-build svg { width: 16px; height: 16px; flex: none; }
-.storage-path-row .storage-feedback { grid-column: 2; padding: 0; }
 .storage-disk { border-top: 1px solid var(--border); padding: 18px 20px; }
 .storage-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
 #storage-page h2 { font-size: 15px; margin: 0; }
@@ -34,10 +33,9 @@
 .storage-export-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 15px 20px; }
 #storage-page button { flex: none; white-space: nowrap; }
 #storage-conversations { width: 100%; text-overflow: ellipsis; }
-.storage-empty, .storage-feedback { padding: 0 20px 14px; }
+.storage-empty { padding: 0 20px 14px; }
 @container (max-width: 520px) {
   .storage-path-row { grid-template-columns: minmax(0,1fr); }
-  .storage-path-row .storage-feedback { grid-column: 1; }
   .storage-history-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .storage-history-summary > div:first-child { grid-column: 1 / -1; }
   .storage-export-row { grid-template-columns: minmax(0,1fr) auto; }

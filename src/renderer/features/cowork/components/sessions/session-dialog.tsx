@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PermissionMode, Status, type SessionDiagnostics, type SessionView } from '@shared/protocol.js';
 import { SessionExportFormat } from '@shared/cowork/session-export.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 
 type Row = NonNullable<SessionView['sessions']>[number];
 export type SessionDialogKind = 'details' | 'diagnostics' | 'export';
@@ -88,7 +89,7 @@ export function SessionDialog({ kind, row, sessionId, folder, group, onDismiss, 
   const [diagnostics, setDiagnostics] = useState<SessionDiagnostics | null>();
   const [revision, setRevision] = useState(0);
   const [pending, setPending] = useState(false);
-  const [feedback, setFeedback] = useState<{ text: string; error?: true }>();
+  const showToast = useToast();
   const language = i18nService.getLanguage();
   const t = labels[language];
   const formatDate = (timestamp: number) => new Date(timestamp).toLocaleString(language);
@@ -114,9 +115,9 @@ export function SessionDialog({ kind, row, sessionId, folder, group, onDismiss, 
     try {
       const copyText = kind === 'details' ? window.harness.copySessionId : window.harness.copySessionDiagnostics;
       await copyText(sessionId, row.id);
-      setFeedback({ text: t.copied });
+      showToast(t.copied, 'success');
     } catch {
-      setFeedback({ text: t.copyFailed, error: true });
+      showToast(t.copyFailed, 'error');
     } finally {
       setPending(false);
     }
@@ -124,11 +125,10 @@ export function SessionDialog({ kind, row, sessionId, folder, group, onDismiss, 
 
   async function exportLog() {
     setPending(true);
-    setFeedback(undefined);
     try {
-      if (await window.harness.exportSessionDiagnostics(sessionId, row.id)) setFeedback({ text: t.logSaved });
+      if (await window.harness.exportSessionDiagnostics(sessionId, row.id)) showToast(t.logSaved, 'success');
     } catch {
-      setFeedback({ text: t.logFailed, error: true });
+      showToast(t.logFailed, 'error');
     } finally {
       setPending(false);
     }
@@ -186,13 +186,11 @@ export function SessionDialog({ kind, row, sessionId, folder, group, onDismiss, 
               onChange={() => setFormat(value)} />{t.formats[value]}</label>)}
         </fieldset>}
       </div>
-      {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
       <footer>
         {inspecting && (kind === 'details' || diagnostics) && <button type="button" disabled={pending}
           id="copy-session-inspection" onClick={() => void copy()}>{kind === 'details' ? t.copyId : t.copy}</button>}
         {kind === 'diagnostics' && <>
           <button type="button" disabled={pending || diagnostics === undefined} onClick={() => {
-            setFeedback(undefined);
             setDiagnostics(undefined);
             setRevision(revision + 1);
           }}>{t.refresh}</button>

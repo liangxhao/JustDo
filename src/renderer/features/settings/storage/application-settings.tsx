@@ -8,6 +8,7 @@ import logo from '../../../../../resources/icons/logo.png';
 import type { ApplicationInfo, StorageSummary } from '@shared/app/application-settings.js';
 import { Status } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { SessionDialog } from '@/features/cowork/components/sessions/session-dialog';
 import type { SessionExportFormat } from '@shared/cowork/session-export.js';
 
@@ -70,11 +71,11 @@ function bytes(value: number) {
 
 function Conversations({ state }: Props) {
   const t = words();
+  const showToast = useToast();
   const [target, select] = useState('');
   const [exportId, setExportId] = useState<string>();
   const exportButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
-  const [feedback, report] = useState('');
   const sessions = state.sessions ?? [];
   const selected = sessions.find(item => item.id === target) ?? sessions.find(item => item.id === state.sessionId) ?? sessions[0];
   const exportRow = sessions.find(item => item.id === exportId);
@@ -88,10 +89,9 @@ function Conversations({ state }: Props) {
     setExportId(undefined);
     if (disabled) return;
     setBusy(true);
-    report('');
     try {
-      if (await window.harness.exportSession(state.sessionId, id, format)) report(t.exported);
-    } catch { report(t.failure); }
+      if (await window.harness.exportSession(state.sessionId, id, format)) showToast(t.exported, 'success');
+    } catch { showToast(t.failure, 'error'); }
     finally {
       setBusy(false);
       requestAnimationFrame(() => {
@@ -104,13 +104,11 @@ function Conversations({ state }: Props) {
     {selected ? <div className="storage-export-row">
       <label htmlFor="storage-conversations">{t.active} · {number(sessions.length)}</label>
       <select id="storage-conversations" value={selected.id} disabled={busy}
-        onChange={event => { select(event.target.value); report(''); }}>
+        onChange={event => select(event.target.value)}>
         {sessions.map(row => <option key={row.id} value={row.id}>{row.title || t.untitled}</option>)}
       </select>
       <button id="storage-export" ref={exportButton} type="button" disabled={disabled} onClick={() => setExportId(selected.id)}>{t.export}</button>
     </div> : <p className="storage-empty">{t.empty}</p>}
-    {feedback && <p className="storage-feedback" role={feedback === t.exported ? 'status' : 'alert'}
-      id={feedback === t.exported ? 'storage-exported' : undefined}>{feedback}</p>}
     {exportRow && !disabled && createPortal(
       <SessionDialog key={exportRow.id} kind="export" row={exportRow} sessionId={state.sessionId}
         onDismiss={dismissExport} onExport={format => void exportConversation(exportRow.id, format)} />,
@@ -120,10 +118,10 @@ function Conversations({ state }: Props) {
 
 export function StorageSettings({ state }: Props) {
   const t = words();
+  const showToast = useToast();
   const info = useInfo();
   const [revision, update] = useState(0);
   const [scan, setScan] = useState<{ sessionId: string; sizes?: StorageSummary; loading: boolean; failed?: boolean }>();
-  const [pathStatus, setPathStatus] = useState('');
   const [opening, setOpening] = useState(false);
   useEffect(() => {
     let current = true;
@@ -148,8 +146,7 @@ export function StorageSettings({ state }: Props) {
     ? { sessions: sizes.sessions, attachments: sizes.attachments } : undefined;
   async function openDirectory() {
     setOpening(true);
-    setPathStatus('');
-    setPathStatus(await window.harness.application.openDirectory().catch(() => false) ? '' : t.openingFailed);
+    if (!await window.harness.application.openDirectory().catch(() => false)) showToast(t.openingFailed, 'error');
     setOpening(false);
   }
   const lastScan = sizes ? new Date(sizes.scannedAt) : undefined;
@@ -162,14 +159,13 @@ export function StorageSettings({ state }: Props) {
             placeholder={info === null ? t.unavailable : t.loading} title={info?.directory} />
           <button id="storage-copy" type="button" aria-label={t.copyPath} title={t.copyPath} disabled={!info}
             onClick={() => { if (info) void navigator.clipboard.writeText(info.directory)
-              .then(() => setPathStatus(t.copiedPath), () => setPathStatus(t.failure)); }}>
+              .then(() => showToast(t.copiedPath, 'success'), () => showToast(t.failure, 'error')); }}>
             <ClipboardDocumentIcon aria-hidden="true" />
           </button>
           <button id="storage-open" type="button" aria-label={t.open} title={t.open} disabled={!info || opening} onClick={() => void openDirectory()}>
             <FolderOpenIcon aria-hidden="true" />
           </button>
         </div>
-        {pathStatus && <p className="storage-feedback" role={pathStatus === t.copiedPath ? 'status' : 'alert'}>{pathStatus}</p>}
       </div>
       <div className="storage-disk">
         <header className="storage-heading">
@@ -219,14 +215,14 @@ export function StorageSettings({ state }: Props) {
 
 export function HelpSettings({ state }: Props) {
   const t = words();
+  const showToast = useToast();
   const info = useInfo();
-  const [feedback, report] = useState('');
   async function copy() {
     if (!info) return;
     try {
       await navigator.clipboard.writeText([state.productName + ' ' + info.version, info.platform, 'Electron ' + info.electron].join('\n'));
-      report(t.copied);
-    } catch { report(t.failure); }
+      showToast(t.copied, 'success');
+    } catch { showToast(t.failure, 'error'); }
   }
   return <>
     <section className="settings-card" aria-label={t.about}>
@@ -239,7 +235,6 @@ export function HelpSettings({ state }: Props) {
       {info && <div className="settings-row"><div><strong>{t.platform}</strong></div>
         <span>{info.platform} · Electron {info.electron}</span></div>}
       {info === null && <p role="alert">{t.unavailable}</p>}
-      {feedback && <p role="status">{feedback}</p>}
     </section>
     <section className="settings-card app-help">
       <h3>{t.guide}</h3>

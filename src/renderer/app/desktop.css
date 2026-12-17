@@ -226,21 +226,12 @@
 .composer-action button:hover:enabled { background: var(--primary-hover); }
 .composer-action svg { width: 16px; height: 16px; }
 .composer-action i { width: 10px; height: 10px; border-radius: 3px; background: currentColor; }
-.notice, .composer > [role=alert] {
+.composer > [role=alert] {
   padding: 8px 12px;
   border-radius: 10px;
   margin-bottom: 8px;
   font-size: 13px;
   background: var(--surface-raised);
-}
-.notice {
-  position: fixed;
-  z-index: 30;
-  left: 50%;
-  top: 14px;
-  transform: translateX(-50%);
-  border: 1px solid var(--border);
-  box-shadow: 0 3px 16px rgb(0 0 0 / 10%);
 }
 
 @container workbench (max-width: 650px) {

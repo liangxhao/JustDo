@@ -4,6 +4,7 @@ import {
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import './plugin-hub.css';
 
 const hubCopy = {
@@ -88,7 +89,8 @@ export function PluginDetail({ title, icon, tone, children, onClose, folderId, m
   headerMeta?: ReactNode; closeOnBackdrop?: boolean; textClose?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [folderStatus, setFolderStatus] = useState<'opening' | 'failed'>();
+  const [openingFolder, setOpeningFolder] = useState(false);
+  const showToast = useToast();
   const t = hubCopy[i18nService.getLanguage()];
   const titleId = useId();
   useEffect(() => {
@@ -102,9 +104,9 @@ export function PluginDetail({ title, icon, tone, children, onClose, folderId, m
     };
   }, []);
   async function openFolder(id: string) {
-    setFolderStatus('opening');
-    const opened = await window.harness.openExtensionFolder(id).catch(() => false);
-    setFolderStatus(opened ? undefined : 'failed');
+    setOpeningFolder(true);
+    if (!await window.harness.openExtensionFolder(id).catch(() => false)) showToast(t.openFolderFailed, 'error');
+    setOpeningFolder(false);
   }
   return <dialog ref={dialog} className={className ? 'plugin-hub-detail ' + className : 'plugin-hub-detail'} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); onClose(); }}
@@ -126,12 +128,11 @@ export function PluginDetail({ title, icon, tone, children, onClose, folderId, m
     </header>
     <div className="plugin-hub-detail-body">
       {children}
-      {folderStatus === 'failed' && <p role="alert">{t.openFolderFailed}</p>}
     </div>
     {(folderId || management || actions) && <footer>
       {(folderId || management) && <div className="plugin-hub-detail-management">
         {folderId && <button type="button" className="plugin-hub-icon-button open-extension-folder"
-          title={t.openFolder} aria-label={t.openFolder} disabled={folderStatus === 'opening'}
+          title={t.openFolder} aria-label={t.openFolder} disabled={openingFolder}
           onClick={() => void openFolder(folderId)}><FolderIcon aria-hidden="true" /></button>}
         {management}
       </div>}

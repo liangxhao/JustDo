@@ -4,6 +4,7 @@ import {
 import { useId, useRef, useState } from 'react';
 import type { ExtensionInfo } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { PluginDetail } from '@/features/plugins/shared/plugin-hub';
 import { collectMcpExports, inspectMcpImport, maxMcpImportBytes, serializeMcpExport, type McpEndpoint } from './mcp-transfer-format';
 import './mcp-transfer.css';
@@ -52,6 +53,7 @@ export function TransferDialog({ items, onClose, onImport }: {
   items: ExtensionInfo[]; onClose(): void; onImport(endpoint: McpEndpoint): void;
 }) {
   const t = copy[i18nService.getLanguage()];
+  const showToast = useToast();
   const tabPrefix = useId();
   const [mode, select] = useState<'import' | 'export'>('import');
   const [text, setText] = useState('');
@@ -59,7 +61,6 @@ export function TransferDialog({ items, onClose, onImport }: {
   const [invalid, setInvalid] = useState(false);
   const [fileName, setFileName] = useState('');
   const [unselected, setUnselected] = useState<ReadonlySet<string>>(() => new Set());
-  const [copyStatus, setCopyStatus] = useState<'copied' | 'copyFailed'>();
   const input = useRef<HTMLInputElement>(null);
   const revision = useRef(0);
   const platform = navigator.platform.startsWith('Win') ? 'win32' : 'posix';
@@ -104,11 +105,10 @@ export function TransferDialog({ items, onClose, onImport }: {
       else next.add(id);
       return next;
     });
-    setCopyStatus(undefined);
   }
   async function copyJson() {
-    try { await navigator.clipboard.writeText(exportJson); setCopyStatus('copied'); }
-    catch { setCopyStatus('copyFailed'); }
+    try { await navigator.clipboard.writeText(exportJson); showToast(t.copied, 'success'); }
+    catch { showToast(t.copyFailed, 'error'); }
   }
 
   return <PluginDetail className="mcp-transfer" title={t.title} icon={<ArrowsRightLeftIcon aria-hidden="true" />} tone="sky" onClose={onClose}
@@ -125,14 +125,13 @@ export function TransferDialog({ items, onClose, onImport }: {
       event.preventDefault();
       const next = event.key === 'Home' || (event.key !== 'End' && mode === 'export') ? 'import' : 'export';
       select(next);
-      setCopyStatus(undefined);
       document.getElementById(tabPrefix + next)?.focus();
     }}>
       {(['import', 'export'] as const).map(tab => {
         const Icon = tab === 'import' ? ArrowUpTrayIcon : ArrowDownTrayIcon;
         return <button type="button" key={tab} role="tab" id={tabPrefix + tab} aria-controls={tabPrefix + 'panel-' + tab}
           aria-selected={mode === tab} tabIndex={mode === tab ? 0 : -1} data-dialog-focus={mode === tab ? '' : undefined}
-          onClick={() => { select(tab); setCopyStatus(undefined); }}><Icon aria-hidden="true" />{t[tab]}</button>;
+          onClick={() => select(tab)}><Icon aria-hidden="true" />{t[tab]}</button>;
       })}
     </div>
     <section className="mcp-transfer-panel" role="tabpanel" id={tabPrefix + 'panel-import'} aria-labelledby={tabPrefix + 'import'} hidden={mode !== 'import'}>
@@ -184,7 +183,6 @@ export function TransferDialog({ items, onClose, onImport }: {
         <label className="mcp-transfer-select-all"><input type="checkbox"
           checked={selected.length === exported.rows.length} onChange={event => {
             setUnselected(new Set(event.currentTarget.checked ? [] : exported.rows.map(row => row.id)));
-            setCopyStatus(undefined);
           }} />{t.all}</label>
         <ul className="extension-transfer-entries">
           {exported.rows.map(endpoint => <li key={endpoint.id}>
@@ -204,7 +202,6 @@ export function TransferDialog({ items, onClose, onImport }: {
         <summary>{t.json}</summary>
         {selected.length ? <pre id="mcp-export-preview">{exportJson}</pre> : <p>{t.noSelection}</p>}
       </details>}
-      {copyStatus && <p role="status" className="mcp-transfer-copy-status">{t[copyStatus]}</p>}
     </section>
   </PluginDetail>;
 }

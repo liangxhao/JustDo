@@ -7,6 +7,7 @@ import {
 } from '@shared/browser/browser.js';
 import { localHtmlAddress, workspaceBrowserAddress } from '@shared/browser/local-html.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
 
 const labels = {
@@ -36,13 +37,14 @@ export function AddressBar({ onOpen, url, suggestionsRoot, active = true }: {
 }) {
   const lang = i18nService.getLanguage();
   const t = labels[lang];
+  const showToast = useToast();
   const { browserSearchTemplate } = usePreferences();
   const inToolbar = url !== undefined;
   const searchEnabled = browserSearchTemplate !== '';
   const placeholder = searchEnabled ? t.search : t.placeholder;
   const [draft, edit] = useState<string>();
   const [query, setQuery] = useState<string>();
-  const [error, setError] = useState<'address' | 'save' | 'clipboard'>();
+  const [error, setError] = useState<'address' | 'save'>();
   const [saving, setSaving] = useState(false);
   const [focused, setFocused] = useState(false);
   const [lookup, setLookup] = useState<string>();
@@ -223,7 +225,7 @@ export function AddressBar({ onOpen, url, suggestionsRoot, active = true }: {
       if (action === 'copy' || action === 'cut') await navigator.clipboard.writeText(selection.value.slice(start, end));
       else replacement = await window.harness.browser.readAddressClipboard();
     } catch {
-      if (current()) setError('clipboard');
+      if (current()) showToast(t.clipboardError, 'error');
       return;
     }
     if (!current() || action === 'copy' || (action !== 'cut' && !replacement)) return;
@@ -318,7 +320,7 @@ export function AddressBar({ onOpen, url, suggestionsRoot, active = true }: {
       {browserSearchPresets.map(preset => <button type="button" key={preset.id} data-search-provider={preset.id} disabled={saving}
         onClick={event => void chooseSearch(preset.template, event.currentTarget)}>{preset.name[lang]}</button>)}
     </div>}
-    {error && <p role="alert">{error === 'address' ? t.invalid : error === 'save' ? t.searchSaveError : t.clipboardError}</p>}
+    {error && <p role="alert">{error === 'address' ? t.invalid : t.searchSaveError}</p>}
     {!!entries.length && suggestionsRoot && createPortal(
       <ul id={suggestionsId} role="listbox" aria-label={t.history} className="browser-address-suggestions"
         onMouseDown={event => event.preventDefault()}>

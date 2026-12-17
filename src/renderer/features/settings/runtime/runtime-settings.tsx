@@ -6,6 +6,7 @@ import { runtimeSettingsDefaults, runtimeSettingsLimits, type RuntimeSettings as
 import { isPresetId, Preset, requiresDeveloperTools } from '@shared/cowork/presets';
 import type { ModelInfo } from '@shared/protocol.js';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import './runtime-settings.css';
 
 const copy = {
@@ -123,12 +124,12 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
   scope?: keyof typeof scopeFields; model?: ModelInfo;
 }) {
   const t = copy[useLanguage()];
+  const showToast = useToast();
   const [saved, setSaved] = useState<Settings>();
   const [draft, setDraft] = useState<Draft>();
   const [attempt, retry] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<'saved' | 'failed'>();
   const form = useRef<HTMLFormElement>(null);
   const loaded = draft !== undefined;
   const visibleFields = scopeFields[scope];
@@ -158,14 +159,13 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
     if (!settings || !dirty || busy || saving) return;
     lock(true);
     setSaving(true);
-    setStatus(undefined);
     try {
       const result = await window.harness.runtimeSettings(pick(settings, changed));
       setSaved(result);
       setDraft(asDraft(result));
-      setStatus('saved');
+      showToast(t.saved, 'success');
     } catch {
-      setStatus('failed');
+      showToast(t.failed, 'error');
     } finally {
       setSaving(false);
       lock(false);
@@ -181,10 +181,6 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
   const activeProvider = model?.providers.find(provider => provider.enabled && provider.models.some(row => row.id === model.activeId));
   const subagentModels = activeProvider?.models.filter(row => row.enabled) ?? [];
   const unavailableModel = draft.subagentModelId && !subagentModels.some(row => row.id === draft.subagentModelId);
-  function change(next: Draft | undefined) {
-    setDraft(next);
-    setStatus(undefined);
-  }
   function row(key: Field) {
     const { id, unit } = fields[key];
     const [label, description] = t[key];
@@ -195,7 +191,7 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
         <input id={id} type="number" inputMode="numeric" step={1} {...runtimeSettingsLimits[key]} required={!optional}
           aria-describedby={id + '-hint'} placeholder={optional ? t.automatic : undefined}
           disabled={disabled} value={draft?.[key] ?? ''}
-          onChange={event => { if (draft) change({ ...draft, [key]: event.target.value }); }} />
+          onChange={event => { if (draft) setDraft({ ...draft, [key]: event.target.value }); }} />
         <span aria-hidden="true">{t[unit]}</span>
       </div>
     </div>;
@@ -215,7 +211,7 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
               <div><label htmlFor="runtime-mcp-apps">{t.mcpApps}</label><p id="runtime-mcp-apps-hint">{t.mcpAppsHint}</p></div>
               <select id="runtime-mcp-apps" aria-describedby="runtime-mcp-apps-hint" disabled={disabled}
                 value={draft.mcpAppsEnabled ? 'enabled' : 'disabled'}
-                onChange={event => change({ ...draft, mcpAppsEnabled: event.currentTarget.value === 'enabled' })}>
+                onChange={event => setDraft({ ...draft, mcpAppsEnabled: event.currentTarget.value === 'enabled' })}>
                 <option value="enabled">{t.enabled}</option><option value="disabled">{t.disabled}</option>
               </select>
             </div>
@@ -228,7 +224,7 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
                   const developerTools = event.currentTarget.checked;
                   const defaultSessionPreset = !developerTools && requiresDeveloperTools(draft.defaultSessionPreset)
                     ? Preset.Standard : draft.defaultSessionPreset;
-                  change({ ...draft, developerTools, defaultSessionPreset });
+                  setDraft({ ...draft, developerTools, defaultSessionPreset });
                 }} />
             </div>
             <div className="settings-row">
@@ -236,7 +232,7 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
               <select id="runtime-default-preset" value={draft.defaultSessionPreset} disabled={disabled}
                 onChange={event => {
                   const value = event.currentTarget.value;
-                  if (isPresetId(value)) change({ ...draft, defaultSessionPreset: value });
+                  if (isPresetId(value)) setDraft({ ...draft, defaultSessionPreset: value });
                 }}>
                 {Object.values(Preset).filter(id => draft.developerTools || !requiresDeveloperTools(id))
                   .map(id => <option key={id} value={id}>{t[id]}</option>)}
@@ -253,7 +249,7 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
         <div className="settings-row">
           <div><label htmlFor="subagent-model">{t.subagentModel}</label><p id="subagent-model-hint">{t.subagentModelHint}</p></div>
           <select id="subagent-model" aria-describedby="subagent-model-hint" disabled={disabled}
-            value={draft.subagentModelId ?? ''} onChange={event => change({ ...draft, subagentModelId: event.currentTarget.value || null })}>
+            value={draft.subagentModelId ?? ''} onChange={event => setDraft({ ...draft, subagentModelId: event.currentTarget.value || null })}>
             <option value="">{t.inherit}</option>
             {unavailableModel && <option value={draft.subagentModelId ?? ''}>{t.modelUnavailable}</option>}
             {subagentModels.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
@@ -262,13 +258,11 @@ export function RuntimeSettings({ busy, footer, editing, lock, scope = 'global',
       </div>}
       {busy && <p role="status">{t.busy}</p>}
       {dirty && !busy && <p>{t.reconnect}</p>}
-      {status === 'saved' && <p role="status">{t.saved}</p>}
-      {status === 'failed' && <p role="alert">{t.failed}</p>}
     </form>
     {footer && createPortal(<div className="language-model-footer runtime-settings-footer">
       <button type="button" className="runtime-defaults" disabled={disabled}
-        onClick={() => change({ ...draft, ...pick(asDraft(runtimeSettingsDefaults), visibleFields) })}>{t.defaults}</button>
-      <button id="cancel-runtime-settings" type="button" disabled={!dirty || saving} onClick={() => change(saved && asDraft(saved))}>{t.cancel}</button>
+        onClick={() => setDraft({ ...draft, ...pick(asDraft(runtimeSettingsDefaults), visibleFields) })}>{t.defaults}</button>
+      <button id="cancel-runtime-settings" type="button" disabled={!dirty || saving} onClick={() => setDraft(saved && asDraft(saved))}>{t.cancel}</button>
       <button id="save-runtime-settings" type="submit" form="runtime-settings" disabled={!dirty || disabled} aria-busy={saving}>
         {saving ? t.saving : t.save}
       </button>

@@ -2075,7 +2075,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         unlinkSync(resolve(folder, delivered[2]));
         await click(deliveryCard(delivered[2]));
         await check('missing delivery shows a file error without handing it to the system',
-          "q('.notice')?.textContent === '操作未完成，请检查运行状态。'");
+          "q('.app-toast [role=alert]')?.textContent === '操作未完成，请检查运行状态。'");
         assert.equal(systemDeliveries.length, 2);
       } finally { shell.openPath = originalOpenDelivery; }
 

@@ -18,6 +18,7 @@ import { BrowserDownloadLocationSettings } from './browser-downloads';
 import { BrowserProfileSettings } from './browser-profiles';
 import { BrowserSettingsSelect, BrowserSettingsSwitch } from './browser-settings-controls';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
 import './browser-settings.css';
 
@@ -102,27 +103,23 @@ const chromeExtensionsPage = 'chrome://extensions';
 
 function ChromeExtensionInstall({ version }: { version?: string }) {
   const t = labels[useLanguage()];
-  const [feedback, report] = useState<'copied' | 'revealFailed' | 'copyFailed'>();
+  const showToast = useToast();
   const [copying, setCopying] = useState(false);
   const [revealing, setRevealing] = useState(false);
 
   async function copyPageAddress() {
     setCopying(true);
-    report(undefined);
     try {
       await navigator.clipboard.writeText(chromeExtensionsPage);
-      report('copied');
-    } catch { report('copyFailed'); }
+      showToast(`${t.copied} ${chromeExtensionsPage}`, 'success');
+    } catch { showToast(t.copyFailed, 'error'); }
     finally { setCopying(false); }
   }
 
   async function revealFolder() {
-    report(undefined);
     setRevealing(true);
-    try {
-      if (!await window.harness.browser.control.revealExtension()) report('revealFailed');
-    } catch { report('revealFailed'); }
-    finally { setRevealing(false); }
+    if (!await window.harness.browser.control.revealExtension().catch(() => false)) showToast(t.revealFailed, 'error');
+    setRevealing(false);
   }
 
   return <section className="browser-settings-card" id="browser-chrome-install" aria-labelledby="chrome-extension-install-title">
@@ -145,10 +142,6 @@ function ChromeExtensionInstall({ version }: { version?: string }) {
       </div>
     </header>
     <div className="browser-chrome-install-body">
-      {feedback === 'copied' && <p className="browser-chrome-test-success" role="status">
-        {t.copied} <code>{chromeExtensionsPage}</code>
-      </p>}
-      {feedback && feedback !== 'copied' && <p role="alert">{t[feedback]}</p>}
       <p>{t.extensionPurpose}</p>
       <p>{t.reloadExtension}</p>
       <details id="chrome-extension-install-steps">

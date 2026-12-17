@@ -303,7 +303,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
     };
     const saveProxy = async () => {
       await click('#browser-proxy-save');
-      await check('saved browser proxy', "q('#browser-proxy-saved') && q('#close-settings:enabled')");
+      await check('saved browser proxy', "q('#model-settings .app-toast [role=status]')?.textContent === '代理设置已保存。' && q('#close-settings:enabled')");
     };
     const application = await run<ProxyConfig>('(await window.harness.proxy()).application');
     await openProxy();
@@ -1827,7 +1827,7 @@ async function verifyBrowserOptions({ run, click, check }: Pick<Harness, 'run' |
   await check('clear data awaits a selected category', "q('#browser-clear-dialog[open] #browser-clear-submit:disabled')");
   await click('#browser-clear-dialog input[name=site-data]');
   await click('#browser-clear-submit');
-  await check('selected category cleared', "!q('#browser-clear-dialog') && q('.browser-option-feedback')?.textContent.includes('已清除')");
+  await check('selected category cleared', "!q('#browser-clear-dialog') && q('.app-toast:popover-open [role=status]')?.textContent.includes('已清除')");
   assert.equal((await page.session.cookies.get({ url: pageURL, name: cookie })).length, 0);
   await waitFor('page restored after clearing data', () => view.getVisible());
 
@@ -1836,10 +1836,14 @@ async function verifyBrowserOptions({ run, click, check }: Pick<Harness, 'run' |
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
   const throttled = page.getBackgroundThrottling();
   page.setBackgroundThrottling(false);
+  const pageBounds = view.getBounds();
   try {
     await openOptions();
     await click('#browser-option-screenshot');
-    await check('native page screenshot saved', "q('.browser-option-feedback')?.textContent.includes('网页截图已保存')");
+    await check('native page screenshot saved', "q('.app-toast:popover-open [role=status]')?.textContent.includes('网页截图已保存')");
+    await waitFor('browser keeps its live bounds with a notification', () =>
+      view.getVisible() && JSON.stringify(view.getBounds()) === JSON.stringify(pageBounds));
+    assert.ok(await run<boolean>("q('.app-toast').getBoundingClientRect().bottom <= q('#browser-viewport').getBoundingClientRect().top"));
     assert.equal(readFileSync(path).subarray(1, 4).toString(), 'PNG');
   } finally {
     page.setBackgroundThrottling(throttled);
@@ -1904,7 +1908,7 @@ async function verifyEvidence({ run, click, check, capture }: Harness, page: Ele
     "passwordShell.setAttribute('aria-hidden','true');const password=document.createElement('input');" +
     "password.type='password';passwordShell.append(password);document.body.append(passwordShell);void 0");
   await click('#browser-capture');
-  await check('sensitive view refused', "q('#browser-recording [role=alert]')");
+  await check('sensitive view refused', "q('.app-toast [role=alert]')?.textContent.includes('截图失败')");
   assert.equal((await state()).steps.filter(row => row.kind === 'picture').length, 1);
   await page.executeJavaScript('passwordShell.remove()');
   await delay(250); // Allow the resized viewport to submit its first frame.

@@ -1,0 +1,83 @@
+.app-toast {
+  --toast-color: light-dark(#315fcd, #a8c3ff);
+  position: fixed;
+  inset: auto;
+  inset-block-start: var(--toast-top, 50px);
+  inset-inline-end: var(--toast-end, 20px);
+  width: max-content;
+  min-width: min(250px, calc(100vw - 40px));
+  max-width: min(380px, calc(100vw - 40px));
+  margin: 0;
+  padding: 9px 9px 9px 11px;
+  overflow: visible;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--toast-color) 24%, var(--border));
+  border-radius: 14px;
+  color: var(--foreground);
+  background: var(--surface);
+  box-shadow: 0 10px 28px light-dark(rgb(29 32 38 / 18%), rgb(0 0 0 / 45%)),
+    0 2px 6px rgb(0 0 0 / 10%);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.app-toast:popover-open {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 10px;
+  animation: toast-enter 160ms ease-out both;
+}
+.app-toast[data-tone=success] { --toast-color: light-dark(#08744b, #66d8aa); }
+.app-toast[data-tone=warning] { --toast-color: light-dark(#92530c, #efb76d); }
+.app-toast[data-tone=error] { --toast-color: light-dark(#b72834, #ff9ca2); }
+.app-toast-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  color: var(--toast-color);
+  background: color-mix(in srgb, var(--toast-color) 12%, var(--surface));
+}
+.app-toast-icon svg { width: 18px; height: 18px; }
+.app-toast .app-toast-message {
+  pointer-events: auto;
+  max-height: var(--toast-message-height, min(8em, 40vh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.app-toast .app-toast-close {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  background: transparent;
+}
+.app-toast .app-toast-close:hover {
+  color: var(--foreground);
+  background: var(--surface-raised);
+}
+.app-toast-close svg { width: 16px; height: 16px; }
+
+/* Keep the toast in renderer-owned chrome while a native surface can occupy the workspace. */
+:root:has(.workbench:not([hidden]) :is(.workspace:not([hidden]), .mcp-ui-viewport)) > body > .app-toast,
+.mcp-ui-expanded > .app-toast {
+  --toast-top: 7px;
+  --toast-end: 148px;
+  --toast-message-height: 36px;
+}
+
+@keyframes toast-enter {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

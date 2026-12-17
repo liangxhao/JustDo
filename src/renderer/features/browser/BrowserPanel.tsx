@@ -9,6 +9,7 @@ import {
 } from '@shared/browser/browser.js';
 import { localHtmlAddress } from '@shared/browser/local-html.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { Capture, demonstrationCopy, type DemoDraft } from '@/features/browser/recording/browser-demonstration';
 import { BrowserRecordingSettings } from '@/features/browser/recording/BrowserRecordingSettings';
 import { useBrowserAnnotation } from '@/features/browser/annotation/browser-annotation';
@@ -69,10 +70,9 @@ export function RecentSites({ onOpen, recent, visible, files }: OpenSite & {
   files: { paths: string[]; open(path: string): void; remove(path: string): void };
 }) {
   const t = labels[i18nService.getLanguage()];
-  const [failed, setFailed] = useState(false);
+  const showToast = useToast();
   const change = (url: string, action: HistoryAction) => {
-    setFailed(false);
-    void window.harness.browser.history(url, action).catch(() => setFailed(true));
+    void window.harness.browser.history(url, action).catch(() => showToast(t.save, 'error'));
   };
   const available = 8 - (recent?.filter(item => item.pinned).length ?? 0);
   const paths = files.paths.slice(0, Math.max(0, available));
@@ -109,7 +109,6 @@ export function RecentSites({ onOpen, recent, visible, files }: OpenSite & {
     })}
       <RecentFileCards paths={paths} onOpen={files.open} onRemove={files.remove} />
     </div>
-    {failed && <p className="web-warning" role="alert">{t.save}</p>}
   </section>;
 }
 
@@ -188,12 +187,17 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
   const [suggestionsRoot, setSuggestionsRoot] = useState<HTMLDivElement | null>(null);
   const [settingsOpen, showRecordingSettings] = useState(false);
   useLayoutEffect(() => { showRecordingSettings(false); }, [id, active]);
-  const [recordFailed, reportRecording] = useState(false);
+  const showToast = useToast();
   const demonstration = state?.demonstration;
   const recorded = !!(demonstration?.steps.length || demonstration?.requests.length);
   const recordingCopy = demonstrationCopy[i18nService.getLanguage()];
   const demo = (action: DemonstrationAction) => id
     ? api.demonstration(id, action).catch(() => false) : Promise.resolve(false);
+  async function changeRecording(action: DemonstrationAction) {
+    const ok = await demo(action);
+    if (!ok) showToast(recordingCopy.failed, 'error');
+    else if (action === 'stop') onRecordingReview();
+  }
   const ready = !!id && active && !!state?.url && !state.loading && !state.error;
   const annotation = useBrowserAnnotation({
     id, sessionId, url: state?.url, revision: state?.documentRevision,
@@ -224,16 +228,16 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
           <span data-paused={!!demonstration.paused} className="browser-record-count">{demonstration.steps.length}</span>
           <button id="browser-record-pause" type="button" aria-pressed={!!demonstration.paused}
             title={demonstration.paused ? t.resume : t.pause} aria-label={demonstration.paused ? t.resume : t.pause}
-            onClick={() => void demo(demonstration.paused ? 'resume' : 'pause').then(ok => reportRecording(!ok))}>
+            onClick={() => void changeRecording(demonstration.paused ? 'resume' : 'pause')}>
             {demonstration.paused ? <PlayIcon /> : <PauseIcon />}
           </button>
           <button id="browser-demo-button" type="button" title={t.stopReview} aria-label={t.stopReview}
-            onClick={() => void demo('stop').then(ok => { reportRecording(!ok); if (ok) onRecordingReview(); })}><StopIcon /></button>
+            onClick={() => void changeRecording('stop')}><StopIcon /></button>
         </> : recorded ? <button id="browser-demo-button" className="browser-record-review" type="button"
           aria-label={t.review} onClick={onRecordingReview}>{t.review}</button> :
           <button id="browser-demo-button" type="button" title={t.record} aria-label={t.record}
-            disabled={!ready || annotation.active} onClick={() => void demo({ type: 'start', pictures: false, network: false })
-              .then(ok => reportRecording(!ok))}><VideoCameraIcon /></button>}
+            disabled={!ready || annotation.active} onClick={() => void changeRecording({ type: 'start', pictures: false, network: false })}>
+            <VideoCameraIcon /></button>}
       </div>
       {annotation.toolbar}
       {menu.toolbar}
@@ -242,7 +246,6 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
     {active && <BrowserControlFeedback control={control} />}
     {active && control.view?.effective === 'chrome' &&
       <ChromeConnection key={control.sessionId} control={control} onSettings={() => onSettings('browser')} />}
-    {recordFailed && <p className="browser-option-feedback" role="alert">{recordingCopy.failed}</p>}
     {menu.content}
     {demonstration?.recording && (demonstration.pictures || demonstration.network) && active && !settingsOpen &&
       <Capture key={'capture:' + id} data={demonstration} act={demo} />}
@@ -253,11 +256,7 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
       {annotation.overlay}
     </div>
     {settingsOpen && active && id && <BrowserRecordingSettings append={recorded} onOpenSaved={onOpenRecording}
-      onStart={async options => {
-        const started = await demo({ type: 'start', ...options });
-        if (started) reportRecording(false);
-        return started;
-      }} onClose={() => showRecordingSettings(false)} />}
+      onStart={options => demo({ type: 'start', ...options })} onClose={() => showRecordingSettings(false)} />}
     {active && state?.httpAuth && <BrowserHttpAuthModal key={state.httpAuth.id}
       request={state.httpAuth} answer={api.answerHttpAuth} />}
   </div>;

@@ -194,7 +194,7 @@ export async function verifyModels({ run, click, check, capture, restart, direct
     await run("input('#stream-idle-timeout', '120')");
     await run("input('#max-output-tokens', '768')");
     await click('#save-runtime-settings');
-    await check('runtime settings saved independently', `q('#runtime-settings [role=status]')?.textContent.includes('已保存') &&
+    await check('runtime settings saved independently', `q('#model-settings .app-toast [role=status]')?.textContent.includes('已保存') &&
       (await window.harness.state()).status === 'ready' && (await window.harness.state()).sessionId === ${JSON.stringify(previous.sessionId)}`);
     assert.deepEqual(await getRuntime(), runtime);
     assert.deepEqual((await loadRuntimeSettings(settings)).current(), runtime);

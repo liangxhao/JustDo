@@ -14,8 +14,6 @@
 .browser-annotation-menu button > span { flex: 1; }
 .browser-annotation-menu svg { flex: none; width: 16px; height: 16px; color: var(--text-secondary); }
 .browser-annotation-menu svg:nth-last-child(1) { color: var(--primary); }
-.browser-annotation-feedback { position: absolute; z-index: 12; bottom: 100%; right: -24px; width: max-content; max-width: 230px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); box-shadow: 0 3px 15px #0002; color: var(--foreground); font-size: 12px; }
-.browser-annotation-feedback[role=alert] { color: var(--destructive); }
 
 #browser-viewport:has(.browser-annotation-stage) { position: relative; }
 .browser-annotation-stage { position: absolute; inset: 0; overflow: hidden; isolation: isolate; }

@@ -102,7 +102,6 @@
 }
 
 .mcp-transfer .mcp-transfer-note,
-.mcp-transfer .mcp-transfer-copy-status,
 .mcp-transfer .mcp-transfer-error {
   margin: 0;
   color: var(--text-secondary);

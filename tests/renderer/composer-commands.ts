@@ -40,15 +40,17 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
     await click('#runtime-developer-tools:enabled');
     await click('#save-runtime-settings:enabled');
     await check('runtime applied the developer tools setting', `
-      q('#save-runtime-settings:disabled') && (await window.harness.state()).preset?.developerTools === ${enabled}
+      q('#save-runtime-settings:disabled') && q('#model-settings .app-toast [role=status]') &&
+      (await window.harness.state()).preset?.developerTools === ${enabled}
     `);
+    await click('#model-settings .app-toast-close');
     await click('#close-settings');
   };
   await selectPreset('chat');
   await run("input('#prompt', '/goal')");
   await click('#send button:enabled');
   await check('unsupported goal command preserves its draft and shows a local error',
-    "q('#prompt')?.value === '/goal' && q('.composer-command-feedback')?.textContent === '操作未完成，请重试。' && !q('.notice')");
+    "q('#prompt')?.value === '/goal' && q('.composer-command-feedback')?.textContent === '操作未完成，请重试。' && !q('.app-toast [role=alert]')");
   await run("input('#prompt', '保留的对话草稿')");
   await selectPreset('cordis');
   await check('Creator uses the official inspection tool', "(await window.harness.state()).registeredTools?.includes('cordis_inspect')");
@@ -110,7 +112,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   await check('plan from plus changes native plan mode without sending the draft', `
     q('#composer-permission-picker').parentElement.nextElementSibling === q('#preset-plan-status:enabled') &&
     q('#preset-plan-status')?.textContent.includes('计划模式') &&
-    q('#prompt').placeholder === '描述你想规划的任务' && !q('.notice') &&
+    q('#prompt').placeholder === '描述你想规划的任务' && !q('.app-toast [role=alert]') &&
     (await window.harness.state()).preset?.plan?.active && ` + draftKept);
   await capture('desktop-plan-mode.png');
   await click('#composer-add:enabled');
@@ -118,12 +120,12 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   await run("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
   await click('#preset-plan-status');
   await check('the plan chip exits without sending the draft or surfacing a slash command', `
-    !q('#preset-plan-status') && !q('.notice') && q('#prompt').placeholder !== '描述你想规划的任务' &&
+    !q('#preset-plan-status') && !q('.app-toast [role=alert]') && q('#prompt').placeholder !== '描述你想规划的任务' &&
     (await window.harness.state()).preset?.plan?.active === false && ` + draftKept);
   await pick('compact');
   await check('compact from plus dispatches the native command without sending the draft', `
     q('.input-box .composer-command-feedback')?.textContent === '暂无可压缩的历史消息。' &&
-    !q('.notice') && ` + draftKept);
+    !q('.app-toast [role=alert]') && ` + draftKept);
   await run("(() => { q('#prompt').focus(); input('#prompt', '/'); })()");
   await check('typed slash still offers the same commands', `
     ['/compact', '/goal', '/plan'].every(command => q('#composer-suggestions')?.textContent.includes(command))

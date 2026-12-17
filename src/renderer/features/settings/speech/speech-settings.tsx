@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { speechInputLanguages, speechRecordingLimits, speechTextLimit, type SpeechCatalog, type SpeechChoice,
   type SpeechKind, type SpeechRouting } from '@shared/speech/speech.js';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import { MicrophoneDiagnostics } from './microphone-diagnostics';
 import { SpeakButton } from '@/features/speech/speech';
 import { updateSpeechCatalog, useSpeechCatalog, useSpeechCatalogLoadStatus } from '@/features/speech/speech-store';
@@ -76,9 +77,10 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
   const lang = i18nService.getLanguage();
   const t = labels[lang];
   const languages = new Intl.DisplayNames([lang], { type: 'language' });
+  const showToast = useToast();
   const [draft, setDraft] = useState<SpeechRouting>();
   const [seconds, setSeconds] = useState<string>();
-  const [status, setStatus] = useState<'saving' | 'failed' | 'saved'>();
+  const [saving, setSaving] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceRefresh, setDeviceRefresh] = useState(0);
   const refreshDevices = useCallback(() => setDeviceRefresh(value => value + 1), []);
@@ -87,7 +89,6 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
   const recognition = useRef<AbortController>(undefined);
   const values = draft ?? catalog.routing;
   const pending = !!draft || seconds !== undefined;
-  const saving = status === 'saving';
   const [preview, setPreview] = useState(t.sample);
 
   useEffect(() => {
@@ -111,14 +112,12 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
     cancelRecognition();
     setTest(undefined);
     setDraft({ ...values, ...patch });
-    setStatus(undefined);
     editing(true);
   }
 
   function reset() {
     setDraft(undefined);
     setSeconds(undefined);
-    setStatus(undefined);
     editing(false);
   }
 
@@ -152,16 +151,17 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
 
   async function save() {
     if (!pending || saving) return;
-    setStatus('saving');
+    setSaving(true);
     lock(true);
     try {
       await updateSpeechCatalog({ type: 'route',
         routing: { ...values, maxRecordingSeconds: seconds === undefined ? values.maxRecordingSeconds : Number(seconds) } });
       reset();
-      setStatus('saved');
+      showToast(t.saved, 'success');
     } catch {
-      setStatus('failed');
+      showToast(t.failed, 'error');
     } finally {
+      setSaving(false);
       lock(false);
     }
   }
@@ -220,7 +220,6 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
                 cancelRecognition();
                 setTest(undefined);
                 setSeconds(event.target.value);
-                setStatus(undefined);
                 editing(true);
               }} />
             <small>{t.seconds}</small>
@@ -237,8 +236,6 @@ function VoiceForm({ catalog, editing, lock, onManage, footer }: {
   }
 
   const actions = <footer className="language-model-footer voice-footer">
-    {status === 'failed' && <p role="alert">{t.failed}</p>}
-    {status === 'saved' && <p role="status">{t.saved}</p>}
     <button type="button" onClick={reset} disabled={!pending || saving}>{t.cancel}</button>
     <button type="submit" form="speech-route-form" id="speech-save" disabled={!pending || saving}>
       {saving ? t.saving : t.save}

@@ -46,6 +46,7 @@ import { Settings, type SettingsTarget } from '@/features/settings/Settings';
 import { AssistantPicker } from '@/features/agents/assistants';
 import { usePreferences } from '@/services/rendererPreferences';
 import { Sidebar } from '@/app/shell/Sidebar';
+import { useToast } from '@/app/shell/toast-context';
 import type { DesktopPage } from '@/app/shell/NavigationRail';
 import { SchedulePage } from '@/features/scheduled-tasks/components/schedule-dialog';
 import { useSchedules } from '@/features/scheduled-tasks/schedules';
@@ -170,7 +171,7 @@ export function Desktop() {
   const [browserRequest, openBrowserPage] = useState<{ sessionId: string; target: BrowserOpenTarget }>();
   const [recordingRequest, openRecordingReview] = useState<{ workspace?: string; revision: RecordingOpenedRevision }>();
   const [failed, fail] = useState(false);
-  const [notice, setNotice] = useState('');
+  const showToast = useToast();
   const [composerFeedback, setComposerFeedback] = useState<{ sessionId: string; text: string }>();
   const [failedEdit, setFailedEdit] = useState<{ sessionId: string; text: string; worktree?: true }>();
   const [waiting, setWaiting] = useState(false);
@@ -210,17 +211,16 @@ export function Desktop() {
     if (pending.current) return;
     pending.current = true;
     deliveryOpenGeneration.current++;
-    setNotice('');
     setWaiting(true);
     try {
       await action();
     } catch {
-      setNotice(failure);
+      showToast(failure, 'warning');
     } finally {
       pending.current = false;
       setWaiting(false);
     }
-  }, [t.failed]);
+  }, [showToast, t.failed]);
 
   const restoreDraft = useCallback((message: NonNullable<typeof queued>) => {
     setDrafts(current => ({
@@ -244,7 +244,7 @@ export function Desktop() {
     if (same && state.status === Status.Running && state.runId === queued.runId) return;
     if (!same || state.status !== Status.Ready || state.settledRunId !== queued.runId || state.outcome !== 'completed') {
       withdraw();
-      setNotice(t.held);
+      showToast(t.held, 'warning');
       return;
     }
     if (waiting || pending.current) return;
@@ -258,14 +258,14 @@ export function Desktop() {
         if (await api.send(queued.text, queued.sessionId, tokens, queued.runId) === SendReceipt.InvalidAttachments) {
           unused = true;
           restoreDraft(queued);
-          setNotice(attachmentError());
+          showToast(attachmentError(), 'error');
         }
       } finally {
         // A missing receipt cannot distinguish rejection from acceptance.
         if (!unused) await Promise.allSettled(tokens.map(token => api.detach(token)));
       }
     }, t.unknown);
-  }, [queued, state, waiting, perform, t.unknown, t.held, withdraw, restoreDraft, api]);
+  }, [queued, state, waiting, perform, showToast, t.unknown, t.held, withdraw, restoreDraft, api]);
 
   useEffect(() => {
     const unsubscribe = api.subscribe(update);
@@ -436,7 +436,6 @@ export function Desktop() {
     ? worktreeSelection.action : undefined;
   function chooseWorktree(action?: WorktreeAction) {
     if (pending.current || !newConversation || (action && action.workspace !== workspacePath)) return;
-    setNotice('');
     setWorktreeSelection(action ? { sessionId, action } : undefined);
   }
   const workspaceName = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) || workspacePath;
@@ -466,11 +465,11 @@ export function Desktop() {
       let unused = false;
       try {
         const receipt = await api.steer(queuedHere.text, queuedHere.sessionId, queuedHere.runId, tokens);
-        if (receipt === SteerReceipt.Accepted) setNotice(t.steerAccepted);
+        if (receipt === SteerReceipt.Accepted) showToast(t.steerAccepted, 'success');
         else {
           unused = true;
           restoreDraft(queuedHere);
-          setNotice(receipt === SteerReceipt.InvalidAttachments ? attachmentError() : t.steerUnavailable);
+          showToast(receipt === SteerReceipt.InvalidAttachments ? attachmentError() : t.steerUnavailable, 'warning');
         }
       } finally {
         if (!unused) await Promise.allSettled(tokens.map(token => api.detach(token)));
@@ -530,20 +529,20 @@ export function Desktop() {
             if (result.status === 'notSent') refreshWorktrees(count => count + 1);
             const message = result.status === 'invalidAttachments' ? attachmentError() :
               t.worktreeNotSent + ' ' + worktreeMessages[language][result.problem ?? 'unavailable'];
-            setNotice(result.model.workspace === workspacePath ? message : message + ' ' + t.worktreeDraftLocation);
+            showToast(result.model.workspace === workspacePath ? message : message + ' ' + t.worktreeDraftLocation, 'warning');
             return;
           }
           setWorktreeSelection(current => current?.sessionId === sessionId ? undefined : current);
           if (!result || result.status === 'unknown') {
             if (draft.trim()) setFailedEdit({ sessionId: result?.sessionId || sessionId, text: draft, worktree: true });
-            setNotice(t.worktreeUnknown);
+            showToast(t.worktreeUnknown, 'warning');
             if (!result) void Promise.allSettled(tokens.map(token => api.detach(token)));
           }
         } finally {
           setStartingWorktree(false);
         }
       } else if (await api.send(text, sessionId, files.map(file => file.token)) === SendReceipt.InvalidAttachments) {
-        setNotice(attachmentError());
+        showToast(attachmentError(), 'error');
         return;
       }
       if (files.length) setFileDrafts(current => ({ ...current, [sessionId]: [] }));
@@ -611,7 +610,7 @@ export function Desktop() {
       }
       setModel(next);
       if (typeof selection === 'object' && next.workspace !== selection.recent)
-        setNotice(t.missingFolder);
+        showToast(t.missingFolder, 'warning');
     });
   }
   function selectWorkspace(anchor: HTMLButtonElement) {
@@ -641,13 +640,12 @@ export function Desktop() {
     const generation = ++deliveryOpenGeneration.current;
     if (!review && browserRecordingReference(path)) {
       if (!sessionId || (!messageId && !workspacePath)) return;
-      setNotice('');
       void api.browser.openRecordingRevision(sessionId, path, messageId).catch(() => null).then(revision => {
         if (generation !== deliveryOpenGeneration.current) return;
         if (revision) {
           openRecordingReview({ workspace: workspacePath, revision });
           showWorkspace(true);
-        } else if (revision === null) setNotice(t.recordingUnavailable);
+        } else if (revision === null) showToast(t.recordingUnavailable, 'warning');
       });
       return;
     }
@@ -655,7 +653,7 @@ export function Desktop() {
     if (!review && filePreviewKind(path) === 'html') {
       if (externalHtmlAction)
         void api.files.open(workspacePath, path, externalHtmlAction, navigationSuffix).catch(() => false)
-          .then(ok => { if (!ok) setNotice(t.failed); });
+          .then(ok => { if (!ok) showToast(t.failed, 'error'); });
       else showEmbeddedPage({ workspace: workspacePath, localHtml: path, navigationSuffix });
       return;
     }
@@ -669,7 +667,7 @@ export function Desktop() {
       if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
       else {
         const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
-        void external(web).catch(() => false).then(ok => { if (!ok) setNotice(t.failed); });
+        void external(web).catch(() => false).then(ok => { if (!ok) showToast(t.failed, 'error'); });
       }
       return;
     }
@@ -682,7 +680,6 @@ export function Desktop() {
   async function openDeliveryFile(path: string) {
     if (!workspacePath || !sessionId) return;
     const generation = ++deliveryOpenGeneration.current;
-    setNotice('');
     const kind = filePreviewKind(path);
     const externalAction = kind === 'html' ? externalHtmlAction : undefined;
     if (!externalAction) {
@@ -698,7 +695,7 @@ export function Desktop() {
         const preview = await api.files.preview(workspacePath, path).catch(() => null);
         if (generation !== deliveryOpenGeneration.current) return;
         if (!preview) {
-          setNotice(t.failed);
+          showToast(t.failed, 'error');
           return;
         }
         if (preview.type !== 'binary' && preview.type !== 'large' && preview.type !== 'invalid-text') {
@@ -708,7 +705,7 @@ export function Desktop() {
       }
     }
     const opened = await api.files.open(workspacePath, path, externalAction ?? 'default').catch(() => false);
-    if (!opened && generation === deliveryOpenGeneration.current) setNotice(t.failed);
+    if (!opened && generation === deliveryOpenGeneration.current) showToast(t.failed, 'error');
   }
 
   function hideWorkspace() {
@@ -723,7 +720,7 @@ export function Desktop() {
   }
 
   async function openWorkspaceFolder(path: string) {
-    if (!await api.files.open(path, '', 'reveal').catch(() => false)) setNotice(t.openFolderFailed);
+    if (!await api.files.open(path, '', 'reveal').catch(() => false)) showToast(t.openFolderFailed, 'error');
   }
 
   function removeChats(ids: string[]) {
@@ -752,7 +749,7 @@ export function Desktop() {
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
       navigationLocked={state.continuingSubtask || (locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting))}
-      folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
+      folder={model.workspace} onDelete={removeChats}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {
@@ -767,7 +764,6 @@ export function Desktop() {
         revealBuiltinPlugins(false);
         setPluginReference(undefined);
         setPage(next);
-        setNotice('');
       }}
       onSettings={() => showSettings('general')}
       onNew={() => changeSession(() => api.newSession(sessionId))}
@@ -776,7 +772,6 @@ export function Desktop() {
         if (id === sessionId) locate(target);
         else changeSession(async () => { await api.select(sessionId, id); locate(target); });
       }} />
-    {notice && <button className="notice" onClick={() => setNotice('')} role="status">{notice}</button>}
     {plugins && <Catalog key={pluginReference?.id} model={model} state={state} waiting={waiting} showBuiltins={showBuiltinPlugins}
       computer={computer} webSearch={webSearch} reference={pluginReference} onReturn={returnToChat}
       onModelSettings={() => showSettings('model')} />}

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { normalizeProxy, type ProxyConfig, type ProxyScope } from '@shared/network/proxy.js';
 import { BrowserSettingsSelect } from '@/features/settings/browser/browser-settings-controls';
 import { i18nService } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 
 const labels = {
   zh: {
@@ -58,11 +59,12 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
   scope: ProxyScope; active: boolean; busy: boolean; lock(value: boolean): void; edit(value: boolean): void;
 }) {
   const t = labels[i18nService.getLanguage()];
+  const showToast = useToast();
   const browser = scope === 'browser';
   const id = browser ? 'browser-proxy' : 'app-proxy';
   const [stored, setStored] = useState<ProxyConfig>();
   const [draft, setDraft] = useState<ProxyConfig>();
-  const [feedback, report] = useState<'invalid' | 'required' | 'unavailable' | 'error' | 'saved'>();
+  const [feedback, report] = useState<'invalid' | 'required' | 'unavailable' | 'error'>();
   useEffect(() => {
     if (!active || stored) return;
     let current = true;
@@ -93,7 +95,7 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
     try {
       setStored((await window.harness.proxy(scope, input))[scope]);
       change();
-      report('saved');
+      showToast(t.saved, 'success');
     } catch {
       report('error');
     } finally {
@@ -152,7 +154,7 @@ export function ProxySettings({ scope, active, busy, lock, edit }: {
       </div>
     </div>}
     <div className={browser ? 'browser-proxy-actions' : row}>
-      <div>{feedback ? <p id={id + '-' + feedback} role={feedback === 'saved' ? 'status' : 'alert'}>{t[feedback]}</p>
+      <div>{feedback ? <p id={id + '-' + feedback} role="alert">{t[feedback]}</p>
         : busy && <p>{t.busy}</p>}</div>
       <div className="assistant-actions">
         {draft && <button type="button" disabled={busy} onClick={() => change()}>{t.cancel}</button>}

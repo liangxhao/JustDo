@@ -61,7 +61,7 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
     try { q('#storage-copy').click(); return path; }
     finally { clipboard.writeText = write; }
   })()`);
-  await check('data directory copies to clipboard', "q('.storage-path-row [role=status]')?.textContent.includes('已复制')");
+  await check('data directory copies to clipboard', "q('#model-settings .app-toast [role=status]')?.textContent.includes('已复制')");
   assert.equal(copied, directory);
   assert.ok(await run<boolean>('window.harness.application.openDirectory()'));
   assert.equal(await run(`Array.from(document.querySelectorAll('.storage-breakdown [data-bytes]'))
@@ -82,7 +82,7 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
     await click('#storage-export');
     await click('#session-export-dialog input[value=markdown]');
     await click('#session-export-dialog button[type=submit]');
-    await check('export selected session', "q('#storage-export:enabled') && q('#storage-exported')");
+    await check('export selected session', "q('#storage-export:enabled') && q('#model-settings .app-toast [role=status]')?.textContent === '已导出对话。'");
   }
   await capture('desktop-settings-storage.png');
   await click('#settings-help');

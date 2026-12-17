@@ -186,8 +186,21 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     await run(`q('${other}').focus()`);
     await press('F10');
     await click('#copy-session-id');
-    await check('copy exact native ID on the inactive conversation', "q('.notice')?.textContent === '主会话 ID 已复制'");
+    const copiedNotice = "q('.app-toast:popover-open[data-tone=success] [role=status]')?.textContent === '主会话 ID 已复制'";
+    await check('copy exact native ID on the inactive conversation', copiedNotice);
     assert.equal(copiedText, original);
+    await check('decorative notification space passes clicks through', `(() => {
+      const { left, top, height } = q('.app-toast').getBoundingClientRect();
+      return !document.elementFromPoint(left + 5, top + height / 2)?.closest('.app-toast');
+    })()`);
+    await capture('desktop-session-id-notification.png');
+    await click('.app-toast-close[aria-label="关闭提醒"]');
+    await check('copy notification can be dismissed', "!q('.app-toast')");
+    await run(`q('${other}').focus()`);
+    await press('F10');
+    await click('#copy-session-id');
+    await check('repeated copy opens a fresh notification', copiedNotice);
+    await check('copy notification expires automatically', "!q('.app-toast')");
     const idCopy = `window.harness.copySessionId('${selected}', 'missing-session')`;
     assert.equal(await run(idCopy + '.then(() => true, () => false)'), false);
     assert.equal(copiedText, original);
@@ -198,7 +211,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       ${fact('#session-diagnostics-summary', '最近记录的轮次')}?.includes('已完成')
     `, async () => {
       await click('#copy-session-inspection');
-      await check('copy diagnostic summary', "q('#session-diagnostics-dialog [role=status]')?.textContent === '已复制'");
+      await check('copy diagnostic summary', "q('#session-diagnostics-dialog .app-toast:popover-open [role=status]')?.textContent === '已复制'");
+      await click('#session-diagnostics-dialog .app-toast-close');
+      await check('dismissing a notification keeps the dialog open', "q('#session-diagnostics-dialog:modal') && !q('.app-toast')");
       const summary = JSON.parse(copiedText);
       assert.equal(summary.sessionId, original);
       assert.equal(summary.inputs, userMessages);
@@ -211,7 +226,7 @@ export async function verifyManagement({ run, click, check, send, reply, restart
       };
       try {
         await click('#export-session-log');
-        await check('save native runtime log', "q('#session-diagnostics-dialog [role=status]')?.textContent === '诊断日志已导出'");
+        await check('save native runtime log', "q('#session-diagnostics-dialog .app-toast [role=status]')?.textContent === '诊断日志已导出'");
         const contents = readFileSync(destination, 'utf8');
         const { events, ...log } = JSON.parse(contents);
         assert.equal(log.sessionId, original);
@@ -226,6 +241,9 @@ export async function verifyManagement({ run, click, check, send, reply, restart
         dialog.showSaveDialog = originalPicker;
       }
     });
+    await check('closing session diagnostics keeps its latest notification visible',
+      "q('body > .app-toast:popover-open [role=status]')?.textContent === '诊断日志已导出'");
+    await click('.app-toast-close');
   } finally {
     clipboard.writeText = originalClipboardWrite;
   }
@@ -728,10 +746,11 @@ export async function verifyManagement({ run, click, check, send, reply, restart
     try {
       const openFolder = '.plugin-hub-detail[open] .open-extension-folder';
       await click(openFolder);
-      await check('system folder errors appear in extension details', "q('.plugin-hub-detail[open] [role=alert]')");
+      await check('system folder errors appear in extension details', "q('.plugin-hub-detail[open] .app-toast [role=alert]')");
+      await click('.plugin-hub-detail[open] .app-toast-close');
       await click(openFolder);
-      await check('successful folder retry clears the error',
-        `q('${openFolder}:enabled') && !q('.plugin-hub-detail[open] [role=alert]')`);
+      await check('successful folder retry finishes without an error',
+        `q('${openFolder}:enabled') && !q('.plugin-hub-detail[open] .app-toast [role=alert]')`);
       const installedFolder = resolve(plugins, 'plugin-' + bundle.id);
       assert.deepEqual(openedFolders, [installedFolder, installedFolder]);
     } finally {

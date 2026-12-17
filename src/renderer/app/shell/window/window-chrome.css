@@ -32,7 +32,6 @@
   border-radius: 0 0 12px 12px;
 }
 .window-shell-content > .desktop:has(#session-list) > .workbench { margin-inline-start: 0; }
-.window-shell-content > .desktop > .notice { top: calc(14px + var(--window-chrome-height)); }
 
 .window-chrome {
   padding: var(--window-chrome-inset) var(--window-chrome-inset) 0 0;

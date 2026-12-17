@@ -5,6 +5,7 @@ import { MAX_OUTBOUND_TARGET, normalizeOutboundTarget } from '@shared/network/ou
 import { isWebFetchMode, maxWebSearchApiKeyLength, normalizeWebSearchApiKey, WebFetchMode, type WebSearchEndpoints,
   type WebSearchSettings } from '@shared/plugins/web-search.js';
 import { useLanguage } from '@/services/i18n';
+import { useToast } from '@/app/shell/toast-context';
 import type { WebSearchSettingsControl } from './useWebSearchSettings';
 import './web-search-settings.css';
 
@@ -53,9 +54,9 @@ export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
   busy: boolean; footer?: HTMLElement | null; editing(value: boolean): void; control: WebSearchSettingsControl;
 }) {
   const t = copy[useLanguage()];
+  const showToast = useToast();
   const { settings: saved, saving, loadFailed, retry, save: saveSettings } = control;
   const [edits, setEdits] = useState<Draft>();
-  const [status, setStatus] = useState<'saved' | 'failed'>();
   const firstField = useRef<HTMLSelectElement>(null);
   const savedDraft = saved && draftFrom(saved);
   const draft = edits ?? savedDraft;
@@ -75,12 +76,10 @@ export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
   const disabled = busy || saving;
   const invalid = fields.some(key => endpoints[key] === undefined);
   const invalidKey = fields.some(key => draft[key].mode === WebFetchMode.Service && normalizeWebSearchApiKey(draft[key].apiKey) === undefined);
-  const update = (next?: Draft) => { setEdits(next); setStatus(undefined); };
   async function save(value: Draft) {
     if (!dirty || disabled || invalid || invalidKey) return;
     const updateKey = ({ mode, apiKey, clearKey }: EndpointDraft) =>
       mode === WebFetchMode.Service ? (clearKey ? '' : apiKey.trim() || undefined) : undefined;
-    setStatus(undefined);
     try {
       await saveSettings({
         searchEndpoint: value.searchEndpoint.mode === WebFetchMode.Service ? value.searchEndpoint.url : '',
@@ -90,14 +89,14 @@ export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
         fetchApiKey: updateKey(value.fetchEndpoint),
       });
       setEdits(undefined);
-      setStatus('saved');
+      showToast(t.saved, 'success');
     } catch {
-      setStatus('failed');
+      showToast(t.failed, 'error');
     }
   }
 
   const actions = <div className="language-model-footer">
-    <button type="button" disabled={!edits || saving} onClick={() => update()}>{t.cancel}</button>
+    <button type="button" disabled={!edits || saving} onClick={() => setEdits(undefined)}>{t.cancel}</button>
     <button id="save-web-search-settings" type="submit" form="web-search-settings" disabled={!dirty || disabled || invalid || invalidKey}
       aria-busy={saving}>
       {saving ? t.saving : t.save}
@@ -122,7 +121,7 @@ export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
               onChange={event => {
                 const next = event.currentTarget.value;
                 if (isWebFetchMode(next) && (!search || next !== WebFetchMode.Direct))
-                  update({ ...draft, [key]: editableEndpoint(url, next) });
+                  setEdits({ ...draft, [key]: editableEndpoint(url, next) });
               }}>
               <option value={WebFetchMode.Off}>{t.disabled}</option>
               {!search && <option value={WebFetchMode.Direct}>{t.direct}</option>}
@@ -132,26 +131,24 @@ export function WebSearchSettingsPanel({ busy, footer, editing, control }: {
           {service && <div className="settings-row">
             <label htmlFor={id + '-endpoint'}>{t.address}</label>
             <input id={id + '-endpoint'} type="url" maxLength={MAX_OUTBOUND_TARGET} value={url} disabled={disabled} required
-              onChange={event => update({ ...draft, [key]: editableEndpoint(event.currentTarget.value, mode) })} />
+              onChange={event => setEdits({ ...draft, [key]: editableEndpoint(event.currentTarget.value, mode) })} />
           </div>}
           {service && <div className="settings-row">
             <label htmlFor={id + '-key'}>{t.apiKey}</label>
             <input id={id + '-key'} type="password" autoComplete="new-password" maxLength={maxWebSearchApiKeyLength}
               value={apiKey} disabled={disabled || clearKey} placeholder={hasKey ? t.keepKey : t.optionalKey}
-              onChange={event => update({ ...draft, [key]: { ...draft[key], apiKey: event.currentTarget.value } })} />
+              onChange={event => setEdits({ ...draft, [key]: { ...draft[key], apiKey: event.currentTarget.value } })} />
           </div>}
           {service && hasKey && <div className="settings-row">
             <label htmlFor={id + '-clear-key'}>{t.clearKey}</label>
             <input id={id + '-clear-key'} type="checkbox" role="switch" className="pref-switch" checked={clearKey} disabled={disabled}
-              onChange={event => update({ ...draft, [key]: { ...draft[key], apiKey: '', clearKey: event.currentTarget.checked } })} />
+              onChange={event => setEdits({ ...draft, [key]: { ...draft[key], apiKey: '', clearKey: event.currentTarget.checked } })} />
           </div>}
         </section>;
       })}
       {dirty && invalid && <p>{t.invalid}</p>}
       {dirty && invalidKey && <p>{t.invalidKey}</p>}
       {busy && <p role="status">{t.busy}</p>}
-      {status === 'saved' && <p role="status">{t.saved}</p>}
-      {status === 'failed' && <p role="alert">{t.failed}</p>}
     </form>
     {footer ? createPortal(actions, footer) : actions}
   </>;

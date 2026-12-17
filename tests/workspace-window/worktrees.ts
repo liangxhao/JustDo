@@ -54,13 +54,14 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
     await check('composer is ready after changing worktree visibility', "q('#prompt:enabled')");
   }
   async function sendFirst(text: string) {
+    await run("q('.app-toast-close')?.click()");
     await run(`input('#prompt', ${JSON.stringify(text)})`);
     await check('first message is ready to send', "q('#send button:enabled')");
     await click('#send button');
   }
   async function waitForFirstReply(text: string) {
     await check('first message reaches the model in the selected checkout', `await (async () => {
-      const notice = q('.notice[role=status]')?.textContent;
+      const notice = q('.app-toast [role=alert]')?.textContent;
       if (notice) throw new Error(notice);
       if (!q('#prompt:enabled')) return false;
       const current = await window.harness.state();
@@ -192,7 +193,7 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
     await sendFirst(firstPrompt);
     await check('an unavailable worktree root keeps the message in the original draft', `
       q('#prompt:enabled')?.value === ${JSON.stringify(firstPrompt)} &&
-      q('.notice[role=status]')?.textContent.includes('工作树存放位置不可用') &&
+      q('.app-toast [role=alert]')?.textContent.includes('工作树存放位置不可用') &&
       (await window.harness.state()).sessionId === ${JSON.stringify(firstDraft)} &&
       !(await window.harness.state()).messages.length
     `);
@@ -266,7 +267,7 @@ export async function verifyWorktrees({ run, click, check, capture, directory }:
   await check('a moved worktree keeps the original draft and attachment without sending', `
     q('#prompt:enabled')?.value === ${JSON.stringify(secondPrompt)} &&
     q('[data-attachments=draft]')?.textContent.includes(${JSON.stringify(noteName)}) &&
-    q('.notice[role=status]')?.textContent.includes('首条消息未发送') && (await window.harness.modelInfo()).workspace === ${JSON.stringify(folder)} &&
+    q('.app-toast [role=alert]')?.textContent.includes('首条消息未发送') && (await window.harness.modelInfo()).workspace === ${JSON.stringify(folder)} &&
     (await window.harness.state()).sessionId === ${JSON.stringify(secondDraft)} && !(await window.harness.state()).messages.length`);
   await pickExisting();
   await sendFirst(secondPrompt);
