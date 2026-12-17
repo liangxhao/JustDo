@@ -1,4 +1,5 @@
 .room > header { position: relative; }
+#chat-summary-slot { display: contents; }
 .session-summary-anchor { display: flex; }
 #chat-summary-toggle[aria-expanded=true] { color: var(--primary); }
 .session-summary {

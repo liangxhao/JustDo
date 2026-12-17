@@ -213,8 +213,8 @@ export function Conversation({ state, onHistory, canFork = false, historyWaiting
   const follow = useRef(true);
   const navigating = useRef(false);
   const [away, setAway] = useState(false);
-  const [chatActions, setChatActions] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => { if (main) setChatActions(document.getElementById('chat-actions')); }, [main]);
+  const [summaryTarget, setSummaryTarget] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => { if (main) setSummaryTarget(document.getElementById('chat-summary-slot')); }, [main]);
   const [expanded, expand] = useState(false);
   const [query, search] = useState('');
   const beforeSearch = useRef(0);
@@ -277,7 +277,7 @@ export function Conversation({ state, onHistory, canFork = false, historyWaiting
           navigating.current = true;
           follow.current = false;
         }} />}
-      {main && !searching && onSummary && <SessionSummary target={chatActions} state={state}
+      {main && !searching && onSummary && <SessionSummary target={summaryTarget} state={state}
         workspace={workspace} onOpenTab={onSummary.openTab} onOpenFile={onSummary.openFile} />}
       {main && <ChatActions view={view} jump={jump} expanded={expanded} toggle={() => expand(!expanded)}
         query={query} hasProcess={hasProcess} change={text => {

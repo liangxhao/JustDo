@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AdjustmentsHorizontalIcon, CheckCircleIcon, ClockIcon, LinkIcon, MinusCircleIcon, XMarkIcon,
+  CheckCircleIcon, ClockIcon, LinkIcon, ListBulletIcon, MinusCircleIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 
 import { useLanguage } from '@/services/i18n';
@@ -135,7 +135,7 @@ export function SessionSummary({ target, state, workspace, onOpenTab, onOpenFile
   return createPortal(<div className="session-summary-anchor" ref={container}>
     <button ref={trigger} id="chat-summary-toggle" type="button" title={t.summary} aria-label={t.summary}
       aria-haspopup="dialog" aria-expanded={visible} aria-controls={visible ? 'chat-summary' : undefined}
-      onClick={() => setVisible(current => !current)}><AdjustmentsHorizontalIcon aria-hidden="true" /></button>
+      onClick={() => setVisible(current => !current)}><ListBulletIcon aria-hidden="true" /></button>
     {visible && <aside ref={panel} id="chat-summary" className="session-summary" aria-labelledby="chat-summary-title"
       role="dialog" tabIndex={-1}>
       <div className="session-summary-header">

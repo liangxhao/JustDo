@@ -71,7 +71,7 @@ const labels = {
     steerAccepted: '引导已接纳。',
     steerUnavailable: '当前还不能引导新步骤，消息已退回草稿。',
     steerUnknown: '无法确认引导是否已接纳，请先查看本轮记录。',
-    newChat: '新对话', workspace: '工作区', plugins: '插件',
+    newChat: '新对话', openSidebar: '打开侧边栏', plugins: '插件',
     selectFolder: '选择工作目录', changeFolder: '更改工作目录', openFolder: '打开文件夹', openFolderFailed: '打开文件夹失败。',
     missingFolder: '该文件夹已不可用，工作目录未切换。',
     worktreeStarting: '正在准备工作树…',
@@ -106,7 +106,7 @@ const labels = {
     steerAccepted: 'Steering accepted.',
     steerUnavailable: 'Steering is unavailable at this point. The message is back in your draft.',
     steerUnknown: 'Could not confirm whether steering was accepted. Check this turn before sending again.',
-    newChat: 'New chat', workspace: 'Workspace', plugins: 'Plugins',
+    newChat: 'New chat', openSidebar: 'Open sidebar', plugins: 'Plugins',
     selectFolder: 'Choose working directory', changeFolder: 'Change working directory',
     openFolder: 'Open folder', openFolderFailed: 'Failed to open folder.',
     missingFolder: 'This folder is no longer available. The working directory did not change.',
@@ -898,8 +898,9 @@ export function Desktop() {
           </button>}
           {messages.length > 0 && <div id="chat-actions" />}
           {!!state.jobs?.length && <BackgroundJobs sessionId={sessionId} jobs={state.jobs} />}
+          {messages.length > 0 && <div id="chat-summary-slot" />}
           {!workspace && <button type="button" ref={workspaceToggle} data-testid="toggle-workspace"
-            aria-controls="right-workspace" aria-expanded={false} aria-label={t.workspace} title={t.workspace}
+            aria-controls="right-workspace" aria-expanded={false} aria-label={t.openSidebar} title={t.openSidebar}
             onClick={event => {
               const moveFocus = document.activeElement === event.currentTarget;
               showWorkspace(true);
