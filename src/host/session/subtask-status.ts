@@ -3,21 +3,20 @@ import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store';
 import type { SubagentRunId } from '@deepseek-ai/dsh-subagent';
 
-import { SessionSubtaskStatus } from '../../shared/protocol.js';
+import { type SessionSubtaskOutcome, SessionSubtaskStatus } from '../../shared/protocol.js';
 
 const terminalStatuses = [
   SessionSubtaskStatus.Completed, SessionSubtaskStatus.Stopped, SessionSubtaskStatus.Failed, SessionSubtaskStatus.Unknown,
 ] as const;
-type TerminalSubtaskStatus = typeof terminalStatuses[number];
 const settlementEvent = 'plugin:subtasks/settled';
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface PluginRecordMap {
-    [settlementEvent]: { id: SessionId; status: TerminalSubtaskStatus };
+    [settlementEvent]: { id: SessionId; status: SessionSubtaskOutcome };
   }
 }
 
-function terminalSubtaskStatus(reason: string): TerminalSubtaskStatus {
+export function terminalSubtaskStatus(reason: string | undefined): SessionSubtaskOutcome {
   switch (reason) {
     case 'completed': return SessionSubtaskStatus.Completed;
     case 'aborted': return SessionSubtaskStatus.Stopped;
@@ -53,13 +52,13 @@ export function trackSubtasks(ctx: Context,
 }
 
 export function readSubtaskStatuses(events: readonly SessionEvent[]) {
-  const statuses = new Map<SessionId, TerminalSubtaskStatus>();
+  const statuses = new Map<SessionId, SessionSubtaskOutcome>();
   for (const event of events) {
     const record = pluginRecordOf(event);
     if (record?.type !== settlementEvent || !record.data || typeof record.data !== 'object') continue;
     const { id, status } = record.data as { id?: unknown; status?: unknown };
     if (typeof id === 'string' && terminalStatuses.some(allowed => allowed === status))
-      statuses.set(SessionId(id), status as TerminalSubtaskStatus);
+      statuses.set(SessionId(id), status as SessionSubtaskOutcome);
   }
   return statuses;
 }

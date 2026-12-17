@@ -319,6 +319,7 @@ export class MessageProjection {
       this.citedInputs.delete(event.data.id);
       if (input.text || input.attachments) this.rows.push({
         id: event.data.id, role: 'user', ...input, timestamp: event.time,
+        ...(delegated && { delegated: true as const }),
         steering: this.steering.has(event.data.id) ? true : undefined,
       });
     } else if (event.type === 'agent/inbox/spliced') {

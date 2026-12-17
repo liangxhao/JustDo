@@ -118,13 +118,15 @@ export const SessionSubtaskStatus = {
   Pending: 'pending', Running: 'running', Completed: 'completed', Failed: 'failed', Stopped: 'stopped', Unknown: 'unknown',
 } as const;
 export type SessionSubtaskStatus = typeof SessionSubtaskStatus[keyof typeof SessionSubtaskStatus];
+export type SessionSubtaskOutcome = Exclude<SessionSubtaskStatus, typeof SessionSubtaskStatus.Pending | typeof SessionSubtaskStatus.Running>;
 export interface SessionSubtask {
   id: string;
   label: string;
   status: SessionSubtaskStatus;
+  continuable?: true;
 }
 
-export type SubtaskConversation = Pick<SessionView, 'messages' | 'runId'>;
+export type SubtaskConversation = Pick<SessionView, 'messages' | 'runId'> & { activationId?: string };
 
 export interface SubtaskViewUpdate {
   subtaskWatchId: string;
@@ -136,10 +138,14 @@ export interface SubtaskViewUpdate {
 export const SubtaskWatchAction = { Open: 'open', Close: 'close' } as const;
 export type SubtaskWatch = { sessionId: string; watchId: string } & (
   { action: typeof SubtaskWatchAction.Open; childId: string } | { action: typeof SubtaskWatchAction.Close });
+export const SubtaskAction = { Send: 'send', Stop: 'stop' } as const;
+export type SubtaskControl = { sessionId: string; childId: string; watchId: string } & (
+  { action: typeof SubtaskAction.Send; text: string } | { action: typeof SubtaskAction.Stop; activationId: string });
 
 export interface SessionView {
   taskProgress?: readonly TaskProgressItem[];
   subtasks?: readonly SessionSubtask[];
+  continuingSubtask?: true;
   canSwitchSession?: boolean;
   preset?: import('./cowork/presets.js').PresetSessionView;
   goalPauseAvailable?: boolean;
@@ -172,6 +178,8 @@ export interface SessionView {
     id: string;
     role: 'user' | 'assistant' | 'thinking' | 'tool';
     text: string;
+    delegated?: true;
+    subtaskNotice?: SessionSubtaskOutcome;
     model?: string;
     canFork?: true;
     canEdit?: true;
@@ -380,6 +388,7 @@ export type Command =
   | { type: 'manage'; sessionId: string; targetId: string; action: SessionAction; language: 'zh' | 'en' }
   | { type: 'search'; sessionId: string; query: string }
   | ({ type: 'subtaskView' } & SubtaskWatch)
+  | ({ type: 'subtaskControl' } & SubtaskControl)
   | { type: 'usage'; sessionId: string; days: import('./app/application-settings.js').UsageDays }
   | { type: 'diagnostics'; sessionId: string; targetId: string; includeLog: boolean }
   | { type: 'export'; sessionId: string; targetId: string; language: 'zh' | 'en'; format?: import('./cowork/session-export.js').SessionExportFormat }
@@ -467,6 +476,7 @@ export const Channel = {
   Manage: 'harness:manage',
   Search: 'harness:search',
   SubtaskView: 'harness:subtask-view',
+  SubtaskControl: 'harness:subtask-control',
   SubtaskUpdate: 'harness:subtask-update',
   Diagnostics: 'harness:session-diagnostics',
   Export: 'harness:export',

@@ -58,3 +58,4 @@
 .subtask-placeholder > svg { width: 28px; }
 .subtask-placeholder p { margin: 0; }
 .subtask-messages { flex: 1; min-height: 0; }
+.subtask-composer.composer { flex: none; width: calc(100% - 24px); margin: auto auto 12px; }

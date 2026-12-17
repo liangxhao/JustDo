@@ -66,8 +66,9 @@
   white-space: nowrap;
 }
 .session-summary-task-icons { display: flex; flex: none; gap: 4px; }
-.session-summary-counts { display: flex; flex: 1; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.session-summary-counts { flex: 1; font-size: 12px; font-variant-numeric: tabular-nums; }
 .session-summary-counts > span { white-space: nowrap; }
+.session-summary-count-separator { color: var(--text-secondary); }
 .room > header .session-summary-view-all {
   margin-top: 4px;
   padding-block: 4px;

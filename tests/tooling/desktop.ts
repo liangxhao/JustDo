@@ -117,6 +117,7 @@ async function provider(win: BrowserWindow) {
   const burst = pause();
   const childTool = pause();
   const child = pause();
+  const childFollowup = pause();
   const delayedTitle = pause();
   const supersededTitle = pause();
   const titleRequests: string[] = [];
@@ -277,6 +278,21 @@ async function provider(win: BrowserWindow) {
       assert.ok(tools.includes('subagent'));
       fileCall = 'call_' + id;
       tool('subagent', { description: '核对交付件', prompt: '执行验收子任务' });
+    } else if (messageText(body.messages.findLast((message: { role: string }) => message.role === 'user')?.content)
+        .includes('Background subagent')) {
+      emit({ content: '主会话已收到子智能体结果' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && userText === '补充核对原记录') {
+      assert.deepEqual(tools.filter(name => name !== 'read_image').toSorted(), ['glob', 'grep', 'read']);
+      assert.match(JSON.stringify(body.messages), /执行验收子任务/u);
+      emit({ reasoning_content: '正在复查原记录' });
+      await childFollowup.wait;
+      emit({ content: '**已补充核对**' });
+      emit({}, 'stop');
+    } else if (last.role === 'user' && userText === '测试停止子智能体') {
+      emit({ reasoning_content: '等待停止子智能体' });
+      // Abort the open response through the actual sidebar Stop control.
+      return;
     } else if (last.role === 'user' && content.includes('执行验收子任务')) {
       assert.deepEqual(tools.filter(name => name !== 'read_image').toSorted(), ['glob', 'grep', 'read']);
       await childTool.wait;
@@ -435,7 +451,8 @@ async function provider(win: BrowserWindow) {
   const origin = 'http://127.0.0.1:' + address.port;
   messageLink = origin + messagePath;
   return {
-    url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child, messageLink,
+    url: origin + '/v1', first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst,
+    childTool, child, childFollowup, messageLink,
     titleRequests, releaseDelayedTitle: delayedTitle.resume, releaseSupersededTitle: supersededTitle.resume,
     webFetchUrl: origin + webFetchPath, webFetchRequests,
     get messageLinkRequests() { return messageLinkRequests; },
@@ -446,7 +463,8 @@ async function provider(win: BrowserWindow) {
     close() {
       delayedTitle.resume();
       supersededTitle.resume();
-      for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup, guidance, guided, burst, childTool, child]) step.resume();
+      for (const step of [first, second, preparing, answering, interleaved, manualSchedule, followup, badFollowup,
+        guidance, guided, burst, childTool, child, childFollowup]) step.resume();
       server.close();
       server.closeAllConnections();
     },
@@ -2066,8 +2084,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         task => task.label === '核对交付件' && task.status === 'running')`);
       if (await run<boolean>("!!q('[data-testid=right-workspace]')")) await click('#panel-hide');
       await click('#chat-summary-toggle');
-      await check('summary shows all headline counts and a native task avatar', `
-        q('#chat-summary-subtask-counts')?.textContent.trim() === '共 1 个 已完成 0 已失败 0' &&
+      await check('summary only shows the nonzero running count and a native task avatar', `
+        q('#chat-summary-subtask-counts')?.textContent.trim() === '1 运行中' &&
         q('#chat-summary-open-subtasks [data-subagent-icon]')`);
       await click('#chat-summary-open-subtasks');
       const childList = '[data-tool=subtasks]';
@@ -2079,11 +2097,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
         q('${childList} li[data-status=running] [data-subagent-icon]')`);
       try {
         await click(`${childList} ${childTitle}`);
-        await check('child opens in a separate read-only tab using the main chat message renderer', `
+        await check('child opens in a separate tab using the shared message renderer and composer', `
           q('[data-panel-tab=subtask][aria-selected=true]') && q('[data-panel-tab=subtasks]') &&
           q('${childDetail} [data-chat-variant=subtask] .chat-group--user')?.textContent.includes('执行验收子任务') &&
           q('${childDetail} .chat-group--user .chat-author')?.textContent === '主会话' &&
-          !q('${childDetail} textarea, ${childDetail} .chat-fork') &&
+          q('${childDetail} .input-box #subtask-prompt.composer-input') && q('#subtask-stop button') &&
+          !q('${childDetail} .chat-fork, #subtask-send') &&
           (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
         await click('[data-panel-tab=subtasks]');
         await check('switching tabs unmounts the live child detail', `!q('${childDetail}')`);
@@ -2112,7 +2131,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(summaryTurns + 3), '已收到工具结果');
       await click('#chat-summary-toggle');
       await check('the summary caps avatars at three and keeps failed tasks in the counts', `
-        q('#chat-summary-subtask-counts')?.textContent.trim() === '共 4 个 已完成 3 已失败 1' &&
+        q('#chat-summary-subtask-counts')?.textContent.trim() === '1 失败、3 完成' &&
         document.querySelectorAll('#chat-summary-open-subtasks [data-subagent-icon]').length === 3`);
       await capture('desktop-summary-subtask-counts.png');
       await click('#chat-summary-open-subtasks');
@@ -2142,9 +2161,47 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('reopened child can expand the original tool result', `
         q('${childDetail} [data-tool-identity] summary strong')?.textContent === 'read' &&
         q('${childDetail} .process-summary__tool-result')?.textContent.includes('备货数量为四件')`);
-      await click('#panel-close');
-      await click('#panel-close');
       assert.equal(model.requests, requestsWithSummary, 'Reopening history must not repeat child execution or file delivery');
+      await run("input('#subtask-prompt', '补充核对原记录')");
+      await click('[data-panel-tab=subtasks]');
+      await click('[data-panel-tab=subtask]');
+      await check('the child draft is retained independently of the main composer', `
+        q('#subtask-prompt')?.value === '补充核对原记录' && q('#prompt')?.value === '' &&
+        q('#subtask-send button:enabled')`);
+      try {
+        await run("q('#subtask-prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+        await check('follow-up resumes the original child and authors the human prompt separately', `
+          [...document.querySelectorAll('${childDetail} .chat-group--user')].at(-1)?.querySelector('.chat-author')?.textContent === 'You' &&
+          q('${childDetail} .chat-group--streaming-thinking [data-thinking-body]')?.textContent.includes('正在复查原记录') &&
+          !root.textContent.includes('补充核对原记录')`);
+        const parent = JSON.stringify(connected.sessionId);
+        await run(`window.harness.manage(${parent}, ${parent}, { type: 'pin', pinned: true })`);
+        await check('pinning the parent leaves the child running', `(await window.harness.state()).sessions?.some(
+          row => row.id === ${parent} && row.pinned) && q('${childDetail} .subtask-header[data-status=running]')`);
+        await run(`window.harness.manage(${parent}, ${parent}, { type: 'pin', pinned: false })`);
+        await click('[data-panel-tab=subtasks]');
+      } finally { model.childFollowup.resume(); }
+      await check('native child settles while hidden and reports to the same main conversation', `
+        q('${childList} li[data-status=completed] ${childTitle}') &&
+        [...root.querySelectorAll('.chat-group--user .chat-author')].at(-1)?.textContent === '子智能体' &&
+        root.textContent.includes('主会话已收到子智能体结果') && q('#send button') &&
+        (await window.harness.state()).sessionId === ${JSON.stringify(connected.sessionId)}`);
+      await click('[data-panel-tab=subtask]');
+      await check('the original child displays the accepted follow-up and its answer on reopen', `
+        [...document.querySelectorAll('${childDetail} .chat-group--assistant strong')].at(-1)?.textContent === '已补充核对' &&
+        q('#subtask-prompt')?.value === ''`);
+      await capture('desktop-subtask-followup.png');
+      await run("input('#subtask-prompt', '测试停止子智能体')");
+      await click('#subtask-send button');
+      await check('stop targets a running follow-up', `
+        q('#subtask-stop button:enabled') && q('${childDetail} .chat-group--streaming-thinking [data-thinking-body]')?.textContent.includes('等待停止子智能体')`);
+      await click('#subtask-stop button');
+      await check('the native terminal confirms the child stop', `
+        q('${childDetail} .subtask-header[data-status=stopped]') && q('#subtask-send button') && q('#send button') &&
+        [...root.querySelectorAll('.chat-group--user')].at(-1)?.textContent.includes('子智能体已停止') &&
+        [...root.querySelectorAll('.chat-group--assistant')].at(-1)?.textContent.includes('主会话已收到子智能体结果')`);
+      await click('#panel-close');
+      await click('#panel-close');
       await verifyAssistantMedia({ run, click, check, send, reply, capture, workspace: folder });
       await verifyWorktrees({ run, click, check, capture, directory });
       const requestsBeforeRestoringWorkspace = model.requests;

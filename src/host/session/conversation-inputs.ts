@@ -1,9 +1,11 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';
+import type { SessionSubtaskOutcome } from '../../shared/protocol.js';
 
 import { attachmentReferences, userContent } from './attachments.js';
+import { terminalSubtaskStatus } from './subtask-status.js';
 
-const automaticSources = new Set<string>(['goal', 'schedule']);
+const automaticSources = new Set<string>(['goal', 'schedule', 'subagent-settled']);
 
 export function recordAutomaticInputs(event: SessionEvent, pending: Set<string>) {
   if (event.type !== 'agent/inbox/spliced' || event.data.target !== 'next-turn') return;
@@ -16,7 +18,10 @@ export function isConversationInput(event: SessionEvent<'user/message'>, pending
   return event.data.source.kind === 'user' || pending.delete(event.data.id);
 }
 
-export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[]) {
+export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[]):
+  ReturnType<typeof userContent> & { subtaskNotice?: SessionSubtaskOutcome } {
+  if (event.data.source.kind === 'subagent-settled')
+    return { text: event.data.source.summary, subtaskNotice: terminalSubtaskStatus(event.data.source.stopReason) };
   const input = userContent(original ?? event.data.content, attachmentReferences(event.data.source));
   if (String(event.data.source.kind) !== 'schedule' || !input.text) return input;
   const prompts: string[] = [];

@@ -18,7 +18,8 @@ import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupM
 import { loadRuntimeSettings } from './ipc/cowork/runtime-settings.js';
 import { type AnswerItem, Channel, type Command, type ExtensionChange, isPermissionMode,
   maxMcpProbeResourceUriLength, type McpProbe, mcpProbeResourceGrantLength, type McpProbeResourceResult, type ModelChange, type Reply, SendReceipt, SessionInspection,
-  type SessionView, Status, SteerReceipt, type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
+  type SessionView, Status, SteerReceipt, SubtaskAction, type SubtaskControl,
+  type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
 import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/theme/presets/appearance-themes.js';
 import type { PreferenceState } from '../shared/app/preferences.js';
@@ -161,6 +162,7 @@ function forward(state: Snapshot) {
   drawioAvailable = drawingAvailable;
   workspaceRun = state.runId;
   pendingExecution = !!(state.runId || state.hasRunningAgentTerminals || state.sessions?.some(row => row.running) ||
+    state.continuingSubtask ||
     state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'));
   if (state.sessionId !== workspaceSession) {
     closeSubtaskView();
@@ -898,6 +900,22 @@ async function connectRenderer() {
     } catch { /* Reclaim this watch if it no longer owns the current view. */ }
     if (subtaskOwner === owner) closeSubtaskView();
     return false;
+  });
+  listen(Channel.SubtaskControl, async payload => {
+    const input = (payload ?? {}) as Partial<SubtaskControl>;
+    const owner = subtaskOwner;
+    if (!owner?.host.connected || owner.host !== host || closing || switching || owner.sessionId !== workspaceSession ||
+        input.sessionId !== owner.sessionId || input.childId !== owner.childId || input.watchId !== owner.watchId) return false;
+    const { host: child, sessionId, childId, watchId } = owner;
+    if (input.action === SubtaskAction.Send && typeof input.text === 'string') {
+      const text = input.text.trim();
+      if (!text) return false;
+      await requestReply(child, { type: 'subtaskControl', sessionId, childId, watchId, action: input.action, text });
+    } else if (input.action === SubtaskAction.Stop && typeof input.activationId === 'string') {
+      await requestReply(child, { type: 'subtaskControl', sessionId, childId, watchId,
+        action: input.action, activationId: input.activationId });
+    } else return false;
+    return true;
   });
   listen(Channel.Diagnostics, async input => {
     const { sessionId, targetId, action } = (input ?? {}) as { sessionId?: string; targetId?: string; action?: unknown };

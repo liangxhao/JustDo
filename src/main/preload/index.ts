@@ -72,6 +72,7 @@ const api: Window['harness'] = {
   manage: (sessionId, targetId, action) => ipcRenderer.invoke(Channel.Manage, { sessionId, targetId, action }),
   search: (sessionId, query) => ipcRenderer.invoke(Channel.Search, { sessionId, query }),
   subtaskView: input => ipcRenderer.invoke(Channel.SubtaskView, input),
+  subtaskControl: input => ipcRenderer.invoke(Channel.SubtaskControl, input),
   watchSubtask(listener) {
     const receive = (_event: Electron.IpcRendererEvent, update: SubtaskViewUpdate) => listener(update);
     ipcRenderer.on(Channel.SubtaskUpdate, receive);

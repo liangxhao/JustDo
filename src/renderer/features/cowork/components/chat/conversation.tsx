@@ -25,6 +25,11 @@ import './chat-navigation.css';
 type Row = Snapshot['messages'][number];
 type Turn = { id: string; user?: Row; rows: Row[] };
 
+const subtaskNotices = {
+  zh: { completed: '子智能体已完成', stopped: '子智能体已停止', failed: '子智能体执行失败', unknown: '子智能体已结束' },
+  en: { completed: 'Subagent finished', stopped: 'Subagent stopped', failed: 'Subagent failed', unknown: 'Subagent ended' },
+};
+
 function turnsOf(messages: Row[]) {
   const turns: Turn[] = [];
   for (const row of messages) {
@@ -38,12 +43,14 @@ function turnsOf(messages: Row[]) {
 
 type HistoryAction = (action: MessageHistoryAction) => Promise<boolean>;
 
-function Attribution({ user, row, speechText, model, branch, userActions, delegated }: {
-  user?: boolean; row: Row; speechText?: string; model?: string; branch?(): void; userActions?: ReactNode; delegated?: boolean;
+function Attribution({ user, row, speechText, model, branch, userActions }: {
+  user?: boolean; row: Row; speechText?: string; model?: string; branch?(): void; userActions?: ReactNode;
 }) {
   const zh = useLanguage() === 'zh';
   const historyLabel = zh ? '从此回复创建分支' : 'Branch from this reply';
-  const author = user ? (delegated ? (zh ? '主会话' : 'Main conversation') : 'You') : model || (zh ? '助手' : 'Assistant');
+  const sender = row.delegated ? (zh ? '主会话' : 'Main conversation') :
+    row.subtaskNotice ? (zh ? '子智能体' : 'Subagent') : 'You';
+  const author = user ? sender : model || (zh ? '助手' : 'Assistant');
   const date = row.timestamp == null ? undefined : new Date(row.timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
   const action = branch && <button type="button" className="chat-fork" title={historyLabel}
@@ -86,7 +93,7 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
 }
 
 const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
-  onOpenDelivery, onDragDelivery, apps, canOpenApp, model, delegated }: {
+  onOpenDelivery, onDragDelivery, apps, canOpenApp, model }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
@@ -97,9 +104,11 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   apps?: Snapshot['apps'];
   canOpenApp: boolean;
   model?: string;
-  delegated: boolean;
 }) {
   const { user, rows } = turn;
+  const language = useLanguage();
+  const notice = user?.subtaskNotice;
+  const userText = notice ? subtaskNotices[language][notice] : user?.text;
   const [editing, setEditing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -142,14 +151,14 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
                   try { return await onHistory({ type: 'edit', messageId: user.id, text }); }
                   finally { setCommitting(false); }
                 }} /> : <>
-                {(user.text || !!user.attachments?.length) && <div className="chat-plain chat-message-bubble">
-                  {user.text && <>
-                    <Markdown className="chat-message-text" text={user.text} userMessage onReference={onReference} />
-                    <CopyButton text={user.text} floating />
+                {(userText || !!user.attachments?.length) && <div className="chat-plain chat-message-bubble">
+                  {userText && <>
+                    <Markdown className="chat-message-text" text={userText} userMessage onReference={onReference} />
+                    <CopyButton text={userText} floating />
                   </>}
                   {!!user.attachments?.length && <AttachmentList sessionId={sessionId} messageId={user.id} files={user.attachments} />}
                 </div>}
-                <Attribution user delegated={delegated} row={user} userActions={canChangeUser &&
+                <Attribution user row={user} userActions={canChangeUser &&
                   <UserMessageActions edit={() => setEditing(true)} remove={() => setConfirmDelete(true)} />} />
               </>}
             {confirmDelete && onHistory && canChangeUser &&
@@ -253,7 +262,7 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
               apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
               stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
-              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} delegated={variant === 'subtask'} />
+              onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model} />
           ))}
         </ToolDiffModeProvider></ProcessMode.Provider></div>
       </div>

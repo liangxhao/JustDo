@@ -180,7 +180,7 @@
 .home-column .composer-prompt[data-command] { padding-inline-start: 16px; }
 .home-column #composer-goal-token { margin-block-start: 8px; }
 .home-column .composer-prompt[data-command] #prompt { padding-inline-start: 0; }
-#prompt {
+.composer-input {
   display: block;
   width: 100%;
   resize: none;
@@ -210,22 +210,22 @@
   font-size: 12px;
   text-align: end;
 }
-#send, #stop { flex: none; }
+.composer-action { flex: none; }
 .messages :is([data-file-path], [data-web-url]) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; text-align: left; overflow-wrap: anywhere; }
 #queued-input { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--primary-muted); font-size: 12px; }
 #queued-input span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #queue-next, #queued-input button { flex: none; color: var(--primary); font-size: 12px; }
 #queued-input button:disabled { opacity: .45; }
 #queue-next:disabled { opacity: .55; }
-#send button, #stop button {
+.composer-action button {
   color: var(--primary-foreground);
   background: var(--primary);
 }
-#send button, #stop button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
-#send button:disabled, #stop button:disabled { opacity: .5; }
-#send button:hover:enabled, #stop button:hover:enabled { background: var(--primary-hover); }
-#send svg { width: 16px; height: 16px; }
-#stop i { width: 10px; height: 10px; border-radius: 3px; background: currentColor; }
+.composer-action button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; }
+.composer-action button:disabled { opacity: .5; }
+.composer-action button:hover:enabled { background: var(--primary-hover); }
+.composer-action svg { width: 16px; height: 16px; }
+.composer-action i { width: 10px; height: 10px; border-radius: 3px; background: currentColor; }
 .notice, .composer > [role=alert] {
   padding: 8px 12px;
   border-radius: 10px;

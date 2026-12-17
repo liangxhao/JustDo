@@ -237,6 +237,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
   useLayoutEffect(() => { activePage.current = active; }, [active]);
   const [tabs, setTabs] = useState<Tab[]>(() => blankDrawio ? [drawioTab] : []);
   const [selectedSubtask, setSelectedSubtask] = useState<string>();
+  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
   const subtask = selectedSubtask ? state.subtasks?.find(task => task.id === selectedSubtask) : undefined;
   const [file, selectFile] = useState<WorkspaceFileRequest>();
   const consumeFileRequest = useCallback((opened: WorkspaceFileRequest) => {
@@ -720,7 +721,13 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
             allowFullscreen={allowFullscreen} />)}
         {subtask && visible && !hidden && page === 'subtask' && <div className="panel-page" data-tool="subtask">
           <SubtaskTranscript key={subtask.id} parentId={sessionId} task={subtask} model={model.model}
-            workspace={model.workspace} onOpenLink={onOpenTranscriptLink} />
+            workspace={model.workspace} onOpenLink={onOpenTranscriptLink} text={subtaskDrafts[subtask.id] ?? ''}
+            parentReady={state.status === Status.Ready && !locked && !state.continuingSubtask}
+            editDraft={update => setSubtaskDrafts(current => {
+              const text = current[subtask.id] ?? '';
+              const next = update(text);
+              return text === next ? current : { ...current, [subtask.id]: next };
+            })} />
         </div>}
         {tabs.filter(tab => tab !== 'files' || !model.workspace).map(tab => {
           const app = isApp(tab) ? state.apps?.find(item => item.id === tab.slice(4)) : undefined;

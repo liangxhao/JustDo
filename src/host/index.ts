@@ -12,7 +12,8 @@ import { type AskUserQuestionAnswer, UserQuestionError } from '@deepseek-ai/dsh-
 import { browserToolName } from '../../plugins/extensions/browser-control/browserToolContract.js';
 
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupFailure, type HostStartupMessage } from '../shared/agents/host-startup.js';
-import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
+import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply,
+  type SessionSubtask, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
 import { modelFailure } from './providers/model.js';
 import { replaceFileSync } from '../node/storage/replacement.js';
 import { MessageProjection, project } from './session/projection.js';
@@ -338,7 +339,7 @@ let usageReading: AbortController | undefined;
 let presetCommand: AbortController | undefined;
 let activeTurn: {
   agent: Agent; runId: string; turn?: number; step?: number; signal?: AbortSignal; guidance: MessageId[];
-  permissionMode: PermissionMode; source?: 'schedule';
+  permissionMode: PermissionMode; source?: 'schedule' | 'subtask';
   autonomous?: true;
 } | undefined;
 const detachedRuns = new Map<string, {
@@ -346,9 +347,15 @@ const detachedRuns = new Map<string, {
 }>();
 const manualRuns = new Map<string, Promise<void>>();
 const liveSubtasks = ctx.get('subagents') ? trackSubtasks(ctx, updateSubtaskStatus) : undefined;
-const childView = subtaskView(ctx, agentOptions.provider, workspaceMutationTools, (parentId, childId) =>
-  state.sessionId === parentId ? state.subtasks?.find(task => task.id === childId)?.status : undefined,
-  update => { if (process.connected) process.send?.(update); });
+const childView = subtaskView(ctx, agentOptions.provider, workspaceMutationTools, {
+  taskFor: (parentId, childId) => state.sessionId === parentId
+    ? state.subtasks?.find(task => task.id === childId) : undefined,
+  activationFor: childId => liveSubtasks?.get(childId),
+  canSend: () => !closing && !configuring && state.status === Status.Ready && handle?.agent.status === 'idle' &&
+    !entries.some(entry => entry.id === state.sessionId && (entry.archived || entry.pending)),
+  continuing: active => publish({ continuingSubtask: active ? true : undefined }),
+  update: update => { if (process.connected) process.send?.(update); },
+});
 
 const workspaceRestrictions = new WeakMap<Agent, () => void>();
 
@@ -399,7 +406,7 @@ function publish(update: Partial<SessionView>) {
     state = { ...state, taskProgress: undefined, subtasks: undefined, agentTerminals: undefined };
   }
   state = { ...state, ...update };
-  state.goalPauseAvailable = state.status === Status.Running && activeTurn?.autonomous === true;
+  state.goalPauseAvailable = state.status === Status.Running && activeTurn?.autonomous === true && activeTurn.source !== 'subtask';
   if (update.status && update.status !== Status.Error) state.startupFailed = undefined;
   if (state.status !== Status.Ready) state.settledRunId = undefined;
   state.steerAvailable = state.status === Status.Running && activeTurn?.step !== undefined && !activeTurn.autonomous &&
@@ -426,33 +433,44 @@ function taskProgress(events: readonly SessionEvent[]) {
   return latest?.type === 'todo/write' ? latest.data.todos : undefined;
 }
 
-function subtaskLabel(child: SubagentCatalogEntry) {
-  return child.label || ('name' in child && child.name) || child.id;
+function subtaskRow(child: SubagentCatalogEntry, status: SessionSubtaskStatus): SessionSubtask {
+  return {
+    id: child.id,
+    label: child.label || ('name' in child && child.name) || child.id,
+    continuable: child.mode === 'continuable' ? true : undefined,
+    status: liveSubtasks?.has(child.id) ? SessionSubtaskStatus.Running : status,
+  };
+}
+
+function sessionSubtaskCatalog(session: Session) {
+  if (!liveSubtasks) return;
+  const projection = ctx.sessionProjections.getProjections(session, ['subagentCatalog']);
+  if (!projection.error) return projection.values.subagentCatalog ?? [];
 }
 
 function syncSubtasks(session: Session, restore = false) {
-  if (!ctx.get('subagents') || state.sessionId !== session.id || handle?.agent.session !== session) return;
-  const projection = ctx.sessionProjections.getProjections(session, ['subagentCatalog']);
-  if (projection.error) return;
-  const catalog = projection.values.subagentCatalog ?? [];
+  if (state.sessionId !== session.id || handle?.agent.session !== session) return;
+  const catalog = sessionSubtaskCatalog(session);
+  if (!catalog) return;
   const previous = new Map(state.subtasks?.map(task => [task.id, task]));
-  const rows = catalog.map(child => previous.get(child.id) ?? {
-    id: child.id, label: subtaskLabel(child),
-    status: liveSubtasks?.has(child.id) ? SessionSubtaskStatus.Running : SessionSubtaskStatus.Pending,
-  });
-  if (rows.length || previous.size) publish({ subtasks: rows });
+  const rows = catalog.map(child => previous.get(child.id) ?? subtaskRow(child, SessionSubtaskStatus.Pending));
+  if (rows.length !== previous.size || rows.some((row, index) => row !== state.subtasks?.[index])) publish({ subtasks: rows });
   const cold = restore ? new Set(rows.filter(task => task.status === SessionSubtaskStatus.Pending)) : undefined;
   if (!cold?.size) return;
-  void session.readEvents(session.inheritedEventCount).then(events => {
+  const apply = (statuses?: ReturnType<typeof readSubtaskStatuses>) => {
     if (closing || handle?.agent.session !== session || state.sessionId !== session.id) return;
-    const statuses = readSubtaskStatuses(events);
     publish({ subtasks: state.subtasks?.map(task => cold.has(task)
-      ? { ...task, status: statuses.get(SessionId(task.id)) ?? SessionSubtaskStatus.Unknown }
+      ? { ...task, status: statuses?.get(SessionId(task.id)) ?? SessionSubtaskStatus.Unknown }
       : task) });
-  }).catch(() => console.warn('[Subtasks] Could not read the delegated agent outcomes'));
+  };
+  void session.readEvents(session.inheritedEventCount).then(events => apply(readSubtaskStatuses(events)), () => {
+    console.warn('[Subtasks] Could not read the delegated agent outcomes');
+    apply();
+  });
 }
 
 function updateSubtaskStatus(parentId: SessionId, childId: SessionId, status: SessionSubtaskStatus) {
+  if (status !== SessionSubtaskStatus.Running) childView.releaseContinuation();
   if (state.sessionId !== parentId || handle?.agent.session.id !== parentId) return;
   const task = state.subtasks?.find(row => row.id === childId);
   if (task && task.status !== status)
@@ -578,12 +596,13 @@ function observeAutonomous(session: Agent['session'], event: Extract<SessionEven
   const entry = { ...previous, hasMessages: true, unread: !foreground, updatedAt: event.time };
   persist(entry, cursorSessionId);
   if (foreground) {
+    const subtaskReport = event.data.source.kind === 'subagent-settled';
     const messages: SessionView['messages'] = [...state.messages, { id: event.data.id, role: 'user', ...input, timestamp: event.time }];
     projection = new MessageProjection(id, agentOptions.provider,
       permissionMode === PermissionMode.ReadOnly ? [] : workspaceMutationTools, messages);
     const step = nativeStep.get(agent);
     activeTurn = { agent, runId: event.data.id, guidance: [], permissionMode, autonomous: true,
-      source: String(event.data.source.kind) === 'schedule' ? 'schedule' : undefined,
+      source: subtaskReport ? 'subtask' : String(event.data.source.kind) === 'schedule' ? 'schedule' : undefined,
       ...(step?.inputs.has(event.data.id) && { turn: step.turn, step: step.step, signal: step.signal }) };
     publish({ messages, status: Status.Running, runId: event.data.id, outcome: undefined, failure: undefined, sessions: sessionList() });
   } else publish({ sessions: sessionList() });
@@ -681,7 +700,6 @@ async function open(entry?: Entry, removedId?: string, preserveUnread = false) {
     registeredTools: undefined, runId: undefined, outcome: undefined, failure: undefined,
     question: undefined, approval: undefined, ...view, sessions: sessionList(recoveredTitle),
   });
-  if (next) syncSubtasks(next.agent.session, true);
   if (removedId) {
     try { await previous?.dispose(); }
     catch {
@@ -699,10 +717,7 @@ async function recoverSubtasks(id: SessionId, events: readonly SessionEvent[]) {
     const catalog = parent.projections?.values.subagentCatalog;
     if (!catalog?.length) return;
     const statuses = readSubtaskStatuses(events.slice(parent.inheritedEventCount));
-    return catalog.map(child => ({
-      id: child.id, label: subtaskLabel(child),
-      status: statuses.get(child.id) ?? SessionSubtaskStatus.Unknown,
-    }));
+    return catalog.map(child => subtaskRow(child, statuses.get(child.id) ?? SessionSubtaskStatus.Unknown));
   } catch {
     console.warn('[Subtasks] Could not read the delegated agent outcomes');
   }
@@ -749,16 +764,19 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
     return undefined;
   });
   const registeredTools = registeredToolsFor(active.agent);
+  const catalog = sessionSubtaskCatalog(session);
+  const statuses = catalog?.length ? readSubtaskStatuses(events.slice(session.inheritedEventCount)) : undefined;
+  const subtasks = statuses && catalog?.map(child => subtaskRow(child, statuses.get(child.id) ?? SessionSubtaskStatus.Unknown));
   persist({ ...entry, id, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
     hasMessages: entry?.hasMessages || hasNativeMessages(events),
     pending: undefined, offset: undefined, guidance: undefined,
     updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
   return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, messages, registeredTools, discoveredSkills,
-    taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
+    subtasks, taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
 }
 
 async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) {
-  if (target.pending) throw new Error('Pending conversation');
+  if (target.pending || state.continuingSubtask || handle?.agent.status === 'running') throw new Error('Conversation is busy');
   const status = state.status;
   publish({ status: Status.Starting });
   const id = randomUUID();
@@ -783,7 +801,6 @@ async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) 
   const previous = handle;
   handle = child;
   publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined, sessions: sessionList() });
-  syncSubtasks(child.agent.session, true);
   try { if (previous) await adoptHandle(previous); }
   catch { console.warn('[SessionStore] Previous session cleanup failed'); }
 }
@@ -793,8 +810,8 @@ async function rewindLastMessage(target: Entry, action: Exclude<MessageHistoryAc
   if (!active || state.status !== Status.Ready || active.agent.status !== 'idle' || activeTurn || configuring ||
       target.id !== state.sessionId || target.id !== active.agent.session.id || target.pending ||
       !state.messages.findLast(row => row.role === 'user' && row.id === action.messageId)?.canEdit ||
-      ctx.get('goals')?.get(active.agent) || hasRunningAgentTerminal(active.agent) || state.subtasks?.some(task =>
-        task.status === SessionSubtaskStatus.Pending || task.status === SessionSubtaskStatus.Running) ||
+      ctx.get('goals')?.get(active.agent) || hasRunningAgentTerminal(active.agent) || state.continuingSubtask ||
+      state.subtasks?.some(task => liveSubtasks?.has(SessionId(task.id))) ||
       backgroundJobs(ctx, [target.id]).some(job => job.status === 'running' || job.status === 'stopping'))
     throw new Error('Conversation history cannot be changed');
 
@@ -1338,9 +1355,13 @@ function dispatch(command: HostCommand) {
       if (command.requestId !== undefined && process.connected) process.send?.({ requestId: command.requestId, accepted });
       return;
     }
+    case 'subtaskControl': {
+      void childView.control(command).then(ok => reply(ok), () => reply(false));
+      return;
+    }
     case 'configurationBarrier': {
       if (command.locked && (state.runId || state.status === Status.Starting || scheduled.size || manualRuns.size ||
-        autonomous.size || titleEdits.size || handle?.agent.status === 'running' || hasRunningAgentTerminals() ||
+        autonomous.size || titleEdits.size || handle?.agent.status === 'running' || hasRunningAgentTerminals() || state.continuingSubtask ||
         [handle, ...resident.values()].some(item => item && hasArmedGoal(item.agent)) ||
         state.jobs?.some(job => job.status === 'running' || job.status === 'stopping'))) return reply(false);
       configuring = command.locked;
@@ -1387,6 +1408,7 @@ function dispatch(command: HostCommand) {
     }
     case 'selectPreset':
     case 'presetCommand': {
+      if (state.continuingSubtask) return reply(false);
       const agent = handle?.agent;
       if (agent && presets && command.type === 'presetCommand' && command.sessionId === state.sessionId &&
           state.status === Status.Running && activeTurn?.agent === agent &&
@@ -1524,7 +1546,8 @@ function dispatch(command: HostCommand) {
       return reply(true);
     }
     case 'send': {
-      if (configuring || command.sessionId !== state.sessionId || state.status !== Status.Ready || !handle || handle.agent.status !== 'idle' ||
+      if (configuring || command.sessionId !== state.sessionId || state.status !== Status.Ready || state.continuingSubtask ||
+          !handle || handle.agent.status !== 'idle' ||
           entries.some(entry => entry.id === command.sessionId && entry.archived) ||
           (command.expectedWorkspace !== undefined && command.expectedWorkspace !== workspaceFolder) ||
           (command.afterRunId !== undefined && command.afterRunId !== state.settledRunId)) {
@@ -1602,7 +1625,9 @@ function dispatch(command: HostCommand) {
     case 'manage': {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
-      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId || detachedRuns.has(target.id) ||
+      const leavesCurrent = targetId === sessionId && (action.type === 'delete' || (action.type === 'archive' && action.archived));
+      if (!directoryReady || !target || sessionId !== state.sessionId || state.runId ||
+        (leavesCurrent && (state.continuingSubtask || handle?.agent.status === 'running')) || detachedRuns.has(target.id) ||
         autonomous.has(target.id) || scheduled.has(target.id) || titleEdits.has(target.id) || state.status === Status.Starting) {
         accepted = false;
         break;
@@ -1693,6 +1718,7 @@ function dispatch(command: HostCommand) {
     case 'select': {
       const target = command.type === 'select' ? entries.find(row => row.id === command.targetId) : undefined;
       accepted = directoryReady && command.sessionId === state.sessionId &&
+        !state.continuingSubtask &&
         (handle?.agent.status !== 'running' || !!state.runId) &&
         state.status !== Status.Starting && (command.type === 'new' || (!!target && !target.archived &&
           !autonomous.has(target.id) && !scheduled.has(target.id)));

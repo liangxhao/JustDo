@@ -1,7 +1,7 @@
 import './desktop.css';
 import '@/shared/components/dialogs.css';
 
-import { ArrowUpIcon, FolderIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { FolderIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import logo from '../../../resources/icons/logo.png';
@@ -24,6 +24,7 @@ import { Catalog } from '@/features/plugins/PluginsView';
 import { useComputerSettings } from '@/features/plugins/settings/useComputerSettings';
 import { useWebSearchSettings } from '@/features/plugins/settings/useWebSearchSettings';
 import { ComposerAddMenu } from '@/features/cowork/components/composer/composer-add-menu';
+import { ComposerAction, ComposerInput } from '@/features/cowork/components/composer/composer-input';
 import { ComposerContext } from '@/features/cowork/components/composer/composer-context';
 import { ComposerModelPicker } from '@/features/cowork/components/composer/composer-model-picker';
 import { ComposerPermissionPicker } from '@/features/cowork/components/composer/composer-permission-picker';
@@ -43,7 +44,6 @@ import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
 import { AssistantPicker } from '@/features/agents/assistants';
-import { meetsSendShortcut } from '@shared/app/shortcuts.js';
 import { usePreferences } from '@/services/rendererPreferences';
 import { Sidebar } from '@/app/shell/Sidebar';
 import type { DesktopPage } from '@/app/shell/NavigationRail';
@@ -71,6 +71,7 @@ const labels = {
     selectFolder: '选择工作目录', changeFolder: '更改工作目录', openFolder: '打开文件夹', openFolderFailed: '打开文件夹失败。',
     missingFolder: '该文件夹已不可用，工作目录未切换。',
     worktreeStarting: '正在准备工作树…',
+    subtaskWorking: '子智能体运行中',
     worktreeNotSent: '首条消息未发送，草稿已保留。',
     worktreeDraftLocation: '切回先前的工作目录即可继续编辑草稿。',
     worktreeUnknown: '无法确认首条消息是否已发送，请先检查目标工作树里的会话。',
@@ -105,6 +106,7 @@ const labels = {
     openFolder: 'Open folder', openFolderFailed: 'Failed to open folder.',
     missingFolder: 'This folder is no longer available. The working directory did not change.',
     worktreeStarting: 'Preparing worktree…',
+    subtaskWorking: 'Subagent running',
     worktreeNotSent: 'Your first message is still a draft.',
     worktreeDraftLocation: 'Return to the previous working directory to continue editing the draft.',
     worktreeUnknown: 'Could not confirm delivery of the first message. Check the conversation in the destination worktree before sending again.',
@@ -141,7 +143,7 @@ function greetingIndex() {
 type ComposerDraft = { text: string; command?: '/goal' };
 
 export function Desktop() {
-  const { shortcuts, browserWebLinkTarget, browserHtmlLinkTarget, showWorktreeCheckbox } = usePreferences();
+  const { browserWebLinkTarget, browserHtmlLinkTarget, showWorktreeCheckbox } = usePreferences();
   const externalHtmlAction = browserHtmlLinkTarget === BrowserLinkTarget.Chrome ? 'chrome'
     : browserHtmlLinkTarget === BrowserLinkTarget.System ? 'default' : undefined;
   const api = window.harness;
@@ -197,8 +199,9 @@ export function Desktop() {
   const ready = configured && state?.status === Status.Ready && !waiting;
   const busy = state?.status === Status.Running || state?.status === Status.Stopping;
   const planning = planModeEnabled(state?.preset?.plan);
-  const modelSwitchBlocked = waiting || busy || state?.status === Status.Starting;
-  const locked = !configured || modelSwitchBlocked;
+  const mainBusy = waiting || busy || state?.status === Status.Starting;
+  const modelSwitchBlocked = mainBusy || state?.continuingSubtask === true;
+  const locked = !configured || mainBusy;
   useLayoutEffect(() => {
     if (locked || settings) dismissWorkspace();
   }, [dismissWorkspace, locked, settings]);
@@ -351,7 +354,7 @@ export function Desktop() {
     return () => { live = false; };
   }, [api, draftId, plugins]);
   function chooseComposerCommand(command: ComposerCommand, remainingDraft?: string) {
-    if (!draftId || !ready || !composerVisible || pending.current) return;
+    if (!draftId || !ready || state?.continuingSubtask || !composerVisible || pending.current) return;
     if (command.name === 'goal') {
       showGoalEditor(undefined);
       setComposerFeedback(undefined);
@@ -376,7 +379,7 @@ export function Desktop() {
     },
     chooseCommand: chooseComposerCommand,
     workspace: model?.workspace,
-    commands: goalCommand ? [] : commands,
+    commands: goalCommand || state?.continuingSubtask ? [] : commands,
     references: [
       ...(state?.sessions ?? []).flatMap(row => !row.archived && row.title ? [{ kind: 'session' as const, id: row.id, label: row.title }] : []),
       ...(state?.discoveredSkills ?? []).filter(row => row.modelInvocable !== false)
@@ -420,10 +423,11 @@ export function Desktop() {
   const queuedHere = queued?.sessionId === sessionId ? queued : undefined;
   const canAttach = !goalCommand && configured && !waiting && (ready || status === Status.Running);
   const goalLine = goalCommand && draft.trim() ? goalCommand + ' ' + draft.trim().replace(/\s+/gu, ' ') : undefined;
-  const canSubmit = ready && (goalCommand ? !files.length && !!state.preset?.plan && isPresetCommand(goalLine)
+  const canSubmit = ready && !state.continuingSubtask && (goalCommand ? !files.length && !!state.preset?.plan && isPresetCommand(goalLine)
     : !!draft.trim() || files.length > 0);
   const canQueue = !goalCommand && status === Status.Running && !!runId && !queued && !waiting && (!!draft.trim() || files.length > 0);
-  const workspacePicker = workspaceAnchor && !locked && !settings;
+  const workspaceSwitchBlocked = locked || state.continuingSubtask === true;
+  const workspacePicker = workspaceAnchor && !workspaceSwitchBlocked && !settings;
   const workspacePath = model.workspace;
   const worktreeInspectionResult = worktreeInfo?.workspace === worktreeWorkspace ? worktreeInfo : undefined;
   const worktrees = worktreeInspectionResult?.snapshot;
@@ -548,7 +552,7 @@ export function Desktop() {
   }
 
   const currentDrawings = { sessionIds: [sessionId] };
-  const canChangeSession = () => leaveFile.current?.() !== false;
+  const canChangeSession = () => !state.continuingSubtask && leaveFile.current?.() !== false;
   const canLeave = () => canChangeSession() && drawing.allowClose(currentDrawings);
   const canOpenScheduledSession = (id: string) => id === sessionId ||
     (!locked && (sessions.some(item => item.id === id && !item.archived) || state.draftSessionIds?.includes(id) === true));
@@ -570,7 +574,7 @@ export function Desktop() {
     if (approval) requestAnimationFrame(() => document.querySelector<HTMLElement>('#deny-once')?.focus());
   }
   async function applyMessageHistory(action: MessageHistoryAction) {
-    if (!ready || queued || pending.current) return false;
+    if (!ready || state.continuingSubtask || queued || pending.current) return false;
     const row = action.type === 'fork'
       ? messages.find(message => message.id === action.messageId && message.role === 'user')
       : messages.findLast(message => message.role === 'user');
@@ -611,7 +615,7 @@ export function Desktop() {
     });
   }
   function selectWorkspace(anchor: HTMLButtonElement) {
-    if (locked || pending.current) return;
+    if (workspaceSwitchBlocked || pending.current) return;
     if (newConversation && anchor !== workspaceAnchor) refreshWorktrees(count => count + 1);
     anchorWorkspace(current => current === anchor ? undefined : anchor);
   }
@@ -741,13 +745,13 @@ export function Desktop() {
   }
 
   const projectPicker = !messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace}
-    disabled={locked || drawing.open} expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'}
+    disabled={workspaceSwitchBlocked || drawing.open} expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'}
     onSelect={selectWorkspace} />;
 
   return <div className="desktop">
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
-      navigationLocked={locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting)}
+      navigationLocked={state.continuingSubtask || (locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting))}
       folder={model.workspace} onDelete={removeChats} onNotice={setNotice}
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       draftIds={state.draftSessionIds}
@@ -812,7 +816,7 @@ export function Desktop() {
           </button>}
           {messages.length > 0 && <button type="button" id="chat-workspace" title={folderAction}
             aria-label={folderAction} aria-haspopup="dialog" aria-expanded={!!workspacePicker && workspaceAnchor.id === 'chat-workspace'}
-            disabled={locked} onClick={event => selectWorkspace(event.currentTarget)}>
+            disabled={workspaceSwitchBlocked} onClick={event => selectWorkspace(event.currentTarget)}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 6h-7.2a2 2 0 0 1-1.4-.6L9.6 3.6A2 2 0 0 0 8.2 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2Z" />
@@ -832,7 +836,7 @@ export function Desktop() {
             <h2>{t.greetings[greeting]}</h2>
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={openTranscriptLink}><FileScope.Provider value={model.workspace}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
-            <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued}
+            <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued || !!state.continuingSubtask}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
               onReference={reference => {
@@ -907,8 +911,9 @@ export function Desktop() {
                   title={t.removeGoal} aria-label={t.removeGoal} onClick={removeGoalCommand}>
                   <span>{goalCommand}</span><XMarkIcon aria-hidden="true" />
                 </button>}
-                <textarea {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1}
+                <ComposerInput {...suggestions.inputProps} key={sessionId} id="prompt" ref={prompt} rows={messages.length ? 2 : 1}
                   value={draft} disabled={!ready && !busy} maxLength={goalCommand ? 4000 : undefined}
+                  submitShortcut={busy ? canQueue ? queueDraft : undefined : submit}
                   placeholder={promptLabel} aria-label={promptLabel} onPaste={event => {
                     if (!event.clipboardData.files.length) return;
                     event.preventDefault();
@@ -919,20 +924,13 @@ export function Desktop() {
                     setDrafts(current => ({ ...current, [sessionId]: { ...current[sessionId], text } }));
                     suggestions.updateCaret(event.currentTarget);
                   }} onKeyDown={event => {
-                    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                     if (goalCommand && event.key === 'Backspace' && !event.currentTarget.selectionStart &&
                         !event.currentTarget.selectionEnd && !event.repeat) {
                       event.preventDefault();
                       removeGoalCommand();
                       return;
                     }
-                    if (suggestions.onKeyDown(event)) return;
-                    if ((busy && !canQueue) || !meetsSendShortcut(event, shortcuts)) return;
-                    event.preventDefault();
-                    if (!event.repeat) {
-                      if (busy) queueDraft();
-                      else submit();
-                    }
+                    suggestions.onKeyDown(event);
                   }} />
               </div>
               <div className="controls">
@@ -941,7 +939,7 @@ export function Desktop() {
                     attach={() => void perform(async () => {
                       appendAttachments(await api.attach(sessionId));
                     }, attachmentError())}
-                    commands={ready && composerVisible ? commands : []}
+                    commands={ready && composerVisible && !state.continuingSubtask ? commands : []}
                     chooseCommand={chooseComposerCommand} />
                   <ComposerPermissionPicker key={'permission:' + sessionId} mode={state.permissionMode ?? PermissionMode.Workspace}
                     disabled={!ready || !composerVisible}
@@ -951,6 +949,7 @@ export function Desktop() {
                     exit={() => void perform(async () => { await runComposerCommand('/plan off'); })} />}
                   {ready && composerVisible && <Dictation key={'dictation:' + sessionId} append={appendDraft} />}
                   {startingWorktree ? <span role="status">{t.worktreeStarting}</span> : status === Status.Starting && <span>{t.starting}</span>}
+                  {state.continuingSubtask && <span role="status">{t.subtaskWorking}</span>}
                   {state.outcome === 'aborted' && <span>{t.stopped}</span>}
                   {status === Status.Stopping && <span>{t.stopping}</span>}
                 </div>
@@ -958,19 +957,15 @@ export function Desktop() {
                   {status === Status.Running && runId && !queued &&
                     <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
                   {composerVisible && messages.length > 0 && <ComposerContext key={sessionId}
-                    usage={state.contextUsage} canCompact={ready && !!state.preset}
+                    usage={state.contextUsage} canCompact={ready && !state.continuingSubtask && !!state.preset}
                     onModelSettings={ready && model.activeId && !model.fromEnv ? () => showSettings('model-context') : undefined}
                     onCompact={() => void perform(async () => { await runComposerCommand('/compact'); })} />}
                   <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !composerVisible}
                     choose={chooseModel} />
-                  {busy ? <span id="stop">
-                    <button title={t.stop} aria-label={t.stop} disabled={!runId || waiting || status === Status.Stopping}
-                      onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }}><i /></button>
-                  </span> : <span id="send">
-                    <button title={t.send} aria-label={t.send} disabled={!canSubmit} onClick={submit}>
-                      <ArrowUpIcon />
-                    </button>
-                  </span>}
+                  {busy ? <ComposerAction id="stop" kind="stop" label={t.stop}
+                    disabled={!runId || waiting || status === Status.Stopping}
+                    onClick={() => { withdraw(); if (runId) void perform(() => api.stop(runId)); }} />
+                    : <ComposerAction id="send" kind="send" label={t.send} disabled={!canSubmit} onClick={submit} />}
                 </div>
               </div>
               {goalCommand && files.length > 0
