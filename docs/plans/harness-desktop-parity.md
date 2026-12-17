@@ -46,7 +46,7 @@
 | 计划模式、目标模式 | 任务清单已有 | 接入 Plan 的草案、提交计划、反馈、批准后进入执行，以及 Goal 的创建/查看/暂停/继续/完成。停止、并发和重启从真实回执恢复，保留计划与目标自己的状态入口。 [标准预设][standard] |
 | 上下文和长会话 | 已有 Token 圆环和用量，显示实际服务数据 | 接入官方手动 `/compact`、自动压缩、工具结果清理与失败显示。历史展示继续读取原文，模型上下文使用压缩结果。验证大工具结果和多轮重启。 [标准预设][standard] |
 | 快捷命令与引用 | 有文件链接、附件、助手和快捷键 | 增加 `/` 命令、`@` 文件/会话/技能/插件引用、引用回跳、命令发现和默认入口配置。保留现有气泡、输入框和键盘布局。 [共享工作台装配][web-patch] |
-| 会话和工作区导航 | 分组、置顶、标题和正文搜索、会话导出已具备 | 接入工作区实体、跨工作区近况、归档、未读、活动视图、会话大纲、上下文路径和来源引用。维持 JustDo 分组与正文搜索的可达性。 [官方工作区][workspace] · [官方会话面板][session-panel] |
+| 会话和工作区导航 | 分组、置顶、标题和正文搜索、会话导出已具备 | 接入工作区实体、跨工作区近况、归档、未读、活动视图、上下文路径和来源引用。维持 JustDo 分组与正文搜索的可达性。 [官方工作区][workspace] · [官方会话面板][session-panel] |
 | 并行会话与作业 | 主要操作活跃主会话，官方命令前台执行 | 接入官方后台作业和会话状态，展示输出、退出、失败和停止。支持后台会话继续运行并按身份回到对应会话。窗口退出时统一显示待处理运行。 [作业控制][job-controller] · [原生桌面][desktop] |
 | 模型可用终端 | 右侧用户 PTY 与 Agent 一次性命令已具备 | 先接 Minimal 预设的持久 Shell 和后台作业，再评估默认关闭的 Agent 终端工具组合。Agent 自有终端支持用户接管及交还。经授权的用户终端按官方只读语义接入。关闭、重连和停止使用原始 PTY 身份。 [预设目录][presets] · [终端控制][terminal-controller] |
 | 官方调度 | 有任务页、收件箱、手动运行及重复规则，执行依赖活跃会话 | 将任务和投递交给官方 Schedule。支持 Agent 创建和编辑、带时区的 Cron/RRULE、投递已有会话、新建后复用或每次新建、Host 后台运行。保留 DeepDesk 的触发去重与原会话记录。分别验收权限、收件箱接纳、真正执行及进程退出后的恢复。 [官方定时任务][schedule] · [现有定时任务](../features/schedules.md) |
@@ -76,7 +76,7 @@ MCP 页面继续使用现有的连接表单、启停、重新连接、单项与�
 | 官方子助手与 Team | 已有手动选角色的助手库 | 接入 spawn/fork、子助手模型路由、进度、消息、停止和查看轨迹。官方 Team 的任务板在独立会话开关下接入，复用现有问答和审批投影。 [标准预设][standard] · [共享工作台装配][web-patch] |
 | 官方 Workflow、PTC、Creator | 当前调用单个工具 | 接入官方 Workflow、程序化工具调用和 Creator 入口。按各预设真实开关装配。安装或预览第三方插件经过现有信任、版本和隔离边界。 [预设目录][presets] |
 | Office 和文档工具 | Markdown、PDF、静态网页、图片等已浏览，Office 主要走外部应用或 MCP | 接入官方 Office 预览、Excel 查看、文档转换/重算/渲染、Office 技能与可下载成品。按目标平台验证随包运行时。Office 原生帧转发按官方可选包处理。 [Office 预览][office-preview] · [共享工作台装配][web-patch] |
-| 联网搜索和网页读取 | 浏览器地址栏支持搜索，Agent 已可操作授权的内置页面 | 在显式配置后接入官方 `web_search`/`web_fetch` 与引用。上游默认侧栏浏览器是人工入口，Playwright MCP、Chrome DevTools MCP 和 Stagehand 属于实验 Agent provider。DeepDesk 的浏览器插件、Chrome 路由和手动录制继续共用现有产品边界。 [标准预设][standard] · [官方浏览器子系统][browser-use] |
+| 联网搜索和网页读取 | 浏览器地址栏支持搜索，Agent 已可操作授权的内置页面。`web_fetch` 默认通过官方 HTTP 获取插件从本机读取，`web_search` 在配置服务后启用 | 对齐官方网页来源引用。上游默认侧栏浏览器是人工入口，Playwright MCP、Chrome DevTools MCP 和 Stagehand 属于实验 Agent provider。DeepDesk 的浏览器插件、Chrome 路由和手动录制继续共用现有产品边界。 [标准预设][standard] · [官方浏览器子系统][browser-use] |
 | Windows 与 macOS 电脑操控 | 已使用官方 Windows CUA 和逐次审批 | rc.2 的 Desktop 经共享 Web bundle 加载 CUA 卡片，平台 provider 由开关激活。核对应用/窗口授权、画面投影和 PTC 接入。Windows 优先维持现路径。建设 macOS 包时同步核对系统权限。 [官方电脑操控组合][cua] |
 | 可停靠面板和原生文件动作 | 已有右栏、原生预览、多标签和拖宽；独立工作区窗口待补 | 接入停靠、双分栏、浮层、会话活动与布局恢复。在现有快捷键体系内校验原文件保存、复制图片、拖入/拖出、系统打开、文件夹选择与窗口焦点。 [官方会话面板][session-panel] · [原生桌面][desktop] |
 | 首页与消息扩展 | JustDo 式首页、会话指令与工具卡已具备 | 逐项接入官方动作卡、内容创建建议、可配置的入口和使用条件满足时的插件推荐。首页原有布局继续作为产品入口。 [共享工作台装配][web-patch] |
@@ -89,9 +89,16 @@ MCP 页面继续使用现有的连接表单、启停、重新连接、单项与�
 | --- | --- | --- |
 | 官方市场和连接器 | 支持可离线发现的本地目录、内网镜像或已批准地址安装。官方 Discover 是默认关闭的实验组合包，索引由部署配置。Connectors 界面也是可选组合，飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 按需安装 | [官方组合包清单][official-bundles] · [市场说明][market] |
 | 外部 Agent 与执行主机 | Codex/Claude Code 子助手按需装配。LiveShare、远端 Exec Host 和 SSH 等放到单独验收批次，核对身份、工作目录、文件路径、工具权限和退出时回收 | [官方组合包清单][official-bundles] · [官方远端访问][remote] |
-| API、设备和跨客户端 | 官方 Web、Headless、ACP、SDK 和 CUA MCP 有各自启动 profile，远程配对界面归普通 Web。DeepDesk 另按 dev 核对 CLI、ACP、app-server 接入现有桌面会话的行为。Remote Access 使用部署明确批准的地址和认证策略。外部提交服从同一会话与执行权威 | [官方 CLI 和 API 架构][architecture] · [官方远端访问][remote] |
+| API、设备和跨客户端 | 官方 Web、Headless、ACP、SDK 和 CUA MCP 有各自启动 profile，远程配对界面归普通 Web。DeepDesk 同一批迁移 CLI、ACP、通用 Codex app-server 和 Chrome 扩展侧栏会话。Remote Access 使用部署明确批准的地址和认证策略。外部提交服从同一会话与执行权威 | [官方 CLI 和 API 架构][architecture] · [官方远端访问][remote] |
 | 账户与平台服务 | 保留内网模型 URL、API key 和既有凭据入口。官方欢迎页、账户、连接器、历史导入、反馈、远端配置及设备配对，按明确部署能力提供；失效、取消和离线使用单独验收 | [原生桌面][desktop] · [共享工作台装配][web-patch] |
 | 安装、签名和更新 | 先验证 Windows 独立安装、离线资源和卸载；再接签名、版本完整性、更新下载与重启排空。更新源由部署配置，保留包内 Python、Draw.io 及原生工作区工具。macOS/Linux 跟随产品交付范围 | [官方 Desktop 打包][packaging] · [当前 Windows 安装](../windows-installer.md) |
+
+#### 外部客户端接入计划
+
+- 为 CLI 和 ACP 提供可独立于桌面启动的入口，遵循 DSH 命令和标准 ACP。为通用 Codex app-server 接入客户端按需启动的 stdio 及显式启动的本机 WebSocket。计划通过左栏「更多 → 外部会话」只读查看这些入口创建的会话。
+- 通用 app-server 的 stdio、本机 WebSocket 和 Chrome 侧栏共用从 dev 迁移的协议引擎及 DSH 会话执行接口。Chrome 延续 Native Messaging 自动发现运行中的桌面端，并使用专属的回环连接、扩展来源校验和会话权限。该入口独立于通用 WebSocket 的端口和凭据。
+- 同批移植 dev 的 Chrome 侧栏界面及新建、恢复、流式历史、附件、模型、工作目录、工具审批、结构化问答和停止。Chrome 侧栏发起的轮次把浏览器工具绑定到本轮授权的 Chrome 标签与文档。桌面按 Chrome 来源显示这些会话，保留 dev 从桌面继续对话的入口。[Chrome 独立对话及网站入口](browser-backend-switching.md#chrome-独立对话及网站入口)
+- 用真实 Chrome 和本机模型验收配对、发起与恢复、工具审批和停止、授权标签操作及重连。断开侧栏先撤回观察及交互，依据 DSH 原生回执核对运行结果。同批检验通用 app-server 的两种传输、不同来源的会话隔离和现有 Chrome 浏览器控制回归。
 
 ## 代码结构调整
 
@@ -105,7 +112,7 @@ MCP 页面继续使用现有的连接表单、启停、重新连接、单项与�
 | `resources/harness/profiles/`、`plugins/` | 新的 profile 清单及默认配置放运行时资源。官方插件作为锁定依赖接入。产品自有扩展继续按 extensions、skills、MCP、Chrome 扩展等分类 |
 | 构建与仓库拆分 | 保持现有 npm、Windows 入口和测试目录。参考官方 `apps/desktop`、`apps/desktop-host`、`packages/` 的所有权拆分；当 Host 或插件 SDK 确有独立发布或复用需求时再建立工作区包 |
 
-Main 是桌面权限和系统资源入口，Host 是模型执行与原生会话入口。现有窗口 IPC 随产品 UI 保留。官方 Web 工作台可在独立验证环境作基准；如果后续接外部客户端，则优先复用可验证的 Typert/RPC 契约并保持本机认证。工具调用、定时调度、终端缓冲和会话历史分别由单一服务负责。 [官方架构][architecture] · [DeepDesk 目录与进程](../architecture/desktop.md#源码目录)
+Main 是桌面权限和系统资源入口，Host 是模型执行与原生会话入口。现有窗口 IPC 随产品 UI 保留。官方 Web 工作台可在独立验证环境作基准。外部客户端计划沿各自的公开协议接入本机会话服务。工具调用、定时调度、终端缓冲和会话历史分别由单一服务负责。 [官方架构][architecture] · [DeepDesk 目录与进程](../architecture/desktop.md#源码目录)
 
 ## 推荐交付顺序
 
