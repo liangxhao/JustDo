@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { type BrowserWindow, dialog, shell } from 'electron';
 
 import { HostStartupReason, HostStartupStep } from '../../src/shared/agents/host-startup.js';
-import { type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
+import { Channel, type ModelInfo, PermissionMode, Phase, Status } from '../../src/shared/protocol.js';
 import { dataPaths } from '../../src/main/storage/data-paths.js';
 import { mainLog } from '../../src/main/core/logging/logger.js';
 import { openSessionMenu, verifyManagement } from '../renderer/management.js';
@@ -838,6 +838,17 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       assert.equal(await reply(1), '已收到工具结果');
       await check('a started conversation shows the fixed preset in the header',
         "q('#chat-preset-label[data-preset=standard]')?.checkVisibility() && !q('#composer-preset-picker')");
+      const continued = await state();
+      assert.ok(continued.preset && continued.sessions?.some(row => row.id === continued.sessionId));
+      try {
+        // Simulate the saved conversation before its messages and the native preset lock reach the composer.
+        win.webContents.send(Channel.Update, { ...continued, messages: [], preset: { ...continued.preset, selectable: true } });
+        await check('saved conversation renders before its messages arrive', "q('.room[data-home=true]')?.checkVisibility()");
+        assert.equal(await run("!!q('#composer-preset-picker, .composer-preset-menu')"), false);
+      } finally {
+        win.webContents.send(Channel.Update, continued);
+      }
+      await check('history and the read-only preset return', "q('.room[data-home=false] #chat-preset-label') && !q('#composer-preset-picker')");
       await capture('desktop-continued-preset.png');
       assert.equal((await state()).messages.find(row => row.toolName === 'write')?.phase, Phase.Completed);
       assert.ok(model.fileResult.includes(proposal.path));

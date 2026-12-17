@@ -872,6 +872,7 @@ export function Desktop() {
               {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || drawing.open}
                 expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'} onSelect={selectWorkspace} />}
               {state.preset && <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
+                showPicker={ready && composerVisible && !messages.length && state.draftSessionIds?.includes(sessionId) === true}
                 allowPause={state.goalPauseAvailable && composerVisible && !waiting} goalOpen={composerVisible && goalEditor === sessionId}
                 onGoalOpen={open => {
                   showGoalEditor(open ? sessionId : undefined);

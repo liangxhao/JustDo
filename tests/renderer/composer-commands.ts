@@ -109,7 +109,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   await pick('plan');
   await check('plan from plus changes native plan mode without sending the draft', `
     q('#composer-permission-picker').parentElement.nextElementSibling === q('#preset-plan-status:enabled') &&
-    q('#preset-plan-status').textContent.includes('计划模式') &&
+    q('#preset-plan-status')?.textContent.includes('计划模式') &&
     q('#prompt').placeholder === '描述你想规划的任务' && !q('.notice') &&
     (await window.harness.state()).preset?.plan?.active && ` + draftKept);
   await capture('desktop-plan-mode.png');

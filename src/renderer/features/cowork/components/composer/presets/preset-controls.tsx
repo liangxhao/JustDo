@@ -71,6 +71,7 @@ export function PlanModeChip({ disabled, exit }: { disabled: boolean; exit(): vo
 interface Props {
   state: PresetSessionView;
   disabled: boolean;
+  showPicker: boolean;
   allowPause?: boolean;
   goalOpen: boolean;
   onGoalOpen(open: boolean): void;
@@ -78,14 +79,15 @@ interface Props {
   run(line: string): Promise<PresetCommandResult | undefined>;
 }
 
-export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOpen, select, run }: Props) {
+export function PresetControls({ state, disabled, showPicker, allowPause, goalOpen, onGoalOpen, select, run }: Props) {
   const t = messages[useLanguage()];
   const [action, setAction] = useState<{ target: 'preset' | 'goal'; status: 'busy' | 'failed' }>();
   const busy = action?.status === 'busy';
   const [objective, setObjective] = useState<string>();
   const unavailable = disabled || busy;
   const menuId = useId();
-  const canSelect = state.selectable && !unavailable;
+  const showSelection = showPicker && state.selectable;
+  const canSelect = showSelection && !unavailable;
   const { trigger, menu, expanded, close, toggle, triggerKey, menuKey } = useComposerMenu(canSelect, 'left', 400);
   const CurrentIcon = presetIcons[state.id];
   const showGoal = !!state.plan && goalOpen;
@@ -106,10 +108,10 @@ export function PresetControls({ state, disabled, allowPause, goalOpen, onGoalOp
     if ((await run(line))?.kind !== 'success') throw new Error(t.failed);
   }
 
-  if (!state.selectable && !showGoal && !goal && action?.target !== 'preset') return null;
+  if (!showSelection && !showGoal && !goal && action?.target !== 'preset') return null;
 
   return <div className="preset-controls">
-    {state.selectable && <button ref={trigger} id="composer-preset-picker" className="preset-trigger" type="button"
+    {showSelection && <button ref={trigger} id="composer-preset-picker" className="preset-trigger" type="button"
       data-preset={state.id} disabled={!canSelect} title={t.preset}
       aria-label={t.preset + ' · ' + t[state.id]} aria-haspopup="menu" aria-expanded={expanded}
       aria-controls={expanded ? menuId : undefined} onClick={toggle} onKeyDown={triggerKey}>
