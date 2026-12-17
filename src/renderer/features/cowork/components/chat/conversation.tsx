@@ -1,5 +1,5 @@
 import { memo, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownIcon, UserIcon } from '@heroicons/react/24/outline';
+import { ArrowDownIcon, FlagIcon, UserIcon } from '@heroicons/react/24/outline';
 import { SparklesIcon } from '@heroicons/react/24/solid';
 
 import { type AttachmentPreview, type MessageHistoryAction, type SessionView, SessionSubtaskStatus, Status } from '@shared/protocol.js';
@@ -113,6 +113,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   const language = useLanguage();
   const notice = user?.subtaskNotice;
   const userText = notice ? subtaskNotices[language][notice] : user?.text;
+  const goalRound = user?.goalRound;
+  const goalMarker = goalRound !== undefined && (goalRound > 1 || !userText);
   const [editing, setEditing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -145,7 +147,15 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   }
   return (
     <article className="chat-turn">
-      {user && (
+      {user && (goalMarker ? (
+        <div className="chat-group--user chat-goal-round" data-message-id={user.id}>
+          <div className="chat-content">
+            <FlagIcon aria-hidden="true" />
+            <span>{language === 'zh' ? `目标 · 第 ${goalRound} 轮` : `Goal · Round ${goalRound}`}</span>
+            {userText && <bdi title={userText}>{userText}</bdi>}
+          </div>
+        </div>
+      ) : (
         <section className="chat-group--user" data-message-id={user.id}>
           <div className="chat-avatar"><UserIcon width={17} /></div>
           <div className="chat-content">
@@ -174,7 +184,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
               }} />}
           </div>
         </section>
-      )}
+      ))}
       {(active || last) && (
         <section className="chat-group--assistant" aria-busy={active}>
           <div className="chat-avatar"><SparklesIcon width={16} /></div>

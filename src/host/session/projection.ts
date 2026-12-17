@@ -368,7 +368,7 @@ export class MessageProjection {
       // surface. The original inbox event is the source of the link in chat.
       const input = conversationContent(event, delegated ? event.data.content.slice(1) : this.citedInputs.get(event.data.id), this.includeLocalFiles);
       this.citedInputs.delete(event.data.id);
-      if (input.text || input.attachments) this.rows.push({
+      if (input.text || input.attachments || input.goalRound !== undefined) this.rows.push({
         id: event.data.id, role: 'user', ...input, timestamp: event.time,
         ...(delegated && { delegated: true as const }),
         steering: this.steering.has(event.data.id) ? true : undefined,

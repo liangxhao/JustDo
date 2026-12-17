@@ -39,7 +39,8 @@ async function hostTest(t, exercise, { jobs = false, holdReply = false } = {}) {
     const attached = /"scheduled-input\.txt"[^\n]*attachment_id "([\da-f-]{36})"/iu.exec(
       request.messages.map(messageText).join('\n'),
     );
-    if (last?.role === 'user' && text === 'Keep this reply in progress') await responseGate?.promise;
+    if (last?.role === 'user' && (text === 'Keep this reply in progress' ||
+        (text.startsWith('<goal_round>\n') && /^Round: 2\//mu.test(text)))) await responseGate?.promise;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
       id: 'schedule-response', object: 'chat.completion.chunk', created: 1, model: 'test-model',
@@ -278,15 +279,33 @@ test('the native scheduler can trigger the active conversation with a draft-firs
   });
 });
 
-test('a goal uses the native autonomous loop and keeps its run state in the conversation', async t => {
-  await hostTest(t, async ({ start, wait, request }) => {
+test('native goal turns display the objective in live and restored history', async t => {
+  await hostTest(t, async ({ start, stop, wait, request, releaseReply }) => {
+    const objective = '今天吃什么？\u2028选一道“素菜”，加上 "备选"';
     await start();
-    const result = await request({ type: 'presetCommand', line: '/goal Continue a test objective' });
+    const result = await request({ type: 'presetCommand', line: '/goal ' + objective });
     assert.equal(result.commandFeedback.kind, 'success');
-    const view = await wait(state => state.preset?.goal?.roundsStarted > 0 &&
-      state.messages.some(row => row.role === 'assistant'));
-    assert.equal(view.preset.goal.objective, 'Continue a test objective');
-  });
+    const view = await wait(state => state.goalPauseAvailable && state.messages.some(row => row.goalRound === 2));
+    assert.equal(view.preset.goal.objective, objective);
+    const rounds = view.messages.filter(row => row.goalRound !== undefined).slice(0, 2);
+    assert.deepEqual(rounds.map(row => row.goalRound), [1, 2]);
+    assert.deepEqual(rounds.map(row => row.text), [objective, objective]);
+    const paused = await request({ type: 'presetCommand', line: '/goal pause' });
+    assert.equal(paused.commandFeedback.kind, 'success');
+    releaseReply();
+    await wait(state => state.status === 'ready' && state.preset?.goal?.phase === 'paused');
+    await stop();
+    const restored = await start();
+    assert.equal(restored.preset.goal.phase, 'paused');
+    assert.deepEqual(restored.messages.filter(row => row.goalRound !== undefined).slice(0, 2), rounds);
+
+    const example = '<goal_round>\nObjective: "示例"\nRound: 1/2\n</goal_round>';
+    const sent = await request({ type: 'send', text: example });
+    const manual = await wait(state => state.status === 'ready' && state.settledRunId === sent.state.runId);
+    const message = manual.messages.find(row => row.id === sent.state.runId);
+    assert.equal(message.text, example);
+    assert.equal(message.goalRound, undefined);
+  }, { holdReply: true });
 });
 
 test('a detached manual conversation can finish while another conversation is open', async t => {

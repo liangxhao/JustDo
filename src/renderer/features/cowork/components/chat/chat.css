@@ -97,6 +97,17 @@
 }
 
 .chat-message-files { margin-block: 5px; }
+.chat-goal-round .chat-content {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: var(--conversation-avatar-lane);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.chat-goal-round svg { flex: none; width: 14px; height: 14px; }
+.chat-goal-round span { flex: none; }
+.chat-goal-round bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-group--user .chat-message-files { display: grid; justify-items: start; margin: 0; }
 .chat-group--user .chat-message-bubble:has(.chat-message-text) .chat-message-files { margin-block-start: 8px; }
 

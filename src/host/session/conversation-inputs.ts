@@ -19,9 +19,25 @@ export function isConversationInput(event: SessionEvent<'user/message'>, pending
 }
 
 export function conversationContent(event: SessionEvent<'user/message'>, original?: readonly ContentBlock[], includeLocalFiles = true):
-  ReturnType<typeof userContent> & { subtaskNotice?: SessionSubtaskOutcome } {
+  ReturnType<typeof userContent> & { subtaskNotice?: SessionSubtaskOutcome; goalRound?: number } {
   if (event.data.source.kind === 'subagent-settled')
     return { text: event.data.source.summary, subtaskNotice: terminalSubtaskStatus(event.data.source.stopReason) };
+  if (event.data.source.kind === 'goal') {
+    // The round driver encodes the original objective as JSON on its own line.
+    // Only decode native Goal inputs. Human messages can contain the same markup.
+    const block = event.data.content[0];
+    const encoded = block?.type === 'text'
+      ? /^<goal_round>\nObjective: ("[^\n]*")\nRound: /u.exec(block.text)?.[1]
+      : undefined;
+    let text = '';
+    if (encoded) {
+      try {
+        const objective: unknown = JSON.parse(encoded);
+        if (typeof objective === 'string') text = objective;
+      } catch { /* Keep the round marker when the native prompt cannot be decoded. */ }
+    }
+    return { text, goalRound: event.data.source.round };
+  }
   const content = original ?? event.data.content;
   const input = userContent(content, attachmentReferences(event.data.source, content), includeLocalFiles);
   if (String(event.data.source.kind) !== 'schedule' || !input.text) return input;

@@ -31,6 +31,7 @@ import { ComposerPermissionPicker } from '@/features/cowork/components/composer/
 import { useComposerSuggestions } from '@/features/cowork/components/composer/composer-suggestions';
 import type { Reference } from '@/features/cowork/components/composer/references';
 import { PlanModeChip, PresetControls, PresetLabel } from '@/features/cowork/components/composer/presets/preset-controls';
+import { GoalBar } from '@/features/cowork/components/composer/presets/goal-bar';
 import { type ComposerCommand, planModeEnabled, presetCommands } from '@/features/cowork/components/composer/presets/preset-commands';
 import { isPresetCommand, permissionCommand } from '@shared/cowork/presets';
 import { BackgroundJobs } from '@/features/cowork/components/sessions/background-jobs';
@@ -367,9 +368,7 @@ export function Desktop() {
   const goalCommand = composerDraft?.command;
   const promptLabel = goalCommand ? t.goalDraft : planning ? t.planDraft : t.draft;
   useLayoutEffect(() => () => { deliveryOpenGeneration.current++; }, [draftId, workspacePath, composerVisible]);
-  const [goalEditor, showGoalEditor] = useState<string>();
   useEffect(() => {
-    showGoalEditor(undefined);
     setComposerFeedback(undefined);
   }, [composerVisible, draftId]);
   const appendDraft = useCallback((text: string) => {
@@ -393,7 +392,6 @@ export function Desktop() {
   function chooseComposerCommand(command: ComposerCommand, remainingDraft?: string) {
     if (!draftId || !ready || state?.continuingSubtask || !composerVisible || pending.current) return;
     if (command.name === 'goal') {
-      showGoalEditor(undefined);
       setComposerFeedback(undefined);
       setDrafts(current => ({ ...current, [draftId]: {
         text: remainingDraft ?? current[draftId]?.text ?? '', command: '/goal',
@@ -966,18 +964,17 @@ export function Desktop() {
               {state.preset ? <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
                 projectPicker={projectPicker}
                 showPicker={ready && composerVisible && !messages.length && state.draftSessionIds?.includes(sessionId) === true}
-                allowPause={state.goalPauseAvailable && composerVisible && !waiting} goalOpen={composerVisible && goalEditor === sessionId}
-                onGoalOpen={open => {
-                  showGoalEditor(open ? sessionId : undefined);
-                  if (!open) prompt.current?.focus({ preventScroll: true });
-                }}
-                select={id => api.preset(sessionId, id)} run={line => api.preset(sessionId, line)} />
+                select={id => api.preset(sessionId, id)} />
                 : projectPicker && <div className="composer-context-pickers">{projectPicker}</div>}
               {newConversation && (showWorktreeCheckbox || worktreeAction?.type === 'switch') &&
                 <WorktreeChoice workspace={workspacePath} worktrees={worktrees} action={worktreeAction}
                   problem={worktreeInspectionResult && !worktrees ? 'unavailable' : worktrees?.problem}
                   disabled={locked || drawing.open} onChange={chooseWorktree} />}
             </div>
+            {composerVisible && state.preset?.goal && <GoalBar key={sessionId + ':' + state.preset.goal.id}
+              goal={state.preset.goal} disabled={!ready} allowPause={state.goalPauseAvailable === true && !waiting}
+              focusComposer={() => prompt.current?.focus({ preventScroll: true })}
+              run={line => api.preset(sessionId, line)} />}
             <div className="input-box" onDragOver={event => {
               if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();

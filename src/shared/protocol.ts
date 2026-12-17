@@ -199,6 +199,7 @@ export interface SessionView {
     text: string;
     delegated?: true;
     subtaskNotice?: SessionSubtaskOutcome;
+    goalRound?: number;
     model?: string;
     canFork?: true;
     canEdit?: true;

@@ -81,7 +81,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
     q('.composer-add-menu [role=group] #composer-command-plan kbd')?.textContent === '/plan' &&
     q('.composer-add-menu [role=group] #composer-command-compact kbd')?.textContent === '/compact' &&
     q('#composer-command-compact').getBoundingClientRect().bottom < q('.composer-add-menu').getBoundingClientRect().bottom &&
-    !q('.preset-controls .icon-button')
+    !q('.composer-goal-bar')
   `);
   await check('plus labels, slash aliases, and descriptions share one row', `(() => {
     const rows = Array.from(document.querySelectorAll('.composer-add-menu button[role=menuitem]'));
@@ -101,7 +101,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   await capture('desktop-composer-commands.png');
   await click('#composer-command-goal');
   await check('goal menu entry inserts an inline command and keeps the draft focused', `
-    !q('.composer-add-menu, .preset-goal') && q('#composer-goal-token')?.textContent === '/goal' &&
+    !q('.composer-add-menu, .composer-goal-bar') && q('#composer-goal-token')?.textContent === '/goal' &&
     q('#prompt:enabled') === document.activeElement && ` + draftKept);
   await run(`(() => {
     const prompt = q('#prompt');
@@ -150,7 +150,7 @@ export async function verifyComposerCommands({ run, click, check, capture }: Har
   };
   await complete('/pl', '/plan');
   await check('plan from slash completion activates planning and retains the draft',
-    `q('#preset-plan-status:enabled') && !q('.preset-goal') && (await window.harness.state()).preset?.plan?.active && ` + draftKept);
+    `q('#preset-plan-status:enabled') && !q('.composer-goal-bar') && (await window.harness.state()).preset?.plan?.active && ` + draftKept);
   await complete('/pl', '/plan off');
   await check('plan off from slash completion leaves planning and retains the draft',
     `!q('#preset-plan-status') && (await window.harness.state()).preset?.plan?.active === false && ` + draftKept);
@@ -176,8 +176,14 @@ export async function verifyComposerGoalSubmission({ run, click, check }: Pick<H
   await click('#composer-command-goal');
   await run("input('#prompt', '整理本周交付清单')");
   await click('#send button:enabled');
-  await check('sending the command creates the native goal and clears the composer', `
-    !q('#composer-goal-token, .preset-goal') && q('#prompt').value === '' &&
-    (await window.harness.state()).preset?.goal?.objective === '整理本周交付清单'
+  await check('sending the command creates a goal strip above the empty composer', `
+    !q('#composer-goal-token') && q('#prompt').value === '' &&
+    q('.composer-goal-bar')?.nextElementSibling === q('.input-box') &&
+    q('.composer-goal-objective')?.textContent === '整理本周交付清单'
+  `);
+  await check('the first Goal bubble shows only the objective and continuation uses a marker', `
+    q('.chat-group--user .chat-message-text')?.textContent.trim() === '整理本周交付清单' &&
+    q('.chat-goal-round')?.textContent.includes('第 2 轮') &&
+    !q('.thread').textContent.includes('<goal_round>')
   `);
 }

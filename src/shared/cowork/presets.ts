@@ -30,8 +30,10 @@ export interface PresetSessionView {
   developerTools: boolean;
   plan?: { active: boolean; pending?: boolean };
   goal?: {
+    id: string;
     objective: string;
     phase: 'active' | 'paused' | 'blocked' | 'complete';
+    activation: 'armed' | 'disarmed';
     blockedReason?: string;
     roundsStarted: number;
     maxGoalRounds: number;
