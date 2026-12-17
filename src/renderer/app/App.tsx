@@ -738,6 +738,10 @@ export function Desktop() {
     });
   }
 
+  const projectPicker = !messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace}
+    disabled={locked || drawing.open} expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'}
+    onSelect={selectWorkspace} />;
+
   return <div className="desktop">
     <AppPermissionDialog />
     <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
@@ -856,16 +860,16 @@ export function Desktop() {
                 const id = model.activeId;
                 void perform(async () => setModel(await api.configure({ type: 'assistant', action: 'select', id, target })));
               }} />
-              {!messages.length && <ProjectPicker path={model.workspace} defaultPath={model.defaultWorkspace} disabled={locked || drawing.open}
-                expanded={!!workspacePicker && workspaceAnchor.id === 'home-project'} onSelect={selectWorkspace} />}
-              {state.preset && <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
+              {state.preset ? <PresetControls key={sessionId} state={state.preset} disabled={!ready || !composerVisible}
+                projectPicker={projectPicker}
                 showPicker={ready && composerVisible && !messages.length && state.draftSessionIds?.includes(sessionId) === true}
                 allowPause={state.goalPauseAvailable && composerVisible && !waiting} goalOpen={composerVisible && goalEditor === sessionId}
                 onGoalOpen={open => {
                   showGoalEditor(open ? sessionId : undefined);
                   if (!open) prompt.current?.focus({ preventScroll: true });
                 }}
-                select={id => api.preset(sessionId, id)} run={line => api.preset(sessionId, line)} />}
+                select={id => api.preset(sessionId, id)} run={line => api.preset(sessionId, line)} />
+                : projectPicker && <div className="composer-context-pickers">{projectPicker}</div>}
               {newConversation && (showWorktreeCheckbox || worktreeAction?.type === 'switch') &&
                 <WorktreeChoice workspace={workspacePath} worktrees={worktrees} action={worktreeAction}
                   problem={worktreeInspectionResult && !worktrees ? 'unavailable' : worktrees?.problem}

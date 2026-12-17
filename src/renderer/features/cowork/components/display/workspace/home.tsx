@@ -10,12 +10,12 @@ import { GitBranchIcon } from '@/shared/components/icons/git-branch-icon';
 
 const copy = {
   zh: {
-    project: '选择项目', picker: '设置工作目录', defaultFolder: '默认工作目录', none: '不使用工作目录',
+    project: '选择项目', picker: '设置工作目录', none: '不使用工作目录',
     clearWorktree: '取消选择工作树', createOnSend: '发送首条消息时创建',
     worktreeChecking: '正在检查 Git 工作目录…',
   },
   en: {
-    project: 'Select project', picker: 'Set working directory', defaultFolder: 'Default working directory', none: 'Do not use a working directory',
+    project: 'Select project', picker: 'Set working directory', none: 'Do not use a working directory',
     clearWorktree: 'Clear worktree selection', createOnSend: 'Create when sending the first message',
     worktreeChecking: 'Checking the Git working directory…',
   },
@@ -51,17 +51,15 @@ export function ProjectPicker({ path, defaultPath, disabled, expanded, onSelect 
   onSelect(anchor: HTMLButtonElement): void;
 }) {
   const t = copy[i18nService.getLanguage()];
-  const name = path ? path === defaultPath ? t.defaultFolder : path.split(/[\\/]/).filter(Boolean).at(-1) || path :
-    disabled && !defaultPath ? t.project : t.none;
-  return <div className="project-tools">
-    <button type="button" id="home-project" aria-label={t.picker + ' · ' + name} disabled={disabled}
-      aria-haspopup="dialog" aria-expanded={expanded} title={path || t.picker} onClick={event => onSelect(event.currentTarget)}>
-      <FolderIcon />
-      {path ? <span id="workspace-badge" title={path}><bdi dir="ltr">{name}</bdi></span>
-        : <span>{name}</span>}
-      <ChevronDownIcon />
-    </button>
-  </div>;
+  const name = path ? path.split(/[\\/]/).filter(Boolean).at(-1) || path : disabled && !defaultPath ? t.project : t.none;
+  return <button type="button" id="home-project" className="composer-context-trigger"
+    aria-label={t.picker + ' · ' + name} disabled={disabled}
+    aria-haspopup="dialog" aria-expanded={expanded} title={path || name} onClick={event => onSelect(event.currentTarget)}>
+    <FolderIcon aria-hidden="true" />
+    {path ? <span id="workspace-badge" title={path}><bdi dir="ltr">{name}</bdi></span>
+      : <span>{name}</span>}
+    <ChevronDownIcon aria-hidden="true" />
+  </button>;
 }
 
 export function WorktreeChoice({ workspace, worktrees, action, problem, disabled, onChange }: {

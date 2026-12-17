@@ -49,8 +49,46 @@
   background: var(--surface-raised);
   box-shadow: 0 1px 3px rgb(0 0 0 / 5%), 0 4px 24px var(--home-light);
 }
-.project-tools { display: flex; min-width: 0; padding: 6px 8px; }
-#home-project, .home-worktree-chip {
+.composer-context-pickers {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  margin-inline-start: 8px;
+  padding-block: 5px;
+}
+.composer-context-trigger {
+  display: inline-grid;
+  grid-template-columns: 16px minmax(0, max-content) 12px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 144px;
+  min-height: 30px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: start;
+}
+.composer-context-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-context-trigger > svg { width: 16px; height: 16px; color: var(--text-secondary); }
+.composer-context-trigger > svg:last-child { width: 12px; height: 12px; }
+.composer-context-trigger:enabled:is(:hover, [aria-expanded=true]) {
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  background: var(--primary-muted);
+}
+.composer-context-trigger[aria-expanded=true] > svg:last-child { rotate: 180deg; }
+.composer-context-trigger:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.composer-context-trigger:disabled { opacity: .65; }
+#home-project #workspace-badge { display: block; max-width: none; color: inherit; }
+.home-worktree-chip {
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -62,11 +100,7 @@
   font-size: 12px;
   line-height: 16px;
 }
-#home-project:disabled { opacity: .65; }
-#home-project:hover:enabled { color: var(--foreground); background: var(--background); }
-#home-project svg, .home-worktree-chip > svg { flex: none; width: 16px; height: 16px; }
-#home-project svg:last-child { width: 12px; height: 12px; }
-#home-project #workspace-badge { max-width: 150px; }
+.home-worktree-chip > svg { flex: none; width: 16px; height: 16px; }
 .home-worktree-toggle, #home-worktree-selection { margin-inline-start: auto; }
 .home-worktree-toggle {
   display: inline-flex;

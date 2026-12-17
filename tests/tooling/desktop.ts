@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { resolve, sep } from 'node:path';
+import { basename, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { type BrowserWindow, dialog, shell } from 'electron';
@@ -844,7 +844,44 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       const { workspace, defaultWorkspace } = await run<ModelInfo>('window.harness.modelInfo()');
       assert.ok(defaultWorkspace && defaultWorkspace.startsWith(realpathSync.native(directory) + sep));
       assert.equal(workspace, defaultWorkspace);
-      assert.equal(await run("q('#home-project #workspace-badge').title"), defaultWorkspace);
+      await check('home shows the real workspace name beside an equally sized preset button', `
+        (() => {
+          const folder = q('#home-project #workspace-badge');
+          const project = q('#home-project');
+          const preset = q('#composer-preset-picker');
+          const projectBounds = project?.getBoundingClientRect();
+          const presetBounds = preset?.getBoundingClientRect();
+          const centered = button => {
+            const { left, right } = button.getBoundingClientRect();
+            const icons = button.querySelectorAll(':scope > svg');
+            return Math.abs(icons[0].getBoundingClientRect().left - left -
+              (right - icons[1].getBoundingClientRect().right)) < 1;
+          };
+          return folder?.textContent === ${JSON.stringify(basename(defaultWorkspace))} &&
+            folder.title === ${JSON.stringify(defaultWorkspace)} && projectBounds && presetBounds &&
+            Math.abs(projectBounds.top - presetBounds.top) < 1 &&
+            Math.abs(projectBounds.width - presetBounds.width) < 1 &&
+            Math.abs(projectBounds.height - presetBounds.height) < 1 && centered(project) && centered(preset);
+        })()
+      `);
+      assert.ok(await run<boolean>(`(() => {
+        const row = q('.composer-context');
+        const project = q('#home-project');
+        const preset = q('#composer-preset-picker');
+        const width = project.getBoundingClientRect().width;
+        row.style.width = '150px';
+        try {
+          const label = q('#home-project #workspace-badge');
+          const projectBounds = project.getBoundingClientRect();
+          const presetBounds = preset.getBoundingClientRect();
+          return Math.abs(projectBounds.top - presetBounds.top) < 1 &&
+            Math.abs(projectBounds.width - presetBounds.width) < 1 &&
+            projectBounds.width > 0 && projectBounds.width < width &&
+            label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis';
+        } finally {
+          row.style.removeProperty('width');
+        }
+      })()`), 'narrow composer keeps both buttons on one row with equally reduced widths and truncated labels');
       assert.ok(startup.registeredTools?.includes('write'));
       const target = resolve(defaultWorkspace, proposal.path);
       await send(createRequest);
@@ -892,6 +929,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#chat-workspace');
       await check('manage the default workspace', `q('#workspace-picker[role=dialog]')?.checkVisibility() &&
         q('#use-default-workspace[aria-current=true]')?.title === ${JSON.stringify(defaultWorkspace)} &&
+        q('#use-default-workspace .workspace-option-text > span')?.textContent === ${JSON.stringify(basename(defaultWorkspace))} &&
         q('#disconnect-workspace:enabled') && !q('[data-recent-workspace]')`);
       await click('#disconnect-workspace');
       await check('disconnect isolates the default chat and removes workspace tools',
@@ -1390,6 +1428,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('[data-testid=toggle-workspace]');
       await check('isolated working folder', "q('#workspace-badge') && q('#prompt:enabled') && !root && q('#tool-files:enabled')");
       assert.equal(await run("q('#workspace-badge').title"), folderPath);
+      assert.equal(await run("q('#home-project #workspace-badge').textContent"), basename(folderPath));
       const recentFolder = `[...document.querySelectorAll('#workspace-picker [data-recent-workspace]')]
         .find(item => item.title === ${JSON.stringify(folderPath)})`;
       await click('#home-project');

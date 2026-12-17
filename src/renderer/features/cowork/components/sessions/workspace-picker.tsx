@@ -12,14 +12,14 @@ const labels = {
   zh: {
     title: '设置工作目录', summary: '文件和任务产物使用此目录，命令从这里启动。读取和搜索结果可能发送给模型。',
     browse: '选择工作空间', browseHint: '从电脑中选择一个文件夹',
-    defaultFolder: '默认工作目录', none: '不使用工作目录', noneHint: '停用文件和命令工具',
+    none: '不使用工作目录', noneHint: '停用文件和命令工具',
     recent: '最近使用', empty: '暂无最近文件夹', emptyHint: '选择工作空间后，它会出现在这里。', current: '当前',
     worktrees: '同仓库工作树', chosen: '待使用',
   },
   en: {
     title: 'Set Working Directory', summary: 'Files and task outputs use this directory. Commands start here. Read and search results may be sent to the model.',
     browse: 'Choose workspace', browseHint: 'Choose a folder from your computer',
-    defaultFolder: 'Default working directory', none: 'Do not use a working directory', noneHint: 'Disable file and command tools',
+    none: 'Do not use a working directory', noneHint: 'Disable file and command tools',
     recent: 'Recent', empty: 'No recent folders', emptyHint: 'Workspaces you select will appear here.', current: 'Current',
     worktrees: 'Repository worktrees', chosen: 'Selected',
   },
@@ -122,7 +122,7 @@ export function WorkspacePicker({ anchor, model, onDismiss, onSelect, worktrees,
         <span className="workspace-option-icon"><FolderPlusIcon aria-hidden="true" /></span>
         <span className="workspace-option-text"><span>{t.browse}</span><small>{t.browseHint}</small></span>
       </button>
-      {model.defaultWorkspace && row('use-default-workspace', t.defaultFolder, model.defaultWorkspace,
+      {model.defaultWorkspace && row('use-default-workspace', folderName(model.defaultWorkspace), model.defaultWorkspace,
         <FolderIcon aria-hidden="true" />, model.workspace === model.defaultWorkspace, 'default', model.defaultWorkspace)}
       {row('disconnect-workspace', t.none, t.noneHint, <NoSymbolIcon aria-hidden="true" />, !model.workspace, false)}
     </div>

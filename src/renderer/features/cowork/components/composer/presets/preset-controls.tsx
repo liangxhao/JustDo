@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChatBubbleLeftRightIcon, CheckIcon, ChevronDownIcon, ClipboardDocumentListIcon, CommandLineIcon, FlagIcon,
@@ -71,6 +71,7 @@ export function PlanModeChip({ disabled, exit }: { disabled: boolean; exit(): vo
 interface Props {
   state: PresetSessionView;
   disabled: boolean;
+  projectPicker?: ReactNode;
   showPicker: boolean;
   allowPause?: boolean;
   goalOpen: boolean;
@@ -79,7 +80,7 @@ interface Props {
   run(line: string): Promise<PresetCommandResult | undefined>;
 }
 
-export function PresetControls({ state, disabled, showPicker, allowPause, goalOpen, onGoalOpen, select, run }: Props) {
+export function PresetControls({ state, disabled, projectPicker, showPicker, allowPause, goalOpen, onGoalOpen, select, run }: Props) {
   const t = messages[useLanguage()];
   const [action, setAction] = useState<{ target: 'preset' | 'goal'; status: 'busy' | 'failed' }>();
   const busy = action?.status === 'busy';
@@ -108,17 +109,18 @@ export function PresetControls({ state, disabled, showPicker, allowPause, goalOp
     if ((await run(line))?.kind !== 'success') throw new Error(t.failed);
   }
 
-  if (!showSelection && !showGoal && !goal && action?.target !== 'preset') return null;
-
-  return <div className="preset-controls">
-    {showSelection && <button ref={trigger} id="composer-preset-picker" className="preset-trigger" type="button"
-      data-preset={state.id} disabled={!canSelect} title={t.preset}
-      aria-label={t.preset + ' · ' + t[state.id]} aria-haspopup="menu" aria-expanded={expanded}
-      aria-controls={expanded ? menuId : undefined} onClick={toggle} onKeyDown={triggerKey}>
-      <CurrentIcon aria-hidden="true" />
-      <span>{t[state.id]}</span>
-      <ChevronDownIcon aria-hidden="true" />
-    </button>}
+  return <>
+    {(projectPicker || showSelection) && <div className="composer-context-pickers">
+      {projectPicker}
+      {showSelection && <button ref={trigger} id="composer-preset-picker" className="composer-context-trigger" type="button"
+        data-preset={state.id} disabled={!canSelect} title={t[state.id]}
+        aria-label={t.preset + ' · ' + t[state.id]} aria-haspopup="menu" aria-expanded={expanded}
+        aria-controls={expanded ? menuId : undefined} onClick={toggle} onKeyDown={triggerKey}>
+        <CurrentIcon aria-hidden="true" />
+        <span>{t[state.id]}</span>
+        <ChevronDownIcon aria-hidden="true" />
+      </button>}
+    </div>}
     {expanded && createPortal(<div ref={menu} id={menuId} className="composer-menu composer-preset-menu"
       role="menu" aria-label={t.preset} onKeyDown={menuKey}>
       {Object.values(Preset).filter(id => state.developerTools || !requiresDeveloperTools(id)).map(id => {
@@ -134,36 +136,38 @@ export function PresetControls({ state, disabled, showPicker, allowPause, goalOp
         </button>;
       })}
     </div>, document.body)}
-    {goal && <button className="icon-button" type="button" aria-label={t.goal} title={t.goal} aria-expanded={showGoal}
-      onClick={() => onGoalOpen(!showGoal)}><FlagIcon aria-hidden="true" /></button>}
-    {showGoal && <form className="preset-goal" onKeyDown={event => {
-      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+    {(goal || showGoal || action?.target === 'preset') && <div className="preset-controls">
+      {goal && <button className="icon-button" type="button" aria-label={t.goal} title={t.goal} aria-expanded={showGoal}
+        onClick={() => onGoalOpen(!showGoal)}><FlagIcon aria-hidden="true" /></button>}
+      {showGoal && <form className="preset-goal" onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          onGoalOpen(false);
+        }
+      }} onSubmit={event => {
         event.preventDefault();
-        event.stopPropagation();
-        onGoalOpen(false);
-      }
-    }} onSubmit={event => {
-      event.preventDefault();
-      const text = draft.trim().replace(/\s+/gu, ' ');
-      if (!unavailable && text) void act('goal', async () => {
-        await runGoal(goal ? '/goal edit ' + text : '/goal ' + text);
-        setObjective(undefined);
-      });
-    }}>
-      <label>{t.objective}<textarea value={draft} maxLength={4000} rows={3} disabled={unavailable} autoFocus
-        onChange={event => setObjective(event.currentTarget.value)} /></label>
-      {goal && <div>{t[goal.phase]}{goal.blockedReason && <p>{goal.blockedReason}</p>}</div>}
-      <div className="preset-goal-actions">
-        <button type="submit" disabled={unavailable || !draft.trim()}>{t.save}</button>
-        {goal?.phase === 'active' && <button type="button" disabled={busy || (disabled && !allowPause)}
-          onClick={() => void act('goal', () => runGoal('/goal pause'))}>{t.pause}</button>}
-        {(goal?.phase === 'paused' || goal?.phase === 'blocked') && <button type="button" disabled={unavailable}
-          onClick={() => void act('goal', () => runGoal('/goal resume'))}>{t.resume}</button>}
-        {goal && <button type="button" disabled={unavailable} onClick={() => void act('goal', () => runGoal('/goal clear'))}>{t.clear}</button>}
-        <button type="button" id="close-goal-editor" onClick={() => onGoalOpen(false)}>{t.close}</button>
-      </div>
-      {action?.target === 'goal' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
-    </form>}
-    {action?.target === 'preset' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
-  </div>;
+        const text = draft.trim().replace(/\s+/gu, ' ');
+        if (!unavailable && text) void act('goal', async () => {
+          await runGoal(goal ? '/goal edit ' + text : '/goal ' + text);
+          setObjective(undefined);
+        });
+      }}>
+        <label>{t.objective}<textarea value={draft} maxLength={4000} rows={3} disabled={unavailable} autoFocus
+          onChange={event => setObjective(event.currentTarget.value)} /></label>
+        {goal && <div>{t[goal.phase]}{goal.blockedReason && <p>{goal.blockedReason}</p>}</div>}
+        <div className="preset-goal-actions">
+          <button type="submit" disabled={unavailable || !draft.trim()}>{t.save}</button>
+          {goal?.phase === 'active' && <button type="button" disabled={busy || (disabled && !allowPause)}
+            onClick={() => void act('goal', () => runGoal('/goal pause'))}>{t.pause}</button>}
+          {(goal?.phase === 'paused' || goal?.phase === 'blocked') && <button type="button" disabled={unavailable}
+            onClick={() => void act('goal', () => runGoal('/goal resume'))}>{t.resume}</button>}
+          {goal && <button type="button" disabled={unavailable} onClick={() => void act('goal', () => runGoal('/goal clear'))}>{t.clear}</button>}
+          <button type="button" id="close-goal-editor" onClick={() => onGoalOpen(false)}>{t.close}</button>
+        </div>
+        {action?.target === 'goal' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
+      </form>}
+      {action?.target === 'preset' && <output className="preset-notice" role="status">{busy ? t.busy : t.failed}</output>}
+    </div>}
+  </>;
 }

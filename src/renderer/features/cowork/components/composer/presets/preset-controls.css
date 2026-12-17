@@ -1,34 +1,11 @@
 .preset-controls {
   position: relative;
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 3px;
 }
-.preset-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--foreground);
-  font-size: 12px;
-  line-height: 16px;
-  white-space: nowrap;
-}
-
-.preset-trigger:enabled:hover,
-.preset-trigger[aria-expanded=true] {
-  border-color: var(--primary);
-  background: var(--primary-muted);
-}
-
-.preset-trigger:disabled { color: var(--text-secondary); }
-.preset-trigger > svg { flex: none; width: 14px; height: 14px; color: var(--text-secondary); }
-.preset-trigger > svg:last-child { width: 11px; height: 11px; }
-.preset-trigger[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
 
 .room > header .chat-header-title {
   display: flex;
