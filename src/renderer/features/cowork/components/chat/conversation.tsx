@@ -92,12 +92,12 @@ function Working({ started, stopping }: { started?: number; stopping: boolean })
   );
 }
 
-const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, historyWaiting, onReference,
+const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, main, onHistory, canChangeUser, canFork, onReference,
   onOpenDelivery, onDragDelivery, apps, canOpenApp, model, previewAttachment }: {
   turn: Turn; active: boolean; stopping: boolean; sessionId: string; main: boolean;
   onHistory?: HistoryAction;
   canChangeUser: boolean;
-  historyWaiting: boolean;
+  canFork: boolean;
   onReference?(reference: Reference): void;
   onOpenDelivery?(path: string): void;
   onDragDelivery?: DragDelivery;
@@ -180,7 +180,7 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
               onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
-                branch={onHistory && !historyWaiting && user?.canFork && answer ? () => void onHistory({ type: 'fork', messageId: user.id }) : undefined} />}
+                branch={onHistory && canFork && user?.canFork && answer ? () => void onHistory({ type: 'fork', messageId: user.id }) : undefined} />}
           </div>
         </section>
       )}
@@ -188,10 +188,11 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
   );
 });
 
-export function Conversation({ state, onHistory, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model,
+export function Conversation({ state, onHistory, canFork = false, historyWaiting = false, onReference, onDragDelivery, onSummary, jump, variant = 'main', model,
   previewAttachment }: {
   state: SessionView; onHistory?: HistoryAction; jump?: { messageId: string; query: string };
   historyWaiting?: boolean;
+  canFork?: boolean;
   variant?: 'main' | 'side' | 'subtask' | 'external'; model?: string;
   onReference?(reference: Reference): void;
   onDragDelivery?: DragDelivery;
@@ -264,7 +265,7 @@ export function Conversation({ state, onHistory, historyWaiting = false, onRefer
           {turns.map(turn => (
             <Exchange key={turn.id} sessionId={state.sessionId} turn={turn} active={turn.id === activeTurn} main={main}
               apps={main ? state.apps : undefined} canOpenApp={state.status !== Status.Starting}
-              stopping={state.status === Status.Stopping} onHistory={onHistory} historyWaiting={historyWaiting || running}
+              stopping={state.status === Status.Stopping} onHistory={onHistory} canFork={canFork}
               canChangeUser={canChangeHistory && turn.id === latest && turn.user?.canEdit === true} onReference={onReference}
               onOpenDelivery={onSummary?.openFile} onDragDelivery={onDragDelivery} model={model}
               previewAttachment={previewAttachment} />

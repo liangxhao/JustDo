@@ -73,6 +73,6 @@ export function historyPoints(events: readonly SessionEvent[]) {
     }
     if (!current && !awaitingTurn && canEditPast && empty()) past = event.seq;
   }
-  if (current || awaitingTurn || !empty()) return;
-  return { replies, edit: edit && edit.messageId === lastInput?.data.id ? { ...edit, input: lastInput } : undefined };
+  return { replies, edit: !current && !awaitingTurn && empty() && edit && edit.messageId === lastInput?.data.id
+    ? { ...edit, input: lastInput } : undefined };
 }

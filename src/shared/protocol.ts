@@ -222,11 +222,11 @@ export interface SessionView {
   settledRunId?: string;
 }
 
-export type MessageHistoryAction = { type: 'fork'; messageId: string } | { type: 'delete-message'; messageId: string } |
+export type MessageHistoryAction = { type: 'fork'; messageId: string; background?: true } | { type: 'delete-message'; messageId: string } |
   { type: 'edit'; messageId: string; text: string };
 export type SessionAction = { type: 'rename'; title: string } | { type: 'pin'; pinned: boolean } |
   { type: 'archive'; archived: boolean } | { type: 'unread'; unread: boolean } |
-  { type: 'delete' } | { type: 'duplicate' } | MessageHistoryAction;
+  { type: 'delete' } | { type: 'duplicate'; background?: true } | MessageHistoryAction;
 export type SessionMatch = { id: string; snippet: string; messageId?: string };
 
 export const SessionInspection = {

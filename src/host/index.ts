@@ -14,7 +14,7 @@ import { browserToolName } from '../../plugins/extensions/browser-control/browse
 
 import { ChromePermissionMode, isChromePermissionMode, type WebsiteAdmissionRequest } from '../shared/external-conversations.js';
 import { HostStartupPhase, HostStartupReason, HostStartupStep, type HostStartupFailure, type HostStartupMessage } from '../shared/agents/host-startup.js';
-import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply,
+import { type AnswerItem, type Command, type MessageHistoryAction, PermissionMode, isPermissionMode, type QuestionBatch, type Reply, type SessionAction,
   type SessionSubtask, type SessionView, SessionSubtaskStatus, Status } from '../shared/protocol.js';
 import { externalWebpage, scanEmbedShortcodes } from '../shared/browser/embed-shortcodes.js';
 import { modelFailure } from './providers/model.js';
@@ -90,7 +90,7 @@ const replacementCommands = new Set<HostCommand['type']>([
 interface Entry extends ExternalSessionMetadata {
   pinned?: boolean;
   guidance?: string[];
-  hasMessages: boolean; // First-input admission persists after a history rewind.
+  hasMessages: boolean; // An admitted conversation or explicit copy stays listed even with an empty transcript.
 }
 let entries: Entry[] = [];
 let cursorSessionId = '';
@@ -184,11 +184,11 @@ function viewPreset(agent: Agent) {
   return preset;
 }
 
-function createAgent(id: SessionId, parentSession?: SessionId, cwd = workspaceFolder) {
+function createAgent(id: SessionId, cwd = workspaceFolder) {
   const agentPreset = ctx.get('agentPresets')?.defaultId;
   return ctx.agents.create({
     sessionId: id, agentOptions, setup: setupAgent,
-    meta: { cwd, ...(parentSession && { parentSession }), ...(agentPreset && { agentPreset }) },
+    meta: { cwd, ...(agentPreset && { agentPreset }) },
   });
 }
 
@@ -361,6 +361,7 @@ const workspaceFolder = process.env.HARNESS_WORKSPACE || undefined;
 let schedules: Awaited<ReturnType<typeof mountSchedules>> | undefined;
 let state: SessionView = { sessionId: '', status: Status.Starting, messages: [], extensionErrors, apps, computerUseUnavailable };
 let pending: Promise<void> | undefined;
+const branches = new Set<Promise<void>>();
 let closing = false;
 let configuring = false;
 let searchId = 0;
@@ -612,7 +613,7 @@ async function scheduleAgent(id: string, create = false, initial?: ExternalSessi
     const sessionId = SessionId(id);
     const next = entry
       ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions, setup: setupAgent })
-      : await createAgent(sessionId, undefined, initial?.externalWorkspace);
+      : await createAgent(sessionId, initial?.externalWorkspace);
     try {
       if (permissionModeOf(entry ?? initial) === PermissionMode.ReadOnly) restrictWorkspace(next.agent);
       if (!await ctx.sessions.flush(next.agent.session)) throw new Error('Persistence unavailable');
@@ -809,7 +810,7 @@ async function recoverPending(id: SessionId, entry?: Entry, native?: readonly Se
   }
 }
 
-async function ready(active: AgentHandle, entry?: Entry, removedId?: string, preserveUnread = false): Promise<SessionView> {
+async function prepareReady(active: AgentHandle, entry?: Entry, preserveUnread = false) {
   const { session } = active.agent;
   const id = session.id;
   if (!await ctx.sessions.flush(session)) throw new HarnessError('Persistence unavailable', HostStartupReason.PersistenceUnavailable);
@@ -826,43 +827,67 @@ async function ready(active: AgentHandle, entry?: Entry, removedId?: string, pre
   const statuses = catalog?.length ? readSubtaskStatuses(events.slice(session.inheritedEventCount)) : undefined;
   const subtasks = statuses && catalog?.map(child => subtaskRow(child, statuses.get(child.id) ?? SessionSubtaskStatus.Unknown));
   const workspacePath = workspace?.current(active.agent);
-  persist({ ...entry, id, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
+  const updatedEntry: Entry = { ...entry, id, pinned: entry?.pinned, unread: preserveUnread && entry?.unread, permissionMode,
     ...(entry?.source === 'chrome' && { externalWorkspace: workspacePath }),
     hasMessages: entry?.hasMessages || hasNativeMessages(events),
     pending: undefined, offset: undefined, guidance: undefined,
-    updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() }, id, removedId);
-  return { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, messages, registeredTools, discoveredSkills,
-    workspacePath: workspacePath ?? null, subtasks, taskProgress: taskProgress(events), usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
+    updatedAt: entry?.updatedAt || events.at(-1)?.time || Date.now() };
+  const view: SessionView = { sessionId: id, permissionMode, preset: viewPreset(active.agent), status: Status.Ready, messages,
+    registeredTools, discoveredSkills, workspacePath: workspacePath ?? null, subtasks, taskProgress: taskProgress(events),
+    usage: reportedUsage(events), contextUsage: reportedContextUsage(events, contextModel) };
+  // A listed conversation keeps its preset locked even if its prefix is empty.
+  if (updatedEntry.hasMessages && view.preset?.selectable) view.preset = { ...view.preset, selectable: false };
+  return { view, entry: updatedEntry };
 }
 
-async function branch(target: Entry, language: 'zh' | 'en', messageId?: string) {
-  if (target.pending || state.continuingSubtask || handle?.agent.status === 'running') throw new Error('Conversation is busy');
-  const status = state.status;
-  publish({ status: Status.Starting });
-  const id = randomUUID();
+async function ready(active: AgentHandle, entry?: Entry, removedId?: string, preserveUnread = false): Promise<SessionView> {
+  const prepared = await prepareReady(active, entry, preserveUnread);
+  persist(prepared.entry, prepared.entry.id, removedId);
+  return prepared.view;
+}
+
+async function branch(target: Entry, language: 'zh' | 'en', action: Extract<SessionAction, { type: 'fork' | 'duplicate' }>) {
+  const previous = handle;
+  const currentId = state.sessionId;
+  const canOpen = () => !closing && !configuring && state.sessionId === currentId && handle === previous &&
+    state.status === Status.Ready && !state.runId && !state.continuingSubtask &&
+    previous?.agent.status !== 'running' && !external.busy(currentId);
+  const openOnSuccess = action.background !== true && canOpen();
+  const id = SessionId(randomUUID());
+  const messageId = action.type === 'fork' ? action.messageId : undefined;
   const suffix = messageId !== undefined ? (language === 'zh' ? '（分支）' : ' (branch)')
     : language === 'zh' ? '（副本）' : ' (copy)';
   let child: AgentHandle | undefined;
-  let view: SessionView;
   try {
-    const sourceTitle = liveSessionTitle(ctx, target.id) ?? await readStoredTitle(ctx, target.id);
-    const title = truncateTitleUtf8(sourceTitle || (language === 'zh' ? '新对话' : 'New chat'),
+    const { data, sourceTitle } = await forkData(ctx, target.id, id, messageId);
+    const title = truncateTitleUtf8((liveSessionTitle(ctx, target.id) ?? sourceTitle) || (language === 'zh' ? '新对话' : 'New chat'),
       maxSessionTitleBytes - Buffer.byteLength(suffix)) + suffix;
-    const data = await forkData(ctx, target.id, id, messageId);
-    child = data ? await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: setupAgent })
-      : await createAgent(SessionId(id), SessionId(target.id));
+    child = await ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup: setupAgent });
     ctx.sessionTitle.rename(child.agent.session, title);
-    view = await ready(child, { id, updatedAt: Date.now(), hasMessages: false });
-  } catch (error) {
-    await child?.dispose();
-    publish({ status });
-    throw error;
+    const entry = { id, updatedAt: Date.now(), hasMessages: true };
+    if (openOnSuccess && canOpen()) {
+      const prepared = await prepareReady(child, entry);
+      if (canOpen()) {
+        persist(prepared.entry);
+        handle = child;
+        child = undefined;
+        publish({ ...prepared.view, settledRunId: undefined, outcome: undefined, failure: undefined,
+          question: undefined, approval: undefined, sessions: sessionList() });
+        try { if (previous) await adoptHandle(previous); }
+        catch { console.warn('[SessionStore] Previous session cleanup failed'); }
+        return;
+      }
+    } else if (!await ctx.sessions.flush(child.agent.session)) {
+      throw new Error('Persistence unavailable');
+    }
+    // Leave the live run and its interactive requests attached to the foreground.
+    await disposeResident(child);
+    child = undefined;
+    persist(entry, cursorSessionId);
+    publish({ sessions: sessionList({ id, title }) });
+  } finally {
+    await child?.dispose().catch(() => console.warn('[SessionStore] Branch session cleanup failed'));
   }
-  const previous = handle;
-  handle = child;
-  publish({ ...view, outcome: undefined, failure: undefined, question: undefined, approval: undefined, sessions: sessionList() });
-  try { if (previous) await adoptHandle(previous); }
-  catch { console.warn('[SessionStore] Previous session cleanup failed'); }
 }
 
 async function rewindLastMessage(target: Entry, action: Exclude<MessageHistoryAction, { type: 'fork' }>) {
@@ -1325,6 +1350,7 @@ async function close() {
   for (const probe of activeProbes) probe.controller.abort();
   if (state.runId) stop(state.runId);
   await pending;
+  await Promise.allSettled(branches);
   await Promise.allSettled(titleEdits.values());
   await Promise.allSettled(residentDisposals.values());
   await Promise.allSettled(activeProbes.map(probe => probe.pending));
@@ -1908,10 +1934,19 @@ function dispatch(command: HostCommand) {
     case 'manage': {
       const { action, targetId, sessionId } = command;
       const target = entries.find(row => row.id === targetId && hasListedMessages(row));
+      if (!directoryReady || !target || target.source === 'external' || sessionId !== state.sessionId ||
+          state.status === Status.Starting) return reply(false);
+      if (action.type === 'duplicate' || action.type === 'fork') {
+        if (action.type === 'fork' && sessionId !== targetId) return reply(false);
+        const work = branch(target, command.language, action).then(() => reply(true), () => reply(false))
+          .finally(() => branches.delete(work));
+        branches.add(work);
+        return;
+      }
       const leavesCurrent = targetId === sessionId && (action.type === 'delete' || (action.type === 'archive' && action.archived));
-      if (!directoryReady || !target || target.source === 'external' || external.busy(target.id) || sessionId !== state.sessionId || state.runId ||
+      if (external.busy(target.id) || state.runId ||
         (leavesCurrent && (state.continuingSubtask || handle?.agent.status === 'running')) || detachedRuns.has(target.id) ||
-        autonomous.has(target.id) || scheduled.has(target.id) || titleEdits.has(target.id) || state.status === Status.Starting) {
+        autonomous.has(target.id) || scheduled.has(target.id) || titleEdits.has(target.id)) {
         accepted = false;
         break;
       }
@@ -1944,11 +1979,6 @@ function dispatch(command: HostCommand) {
         return;
       }
       const change = async () => {
-        if (action.type === 'duplicate') return branch(target, command.language);
-        if (action.type === 'fork') {
-          if (sessionId !== targetId || state.status !== Status.Ready) throw new Error('Inactive conversation');
-          return branch(target, command.language, action.messageId);
-        }
         if (action.type === 'delete') {
           if (backgroundJobs(ctx, [targetId]).some(job => job.status === 'running' || job.status === 'stopping'))
             throw new Error('Conversation has background jobs');

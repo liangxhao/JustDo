@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { type SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title';
 
 import type { SessionMatch, SessionView } from '../../shared/protocol.js';
@@ -14,24 +14,26 @@ export async function storedConversation(ctx: Context, id: string): Promise<Conv
   return { title: foldSessionTitle(events)?.title ?? '', messages: project(id, events, [], { includeArgumentDetails: false }) };
 }
 
-export async function forkData(ctx: Context, parent: string, child: string, messageId?: string) {
+export async function forkData(ctx: Context, parent: string, child: SessionId, messageId?: string) {
   const source = await ctx.sessionData.open(SessionId(parent), { mode: 'read' });
-  const events = await source.readEvents();
-  let at = events.at(-1)?.seq;
-  // A fork inherits durable inbox splices too. Never let an unclaimed input
-  // become a new request just because someone copied its conversation.
+  const events = await source.readEvents(undefined, source.persistedEventCount);
+  const at = messageId === undefined ? copyBoundary(events) : historyPoints(events)?.replies.get(messageId);
+  if (messageId !== undefined && at === undefined) throw new Error('Reply is not forkable');
+  const { id: parentSession, agentPreset, cwd } = source.header;
+  const meta = { parentSession, agentPreset };
+  const data = at === undefined ? await ctx.sessionData.create(child, { ...meta, cwd }) : await source.fork(child, { at, meta });
+  return { data, sourceTitle: foldSessionTitle(events)?.title };
+}
+
+function copyBoundary(events: readonly SessionEvent[]) {
+  // Native forks close open steps in the child, but preserve pending inbox items.
   let queued = 0;
+  let at: SessionEvent['seq'] | undefined;
   for (const event of events) {
     if (event.type === 'agent/inbox/spliced') queued += event.data.inserted.length - (event.data.removedCount ?? 0);
+    if (!queued) at = event.seq;
   }
-  if (queued || source.persistedEventCount !== source.seq) throw new Error('Unsettled conversation');
-  if (messageId !== undefined) {
-    at = historyPoints(events)?.replies.get(messageId);
-    if (at === undefined) throw new Error('Reply is not forkable');
-  }
-  if (at === undefined) return; // An empty prefix has no inclusive fork point.
-  const { id: parentSession, agentPreset } = source.header;
-  return source.fork(SessionId(child), { at, meta: { parentSession, ...(agentPreset && { agentPreset }) } });
+  return at;
 }
 
 function snippet(value: string, query: string) {

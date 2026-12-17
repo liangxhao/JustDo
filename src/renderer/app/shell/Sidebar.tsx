@@ -69,6 +69,7 @@ interface SidebarProps {
   viewedExternal?: ExternalViewerThread;
   officialMore: boolean;
   locked: boolean;
+  branchAvailable: boolean;
   navigationLocked?: boolean;
   busy: boolean;
   page: DesktopPage;
@@ -112,7 +113,7 @@ function InlineTitle({ name, label, onFinish }: { name: string; label: string; o
     }} />;
 }
 
-export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
+export function Sidebar({ sessionId, sessions, locked, branchAvailable, navigationLocked = locked, busy, page, minContent, folder, scheduleBadge, workspacePending,
   onPage, onSettings, onNew, onSelect, draftIds, onManage, onDelete, externalRows, viewedExternal,
   onExternalSelect, onExternalRefresh, officialMore, onOfficialMore }: SidebarProps) {
   const showToast = useToast();
@@ -284,7 +285,7 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
   }
   function action(target: MenuTarget, row: Rows[number], type: SessionMenuAction) {
     setMenu(undefined);
-    if (locked && type !== 'details' && type !== 'diagnostics' && type !== 'copyId') return;
+    if (type === 'duplicate' ? !branchAvailable : locked && type !== 'details' && type !== 'diagnostics' && type !== 'copyId') return;
     if (type === 'delete') {
       setDeleting({ owner: target.owner, ids: [row.id], batch: false, trigger: target.anchor.trigger });
       return;
@@ -632,7 +633,10 @@ export function Sidebar({ sessionId, sessions, locked, navigationLocked = locked
         hidden={menuRow.archived ? ['unread', 'pin', 'duplicate'] : undefined}
         groups={!menuRow.source && !locked && loaded === sessionId ? groups : []}
         groupId={menuRow.source ? undefined : assigned.get(menuRow.id)}
-        disabled={locked ? { batch: t.busy, pin: t.busy, rename: t.busy, export: t.busy, duplicate: t.busy, delete: t.busy, archive: t.busy, unread: t.busy } : undefined}
+        disabled={{
+          ...(locked && { batch: t.busy, pin: t.busy, rename: t.busy, export: t.busy, delete: t.busy, archive: t.busy, unread: t.busy }),
+          ...(!branchAvailable && { duplicate: t.busy }),
+        }}
         onDismiss={() => setMenu(undefined)} onAction={type => action(menu, menuRow, type)}
         onMove={id => {
           setMenu(undefined);

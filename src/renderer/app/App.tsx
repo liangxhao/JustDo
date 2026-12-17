@@ -16,7 +16,7 @@ import type { WorktreeAction, WorktreeState } from '@shared/cowork/worktrees.js'
 import { defaultFileApp } from '@shared/preview/file-apps.js';
 import { filePreviewKind } from '@shared/preview/file-preview.js';
 import {
-  type MessageHistoryAction, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt,
+  type MessageHistoryAction, type ModelInfo, PermissionMode, type SelectedAttachment, SendReceipt, type SessionAction,
   Status, SteerReceipt, type WorkspaceSelection,
 } from '@shared/protocol.js';
 import { attachmentError, AttachmentList } from '@/features/cowork/components/composer/attachments/attachments';
@@ -91,6 +91,7 @@ const labels = {
     recordingUnavailable: '找不到此消息中的录制版本或其原始工作目录。',
     startupFailed: '会话引擎未能就绪。请重启应用，或查看数据目录中的 logs。',
     messageActionFailed: '更新消息失败。', retainedEdit: '已保留编辑内容，可复制取回。', dismiss: '关闭',
+    branchCreated: '已创建分支，可在会话列表中打开。', copyCreated: '已创建副本，可在会话列表中打开。',
     discard: '当前图表有未保存的更改，确定放弃吗？',
     unknown: '无法确认这次执行的结果，请勿重复发送。可新建对话继续。', blocked: '本轮请求已被阻止。请调整问题后继续。',
     failure: {
@@ -126,6 +127,7 @@ const labels = {
     recordingUnavailable: 'Could not open this recording revision from its original working folder.',
     startupFailed: 'The conversation engine is unavailable. Restart the app or check the logs in the data directory.',
     messageActionFailed: 'Could not update the message.', retainedEdit: 'Your edited text is available to copy.', dismiss: 'Dismiss',
+    branchCreated: 'Branch created in the conversation list.', copyCreated: 'Copy created in the conversation list.',
     discard: 'Discard unsaved changes to the drawing?',
     unknown: 'The outcome is unknown. Avoid resending this request. Start a new chat to continue.',
     blocked: 'This request was blocked. Edit your question to continue.',
@@ -204,6 +206,7 @@ export function Desktop() {
   const [worktreeInfo, setWorktreeInfo] = useState<{ workspace: string; snapshot?: WorktreeState; revision: number }>();
   const [worktreeSelection, setWorktreeSelection] = useState<{ sessionId: string; action: WorktreeAction }>();
   const [startingWorktree, setStartingWorktree] = useState(false);
+  const [creatingBranch, setCreatingBranch] = useState(false);
   const [worktreeInspection, refreshWorktrees] = useState(0);
   const fileDirty = useRef(false);
   const leaveFile = useRef<() => boolean>();
@@ -218,6 +221,7 @@ export function Desktop() {
   const mainBusy = waiting || busy || state?.status === Status.Starting;
   const modelSwitchBlocked = mainBusy || state?.continuingSubtask === true;
   const locked = !configured || mainBusy;
+  const branchAvailable = configured && !waiting && !creatingBranch && (ready || busy || state?.status === Status.Unknown);
   useLayoutEffect(() => {
     if (locked || settings) dismissWorkspace();
   }, [dismissWorkspace, locked, settings]);
@@ -624,13 +628,40 @@ export function Desktop() {
       locate(target);
     });
   }
+  async function createBranch(targetId: string, action: Extract<SessionAction, { type: 'fork' | 'duplicate' }>) {
+    if (!branchAvailable || pending.current) return false;
+    const background = !ready || !!queued || !canChangeSession();
+    const failure = action.type === 'fork' ? t.messageActionFailed : t.failed;
+    const create = async () => {
+      const active = await api.manage(sessionId, targetId, background ? { ...action, background: true } : action);
+      if (background || active === sessionId) showToast(action.type === 'fork' ? t.branchCreated : t.copyCreated, 'success');
+      else locate(undefined);
+    };
+    if (background) {
+      setCreatingBranch(true);
+      try {
+        await create();
+        return true;
+      } catch {
+        showToast(failure, 'warning');
+        return false;
+      } finally {
+        setCreatingBranch(false);
+      }
+    }
+    let created = false;
+    await perform(async () => {
+      await create();
+      created = true;
+    }, failure);
+    return created;
+  }
   async function applyMessageHistory(action: MessageHistoryAction) {
+    if (action.type === 'fork') return createBranch(sessionId, action);
     if (!ready || state.continuingSubtask || queued || pending.current) return false;
-    const row = action.type === 'fork'
-      ? messages.find(message => message.id === action.messageId && message.role === 'user')
-      : messages.findLast(message => message.role === 'user');
-    if (row?.id !== action.messageId || (action.type === 'fork' ? !row.canFork || !canChangeSession() : !row.canEdit)) return false;
-    const affectedDrawings = action.type === 'fork' ? [] : messages.slice(messages.indexOf(row) + 1).flatMap(message =>
+    const row = messages.findLast(message => message.role === 'user');
+    if (row?.id !== action.messageId || !row.canEdit) return false;
+    const affectedDrawings = messages.slice(messages.indexOf(row) + 1).flatMap(message =>
       message.mcpView && (message.toolName === drawioCreateTool || message.toolName === drawioUpdateTool)
         ? [{ appId: drawioAppId, sessionId, tool: message.toolName, seq: message.mcpView.seq, resultId: message.mcpView.resultId }]
         : []);
@@ -645,7 +676,6 @@ export function Desktop() {
         if (action.type === 'edit' && action.text.trim()) setFailedEdit({ sessionId, text: action.text });
         throw error;
       }
-      if (action.type === 'fork') locate(undefined);
       if (action.type === 'edit') setFailedEdit(edit => edit?.sessionId === sessionId ? undefined : edit);
       applied = true;
     }, t.messageActionFailed);
@@ -787,7 +817,7 @@ export function Desktop() {
 
   return <div className="desktop">
     <AppPermissionDialog />
-    <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} busy={busy} workspacePending={startingWorktree}
+    <Sidebar sessionId={sessionId} sessions={sessions} locked={locked} branchAvailable={branchAvailable} busy={busy} workspacePending={startingWorktree}
       externalRows={externalRows} viewedExternal={page === 'external' ? selectedExternal : undefined}
       onExternalSelect={openExternal} onExternalRefresh={refreshExternalCatalog} officialMore={officialMore} onOfficialMore={moreOfficial}
       navigationLocked={state.continuingSubtask || (locked && !(status === Status.Running && state.canSwitchSession && !queued && !waiting))}
@@ -795,9 +825,10 @@ export function Desktop() {
       scheduleBadge={{ unread: scheduleController.unread, failed: scheduleController.failed }}
       draftIds={state.draftSessionIds}
       onManage={(targetId, action) => {
+        if (action.type === 'duplicate') return void createBranch(targetId, action);
         if (locked) return;
         const manage = () => api.manage(sessionId, targetId, action);
-        if (action.type === 'duplicate' || (action.type === 'archive' && action.archived && targetId === sessionId)) changeSession(manage);
+        if (action.type === 'archive' && action.archived && targetId === sessionId) changeSession(manage);
         else void perform(manage);
       }}
       page={page} minContent={workspace ? 720 : 320}
@@ -877,7 +908,8 @@ export function Desktop() {
             <p>{configured ? t.help : t.setup}</p>
           </div> : <div className="messages" onClick={openTranscriptLink}><FileScope.Provider value={workspacePath}><WebLinkScope.Provider value={true}><WorkspaceFileApps.Provider value={state.apps}>
             <MessageWebpageScope.Provider value={webpageScope}>
-            <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} historyWaiting={!ready || !!queued || !!state.continuingSubtask}
+            <Conversation key={sessionId} state={state} onHistory={applyMessageHistory} canFork={branchAvailable}
+              historyWaiting={!ready || !!queued || !!state.continuingSubtask}
               onSummary={{ openTab: openSummaryTab, openFile: openDeliveryFile }}
               onDragDelivery={workspacePath ? path => api.files.dragDelivery(sessionId, workspacePath, path) : undefined}
               onReference={reference => {

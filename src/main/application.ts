@@ -1183,7 +1183,7 @@ async function connectRenderer() {
       throw new Error('Invalid session action');
     const result = await request(host, { type: 'manage', sessionId, targetId, action, language: preferences.language() });
     if (action.type === 'delete') ui?.closeSession(targetId);
-    if (history) return result.sessionId;
+    if (history || action.type === 'duplicate') return result.sessionId;
   });
   listen(Channel.Answer, async payload => {
     const { runId, questionId, answers } = (payload ?? {}) as { runId: string; questionId: string; answers: AnswerItem[] | null };

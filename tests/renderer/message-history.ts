@@ -3,6 +3,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { WebContents } from 'electron';
 
 import { historyPoints } from '../../src/host/session/history-points.js';
+import { openSessionMenu } from './management.js';
 
 interface Harness {
   run<T = void>(code: string): Promise<T>;
@@ -37,6 +38,12 @@ function verifyEditAfterCancelledGuide() {
   assert.equal(points?.edit?.messageId, 'latest');
   assert.equal(points?.edit?.at, 6);
   assert.deepEqual([...points?.replies ?? []], [['latest', 12]]);
+  const running = historyPoints([...events,
+    { type: 'turn/start', data: { turn: 3 }, seq: 13, time: 13 } as SessionEvent,
+    { type: 'agent/inbox/spliced', data: { target: 'next-step', start: 0, inserted: [guide] }, seq: 14, time: 14 } as SessionEvent,
+  ]);
+  assert.deepEqual([...(running?.replies ?? [])], [['latest', 12]]);
+  assert.equal(running?.edit, undefined);
 }
 
 export async function verifyMessageHistory({ run, click, check, send, reply, restart, requestCount, pointer, capture }: Harness) {
@@ -121,6 +128,7 @@ export async function verifyMessageHistory({ run, click, check, send, reply, res
   await check('branch through the first reply only', "q('#prompt:enabled') && chat('.chat-group--user')?.textContent.includes('分支上下文') && !root.textContent.includes('原始末条消息')");
   const branch = await state();
   assert.notEqual(branch.sessionId, source.sessionId);
+  assert.equal(branch.settledRunId, undefined);
   assert.equal(users(branch).length, 1);
   assert.equal(requestCount(), requests, 'Fork should not issue a model request');
   await click('[data-session-id="' + source.sessionId + '"]');
@@ -190,4 +198,51 @@ export async function verifyMessageHistory({ run, click, check, send, reply, res
     `q('#prompt:enabled') && !root && q('[data-session-id="${branch.sessionId}"][aria-current=page]')`);
   assert.equal((await state()).sessionId, branch.sessionId);
   assert.equal(requestCount(), requests + 1);
+
+  await send('运行中分支的已完成上下文');
+  await reply(1);
+  const earlier = await state();
+  await send('再次询问后停止');
+  await check('a running turn awaits a tool answer', "q('#pending-question')?.textContent.includes('需要哪些章节？')");
+  const running = await state();
+  const runningRequests = requestCount();
+  assert.ok(running.runId && running.question?.id);
+  await run("input('#prompt', '只留在原对话的排队消息')");
+  await click('#queue-next');
+  await check('the pending run owns a queued message', "q('#queued-input')?.textContent.includes('只留在原对话的排队消息')");
+  await check('a prior reply remains forkable with the current turn running',
+    "chat('.chat-fork:enabled') && !chat('.chat-edit') && !chat('.chat-message-delete')");
+  await click('.chat-fork:enabled');
+  await check('live fork adds a separate conversation', `(await window.harness.state()).sessions.length === ${running.sessions!.length + 1}`);
+  const forked = (await state()).sessions!.find(row => !running.sessions!.some(old => old.id === row.id))!;
+  await openSessionMenu(check);
+  await click('#duplicate-chat:enabled:not([aria-disabled=true])');
+  await check('live copy adds a separate conversation', `(await window.harness.state()).sessions.length === ${running.sessions!.length + 2}`);
+  const duplicated = await state();
+  const copy = duplicated.sessions!.find(row => row.id !== forked.id && !running.sessions!.some(old => old.id === row.id))!;
+  assert.equal(duplicated.sessionId, running.sessionId);
+  assert.equal(duplicated.runId, running.runId);
+  assert.deepEqual(duplicated.question, running.question);
+  await check('fork and copy leave the queued draft with the original run', "q('#queued-input')?.textContent.includes('只留在原对话的排队消息')");
+  assert.equal(requestCount(), runningRequests);
+  await click('.question-close');
+  await check('the original tool can continue under the same run',
+    `q('#pending-question')?.textContent.includes('还有其他需求吗？') &&
+      (await window.harness.state()).runId === ${JSON.stringify(running.runId)}`);
+  await click('#stop button');
+  await check('the original turn can still be stopped', "(await window.harness.state()).status === 'ready' && !q('#pending-question')");
+  const afterStop = requestCount();
+  await click(`[data-session-id="${copy.id}"]`);
+  await check('the copied context opens idle without the original interaction',
+    `(await window.harness.state()).sessionId === ${JSON.stringify(copy.id)} && q('#prompt:enabled') && !q('#pending-question')`);
+  const copied = await state();
+  assert.equal(copied.sessionId, copy.id);
+  assert.deepEqual(users(copied).map(row => row.id), users(running).map(row => row.id));
+  await click(`[data-session-id="${forked.id}"]`);
+  await check('the live fork opens at the chosen reply',
+    `(await window.harness.state()).sessionId === ${JSON.stringify(forked.id)} && q('#prompt:enabled') && !q('#pending-question')`);
+  const liveFork = await state();
+  assert.equal(liveFork.sessionId, forked.id);
+  assert.deepEqual(users(liveFork).map(row => row.id), users(earlier).map(row => row.id));
+  assert.equal(requestCount(), afterStop);
 }
