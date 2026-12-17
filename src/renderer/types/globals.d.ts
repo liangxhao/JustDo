@@ -11,6 +11,7 @@ interface Window {
     messageWebpages: import('@shared/browser/message-webpages.js').MessageWebpageBridge;
     mcpUi: import('@shared/plugins/mcp-ui.js').McpUiBridge;
     application: import('@shared/app/application-settings.js').ApplicationBridge;
+    appUpdate: import('@shared/app/appUpdate.js').AppUpdateBridge;
     worktrees: import('@shared/cowork/worktrees.js').WorktreeBridge;
     preset(sessionId: string, input: string): Promise<import('@shared/cowork/presets.js').PresetCommandResult | undefined>;
     background(sessionId: string, action: import('@shared/cowork/background.js').JobAction): Promise<import('@shared/cowork/background.js').JobOutput | undefined>;

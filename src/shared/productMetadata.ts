@@ -1,4 +1,4 @@
-import { productName } from '../../package.json';
+import { productName, version } from '../../package.json';
 
 const ENGLISH_PRODUCT_NAME = /^[A-Za-z]{1,64}$/;
 const WINDOWS_RESERVED_FILE_NAME = /^(con|prn|aux|nul)$/i;
@@ -14,4 +14,5 @@ export const validateProductName = (value: string): string => {
 
 /** User-facing brand name. Stable internal identifiers must not derive from this value. */
 export const PRODUCT_NAME = validateProductName(productName);
+export const PRODUCT_VERSION = version;
 export const APP_USER_MODEL_ID = 'com.' + PRODUCT_NAME.toLowerCase() + '.app';

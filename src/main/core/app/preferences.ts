@@ -1,24 +1,18 @@
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { writeDocument } from '../../storage/replace-file.js';
 
 import { app, powerSaveBlocker } from 'electron';
 
 import { BrowserLinkTarget, type Language, type Preferences, type PreferenceState, preferenceDefaults } from '../../../shared/app/preferences.js';
 import { browserTabLimit, validBrowserSearchTemplate } from '../../../shared/browser/browser.js';
-import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../../../shared/productMetadata.js';
+import { APP_USER_MODEL_ID } from '../../../shared/productMetadata.js';
 import { isAppearanceThemeId } from '../../../shared/theme/presets/appearance-themes.js';
 import { validShortcuts } from '../../../shared/app/shortcuts.js';
+import { installedWindowsApp } from './installed-app.js';
 
-// Keep the value name and installation receipt in sync with installer.nsi.
+// Keep the value name in sync with installer.nsi.
 const loginName = APP_USER_MODEL_ID;
-
-function installedWindowsApp() {
-  try {
-    const receipt = readFileSync(resolve(process.resourcesPath, 'install.path'), 'utf16le').replace(/^\uFEFF/, '');
-    return receipt.toLowerCase() === (PRODUCT_NAME + '|' + dirname(process.execPath)).toLowerCase();
-  } catch { return false; }
-}
 
 function windowsLoginItem() {
   // openAtLogin only checks Electron's default AppUserModelID. Custom entries

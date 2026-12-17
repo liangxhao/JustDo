@@ -18,7 +18,9 @@ import { BrowserSettings } from '@/features/settings/browser/BrowserSettingsTab'
 import { BrowserDownloadsPage, BrowserHistoryPage } from '@/features/settings/browser/browser-records';
 import type { BrowserControl } from '@/features/browser/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
-import { StorageSettings, HelpSettings } from '@/features/settings/storage/application-settings';
+import { StorageSettings } from '@/features/settings/storage/application-settings';
+import { AboutSettings } from '@/features/settings/updates/about-settings';
+import type { AppUpdateState } from '@shared/app/appUpdate.js';
 import { UsageSettings } from '@/features/settings/usage/usage-settings';
 import { ModelSettings } from '@/features/settings/models/ModelSettingsTab';
 import { RuntimeSettings } from '@/features/settings/runtime/runtime-settings';
@@ -49,7 +51,7 @@ const pages = [
   ['external-access', 3, PuzzlePieceIcon, '外部连接', 'External connections', '应用接入 application access CLI ACP Codex app-server WebSocket DSH_HOME'],
   ['usage', 4, ChartBarIcon, '用量统计', 'Usage', '消耗 趋势 缓存 工具 活跃 token usage statistics cache trend tools'],
   ['storage', 4, CircleStackIcon, '会话存储', 'Storage', '数据 目录 磁盘 占用 会话 导出 data storage disk sessions export'],
-  ['help', 4, QuestionMarkCircleIcon, '帮助与关于', 'Help & about', '版本 version'],
+  ['help', 4, QuestionMarkCircleIcon, '关于与帮助', 'About & Help', '软件更新 自动检查 下载 安装 版本 software update download install version'],
 ] as const;
 
 type Page = typeof pages[number][0];
@@ -77,8 +79,9 @@ const copy = {
     modelCategories: 'Model categories', groups: ['Personal', 'Intelligence', 'Execution', 'Connections', 'Application'] },
 };
 
-export function Settings({ initial, model, state, onSave, onClose, busy, computer, browserControl, onOpenHistory }: {
+export function Settings({ initial, model, state, appUpdate, onSave, onClose, busy, computer, browserControl, onOpenHistory }: {
   initial: SettingsTarget; model: ModelInfo; state: Snapshot; busy: boolean;
+  appUpdate: AppUpdateState | null | undefined;
   computer: ComputerSettingsControl;
   onSave(change: ModelChange): Promise<void>; onClose(): void;
   browserControl: BrowserControl; onOpenHistory(url: string): void;
@@ -283,7 +286,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, compute
           {page === 'external-access' && <ExternalAccessSettings />}
           {page === 'usage' && <UsageSettings key={state.sessionId} state={state} />}
           {page === 'storage' && <StorageSettings state={state} />}
-          {page === 'help' && <HelpSettings state={state} />}
+          {page === 'help' && <AboutSettings update={appUpdate} />}
         </div>
       </div>
       <div ref={setFooter} />

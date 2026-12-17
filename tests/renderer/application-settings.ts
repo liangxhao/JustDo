@@ -14,6 +14,31 @@ interface Harness {
   capture(name: string): Promise<void>;
 }
 
+export async function verifyAboutSettings({ run, click, check, capture }: Harness) {
+  await click('#settings-help');
+  await check('about shows the running build and development updater status', `
+    q('#settings-title').textContent === '关于与帮助' && q('#copy-build:enabled') &&
+    q('#app-update-title').textContent === '软件更新' &&
+    q('#app-update-status[data-phase=unsupported]')?.textContent === '开发版不支持自动更新。' &&
+    q('.app-update-versions')?.textContent.includes(${JSON.stringify(version)}) &&
+    q('#app-update-check:disabled') && !q('#app-update-frequency') && !q('#app-update-release-history') &&
+    !q('[data-page=help]').textContent.includes('使用帮助')`);
+  assert.equal(await run("q('#app-version').textContent"), version);
+  const copied = await run<string>(`(() => {
+    const clipboard = navigator.clipboard;
+    let value = '';
+    const write = clipboard.writeText;
+    clipboard.writeText = async text => { value = text; };
+    try { q('#copy-build').click(); return value; }
+    finally { clipboard.writeText = write; }
+  })()`);
+  assert.equal(copied, [app.getName() + ' ' + version, process.platform + ' · ' + process.arch,
+    'Electron ' + process.versions.electron].join('\n'));
+  await check('version info copy feedback', "q('#model-settings .app-toast [role=status]')?.textContent === '已复制版本信息。'");
+  await click('.app-toast-close');
+  await capture('desktop-settings-help.png');
+}
+
 export async function verifyApplicationSettings({ run, click, check, capture }: Harness) {
   const state = await run<Snapshot>('window.harness.state()');
   await click('#nav-settings');
@@ -85,12 +110,7 @@ export async function verifyApplicationSettings({ run, click, check, capture }: 
     await check('export selected session', "q('#storage-export:enabled') && q('#model-settings .app-toast [role=status]')?.textContent === '已导出对话。'");
   }
   await capture('desktop-settings-storage.png');
-  await click('#settings-help');
-  await check('release info', "q('#copy-build:enabled') && q('#app-version')?.checkVisibility()");
-  assert.equal(await run("q('#app-version').textContent"), version);
-  await click('.app-help summary');
-  await check('local help', "q('.app-help details[open] p')?.checkVisibility()");
-  await capture('desktop-settings-help.png');
+  await verifyAboutSettings({ run, click, check, capture });
   await click('#close-settings');
   await check('close application settings', "!q('#model-settings')");
   assert.equal(await run('(await window.harness.state()).sessionId'), state.sessionId);

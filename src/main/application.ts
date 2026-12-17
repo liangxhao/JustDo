@@ -21,7 +21,7 @@ import { type AnswerItem, Channel, type Command, type ExtensionChange, isPermiss
   maxMcpProbeResourceUriLength, type McpProbe, mcpProbeResourceGrantLength, type McpProbeResourceResult, type ModelChange, type Reply, SendReceipt, SessionInspection,
   type SessionView, Status, SteerReceipt, SubtaskAction, type SubtaskControl,
   type SubtaskViewUpdate, SubtaskWatchAction } from '../shared/protocol.js';
-import { APP_USER_MODEL_ID, PRODUCT_NAME } from '../shared/productMetadata.js';
+import { APP_USER_MODEL_ID, PRODUCT_NAME, PRODUCT_VERSION } from '../shared/productMetadata.js';
 import { resolveAppearanceTheme } from '../shared/theme/presets/appearance-themes.js';
 import type { PreferenceState } from '../shared/app/preferences.js';
 import { isLoopback, ModelProfile } from './providers/profile.js';
@@ -67,6 +67,12 @@ import { appPermission } from './plugins/app/app-permission.js';
 import { connectSpeech } from './speech/speech.js';
 import { connectApplication } from './ipc/app/application-settings.js';
 import { ApplicationChannel, isUsageDays } from '../shared/app/application-settings.js';
+import { AppUpdateIpc, type AppUpdatePreferences } from '../shared/app/appUpdate.js';
+import { UPDATE_CONFIG_FILE, updateConfiguration } from '../shared/app/update-release.js';
+import { AutoUpdateService } from './core/app/autoUpdateService.js';
+import { installedWindowsApp } from './core/app/installed-app.js';
+import type { PreparedUpdateInstaller } from './core/app/update-release.js';
+import { connectAutoUpdate } from './ipc/app/autoUpdate.js';
 import { PreferenceStore } from './core/app/preferences.js';
 import { connectInlineImageMenu, connectWindowControls } from './ipc/app/window.js';
 import { loadProxySettings, ProxyLoadError } from './core/network/proxy.js';
@@ -188,6 +194,8 @@ let workspaceHistory: Awaited<ReturnType<typeof loadWorkspaceHistory>>;
 let extensions: ExtensionStore;
 let skillFiles: SkillFiles;
 let preferences: PreferenceStore;
+let updates: AutoUpdateService | undefined;
+let pendingInstaller: PreparedUpdateInstaller | undefined;
 let proxies: Awaited<ReturnType<typeof loadProxySettings>>;
 let externalSandboxMode: CommandMode;
 let runtimeSettings: Awaited<ReturnType<typeof loadRuntimeSettings>>;
@@ -603,6 +611,7 @@ async function connectRenderer() {
   listen(ExternalAccessChannel.OfficialProfile, desktopViewer.officialProfile);
   listen(ExternalAccessChannel.SelectOfficialProfile, desktopViewer.selectOfficialProfile);
   connectApplication(listen, layout, () => models.launch(layout.harness)?.directory, testing);
+  if (updates) connectAutoUpdate(listen, updates);
   listen(ApplicationChannel.Usage, async (sessionId, days) => {
     const child = host;
     const current = workspaceIdentity();
@@ -1510,9 +1519,45 @@ function confirmDiscardDrawings() {
   }) === 1;
 }
 
+function desktopUpdates() {
+  let configuration: ReturnType<typeof updateConfiguration>;
+  let unavailableReason: AppUpdatePreferences['unavailableReason'];
+  if (!app.isPackaged || testing) unavailableReason = 'development';
+  else if (process.platform !== 'win32' || process.arch !== 'x64' || !installedWindowsApp()) unavailableReason = 'unsupported';
+  else {
+    try {
+      const { feedUrl } = JSON.parse(readFileSync(resolve(process.resourcesPath, UPDATE_CONFIG_FILE), 'utf8'));
+      configuration = updateConfiguration(feedUrl);
+    } catch { /* Distributions can omit the update feed. */ }
+    if (!configuration) unavailableReason = 'unconfigured';
+  }
+  return new AutoUpdateService({
+    currentVersion: PRODUCT_VERSION, product: PRODUCT_NAME, configuration, unavailableReason,
+    settings: layout.settings, cache: resolve(layout.root, 'updates'),
+    emit(state) {
+      if (!closing && win && !win.isDestroyed()) win.webContents.send(AppUpdateIpc.StateChanged, state);
+    },
+    requestInstall(installer) {
+      if (closing || pendingInstaller || !win || win.isDestroyed()) return false;
+      pendingInstaller = installer;
+      app.quit();
+      return !!pendingInstaller;
+    },
+  });
+}
+
+function cancelPendingUpdate() {
+  if (!pendingInstaller) return;
+  pendingInstaller.cancel();
+  pendingInstaller = undefined;
+  updates?.cancelInstall();
+}
+
 async function quit(code: number) {
   if (closing) return;
   closing = true;
+  const installer = code === 0 ? pendingInstaller : undefined;
+  if (!installer) pendingInstaller?.cancel();
   extensions?.cancelAuthorization();
   editor?.close();
   desktopViewer?.close();
@@ -1521,7 +1566,17 @@ async function quit(code: number) {
     await chromeWebLaunch?.close();
     await Promise.all([
       shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(), detachAttachments,
+      updates?.close(!!installer),
     ]);
+    if (installer) await installer.launch();
+  } catch {
+    if (installer) {
+      installer.cancel();
+      mainLog.error('AutoUpdate', 'Could not shut down cleanly and start the installer');
+      app.relaunch();
+    } else {
+      mainLog.error('Desktop', 'Could not shut down cleanly');
+    }
   } finally {
     app.exit(code);
   }
@@ -1779,6 +1834,7 @@ async function openDesktopWindow(test: DesktopTest | undefined, evidence: string
     if (closing || testing) return;
     if (!confirmDiscardDrawings()) {
       event.preventDefault();
+      cancelPendingUpdate();
       return;
     }
     if (!explicitQuit && external?.hasClients() && !pendingExecution) {
@@ -1787,13 +1843,16 @@ async function openDesktopWindow(test: DesktopTest | undefined, evidence: string
       win.hide();
       return;
     }
-    if (!pendingExecution) return;
+    if (!pendingExecution && !(pendingInstaller && (side.busy || external?.hasClients()))) return;
     const zh = preferences.language() === 'zh';
     if (dialog.showMessageBoxSync(win, {
       type: 'warning', title: PRODUCT_NAME,
       message: zh ? '仍有会话、后台任务或助手终端正在运行，关闭窗口将停止它们。' : 'Closing this window will stop running conversations, background jobs, and assistant terminals.',
       buttons: zh ? ['返回', '停止并退出'] : ['Go back', 'Stop and quit'], defaultId: 0, cancelId: 0,
-    }) !== 1) event.preventDefault();
+    }) !== 1) {
+      event.preventDefault();
+      cancelPendingUpdate();
+    }
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-prevent-unload', event => {
@@ -1805,6 +1864,7 @@ async function openDesktopWindow(test: DesktopTest | undefined, evidence: string
       defaultId: 0, cancelId: 0,
     });
     if (result === 1) event.preventDefault();
+    else cancelPendingUpdate();
   });
   if (test) {
     win.webContents.on('console-message', details => {
@@ -1826,6 +1886,7 @@ async function openDesktopWindow(test: DesktopTest | undefined, evidence: string
     respond(allowed);
   });
   editor = createDrawioHost(win, layout.root, testing);
+  updates = desktopUpdates();
   await connectRenderer();
   launch();
   await win.loadFile(page);

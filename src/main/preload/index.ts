@@ -18,11 +18,13 @@ import { files } from './files.js';
 import { terminal } from './terminal.js';
 import { mcpUi } from './mcp-ui.js';
 import { application } from './application-settings.js';
+import { appUpdate } from './autoUpdate.js';
 import { worktrees } from './worktrees.js';
 import { windowControls } from './window-controls.js';
 import { importAttachmentFiles, importAttachments } from './attachments.js';
 
 const api: Window['harness'] = {
+  appUpdate,
   speech: {
     catalog: action => ipcRenderer.invoke(Channel.SpeechCatalog, action),
     microphone: scope => ipcRenderer.invoke(Channel.Microphone, scope),

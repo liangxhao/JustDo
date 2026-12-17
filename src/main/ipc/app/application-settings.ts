@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 
 import { shell } from 'electron';
 
-import { version } from '../../../../package.json';
+import { PRODUCT_VERSION } from '../../../shared/productMetadata.js';
 import { ApplicationChannel, type ApplicationInfo, type StorageSummary } from '../../../shared/app/application-settings.js';
 import type { DataPaths } from '../../storage/data-paths.js';
 
@@ -60,7 +60,7 @@ export function connectApplication(listen: Listen, paths: DataPaths, profile: ()
   const { root } = paths;
   const scans = new Map<string | undefined, Promise<StorageSummary | null>>();
   listen(ApplicationChannel.Info, (): ApplicationInfo => ({
-    directory: root, version, electron: process.versions.electron,
+    directory: root, version: PRODUCT_VERSION, electron: process.versions.electron,
     platform: process.platform + ' · ' + process.arch,
   }));
   listen(ApplicationChannel.Storage, async () => {

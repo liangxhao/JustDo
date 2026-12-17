@@ -46,6 +46,7 @@ import { chatWidthProgress, ComposerColumn, ProjectPicker, WorktreeChoice } from
 import { i18nService } from '@/services/i18n';
 import { Questions } from '@/features/cowork/components/questions/questions';
 import { Settings, type SettingsTarget } from '@/features/settings/Settings';
+import { useAppUpdate } from '@/features/settings/updates/use-app-update';
 import { AssistantPicker } from '@/features/agents/assistants';
 import { usePreferences } from '@/services/rendererPreferences';
 import { Sidebar } from '@/app/shell/Sidebar';
@@ -162,6 +163,7 @@ export function Desktop() {
   const browserControl = useBrowserControl(state?.sessionId ?? '');
   const [model, setModel] = useState<ModelInfo>();
   const [settings, showSettings] = useState<false | SettingsTarget>(false);
+  const appUpdate = useAppUpdate(!!settings);
   const [page, setPage] = useState<DesktopPage>('chat');
   const [viewedExternal, setViewedExternal] = useState<ExternalSelection>();
   const { rows: externalRows, officialMore, refresh: refreshExternalCatalog, more: moreOfficial } = useExternalConversationCatalog();
@@ -1112,7 +1114,7 @@ export function Desktop() {
     </MessageAppProvider>
     {question && runId && <Questions key={question.id} batch={question} runId={runId} sourceLabel={title}
       visible={composerVisible && !approval} disabled={waiting || status !== Status.Running} />}
-    {settings && <Settings initial={settings} model={model} state={state} computer={computer} browserControl={browserControl}
+    {settings && <Settings initial={settings} model={model} state={state} appUpdate={appUpdate} computer={computer} browserControl={browserControl}
       onOpenHistory={openEmbeddedPage}
       busy={busy || waiting || status === Status.Starting} onClose={() => showSettings(false)}
       onSave={async input => {

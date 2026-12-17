@@ -1,14 +1,14 @@
 #storage-page { display: grid; gap: 22px; min-width: 0; container-type: inline-size; }
 .storage-card { min-width: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .storage-path-row { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 15px; align-items: center; padding: 19px 20px; }
-.storage-path-row label, .storage-path, .storage-heading h2, #storage-page button, #copy-build { display: flex; align-items: center; gap: 7px; }
+.storage-path-row label, .storage-path, .storage-heading h2, #storage-page button { display: flex; align-items: center; gap: 7px; }
 .storage-path-row label { font-weight: 500; white-space: nowrap; }
 .storage-path-row label svg { color: var(--text-secondary); }
 .storage-path { min-width: 0; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); }
 #storage-page #application-directory { flex: 1; min-width: 0; border: 0; background: transparent; font-family: ui-monospace, Consolas, monospace; font-size: 12px; text-overflow: ellipsis; }
 #storage-page .storage-path button { display: grid; place-items: center; flex: none; width: 29px; height: 29px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); }
 #storage-page .storage-path button:enabled:hover { background: var(--surface-raised); color: var(--foreground); }
-#storage-page svg, #copy-build svg { width: 16px; height: 16px; flex: none; }
+#storage-page svg { width: 16px; height: 16px; flex: none; }
 .storage-disk { border-top: 1px solid var(--border); padding: 18px 20px; }
 .storage-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
 #storage-page h2 { font-size: 15px; margin: 0; }
@@ -41,10 +41,3 @@
   .storage-export-row { grid-template-columns: minmax(0,1fr) auto; }
   .storage-export-row label { grid-column: 1 / -1; }
 }
-.app-help details { padding-block: 12px; border-top: 1px solid var(--border); }
-.app-help summary { cursor: pointer; font-weight: 500; }
-.settings-card .app-build { display: grid; grid-template-columns: auto auto; column-gap: 13px; align-items: center; }
-.app-build img { grid-row: span 2; width: 48px; height: 48px; object-fit: contain; }
-.settings-card .app-build strong { font-size: 18px; }
-.settings-card .app-build p { margin: 0; }
-#app-version { user-select: text; font-variant-numeric: tabular-nums; }

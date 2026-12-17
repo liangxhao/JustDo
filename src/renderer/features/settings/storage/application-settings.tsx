@@ -4,13 +4,13 @@ import { ArrowPathIcon, ChartPieIcon, ClipboardDocumentIcon, FolderIcon, FolderO
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import logo from '../../../../../resources/icons/logo.png';
-import type { ApplicationInfo, StorageSummary } from '@shared/app/application-settings.js';
+import type { StorageSummary } from '@shared/app/application-settings.js';
 import { Status } from '@shared/protocol.js';
 import { i18nService } from '@/services/i18n';
 import { useToast } from '@/app/shell/toast-context';
 import { SessionDialog } from '@/features/cowork/components/sessions/session-dialog';
 import type { SessionExportFormat } from '@shared/cowork/session-export.js';
+import { useApplicationInfo } from '../use-application-info';
 
 interface Props { state: Snapshot }
 
@@ -24,13 +24,7 @@ const labels = {
     noProfile: '连接模型后可查看当前分区。', directory: '数据目录', open: '打开目录', openingFailed: '无法打开数据目录。',
     manage: '管理对话', active: '对话', untitled: '新对话',
     export: '导出对话', exported: '已导出对话。', empty: '当前分区还没有已保存的对话。',
-    failure: '未能完成操作，请重试。', about: '关于', version: '版本', platform: '系统平台', copy: '复制版本信息',
-    copied: '已复制', guide: '使用帮助', model: '如何连接模型？', chats: '为什么找不到先前的对话？',
-    assistants: '切换或归档助手后会发生什么？', sharing: '哪些数据会发送给服务？',
-    connect: '在模型设置中填写兼容 Chat Completions 的服务地址、模型 ID 和所需的密钥，保存后即可开始对话。',
-    switchAssistant: '本机的助手库可供所有模型配置使用，每份配置会单独记住所选助手。切换助手后会打开对应分区的上次对话，首次使用时显示空白对话。归档当前助手后会切回默认助手。恢复档案后可重新选择该助手查看历史。',
-    find: '请切回原来的模型配置、助手和工作目录，再从会话列表中查找。',
-    sent: '发送消息时，当前助手的角色指令、相关上下文和附件会交给当前模型。工作目录工具读取的内容和命令输出也可能发送给模型。请只选择可共享的内容。',
+    failure: '未能完成操作，请重试。',
   },
   en: {
     partial: 'Some files were skipped. The sizes shown may be incomplete.', unavailable: 'Local information is unavailable. Try again.',
@@ -41,28 +35,12 @@ const labels = {
     noProfile: 'Connect a model to view this profile.', directory: 'Data directory', open: 'Open folder', openingFailed: 'Cannot open the data directory.',
     manage: 'Manage conversations', active: 'Chats', untitled: 'New chat',
     export: 'Export conversation', exported: 'Conversation exported.', empty: 'No saved conversations in this profile.',
-    failure: 'Could not complete this action. Try again.', about: 'About', version: 'Version', platform: 'Platform', copy: 'Copy version info',
-    copied: 'Copied', guide: 'Help', model: 'How do I connect a model?', chats: 'Where are my previous conversations?',
-    assistants: 'What happens when I switch or archive an assistant?', sharing: 'What data goes to a service?',
-    connect: 'In model settings, enter the Chat Completions service URL, model ID and any required key. Save to start a conversation.',
-    switchAssistant: 'All model profiles share this device’s assistant library. Each profile remembers its own selection. Switching assistants opens the last conversation for that combination, or a blank chat the first time. Archiving the current assistant switches you to the default. Restore and select the assistant again to see its history.',
-    find: 'Return to the same model profile, assistant and working folder, then look in the conversation list.',
-    sent: 'Sending a message shares the selected assistant’s instructions, relevant context and attachments with the model. Workspace file contents and command output may also be sent. Only choose content you can share.',
+    failure: 'Could not complete this action. Try again.',
   },
 };
 
 const words = () => labels[i18nService.getLanguage()];
 const number = (n: number) => n.toLocaleString(i18nService.getLanguage());
-
-function useInfo() {
-  const [info, setInfo] = useState<ApplicationInfo | null>();
-  useEffect(() => {
-    let current = true;
-    void window.harness.application.info().catch(() => null).then(result => { if (current) setInfo(result); });
-    return () => { current = false; };
-  }, []);
-  return info;
-}
 
 function bytes(value: number) {
   const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, value)) / 10));
@@ -119,7 +97,7 @@ function Conversations({ state }: Props) {
 export function StorageSettings({ state }: Props) {
   const t = words();
   const showToast = useToast();
-  const info = useInfo();
+  const info = useApplicationInfo();
   const [revision, update] = useState(0);
   const [scan, setScan] = useState<{ sessionId: string; sizes?: StorageSummary; loading: boolean; failed?: boolean }>();
   const [opening, setOpening] = useState(false);
@@ -211,37 +189,4 @@ export function StorageSettings({ state }: Props) {
     </section>
     <Conversations key={state.sessionId} state={state} />
   </div>;
-}
-
-export function HelpSettings({ state }: Props) {
-  const t = words();
-  const showToast = useToast();
-  const info = useInfo();
-  async function copy() {
-    if (!info) return;
-    try {
-      await navigator.clipboard.writeText([state.productName + ' ' + info.version, info.platform, 'Electron ' + info.electron].join('\n'));
-      showToast(t.copied, 'success');
-    } catch { showToast(t.failure, 'error'); }
-  }
-  return <>
-    <section className="settings-card" aria-label={t.about}>
-      <div className="settings-row">
-        <div className="app-build"><img src={logo} alt="" /><strong>{state.productName}</strong>
-          <p>{t.version} <span id="app-version">{info?.version ?? '—'}</span></p>
-        </div>
-        <button id="copy-build" disabled={!info} onClick={copy}><ClipboardDocumentIcon />{t.copy}</button>
-      </div>
-      {info && <div className="settings-row"><div><strong>{t.platform}</strong></div>
-        <span>{info.platform} · Electron {info.electron}</span></div>}
-      {info === null && <p role="alert">{t.unavailable}</p>}
-    </section>
-    <section className="settings-card app-help">
-      <h3>{t.guide}</h3>
-      <details><summary>{t.model}</summary><p>{t.connect}</p></details>
-      <details><summary>{t.assistants}</summary><p>{t.switchAssistant}</p></details>
-      <details><summary>{t.chats}</summary><p>{t.find}</p></details>
-      <details><summary>{t.sharing}</summary><p>{t.sent}</p></details>
-    </section>
-  </>;
 }

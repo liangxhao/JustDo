@@ -19,6 +19,7 @@ flowchart LR
 - `scripts/start.mjs` 使用当前 Node 启动 Electron。构建由 `scripts/build.mjs` 和绘图插件准备脚本完成。Renderer 的代码、样式、图标和字体都在本地。
 - `src/main/application.ts` 负责单实例窗口、子进程、配置和 IPC。只接受当前主窗口本地入口发出的调用。窗口启用沙箱和上下文隔离，禁止任意导航和新窗口。Renderer 通过 `src/main/preload/index.ts` 暴露的有限接口工作。
 - Windows 窗口标题栏沿用应用主题。拖动区域由 Electron 处理，最小化、最大化、还原和关闭由 Main 执行。设置窗口覆盖主界面时，使用同样的标题栏控件。
+- Windows 安装版由 Main 管理更新检查、下载、完整性校验和按需读取版本历史。更新地址来自安装包，Renderer 通过受限窗口 IPC 提交检查频率和用户操作。重启安装复用应用的关闭流程。[发布自动更新](../windows-installer.md#发布自动更新)
 - `src/host/runtime.ts` 组装 Cordis 上下文、会话服务、Agent Loop、模型适配器和工具。Host 通过 Node 子进程 IPC 接收命令。主进程只转发当前 Host 的快照和对应请求的确认。主 Host 在读入会话并初始化调度后确认启动完成。主进程给整个启动过程预留 60 秒，并记录最后到达的阶段。
 - Windows 由 Main 解析内置 Python 的绝对路径。主 Host 的工作目录工具和本地终端优先在该目录中查找 `python`。stdio MCP 使用 `python` 时，由 Host 直接启动 Main 指定的解释器。
 - Harness profile 保存扩展和 MCP 配置，插件页读取原生目录。Main 保存用户确认的扩展代码快照，并把技能写入 Harness 扫描目录。HTTP 凭据和 stdio 环境变量使用系统安全存储，主 Host 启动时通过一次性标准输入管道接收与原生凭据引用匹配的值。临时侧聊没有此能力。[插件接入](../plugins/README.md)
@@ -73,6 +74,7 @@ Windows 产品数据根目录为 `%APPDATA%/<productName>/`。产品名称由根
 | `browser/` | 内置浏览器的访问记录、加密登录资料、下载记录及偏好。前后台网页按资料共享 Chromium 站点数据，默认资料使用 `profile/`，导入和命名资料使用 `profiles/`。`recording-origins/` 保存会话录制修订的原工作目录身份。下载文件保存在用户指定位置 |
 | `desktop/` | 桌面界面的 Local Storage、界面状态、最近文件、文档预览分区及 Chromium 缓存。用作 Electron 的 `userData` 和 `sessionData` |
 | `settings/` | 模型和助手、界面偏好、运行参数、语音、沙盒、电脑操控、代理、出站请求头和最近使用的工作目录。凭据通过系统安全存储加密 |
+| `settings/update-preferences.json`、`updates/` | 自动更新检查频率及最近自动检查时间。用于安装的临时文件单独存放在更新缓存 |
 | `harness/extension-profile/`、`harness/skills/` | Harness 扩展和 MCP 的原生 profile，以及导入的技能文件 |
 | `plugins/` | 已安装的扩展代码、扩展自带的 `outbound-header-policy.json` 和加密的 MCP 凭据 |
 | `logs/` | Main 与 Harness 运行诊断。按 UTC 日期写入 `main-YYYY-MM-DD.log` |

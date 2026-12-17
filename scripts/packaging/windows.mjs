@@ -8,10 +8,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
 import { buildAppServerLauncher } from './app-server-launcher.mjs';
 import { stagePython } from '../runtime/python.mjs';
+import { UPDATE_RELEASE_FILE, UPDATE_RELEASE_HISTORY_FILE } from '../../src/shared/app/update-release.ts';
 import { BROWSER_AUTHENTICATION_BUILD_FILE } from '../../src/shared/browser/browserAuthentication.ts';
 import { browserAuthenticationAlias, browserAuthenticationRelay, verifyBrowserAuthenticationBuild } from './browser-authentication.mjs';
 import { installer, metadata, product, root, sha256 } from './product.mjs';
 import { hostPackages, stageNotices, stageTerminal } from './runtime.mjs';
+import { prepareWindowsUpdates, writeWindowsUpdateMetadata } from './windows-update.mjs';
 
 const cache = resolve(process.env.ELECTRON_BUILDER_CACHE || join(process.env.LOCALAPPDATA, 'electron-builder', 'Cache'));
 function tool(variable, folder, file) {
@@ -59,6 +61,13 @@ function manifest(stage, packages) {
   }
   visit(join(stage, 'payload'), '.', false);
   for (const key of packages) visit(resolve(root, key), join('resources/app', key), true);
+  remove.push(
+    '${If} $updating == "1"',
+    '${AndIf} ${Errors}',
+    '  SetErrorLevel 3',
+    '  Abort',
+    '${EndIf}',
+  );
   for (const path of [...directories].sort((a, b) => b.length - a.length)) remove.push('RMDir "$INSTDIR\\' + quote(path) + '"');
   writeFileSync(join(stage, 'files.nsh'), '\ufeff' + files.join('\r\n'));
   writeFileSync(join(stage, 'remove.nsh'), '\ufeff' + remove.join('\r\n'));
@@ -81,6 +90,7 @@ async function packageWindows(stage) {
   const { name, version, description, main, type, author, license } = metadata;
   verifyBrowserAuthenticationBuild(resolve(root, 'dist'));
   cpSync(electron, payload, { recursive: true, filter: file => basename(file) !== 'default_app.asar' });
+  const updates = prepareWindowsUpdates(resources);
   renameSync(join(payload, 'electron.exe'), executable);
   if (browserAuthenticationAlias && readdirSync(payload).some(entry => entry.toLowerCase() === browserAuthenticationAlias))
     throw new Error('Browser authentication executable conflicts with a Windows runtime file');
@@ -121,8 +131,17 @@ async function packageWindows(stage) {
     join(import.meta.dirname, 'installer.nsi'),
   ]);
   const digest = sha256(readFileSync(output));
+  const releaseDirectory = dirname(installer);
+  const notesDirectory = resolve(root, 'docs/releases');
+  if (updates) await writeWindowsUpdateMetadata(stage, output, version, updates, notesDirectory);
   renameSync(output, installer);
   writeFileSync(installer + '.sha256', digest + '  ' + basename(installer) + '\n');
+  if (updates) {
+    for (const file of [UPDATE_RELEASE_HISTORY_FILE, UPDATE_RELEASE_FILE])
+      renameSync(join(stage, file), join(releaseDirectory, file));
+  } else {
+    await writeWindowsUpdateMetadata(releaseDirectory, installer, version, undefined, notesDirectory);
+  }
   console.info('[Packaging] ' + installer + ' SHA-256 ' + digest);
 }
 
