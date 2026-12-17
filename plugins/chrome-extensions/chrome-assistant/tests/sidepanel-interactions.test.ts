@@ -3,6 +3,8 @@ import fs from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PanelScopeError, SidePanelMessage } from '../conversation-overlay/modules/tab-side-panel.js';
+
 const mock = vi.hoisted(() => ({
   notify: (_method: string, _params: unknown) => {},
   request: vi.fn(),
@@ -77,12 +79,15 @@ const question = { requestId: 'ask_one', questions: [{ id: 'target', question: '
   options: [{ id: 'dev', label: 'Development' }, { id: 'prod', label: 'Production' }] }],
   waitPolicy: { mode: 'required' } };
 
-async function mount() {
+async function mount({ beforeThreadList }: { beforeThreadList?: () => Promise<void> } = {}) {
   document.documentElement.innerHTML = fs.readFileSync(
     'plugins/chrome-extensions/chrome-assistant/conversation-overlay/sidepanel.html', 'utf8',
   );
   mock.request.mockImplementation(async (method: string, params: { threadId?: string }) => {
-    if (method === 'thread/list') return { data: [{ id: 'one' }, { id: 'two' }, { id: 'created' }] };
+    if (method === 'thread/list') {
+      if (beforeThreadList) await beforeThreadList();
+      return { data: [{ id: 'one' }, { id: 'two' }, { id: 'created' }] };
+    }
     if (method === 'thread/resume') return { thread: { id: params.threadId, turns: [],
       chrome: { display: { id: params.threadId, turns: [] }, activeTurn: null } } };
     if (method === 'chrome/composer/options') return {
@@ -658,7 +663,7 @@ describe('side panel interactions', () => {
       },
     });
 
-    await mount();
+    await mount({ beforeThreadList: flush });
     expect(element<HTMLSelectElement>('session').value).toBe('one');
     expect(element<HTMLInputElement>('includePage').checked).toBe(true);
     const toggle = element<HTMLButtonElement>('panelScope');
@@ -777,6 +782,43 @@ describe('side panel interactions', () => {
     expect(prompt.readOnly).toBe(false);
   });
 
+  it.each(['unconfirmed', 'rejected', 'other window', 'changed context'] as const)('handles %s during a mode switch', async outcome => {
+    const result = deferred<{ ok: false; code?: string } | { ok: true; followSwitchId: string }>();
+    const browserRequest = vi.fn(async ({ type }: { type: string }) =>
+      type === SidePanelMessage.SwitchScope ? result.promise : { ok: true });
+    const open = vi.fn();
+    vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html'));
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: extensionUrl, sendMessage: browserRequest },
+      sidePanel: { open, close: vi.fn(), onClosed: { addListener: vi.fn() } },
+      windows: { getCurrent: vi.fn().mockResolvedValue({ id: 4 }) },
+      tabs: { query: vi.fn().mockResolvedValue([{ id: 31, windowId: 4 }]) },
+    });
+    await mount();
+
+    const toggle = element<HTMLButtonElement>('panelScope');
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    toggle.click();
+    expect(browserRequest).toHaveBeenCalledWith(expect.objectContaining({ type: SidePanelMessage.SwitchScope }));
+    expect(prompt.readOnly).toBe(false);
+    if (outcome === 'changed context') {
+      element<HTMLInputElement>('includePage').click();
+      result.resolve({ ok: true, followSwitchId: 'follow' });
+    } else if (outcome === 'rejected') result.reject(new Error('Chrome did not respond'));
+    else result.resolve({ ok: false, ...(outcome === 'other window' && { code: PanelScopeError.OtherWindow }) });
+
+    await vi.waitFor(() => expect(toggle.disabled).toBe(false));
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    const error = element('error');
+    if (outcome === 'other window') expect(error.textContent).toContain('other Chrome window');
+    else expect(error.textContent).toBe('');
+    expect(open).not.toHaveBeenCalled();
+    if (outcome === 'changed context') expect(browserRequest).toHaveBeenCalledWith(expect.objectContaining({
+      type: SidePanelMessage.CancelFollowSwitch,
+      followSwitchId: 'follow',
+    }));
+  });
+
   it('keeps a reserved global panel locked if it becomes visible before the mode commits', async () => {
     const onMessage = { addListener: vi.fn(), removeListener: vi.fn() };
     const sendMessage = vi.fn().mockResolvedValue({ ok: true });
@@ -822,11 +864,82 @@ describe('side panel interactions', () => {
       sidePanel: { close: vi.fn(), onClosed: { addListener: vi.fn() } },
       tabs: { get: vi.fn().mockResolvedValue({ id: 31, windowId: 4 }) },
     });
-    await mount();
+    await mount({ beforeThreadList: flush });
     expect(browserRequest).toHaveBeenCalledWith({ type: 'side-panel:take-continuation', windowId: 4, tabId: 31 });
     expect(element<HTMLSelectElement>('session').value).toBe('one');
     expect(element<HTMLInputElement>('includePage').checked).toBe(false);
     expect(mock.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: 'one' }));
+  });
+
+  it.each(['failed', 'pending reply', 'pending window'] as const)('can chat on open with %s scope recovery', async state => {
+    const continuation = deferred<{ ok: true; continuation: { selection: string; includePage: boolean } }>();
+    const browserRequest = vi.fn(async ({ type }: { type: string }) =>
+      type === SidePanelMessage.TakeContinuation && state === 'pending reply' ? continuation.promise : { ok: false });
+    const tab = { id: 31, windowId: 4 };
+    const pendingTab = deferred<typeof tab>();
+    const getTab = vi.fn(async () => state === 'pending window' ? pendingTab.promise : tab);
+    vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html?tabId=31'));
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: extensionUrl, sendMessage: browserRequest },
+      sidePanel: { close: vi.fn(), onClosed: { addListener: vi.fn() } },
+      tabs: { get: getTab },
+    });
+    await mount();
+    if (state !== 'pending window') {
+      expect(browserRequest).toHaveBeenCalledWith({ type: SidePanelMessage.TakeContinuation, windowId: 4, tabId: 31 });
+    }
+    const startupTabReads = getTab.mock.calls.length;
+
+    expect(element<HTMLSelectElement>('model').disabled).toBe(false);
+    expect(element('error').classList.contains('hidden')).toBe(true);
+    await selectThread('two');
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    prompt.value = 'Chat after opening the side panel';
+    prompt.dispatchEvent(new Event('input'));
+    element<HTMLButtonElement>('send').click();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+      threadId: 'two',
+    })));
+    if (state === 'pending reply') {
+      continuation.resolve({ ok: true, continuation: { selection: 'one', includePage: false } });
+      await flush();
+      expect(element<HTMLSelectElement>('session').value).toBe('two');
+      expect(element<HTMLInputElement>('includePage').checked).toBe(true);
+    }
+    if (state === 'pending window') {
+      expect(getTab).toHaveBeenCalledTimes(startupTabReads);
+      pendingTab.resolve(tab);
+      await vi.waitFor(() => expect(element<HTMLButtonElement>('panelScope').disabled).toBe(false));
+      expect(browserRequest).not.toHaveBeenCalledWith(expect.objectContaining({ type: SidePanelMessage.TakeContinuation }));
+    }
+  });
+
+  it('continues and sends in a global panel while its preference and active tab are loading', async () => {
+    const preference = deferred<Record<string, unknown>>();
+    const activeTabs = deferred<{ id: number; windowId: number }[]>();
+    const query = vi.fn(() => activeTabs.promise);
+    const browserRequest = vi.fn(async () => ({ ok: true, continuation: { selection: 'one', includePage: true } }));
+    vi.spyOn(document, 'URL', 'get').mockReturnValue(extensionUrl('sidepanel.html'));
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: extensionUrl, sendMessage: browserRequest },
+      sidePanel: { close: vi.fn(), onClosed: { addListener: vi.fn() } },
+      storage: { session: { get: () => preference.promise } },
+      windows: { getCurrent: vi.fn().mockResolvedValue({ id: 4 }) },
+      tabs: { query },
+    });
+
+    await mount({ beforeThreadList: flush });
+    expect(browserRequest).toHaveBeenCalledWith({ type: SidePanelMessage.TakeContinuation, windowId: 4 });
+    expect(element<HTMLButtonElement>('panelScope').disabled).toBe(true);
+    sendPromptWithPageContext();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+      threadId: 'one',
+    })));
+    expect(query).toHaveBeenCalledExactlyOnceWith({ active: true, windowId: 4 });
+
+    preference.resolve({});
+    activeTabs.resolve([{ id: 31, windowId: 4 }]);
+    await vi.waitFor(() => expect(element<HTMLButtonElement>('panelScope').disabled).toBe(false));
   });
 
   it('shows an attachment-only user bubble before a new chat is created', async () => {

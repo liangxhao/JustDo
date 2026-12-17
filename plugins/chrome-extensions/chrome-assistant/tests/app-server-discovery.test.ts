@@ -126,7 +126,6 @@ describe('Chrome extension discovers existing app instances', () => {
         sendMessage,
         getManifest: () => ({ version: '2.3.0' }),
       },
-      windows: { getCurrent: async () => ({ id: 42 }) },
     });
     vi.stubGlobal('WebSocket', FixtureSocket);
   });
@@ -342,11 +341,7 @@ describe('Chrome extension discovers existing app instances', () => {
 
     expect(onNotification).toHaveBeenCalledWith('connection/reconnected', {});
     for (const [request] of sendMessage.mock.calls) {
-      expect(request).toMatchObject({
-        type: 'justdo:app-server:ensure',
-        clientId: 'sidepanel-window-42',
-      });
-      expect(request).not.toHaveProperty('restart');
+      expect(request).toEqual({ type: 'justdo:app-server:ensure' });
     }
   });
 

@@ -119,6 +119,7 @@ let questionsReady = false;
 let refreshingQuestions = false;
 let pageContextGeneration = 0;
 let panelWindowId;
+let panelWindowLoading = false;
 let activePanelTabId = boundTabId;
 let switchingScope = false;
 let replacingPanel = false;
@@ -126,6 +127,7 @@ let cachedPanelRelease;
 let preferredGlobalScope = globalPanel;
 let scopePreferenceRevision = 0;
 let scopeContinuation;
+let acceptingScopeContinuation = true;
 let pageContextChoiceChanged = false;
 
 const questions = createQuestionPanel(document.getElementById('questions'), {
@@ -529,9 +531,10 @@ function clearPendingUserMessage() {
 
 async function refreshSessions(preferredSessionId, generation) {
   const result = await client.request('thread/list', { chrome: { excludePendingFirstSend: true } });
-  const continuation = scopeContinuation && await scopeContinuation;
   if (generation !== refreshGeneration) return false;
+  const continuation = scopeContinuation && !hasPanelWorkToKeep() ? scopeContinuation : undefined;
   scopeContinuation = undefined;
+  acceptingScopeContinuation = false;
   const previousSelection = sessionSelect.value;
   const current = preferredSessionId ?? (previousSelection || continuation?.selection || '');
   if (continuation && !pageContextChoiceChanged) includePage.checked = continuation.includePage === true;
@@ -903,7 +906,8 @@ function onPageTabUpdated(tabId, change) {
 }
 
 async function readPageTab(generation, previousTab) {
-  if (generation !== pageContextGeneration) return undefined;
+  if (generation !== pageContextGeneration || activePanelTabId === null ||
+      (panelWindowId === undefined && (globalPanel || panelWindowLoading))) return undefined;
   try {
     const tab = boundTabId !== null
       ? await contextTabs.get(boundTabId)
@@ -926,7 +930,6 @@ async function readPageTab(generation, previousTab) {
 }
 
 async function collectPageContext(generation) {
-  if (activePanelTabId === null || (globalPanel && panelWindowId === undefined)) return undefined;
   const tab = await readPageTab(generation);
   if (!tab) return undefined;
   let snapshot;
@@ -1332,9 +1335,9 @@ function hasPanelWorkToKeep() {
 }
 
 function showPanelScopeError(code) {
-  showError(t(code === PanelScopeError.OtherWindow ? 'panelScopeOtherWindow'
-    : code === PanelScopeError.TargetBusy ? 'panelScopeTargetBusy'
-      : code === PanelScopeError.CachedGlobalBusy ? 'panelScopeCachedGlobalBusy' : 'panelScopeFailed'));
+  if (code === PanelScopeError.OtherWindow) showError(t('panelScopeOtherWindow'));
+  else if (code === PanelScopeError.TargetBusy) showError(t('panelScopeTargetBusy'));
+  else if (code === PanelScopeError.CachedGlobalBusy) showError(t('panelScopeCachedGlobalBusy'));
 }
 
 function panelScopeLocked() {
@@ -1342,7 +1345,8 @@ function panelScopeLocked() {
 }
 
 function updatePanelScopeAvailability() {
-  scopeButton.disabled = switchingScope || panelScopeLocked() || panelWindowId === undefined || activePanelTabId === null;
+  scopeButton.disabled = scopeButton.hidden || switchingScope || panelScopeLocked() ||
+    panelWindowId === undefined || activePanelTabId === null;
 }
 
 function releaseCachedPanel(releaseId) {
@@ -1390,16 +1394,19 @@ function onPanelScopePreferenceChanged(changes, area) {
 
 function initializePanelScope() {
   if ((!globalPanel && boundTabId === null) || !supportsGlobalSidePanel(globalThis.chrome)) return;
-  scopeButton.hidden = false;
   displayPanelScope(globalPanel);
   chrome.storage?.onChanged?.addListener(onPanelScopePreferenceChanged);
   if (globalPanel) chrome.runtime.onMessage?.addListener(handleCachedPanelRelease);
   const initialRevision = scopePreferenceRevision;
-  const preferenceRead = Promise.resolve(chrome.storage?.session?.get(PANEL_SCOPE_PREFERENCE)).then(saved => {
+  void (async () => {
+    const saved = await chrome.storage?.session?.get(PANEL_SCOPE_PREFERENCE);
     if (scopePreferenceRevision === initialRevision) displayPanelScope(saved?.[PANEL_SCOPE_PREFERENCE]?.global);
-  }).catch(() => {});
+  })().catch(() => {}).finally(() => {
+    scopeButton.hidden = false;
+    updatePanelScopeAvailability();
+  });
   scopeButton.addEventListener('click', async () => {
-    if (switchingScope || panelScopeLocked() || activePanelTabId === null || panelWindowId === undefined) return;
+    if (scopeButton.disabled) return;
     const preference = !preferredGlobalScope;
     const revision = scopePreferenceRevision;
     const replace = globalPanel && !preference;
@@ -1410,32 +1417,33 @@ function initializePanelScope() {
     const carrySelection = replace || (preference && !globalPanel && !webLaunchPanel?.inputAssociated());
     const windowId = panelWindowId;
     const tabId = activePanelTabId;
+    const selection = sessionSelect.value;
+    const includePageAtSwitch = includePage.checked;
     let followSwitchId;
     switchingScope = true;
     scopeButton.disabled = true;
-    if (replace) {
-      replacingPanel = true;
-      updateComposerDisabledState();
-    }
     try {
       const result = await chrome.runtime.sendMessage({
         type: SidePanelMessage.SwitchScope,
         windowId,
         tabId,
         global: preference,
-        ...(carrySelection && { selection: sessionSelect.value, includePage: includePage.checked }),
+        ...(carrySelection && { selection, includePage: includePageAtSwitch }),
       });
-      if (!result?.ok) showPanelScopeError(result?.code);
-      else if (replace) {
+      if (!result?.ok) {
+        showPanelScopeError(result?.code);
+        return;
+      }
+      if (replace) {
         followSwitchId = result.followSwitchId;
-        if (!followSwitchId || windowId !== panelWindowId || tabId !== activePanelTabId) {
-          showPanelScopeError();
-          return;
-        }
+        if (!followSwitchId || windowId !== panelWindowId || tabId !== activePanelTabId ||
+            selection !== sessionSelect.value || includePageAtSwitch !== includePage.checked) return;
         if (hasPanelWorkToKeep()) {
           showError(t('panelScopeSourceBusy'));
           return;
         }
+        replacingPanel = true;
+        updateComposerDisabledState();
         const completed = chrome.runtime.sendMessage({
           type: SidePanelMessage.WaitFollowSwitch, windowId, tabId, followSwitchId,
         }).catch(() => ({ ok: false }));
@@ -1446,7 +1454,7 @@ function initializePanelScope() {
         if (!status?.ok) showPanelScopeError(status?.code);
       } else if (scopePreferenceRevision === revision) displayPanelScope(preference);
     } catch {
-      showPanelScopeError();
+      // The panel or active tab can change while Chrome is handling the switch.
     } finally {
       if (followSwitchId) {
         void chrome.runtime.sendMessage({
@@ -1454,33 +1462,44 @@ function initializePanelScope() {
         }).catch(() => {});
       }
       switchingScope = false;
-      if (replace) {
+      if (replacingPanel) {
         replacingPanel = false;
         updateComposerDisabledState();
       }
       updatePanelScopeAvailability();
     }
   });
-  const initialized = (async () => {
-    await preferenceRead;
-    if (globalPanel) {
-      panelWindowId = (await chrome.windows.getCurrent()).id;
-      const [tab] = await contextTabs.query({ active: true, windowId: panelWindowId });
-      activePanelTabId ??= tab?.id ?? null;
-    } else {
-      const tab = await contextTabs.get(boundTabId);
-      panelWindowId = tab.windowId;
+  void (async () => {
+    panelWindowLoading = true;
+    try {
+      panelWindowId = globalPanel
+        ? (await chrome.windows.getCurrent()).id
+        : (await contextTabs.get(boundTabId)).windowId;
+    } finally {
+      panelWindowLoading = false;
     }
     if (panelWindowId === undefined) return;
-    updatePanelScopeAvailability();
+    if (globalPanel) {
+      void (async () => {
+        const [tab] = await contextTabs.query({ active: true, windowId: panelWindowId });
+        activePanelTabId ??= tab?.id ?? null;
+        updatePanelScopeAvailability();
+      })().catch(() => {});
+    } else {
+      updatePanelScopeAvailability();
+    }
+    if (!acceptingScopeContinuation) return;
     const result = await chrome.runtime.sendMessage({
       type: SidePanelMessage.TakeContinuation, windowId: panelWindowId,
       ...(globalPanel ? {} : { tabId: boundTabId }),
     });
-    if (result?.ok) return result.continuation;
-    if (result?.ok === false) showPanelScopeError(result.code);
+    if (result?.ok) {
+      if (acceptingScopeContinuation) scopeContinuation = result.continuation;
+    } else if (!errorLine.textContent) {
+      // Actionable codes here come from a matching mode switch that opened this panel.
+      showPanelScopeError(result?.code);
+    }
   })().catch(() => {});
-  scopeContinuation = initialized;
 }
 
 document.addEventListener('visibilitychange', () => {

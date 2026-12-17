@@ -148,17 +148,7 @@ export class AppServerClient {
     try {
       const discover =
         this.options.discover ??
-        (async () => {
-          const chromeWindow = await chrome.windows.getCurrent();
-          ensureCurrent();
-          return chrome.runtime.sendMessage({
-            type: 'justdo:app-server:ensure',
-            clientId:
-              typeof chromeWindow.id === 'number'
-                ? `sidepanel-window-${chromeWindow.id}`
-                : undefined,
-          });
-        });
+        (() => chrome.runtime.sendMessage({ type: 'justdo:app-server:ensure' }));
       const bootstrap = await waitForConnection(
         discover(),
         cancellation,
