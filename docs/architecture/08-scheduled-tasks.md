@@ -237,6 +237,9 @@ flowchart LR
 ### 系统任务与技能学习边界
 
 应用按原生声明标识 `memory-core:memory-dreaming-promotion` 识别长期记忆整理，关闭时保留其设置卡片。
+使用 Knowledge 作为主记忆后端时，Gateway 仍可由 `memory-core` 执行后台整理。
+定时任务页在这两种后端下都读取并修改 `plugins.entries.memory-core.config.dreaming.enabled`，
+缺省为开启。写入规范配置键时保留已有整理参数和会话排除策略，Gateway 负责调度任务的注册和清理。
 用户、助手和模板创建的任务即使带有 `declarationKey`，也归入自定义任务，并按原生配置决定可用操作。
 已存在的旧版原生心跳任务继续按系统任务处理。结果同步按当前任务分类校正已有回执的系统标记，保留已读时间。
 

@@ -1141,22 +1141,41 @@ describe('scheduled task agent assignment', () => {
 });
 
 describe('system task native configuration', () => {
-  test('uses the current config hash and patches only requested native settings', async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({ hash: 'revision-1', config: {} })
-      .mockResolvedValueOnce({});
-    const service = new CronJobService({
-      getGatewayClient: () => ({ request }) as never,
-      ensureGatewayReady: vi.fn(),
-    });
-    await service.updateSystemSettings({ memoryDreamingEnabled: false });
-    expect(request).toHaveBeenNthCalledWith(1, 'config.get');
-    expect(request).toHaveBeenNthCalledWith(2, 'config.patch', {
-      baseHash: 'revision-1',
-      raw: JSON.stringify({ plugins: { entries: { 'memory-core': { config: { dreaming: { enabled: false } } } } } }),
-    });
-  });
+  test.each([
+    { backend: 'default memory backend', config: {} },
+    {
+      backend: 'Knowledge',
+      config: {
+        plugins: { slots: { memory: ' knowledge ' }, allow: ['knowledge'] },
+      },
+    },
+  ])(
+    'reads and updates native dreaming settings with $backend',
+    async ({ config }) => {
+      const request = vi.fn()
+        .mockResolvedValueOnce({ config })
+        .mockResolvedValueOnce({ hash: 'revision-1', config })
+        .mockResolvedValueOnce({});
+      const service = new CronJobService({
+        getGatewayClient: () => ({ request }) as never,
+        ensureGatewayReady: vi.fn(),
+      });
+
+      await expect(service.getSystemSettings()).resolves.toEqual({
+        memoryDreamingEnabled: true,
+        memoryAvailable: true,
+      });
+      await service.updateSystemSettings({ memoryDreamingEnabled: false });
+
+      expect(request).toHaveBeenNthCalledWith(2, 'config.get');
+      expect(request).toHaveBeenNthCalledWith(3, 'config.patch', {
+        baseHash: 'revision-1',
+        raw: JSON.stringify({
+          plugins: { entries: { 'memory-core': { config: { dreaming: { enabled: false } } } } },
+        }),
+      });
+    },
+  );
   test('rejects a write when the config revision cannot be obtained', async () => {
     const request = vi.fn().mockResolvedValue({ config: {} });
     const service = new CronJobService({
