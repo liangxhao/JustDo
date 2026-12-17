@@ -2,19 +2,25 @@ import {
   ArrowPathIcon, CheckCircleIcon, ChevronRightIcon, EyeIcon, EyeSlashIcon, PlusIcon,
   TrashIcon, XCircleIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 
 import {
   type LanguageModelEntry,
   MAX_LANGUAGE_HEADERS, MAX_LANGUAGE_HEADER_VALUE, MAX_LANGUAGE_MODEL_ID, MAX_LANGUAGE_MODEL_NAME,
   normalizeLanguageHeaderName, normalizeLanguageHeaderValue,
 } from '@shared/providers/language-models.js';
+import { modelExecutionLimits, parseModelRequestBody } from '@shared/providers/model-execution.js';
 import './language-model-dialogs.css';
 
 const labels = {
   zh: {
     close: '关闭', cancel: '取消', save: '保存', addModel: '添加新模型', editModel: '编辑模型',
-    modelName: '模型名称', modelId: '模型ID', modelRequired: '请输入模型 ID。', imageInput: '支持图片输入',
+    modelName: '模型名称', modelId: '模型 ID', modelRequired: '请输入模型 ID。', imageInput: '支持图片输入',
+    capabilities: '模型参数', contextWindow: '上下文长度', maxOutput: '最大输出长度', tokenDefault: '使用默认值',
+    tokenHint: '填写模型服务支持的 Token 数，留空使用默认值。',
+    tokenRange: '请输入 {min} 到 {max} 之间的整数。', tokenOrder: '最大输出长度必须小于上下文长度。',
+    requestBody: '自定义请求体', requestBodyHint: '按模型接口文档填写额外的 JSON 字段。',
+    requestBodyInvalid: '请输入有效的 JSON 对象。', requestBodyManaged: '「{field}」由应用设置，请从自定义请求体中移除。',
     headersTitle: '自定义请求头', showValues: '显示值', hideValues: '隐藏值',
     headersEmpty: '尚未配置自定义请求头', headerAdd: '添加请求头', headerDelete: '删除请求头',
     headerName: '请求头名称', headerValue: '请求头值', headerNamePlaceholder: '例如 X-Tenant-ID',
@@ -29,6 +35,11 @@ const labels = {
   en: {
     close: 'Close', cancel: 'Cancel', save: 'Save', addModel: 'Add New Model', editModel: 'Edit Model',
     modelName: 'Model Name', modelId: 'Model ID', modelRequired: 'Enter a model ID.', imageInput: 'Supports image input',
+    capabilities: 'Model parameters', contextWindow: 'Context length', maxOutput: 'Maximum output length', tokenDefault: 'Use default',
+    tokenHint: 'Use the model service’s limits in tokens. Leave blank to use defaults.',
+    tokenRange: 'Enter a whole number from {min} to {max}.', tokenOrder: 'Maximum output length must be smaller than context length.',
+    requestBody: 'Custom request body', requestBodyHint: 'Enter extra JSON fields supported by this model’s API.',
+    requestBodyInvalid: 'Enter a valid JSON object.', requestBodyManaged: 'The app controls “{field}”. Remove it from the custom request body.',
     headersTitle: 'Custom request headers', showValues: 'Show values', hideValues: 'Hide values',
     headersEmpty: 'No custom request headers configured', headerAdd: 'Add header', headerDelete: 'Delete header',
     headerName: 'Header name', headerValue: 'Header value', headerNamePlaceholder: 'For example, X-Tenant-ID',
@@ -67,46 +78,138 @@ export function LanguageModelDialog({ className, title, onClose, children }: {
 }
 
 type ModelFields = Pick<LanguageModelEntry, 'name' | 'model' | 'execution'>;
+type ModelExecutionDraft = {
+  contextWindow?: string;
+  maxOutputTokens?: string;
+  imageInput?: boolean;
+  requestBody?: string;
+};
 
-export function ModelEditorDialog({ language, model, error, onClose, onSave }: {
-  language: string; model?: ModelFields; error?: string; onClose(): void; onSave(fields: ModelFields): void;
+export function ModelEditorDialog({ language, model, error, focusContext, onClose, onSave }: {
+  language: string; model?: ModelFields; error?: string; focusContext?: boolean; onClose(): void; onSave(fields: ModelFields): void;
 }) {
   const t = localized(language);
   const title = model ? t.editModel : t.addModel;
   const [name, setName] = useState(model?.name ?? '');
   const [modelId, setModelId] = useState(model?.model ?? '');
-  const [selectedImageInput, setImageInput] = useState<boolean>();
-  const imageInput = selectedImageInput ?? (modelId.trim() === model?.model ? model?.execution?.imageInput : undefined);
-  const [missing, setMissing] = useState(false);
-  return <LanguageModelDialog className="language-model-editor-modal" title={title} onClose={onClose}>
-    <form onSubmit={event => {
-      event.preventDefault();
-      const model = modelId.trim();
-      if (model) onSave({ name: name.trim() || model, model, execution: imageInput === undefined ? undefined : { imageInput } });
-      else setMissing(true);
-    }}>
+  const [draft, setDraft] = useState<ModelExecutionDraft>({});
+  const [issue, setIssue] = useState<{ field: string; message: string }>();
+  const requestDetails = useRef<HTMLDetailsElement>(null);
+  const initial = modelId.trim() === model?.model ? model?.execution : undefined;
+  const contextWindow = draft.contextWindow ?? initial?.contextWindow?.toString() ?? '';
+  const maxOutputTokens = draft.maxOutputTokens ?? initial?.maxOutputTokens?.toString() ?? '';
+  const imageInput = draft.imageInput ?? initial?.imageInput;
+  const requestBody = draft.requestBody ?? (initial?.requestBody ? JSON.stringify(initial.requestBody, null, 2) : '');
+  function updateExecution(fields: ModelExecutionDraft) {
+    setDraft(current => ({ ...current, ...fields }));
+    setIssue(undefined);
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const model = modelId.trim();
+    const reject = (field: string, message: string) => {
+      setIssue({ field, message });
+      event.currentTarget.querySelector<HTMLElement>('#' + field)?.focus();
+    };
+    if (!model) return reject('model-name', t.modelRequired);
+    const execution: NonNullable<LanguageModelEntry['execution']> = {};
+    const tokens = [
+      ['contextWindow', 'model-context-window', contextWindow],
+      ['maxOutputTokens', 'model-max-output', maxOutputTokens],
+    ] as const;
+    for (const [key, field, input] of tokens) {
+      const raw = input.trim();
+      if (!raw) continue;
+      const { min, max } = modelExecutionLimits[key];
+      const value = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) {
+        const format = new Intl.NumberFormat(language);
+        return reject(field, t.tokenRange.replace('{min}', format.format(min)).replace('{max}', format.format(max)));
+      }
+      execution[key] = value;
+    }
+    if (execution.contextWindow !== undefined && execution.maxOutputTokens !== undefined &&
+        execution.maxOutputTokens >= execution.contextWindow) return reject('model-max-output', t.tokenOrder);
+    const body = parseModelRequestBody(requestBody);
+    if (!body.ok) {
+      if (requestDetails.current) requestDetails.current.open = true;
+      return reject('model-request-body', body.field ? t.requestBodyManaged.replace('{field}', body.field) : t.requestBodyInvalid);
+    }
+    if (body.value !== undefined) execution.requestBody = body.value;
+    if (imageInput !== undefined) execution.imageInput = imageInput;
+    onSave({ name: name.trim() || model, model, execution: Object.keys(execution).length ? execution : undefined });
+  }
+
+  return <LanguageModelDialog className="language-model-capability-modal" title={title} onClose={onClose}>
+    <form onSubmit={save}>
       <header>
         <h2>{title}</h2>
         <button type="button" className="language-model-modal-close" aria-label={t.close} onClick={onClose}>
           <XMarkIcon aria-hidden="true" />
         </button>
       </header>
-      {(error || missing) && <p role="alert">{error || t.modelRequired}</p>}
-      <label htmlFor="model-display-name">{t.modelName}</label>
-      <input id="model-display-name" data-dialog-focus value={name} maxLength={MAX_LANGUAGE_MODEL_NAME} onChange={event => {
-        setName(event.target.value);
-        setMissing(false);
-      }} placeholder="GPT-4" autoComplete="off" />
-      <label htmlFor="model-name">{t.modelId}</label>
-      <input id="model-name" value={modelId} maxLength={MAX_LANGUAGE_MODEL_ID} onChange={event => {
-        setModelId(event.target.value);
-        setMissing(false);
-      }} placeholder="gpt-4" autoComplete="off" spellCheck={false} />
-      <label className="language-model-image-input">
-        <input id="model-image-input" type="checkbox" checked={imageInput === true}
-          onChange={event => setImageInput(event.target.checked)} />
-        {t.imageInput}
-      </label>
+      <div className="language-model-capability-body">
+        {error && <p className="language-model-field-error" role="alert">{error}</p>}
+        <div className="language-model-capability-grid">
+          <label className="language-model-field">
+            <span>{t.modelName}</span>
+            <input id="model-display-name" data-dialog-focus={focusContext ? undefined : ''} value={name}
+              maxLength={MAX_LANGUAGE_MODEL_NAME} onChange={event => setName(event.target.value)} autoComplete="off" />
+          </label>
+          <label className="language-model-field">
+            <span>{t.modelId}</span>
+            <input id="model-name" value={modelId} maxLength={MAX_LANGUAGE_MODEL_ID}
+              aria-invalid={issue?.field === 'model-name' || undefined}
+              aria-describedby={issue?.field === 'model-name' ? 'model-editor-issue' : undefined}
+              onChange={event => { setModelId(event.target.value); setIssue(undefined); }} autoComplete="off" spellCheck={false} />
+          </label>
+        </div>
+        <section className="language-model-capability-section" aria-labelledby="model-capability-heading">
+          <h3 id="model-capability-heading">{t.capabilities}</h3>
+          <p id="model-token-hint">{t.tokenHint}</p>
+          <div className="language-model-capability-grid">
+            <label className="language-model-field">
+              <span>{t.contextWindow}</span>
+              <span className="language-model-token-field">
+                <input id="model-context-window" data-dialog-focus={focusContext ? '' : undefined} value={contextWindow}
+                  inputMode="numeric" placeholder={t.tokenDefault} autoComplete="off"
+                  aria-invalid={issue?.field === 'model-context-window' || undefined}
+                  aria-describedby={issue?.field === 'model-context-window' ? 'model-editor-issue' : 'model-token-hint'}
+                  onChange={event => updateExecution({ contextWindow: event.target.value })} />
+                <span aria-hidden="true">tokens</span>
+              </span>
+            </label>
+            <label className="language-model-field">
+              <span>{t.maxOutput}</span>
+              <span className="language-model-token-field">
+                <input id="model-max-output" value={maxOutputTokens} inputMode="numeric" placeholder={t.tokenDefault} autoComplete="off"
+                  aria-invalid={issue?.field === 'model-max-output' || undefined}
+                  aria-describedby={issue?.field === 'model-max-output' ? 'model-editor-issue' : 'model-token-hint'}
+                  onChange={event => updateExecution({ maxOutputTokens: event.target.value })} />
+                <span aria-hidden="true">tokens</span>
+              </span>
+            </label>
+          </div>
+          <label className="language-model-image-control">
+            <span>{t.imageInput}</span>
+            <input id="model-image-input" type="checkbox" role="switch" checked={imageInput === true}
+              onChange={event => updateExecution({ imageInput: event.target.checked })} />
+          </label>
+        </section>
+        {issue && issue.field !== 'model-request-body' && <p id="model-editor-issue" className="language-model-field-error" role="alert">{issue.message}</p>}
+        <details ref={requestDetails} className="language-model-request-body">
+          <summary>{t.requestBody}<ChevronRightIcon aria-hidden="true" /></summary>
+          <div>
+            <p id="model-request-body-hint">{t.requestBodyHint}</p>
+            <textarea id="model-request-body" aria-label={t.requestBody} rows={4} value={requestBody}
+              aria-invalid={issue?.field === 'model-request-body' || undefined}
+              aria-describedby={'model-request-body-hint' + (issue?.field === 'model-request-body' ? ' model-editor-issue' : '')}
+              onChange={event => updateExecution({ requestBody: event.target.value })} placeholder="{}" autoComplete="off" spellCheck={false} />
+            {issue?.field === 'model-request-body' && <p id="model-editor-issue" className="language-model-field-error" role="alert">{issue.message}</p>}
+          </div>
+        </details>
+      </div>
       <footer>
         <button type="button" onClick={onClose}>{t.cancel}</button>
         <button id="confirm-model-entry" className="language-model-modal-primary">{t.save}</button>

@@ -2,6 +2,7 @@ import {
   type LanguageModelEntry, type LanguageProviderDraft, MAX_LANGUAGE_MODEL_ID, MAX_LANGUAGE_MODEL_NAME,
   MAX_LANGUAGE_MODELS, MAX_LANGUAGE_PROVIDERS, MAX_LANGUAGE_PROVIDER_NAME, MAX_LANGUAGE_URL,
 } from './language-models.js';
+import { parseModelExecution, projectModelExecution } from './model-execution.js';
 
 type TransferProvider = Omit<LanguageProviderDraft, 'apiKey' | 'headers'>;
 
@@ -62,13 +63,14 @@ function validation(value: unknown): TransferProvider[] {
       enabled: flag(provider.enabled),
       models: list(provider.models, MAX_LANGUAGE_MODELS).map((value): LanguageModelEntry => {
         const model = record(value, ['id', 'model', 'name', 'enabled'], ['execution']);
-        const execution = model.execution === undefined ? undefined : record(model.execution, ['imageInput']);
+        const execution = model.execution === undefined ? undefined : parseModelExecution(record(model.execution, [],
+          ['contextWindow', 'maxOutputTokens', 'imageInput', 'requestBody']));
         return {
           id: unique(modelIds, field(model.id, 128)),
           model: unique(modelNames, field(model.model, MAX_LANGUAGE_MODEL_ID)),
           name: field(model.name, MAX_LANGUAGE_MODEL_NAME),
           enabled: flag(model.enabled),
-          ...(execution && { execution: { imageInput: flag(execution.imageInput) } }),
+          ...(execution && { execution }),
         };
       }),
     };
@@ -86,9 +88,10 @@ export function serializeLanguageModelTransfer(providers: readonly TransferProvi
     format: FORMAT,
     version: VERSION,
     providers: providers.map(({ id, name, baseURL, enabled, models }) => ({
-      id, name, baseURL, enabled, models: models.map(({ id, model, name, enabled, execution }) => ({
-        id, model, name, enabled, ...(execution?.imageInput === undefined ? {} : { execution: { imageInput: execution.imageInput } }),
-      })),
+      id, name, baseURL, enabled, models: models.map(({ id, model, name, enabled, execution }) => {
+        const options = projectModelExecution(execution);
+        return { id, model, name, enabled, ...(options && { execution: options }) };
+      }),
     })),
   };
   return checkSize(`${JSON.stringify({ ...catalog, providers: validation(catalog) }, null, 2)}\n`);

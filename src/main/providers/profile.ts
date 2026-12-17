@@ -6,6 +6,7 @@ import { safeStorage } from 'electron';
 
 import type { ModelChange, ModelInfo, ModelInput } from '../../shared/protocol.js';
 import type { ProbeInput, ProbeResult } from '../../shared/providers/model-probe.js';
+import { parseModelExecution, projectModelExecution } from '../../shared/providers/model-execution.js';
 import {
   type LanguageCatalogChange, type LanguageModelEntry, type LanguageProvider, type LanguageProviderDraft,
   MAX_LANGUAGE_PROVIDERS, MAX_LANGUAGE_MODELS, MAX_LANGUAGE_HEADERS, MAX_LANGUAGE_URL, MAX_LANGUAGE_PROVIDER_NAME,
@@ -17,7 +18,7 @@ import { changeAssistants, readAssistants } from '../agents/assistants.js';
 import type { Assistant } from '../../shared/agents/assistants.js';
 
 type ModelSettings = Pick<ModelInput, 'execution'>;
-type StoredModel = LanguageModelEntry & ModelSettings & { assistantId?: string };
+type StoredModel = Omit<LanguageModelEntry, 'execution'> & ModelSettings & { assistantId?: string };
 type StoredProvider = Omit<LanguageProvider, 'hasKey' | 'models'> & {
   models: StoredModel[];
   encryptedKey?: string;
@@ -67,15 +68,19 @@ function openSecret(value?: string) {
 
 function validateSettings({ execution }: ModelSettings): ModelSettings {
   if (execution === undefined) return {};
-  if (!execution || typeof execution !== 'object' || Array.isArray(execution)) throw new Error('Invalid execution settings');
-  const { contextWindow, imageInput, timeoutSeconds, instructions, workspaceAccess } = execution;
-  if ((contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1024 || contextWindow > 10000000)) ||
-      (imageInput !== undefined && typeof imageInput !== 'boolean') ||
-      (timeoutSeconds !== undefined && (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 3600)) ||
+  const attributes = parseModelExecution(execution);
+  const { timeoutSeconds, instructions, workspaceAccess } = execution;
+  if ((timeoutSeconds !== undefined && (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 3600)) ||
       (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > 4000 || instructions.includes('\0'))) ||
       (workspaceAccess !== undefined && !['read', 'edit', 'command'].includes(workspaceAccess)))
     throw new Error('Invalid execution settings');
-  return { execution: { contextWindow, imageInput, timeoutSeconds, instructions: instructions?.trim() || undefined, workspaceAccess } };
+  const settings = {
+    ...attributes,
+    ...(timeoutSeconds !== undefined && { timeoutSeconds }),
+    ...(instructions?.trim() && { instructions: instructions.trim() }),
+    ...(workspaceAccess !== undefined && { workspaceAccess }),
+  };
+  return Object.keys(settings).length ? { execution: settings } : {};
 }
 
 function parseConnection(value: ModelInput & { headers?: Record<string, string> }): Connection {
@@ -213,8 +218,8 @@ function readLegacyProviders(rows: LegacyProfile[], assistants: Assistant[]) {
 
 function publicModel(model: StoredModel): LanguageModelEntry {
   const { id, name, model: route, enabled } = model;
-  const imageInput = model.execution?.imageInput;
-  return { id, name, model: route, enabled, ...(imageInput === undefined ? {} : { execution: { imageInput } }) };
+  const execution = projectModelExecution(model.execution);
+  return { id, name, model: route, enabled, ...(execution && { execution }) };
 }
 
 function publicProvider(provider: StoredProvider): LanguageProvider {
@@ -294,7 +299,8 @@ export class ModelProfile {
       const apiKey = current && input.apiKey === undefined ? openSecret(current.encryptedKey) : input.apiKey;
       const headers = mergeHeaders(current, headerPatch(input.headers));
       const connection = parseConnection({ baseURL, model: input.action === 'list' ? 'list' : input.model, apiKey, headers });
-      return await probeConnection(input.action, connection.baseURL, connection.model, connection.apiKey, connection.headers, fetcher);
+      const execution = input.action === 'test' ? parseModelExecution(input.execution) : undefined;
+      return await probeConnection(input.action, connection.baseURL, connection.model, connection.apiKey, connection.headers, fetcher, execution);
     } catch {
       return { error: 'invalid' };
     }
@@ -317,10 +323,14 @@ export class ModelProfile {
         const old = previous?.models.find(item => item.id === model.id);
         const sameRoute = !!matched && old?.model === model.model;
         const assistantId = sameRoute ? old.assistantId : undefined;
-        const imageInput = validateSettings(entry).execution?.imageInput ?? (sameRoute ? old.execution?.imageInput : undefined);
-        const execution = old?.execution || imageInput !== undefined ? { ...old?.execution, imageInput } : undefined;
-        const policy = validateSettings({ execution });
-        return { ...model, ...policy, assistantId };
+        const { timeoutSeconds, instructions, workspaceAccess } = old?.execution ?? {};
+        const execution = {
+          ...parseModelExecution(entry.execution),
+          ...(timeoutSeconds !== undefined && { timeoutSeconds }),
+          ...(instructions !== undefined && { instructions }),
+          ...(workspaceAccess !== undefined && { workspaceAccess }),
+        };
+        return { ...model, ...(Object.keys(execution).length > 0 && { execution }), assistantId };
       });
       return { ...provider, encryptedKey, encryptedHeaders, headerNames, models };
     });
@@ -389,7 +399,7 @@ export class ModelProfile {
       active?.provider.baseURL !== previous?.provider.baseURL || active?.model.model !== previous?.model.model ||
       active?.provider.encryptedKey !== previous?.provider.encryptedKey || active?.provider.encryptedHeaders !== previous?.provider.encryptedHeaders;
     const policyChanged = !!active && !!previous &&
-      JSON.stringify(validateSettings(active.model)) !== JSON.stringify(validateSettings(previous.model));
+      JSON.stringify(active.model.execution) !== JSON.stringify(previous.model.execution);
     const role = assistants.find(item => item.id === active?.model.assistantId);
     const assistantChanged = role?.id !== this.assistant?.id || role?.instructions !== this.assistant?.instructions;
     const next = active && (routeChanged || policyChanged ? unlock(active.provider, active.model) : this.value);
@@ -422,8 +432,7 @@ export class ModelProfile {
     const active = findModel(this.providers, this.activeId);
     const subagent = subagentModelId && active?.provider.models.find(row => row.id === subagentModelId && row.enabled);
     return subagent && subagent.model !== this.value?.model
-      ? JSON.stringify({ model: subagent.model, contextWindow: subagent.execution?.contextWindow,
-        imageInput: subagent.execution?.imageInput }) : undefined;
+      ? JSON.stringify({ model: subagent.model, ...projectModelExecution(subagent.execution) }) : undefined;
   }
 
   launch(harness: string, subagentModelId?: string | null) {

@@ -1,15 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { LlmFailure } from '@deepseek-ai/dsh-llm';
 import * as PiAI from '@deepseek-ai/dsh-llm-pi-ai';
 
 import type { SessionView } from '../../shared/protocol.js';
 import type { OutboundHeaderRule } from '../../shared/network/outbound-headers.js';
 import type { RuntimeSettings } from '../../shared/agents/runtime-settings.js';
+import { applyModelRequestOptions, type ModelExecution } from '../../shared/providers/model-execution.js';
+import type { ExecutionOptions } from '../../shared/providers/model-probe.js';
+import { contextCompactionHeadroomTokens } from '../session/context-capacity.js';
 
 export const COMPLETIONS_PROVIDER = 'desktop-internal';
 
 const THINK_END = '</think>';
+const fallbackContextWindow = 1_000_000;
 
 // A few compatible servers stream a short answer twice with an extra closing
 // line between copies. Only interpret this immediately after a reasoning header.
@@ -70,37 +75,48 @@ function customHeaders(): Record<string, string> | undefined {
   try { return JSON.parse(raw); } catch { throw new Error('Invalid model headers'); }
 }
 
-function installRequestHeaders(ctx: Context, url: URL, rules: readonly OutboundHeaderRule[], hasCustomHeaders: boolean) {
+function installModelRequests(ctx: Context, url: URL, rules: readonly OutboundHeaderRule[], hasCustomHeaders: boolean,
+  models: ReadonlyMap<string, ModelExecution>, globalOutputLimit: boolean) {
   const completionURL = new URL(url.href.replace(/\/$/, '') + '/chat/completions').href;
   const outboundHeaders = rules.find(rule => rule.target === completionURL)?.headers ?? [];
-  if (!hasCustomHeaders && !outboundHeaders.length) return;
+  const protectHeaders = hasCustomHeaders || outboundHeaders.length > 0;
+  if (!protectHeaders && ![...models.values()].some(model => model.requestBody)) return;
 
-  // Harness exposes a request-header event, but does not pass a custom fetch
-  // to Pi. Scope redirect protection to the marked inference call and preserve
-  // the installed proxy dispatcher for every request.
-  const guarded = new AsyncLocalStorage<boolean>();
+  // Harness does not forward Pi's payload hook. Mark adapter calls at its
+  // request-header event and leave other fetches on the installed dispatcher.
+  const guarded = new AsyncLocalStorage<string>();
   const dispatch = globalThis.fetch;
-  const fetchWithoutRedirect: typeof fetch = (input, options) => {
-    if (!guarded.getStore()) return dispatch(input, options);
+  const fetchModel: typeof fetch = (input, options) => {
+    const model = guarded.getStore();
+    if (model === undefined) return dispatch(input, options);
     const destination = typeof input === 'string' || input instanceof URL ? URL.parse(input)?.href : input.url;
-    return dispatch(input, destination === completionURL ? { ...options, redirect: 'error' } : options);
+    if (destination !== completionURL) return dispatch(input, options);
+    const init = protectHeaders ? { ...options, redirect: 'error' as const } : options;
+    const policy = models.get(model);
+    if (!policy?.requestBody || init?.method?.toUpperCase() !== 'POST' || typeof init.body !== 'string') return dispatch(input, init);
+    let body: Record<string, unknown> | null;
+    try { body = JSON.parse(init.body); }
+    catch { return dispatch(input, init); }
+    if (body?.model !== model) return dispatch(input, init);
+    const preserveLimit = globalOutputLimit || policy.maxOutputTokens !== undefined;
+    return dispatch(input, { ...init, body: JSON.stringify(applyModelRequestOptions(body, policy, preserveLimit)) });
   };
-  globalThis.fetch = fetchWithoutRedirect;
+  globalThis.fetch = fetchModel;
   ctx.effect(() => () => {
-    if (globalThis.fetch === fetchWithoutRedirect) globalThis.fetch = dispatch;
+    if (globalThis.fetch === fetchModel) globalThis.fetch = dispatch;
     guarded.disable();
   });
   ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
     const headers = next();
     if (request.provider === COMPLETIONS_PROVIDER && URL.parse(request.baseURL)?.href === url.href) {
       for (const { name, value } of outboundHeaders) if (!headers.has(name)) headers.set(name, value);
-      guarded.enterWith(true);
+      guarded.enterWith(request.model);
     }
     return headers;
   });
 }
 
-export async function installModel(ctx: Context, options: import('../../shared/providers/model-probe.js').ExecutionOptions,
+export async function installModel(ctx: Context, options: ExecutionOptions,
   runtime: RuntimeSettings, rules: readonly OutboundHeaderRule[]) {
   const { HARNESS_BASE_URL: base, HARNESS_API_KEY: key, HARNESS_MODEL: modelId } = process.env;
   const model = modelId?.trim();
@@ -111,17 +127,33 @@ export async function installModel(ctx: Context, options: import('../../shared/p
   }
   const subagentSelection = process.env.HARNESS_SUBAGENT_MODEL;
   delete process.env.HARNESS_SUBAGENT_MODEL;
-  const subagent = subagentSelection
-    ? JSON.parse(subagentSelection) as { model: string; contextWindow?: number; imageInput?: boolean } : undefined;
-  const models: PiAI.PiAiModelProfile[] = [{
-    id: model, input: options.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: options.contextWindow,
-  }];
-  if (subagent) models.push({
-    id: subagent.model, input: subagent.imageInput === true ? ['text', 'image'] : ['text'], contextWindow: subagent.contextWindow,
+  const alternate = subagentSelection ? JSON.parse(subagentSelection) as ModelExecution & { model: string } : undefined;
+  const subagent = alternate?.model !== model ? alternate : undefined;
+  const routes = new Map<string, ModelExecution>([[model, options]]);
+  if (subagent) routes.set(subagent.model, subagent);
+  const models = [...routes].map(([id, route]): PiAI.PiAiModelProfile => {
+    const requestedCap = route.maxOutputTokens ?? runtime.maxOutputTokens ?? undefined;
+    const budget = (route.contextWindow ?? fallbackContextWindow) - contextCompactionHeadroomTokens - 1;
+    const maxTokens = requestedCap === undefined ? undefined : Math.min(requestedCap, budget);
+    return { id, input: route.imageInput ? ['text', 'image'] : ['text'], contextWindow: route.contextWindow, maxTokens };
   });
   const provider = COMPLETIONS_PROVIDER;
   const headers = customHeaders();
-  installRequestHeaders(ctx, url, rules, !!headers);
+  installModelRequests(ctx, url, rules, !!headers, routes, runtime.maxOutputTokens !== null);
+  const firstRequests = new WeakSet<Agent>();
+  ctx.on('agent/request', async ({ agent }, next) => {
+    const proposal = await next();
+    if (firstRequests.has(agent) || proposal.provider !== provider || !routes.has(proposal.model)) return proposal;
+    firstRequests.add(agent);
+    if (proposal.maxTokens === undefined) return proposal;
+    const previous = agent.session.requestHeader();
+    // Older sessions logged the app cap as a concrete option. Resolve it
+    // through the model profile so changes also reach resumed sessions.
+    if (previous?.adapterDefaults?.maxTokens || previous?.config.maxTokens !== proposal.maxTokens) return proposal;
+    const current = { ...proposal };
+    delete current.maxTokens;
+    return current;
+  }, { global: true });
   await ctx.plugin(PiAI, {
     providers: {
       [provider]: {
@@ -130,6 +162,7 @@ export async function installModel(ctx: Context, options: import('../../shared/p
         baseURL: url.href,
         headers,
         models,
+        defaultContextWindow: fallbackContextWindow,
         timeoutMs: options.timeoutSeconds && options.timeoutSeconds * 1000,
         streamIdleTimeoutMs: runtime.streamIdleSeconds * 1000,
         retryPolicy: { mode: 'normal', maxRetries: 0 },
@@ -138,7 +171,7 @@ export async function installModel(ctx: Context, options: import('../../shared/p
   });
   const info = await ctx.llm.resolveModelInfo(provider, model);
   return {
-    agentOptions: { provider, model, maxTokens: runtime.maxOutputTokens ?? undefined },
+    agentOptions: { provider, model },
     subagentOptions: subagent ? { provider, model: subagent.model } : undefined,
     contextModel: {
       provider, model, contextWindow: info.context?.contextWindow,

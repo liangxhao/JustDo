@@ -17,6 +17,7 @@ import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools';
 
 import { Preset, isPresetCommand, isPresetId, maxPlanReviewCharacters, type PresetCommandResult, type PresetId, type PresetSessionView } from '../../shared/cowork/presets.js';
 import { HostStartupReason } from '../../shared/agents/host-startup.js';
+import { contextCompactionHeadroomTokens } from '../session/context-capacity.js';
 import { ATTACHMENT_READER } from '../execution/attachment-reader.js';
 import { mountCreatorInspection } from './creator.js';
 import { mountPtcRuntime, ptcRegistryPlugin } from './ptc.js';
@@ -57,7 +58,7 @@ export async function mountPresetFeatures(ctx: Context,
   await ctx.plugin(ToolResultPruner, { thresholdChars: 8192, headChars: 4096, tailChars: 1024 });
   // Reserve a bounded summary request on the configured model. A local
   // model may have a smaller entire window than the upstream default reserve.
-  await ctx.plugin(Compaction, { auto: true, headroomTokens: 512, maxTokens: 2048 });
+  await ctx.plugin(Compaction, { auto: true, headroomTokens: contextCompactionHeadroomTokens, maxTokens: 2048 });
   await ctx.plugin(Compact);
   await ctx.plugin(Goals);
   const defaultPreset = options.defaultPreset ?? Preset.Standard;

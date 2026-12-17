@@ -1,18 +1,20 @@
 import { MAX_LANGUAGE_MODEL_ID, MAX_LANGUAGE_MODELS } from '../../shared/providers/language-models.js';
 import type { ProbeInput, ProbeResult } from '../../shared/providers/model-probe.js';
+import { applyModelRequestOptions, type ModelExecution } from '../../shared/providers/model-execution.js';
 
 // Only send a fixed, user-initiated test. Never return the provider body or headers to the UI.
 export async function probeConnection(action: ProbeInput['action'], baseURL: string, model: string,
-  apiKey?: string, headers?: Record<string, string>, fetcher: typeof fetch = fetch): Promise<ProbeResult> {
+  apiKey?: string, headers?: Record<string, string>, fetcher: typeof fetch = fetch, execution?: ModelExecution): Promise<ProbeResult> {
   const list = action === 'list';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
+    const payload = { model, stream: true, messages: [{ role: 'user', content: 'Reply OK.' }] };
     const response = await fetcher(baseURL + (list ? '/models' : '/chat/completions'), {
       method: list ? 'GET' : 'POST', redirect: 'error', signal: controller.signal,
       headers: { ...headers, ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
         ...(!list && { 'Content-Type': 'application/json' }) },
-      body: list ? undefined : JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: 'Reply OK.' }] }),
+      body: list ? undefined : JSON.stringify(execution ? applyModelRequestOptions(payload, execution) : payload),
     });
     if ([401, 403].includes(response.status)) return { error: 'auth' };
     if (response.status === 429) return { error: 'limit' };

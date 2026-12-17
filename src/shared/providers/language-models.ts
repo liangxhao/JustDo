@@ -1,11 +1,11 @@
-import type { ExecutionOptions } from './model-probe.js';
+import type { ModelExecution } from './model-execution.js';
 
 export interface LanguageModelEntry {
   id: string;
   model: string;
   name: string;
   enabled: boolean;
-  execution?: Pick<ExecutionOptions, 'imageInput'>;
+  execution?: ModelExecution;
 }
 
 export interface LanguageProvider {

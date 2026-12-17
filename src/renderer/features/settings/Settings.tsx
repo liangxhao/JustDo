@@ -57,7 +57,7 @@ const modelCategories = [
   ['output', 'speech-output-model-tab', 'speech-output-model-panel', '语音合成', 'Speech synthesis'],
 ] as const;
 type ModelCategory = typeof modelCategories[number][0];
-export type SettingsTarget = 'general' | 'model' | BrowserSettingsTarget;
+export type SettingsTarget = 'general' | 'model' | 'model-context' | BrowserSettingsTarget;
 const developerClicks = 10;
 const developerSearchTerms = /开发者|出站|请求头|策略|\b(?:developer|outbound|headers?|polic(?:y|ies))\b/i;
 const proxySearchTerms = /代理|\bproxy\b/i;
@@ -82,7 +82,8 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const lang = i18nService.getLanguage();
   const t = copy[lang];
   const label = lang === 'zh' ? 3 : 4;
-  const [page, select] = useState<Page>(initial === 'browser-history' || initial === 'browser-downloads' ? 'browser' : initial);
+  const [page, select] = useState<Page>(initial === 'browser-history' || initial === 'browser-downloads' ? 'browser'
+    : initial === 'model-context' ? 'model' : initial);
   const [browserView, setBrowserView] = useState<'main' | 'history' | 'downloads'>(
     initial === 'browser-history' ? 'history' : initial === 'browser-downloads' ? 'downloads' : 'main');
   const browserMain = page === 'browser' && browserView === 'main';
@@ -96,6 +97,7 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
   const [modelCategory, setModelCategory] = useState<ModelCategory>('language');
   const [speechProvider, setSpeechProvider] = useState<string>();
   const [languageDraft, resetLanguageDraft] = useState(0);
+  const [editModelContext, setEditModelContext] = useState(false);
   const [appProxy, editAppProxy] = useState(false);
   const [browserProxy, editBrowserProxy] = useState(false);
   const [editingHeaders, editHeaders] = useState(false);
@@ -156,8 +158,9 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
     const node = dialog.current!;
     node.showModal();
     if (window.harness.windowControls) node.querySelector<HTMLButtonElement>('#close-settings')?.focus();
+    if (initial === 'model-context') setEditModelContext(true);
     return () => node.close();
-  }, []);
+  }, [initial]);
   useEffect(() => {
     const section = content.current;
     if (!section) return;
@@ -249,7 +252,8 @@ export function Settings({ initial, model, state, onSave, onClose, busy, plugins
             editing={setEditingRole} lock={lock} apply={saveModel} />}
           <ModelSettings key={languageDraft} active={page === 'model' && modelCategory === 'language'}
             model={model} busy={busy || editingRole || editingSpeech || editingProxy || editingHeaders}
-            onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} tabs={categoryTabs} />
+            onSave={saveModel} onSaving={lock} dirty={dirty} edit={edit} onCancel={() => leave(onClose)} footer={footer} tabs={categoryTabs}
+            editContext={editModelContext} onEditContext={() => setEditModelContext(false)} />
           {page === 'model' && modelCategory !== 'language' && <div className="language-model-view">
             <div className="language-model-bar">{categoryTabs}</div>
             <div id={modelCategory === 'input' ? 'speech-input-model-panel' : 'speech-output-model-panel'}

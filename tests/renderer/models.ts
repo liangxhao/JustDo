@@ -239,8 +239,8 @@ export async function verifyModels({ run, click, check, capture, restart, direct
       (await window.harness.modelInfo()).activeId === ${JSON.stringify(active.activeId)} &&
       q('#composer-model-picker').textContent.includes('local-vision')
     `);
-    await check('new model context has no previous-model usage',
-      "q('#composer-context-usage:not([data-context-used])[data-context-estimated]')?.dataset.contextLimit");
+    await check('new model draft has no context ring or previous-model usage',
+      "!q('#composer-context-usage') && (await window.harness.state()).contextUsage?.usedTokens === undefined");
     assert.deepEqual(await getRuntime(), runtime);
     const probe = await run<{error: string}>(`window.harness.modelProbe({ action: 'list', id: ${JSON.stringify(active.activeId)},
       baseURL: 'http://127.0.0.1:${address.port}/changed', model: 'local-vision' })`);

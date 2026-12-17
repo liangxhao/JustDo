@@ -24,7 +24,7 @@ const labels = {
     unsupported: '服务未返回兼容的结果。请核对接口和模型 ID。', limit: '服务请求受限，请稍后再试。',
     cancel: '取消', save: '保存', saving: '正在保存…',
     failed: '无法保存，请检查地址、模型 ID 和密钥。', busy: '回复结束后才能更改连接。',
-    duplicate: '该提供商已包含这个模型 ID。', required: '请输入模型 ID。',
+    duplicate: '该提供商已包含这个模型 ID。',
     importInvalid: '无法导入语言模型配置，请检查文件格式和大小。',
     imported: '已导入模型配置，保存后生效。', exportInvalid: '请先填写提供商名称和有效的 API 地址。',
     unavailable: '无法读取当前模型配置的密钥。请重新输入密钥，或选择其他模型。',
@@ -37,7 +37,7 @@ const labels = {
     unsupported: 'Incompatible result. Check the endpoint and model ID.', limit: 'Request limited. Try later.',
     cancel: 'Cancel', save: 'Save', saving: 'Saving…',
     failed: 'Cannot save. Check the URL, model ID and credentials.', busy: 'Wait for the current reply before changing the connection.',
-    duplicate: 'This provider already has that model ID.', required: 'Enter the model ID.',
+    duplicate: 'This provider already has that model ID.',
     importInvalid: 'Cannot import the language model configuration. Check the file format and size.',
     imported: 'Model configuration imported. Save to apply it.', exportInvalid: 'Enter the provider name and a valid API URL first.',
     unavailable: 'The saved key for the current model is unavailable. Enter it again or choose another model.',
@@ -46,7 +46,8 @@ const labels = {
 };
 
 type ProviderDraft = LanguageProvider & Pick<LanguageProviderDraft, 'apiKey' | 'headers'> & { savedURL?: string };
-type Overlay = { kind: 'headers' | 'results' } | { kind: 'editor'; model?: LanguageModelEntry } | { kind: 'delete'; id: string };
+type Overlay = { kind: 'headers' | 'results' } | { kind: 'editor'; model?: LanguageModelEntry; focusContext?: boolean }
+  | { kind: 'delete'; id: string };
 
 function newProvider(providers: ProviderDraft[]): ProviderDraft {
   let index = 1;
@@ -108,10 +109,11 @@ function firstEnabled(providers: ProviderDraft[]) {
   }
 }
 
-export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer, tabs }: {
+export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, edit, onCancel, footer, tabs, editContext, onEditContext }: {
   active: boolean; model: ModelInfo; onSave(value: ModelChange): Promise<void>; onSaving(value: boolean): void;
   busy: boolean; dirty: boolean; edit(value: boolean): void;
   onCancel(): void; footer: HTMLElement | null; tabs: ReactNode;
+  editContext: boolean; onEditContext(): void;
 }) {
   const language = i18nService.getLanguage();
   const t = labels[language];
@@ -139,6 +141,12 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
   const activeId = preferred ? preferredId : firstEnabled(providers);
   const activeProvider = providers.find(item => item.models.some(row => row.id === activeId));
   const locked = busy || model.fromEnv || saving || detecting || testing || transferBusy;
+  useEffect(() => {
+    if (!editContext || !active) return;
+    const selected = provider?.models.find(row => row.id === model.activeId);
+    if (selected && !locked) setOverlay({ kind: 'editor', model: selected, focusContext: true });
+    onEditContext();
+  }, [active, editContext, locked, model.activeId, onEditContext, provider]);
 
   const canRepair = preferredId === model.activeId && !!model.activeId && !model.model;
   const resultRows = provider?.models.flatMap(item => {
@@ -196,11 +204,11 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
     }
   }
 
-  async function probe(action: 'list' | 'test', row: ProviderDraft, modelId: string): Promise<ProbeResult> {
+  async function probe(action: 'list' | 'test', row: ProviderDraft, modelId: string, execution?: LanguageModelEntry['execution']): Promise<ProbeResult> {
     try {
       return await window.harness.modelProbe({
         action, providerId: row.savedURL ? row.id : undefined, baseURL: canonicalURL(row.baseURL), model: modelId,
-        apiKey: row.apiKey?.trim(), headers: row.headers,
+        apiKey: row.apiKey?.trim(), headers: row.headers, execution,
       });
     } catch {
       return { error: 'network' };
@@ -250,7 +258,7 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
         const batch = entries.slice(index, index + 3);
         setResults(previous => ({ ...previous, ...Object.fromEntries(batch.map(row => [row.id, { ...previous[row.id], status: 'testing' }])) }));
         await Promise.all(batch.map(async row => {
-          const response = await probe('test', provider, row.model);
+          const response = await probe('test', provider, row.model, row.execution);
           if (controller.signal.aborted) return;
           setResults(previous => ({
             ...previous, [row.id]: { model: row.model, name: row.name,
@@ -378,16 +386,14 @@ export function ModelSettings({ active, model, onSave, onSaving, busy, dirty, ed
       </button>}
     </footer>, footer)}
     {active && overlay?.kind === 'editor' && provider &&
-      <ModelEditorDialog language={language} model={overlay.model} error={editorError} onClose={() => setOverlay(undefined)}
+      <ModelEditorDialog language={language} model={overlay.model} focusContext={overlay.focusContext} error={editorError}
+        onClose={() => setOverlay(undefined)}
         onSave={value => {
           const id = overlay.model?.id;
-          const model = value.model.trim();
-          if (!model) { setEditorError(t.required); return; }
-          if (provider.models.some(row => row.id !== id && row.model === model)) { setEditorError(t.duplicate); return; }
-          const entry = { model, name: value.name.trim() || model, execution: value.execution };
-          if (id) updateModels(rows => rows.map(row => row.id === id ? { ...row, ...entry } : row));
+          if (provider.models.some(row => row.id !== id && row.model === value.model)) { setEditorError(t.duplicate); return; }
+          if (id) updateModels(rows => rows.map(row => row.id === id ? { ...row, ...value } : row));
           else {
-            const added = { ...entry, id: crypto.randomUUID(), enabled: true };
+            const added = { ...value, id: crypto.randomUUID(), enabled: true };
             updateModels(rows => [...rows, added]);
           }
           setOverlay(undefined);

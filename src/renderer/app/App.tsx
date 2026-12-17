@@ -957,7 +957,10 @@ export function Desktop() {
                 <div className="composer-actions">
                   {status === Status.Running && runId && !queued &&
                     <button id="queue-next" type="button" disabled={!canQueue} onClick={queueDraft}>{t.queue}</button>}
-                  <ComposerContext usage={state.contextUsage} />
+                  {composerVisible && messages.length > 0 && <ComposerContext key={sessionId}
+                    usage={state.contextUsage} canCompact={ready && !!state.preset}
+                    onModelSettings={ready && model.activeId && !model.fromEnv ? () => showSettings('model-context') : undefined}
+                    onCompact={() => void perform(async () => { await runComposerCommand('/compact'); })} />}
                   <ComposerModelPicker model={model} disabled={modelSwitchBlocked || !composerVisible}
                     choose={chooseModel} />
                   {busy ? <span id="stop">

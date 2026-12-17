@@ -47,6 +47,9 @@
   width: 24px;
   height: 24px;
   flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--text-secondary);
   border-radius: 6px;
 }
@@ -66,10 +69,174 @@
 .language-model-editor-modal header, .language-model-editor-modal [role=alert] { margin-bottom: 12px; }
 .language-model-editor-modal label { display: block; margin-bottom: 4px; color: var(--text-secondary); font-weight: 500; }
 .language-model-editor-modal label:not(:first-of-type) { margin-top: 12px; }
-.language-model-editor-modal label.language-model-image-input {
+.language-model-capability-modal {
+  width: min(544px, calc(100vw - 32px));
+  padding: 0;
+  background: var(--surface);
+  border-radius: 20px;
+  box-shadow: 0 22px 60px rgb(0 0 0 / 23%);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.language-model-capability-modal header {
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.language-model-capability-modal h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 24px;
+}
+.language-model-capability-modal .language-model-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+.language-model-capability-modal .language-model-modal-close svg { width: 18px; height: 18px; }
+.language-model-capability-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px;
+}
+.language-model-capability-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.language-model-capability-section {
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-raised) 56%, var(--surface));
+}
+.language-model-capability-section h3 { margin: 0; font-size: 14px; font-weight: 650; }
+.language-model-capability-section > p, .language-model-request-body p {
+  margin: 3px 0 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.language-model-field {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.language-model-capability-modal :is(input:not([type=checkbox]), textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-weight: normal;
+}
+.language-model-capability-modal :is(input:not([type=checkbox]), textarea):focus {
+  border-color: var(--primary);
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--primary-muted);
+}
+.language-model-capability-modal :is(input, textarea)[aria-invalid=true] { border-color: var(--dialog-error); }
+.language-model-token-field { position: relative; }
+.language-model-capability-modal .language-model-token-field input { padding-inline-end: 54px; font-variant-numeric: tabular-nums; }
+.language-model-token-field > span {
+  position: absolute;
+  inset-inline-end: 10px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.language-model-image-control {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  margin-block-start: 12px;
+  padding: 10px 1px 0;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.language-model-image-control input {
+  display: grid;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  padding: 2px;
+  appearance: none;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+.language-model-image-control input::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  content: "";
+}
+.language-model-capability-modal .language-model-image-control input:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.language-model-image-control input:checked { border-color: var(--primary); background: var(--primary); }
+.language-model-image-control input:checked::before { justify-self: end; background: var(--primary-foreground); }
+.language-model-request-body {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+}
+.language-model-request-body summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 550;
+  list-style: none;
+}
+.language-model-request-body summary::-webkit-details-marker { display: none; }
+.language-model-request-body summary:hover { background: var(--surface-raised); }
+.language-model-request-body summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.language-model-request-body summary svg { color: var(--text-secondary); }
+.language-model-request-body[open] summary svg { transform: rotate(90deg); }
+.language-model-request-body > div { padding: 8px 12px 12px; border-top: 1px solid var(--border); }
+.language-model-capability-modal textarea {
+  min-height: 90px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.language-model-capability-body .language-model-field-error { margin: 0; color: var(--dialog-error); font-size: 12px; }
+.language-model-request-body .language-model-field-error { margin-top: 6px; }
+.language-model-capability-modal footer {
+  margin: 0;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--border);
+}
+.language-model-capability-modal footer button { min-width: 66px; min-height: 34px; border-radius: 9px; }
+.language-model-capability-modal footer button:not(.language-model-modal-primary) {
+  background: var(--surface);
+  color: var(--foreground);
+}
+.language-model-capability-modal footer button:not(.language-model-modal-primary):hover { background: var(--surface-raised); }
+@media (max-width: 440px) {
+  .language-model-capability-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .language-model-delete-modal { width: min(384px, calc(100vw - 32px)); background: var(--surface); }

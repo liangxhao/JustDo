@@ -40,6 +40,7 @@ import { verifyChatNavigation } from '../renderer/chat-navigation.js';
 import { verifyComposerCommands, verifyComposerGoalSubmission } from '../renderer/composer-commands.js';
 import { verifyTerminal } from '../workspace-window/terminal.js';
 import { verifyModels } from '../renderer/models.js';
+import { importLanguageModelTransfer, serializeLanguageModelTransfer } from '../../src/shared/providers/language-model-transfer.js';
 import { verifyPermissions } from '../runtime/permissions.js';
 import { verifySandboxSettings } from '../runtime/sandbox-settings.js';
 import { listenOnFetchPort } from './loopback.js';
@@ -119,6 +120,7 @@ async function provider(win: BrowserWindow) {
   const delayedTitle = pause();
   const supersededTitle = pause();
   const titleRequests: string[] = [];
+  let modelOptionsRequest: { maxTokens: number; topP: number } | undefined;
   let childRead = '';
   let requests = 0;
   let tools: string[] = [];
@@ -191,6 +193,9 @@ async function provider(win: BrowserWindow) {
         !/^(?:<system-reminder>|\[SCHEDULE CHANGE\])/u.test(text));
     }) ?? body.messages.at(-1);
     const userText = messageText(last.content);
+    if (userText === '验证模型专属参数') modelOptionsRequest = {
+      maxTokens: body.max_completion_tokens ?? body.max_tokens, topP: body.top_p,
+    };
     const scheduledBrowserInput = scheduledBrowserPrompt.exec(userText)?.[1];
     const browserPrompt = scheduledBrowserInput ? JSON.parse(scheduledBrowserInput) as string : userText;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -437,6 +442,7 @@ async function provider(win: BrowserWindow) {
     get requests() { return requests; },
     get tools() { return tools; },
     get fileResult() { return fileResult; },
+    get modelOptionsRequest() { return modelOptionsRequest; },
     close() {
       delayedTitle.resume();
       supersededTitle.resume();
@@ -820,18 +826,89 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     assert.deepEqual(webFetchRequests, [{ authorization: false, cookie: false }]);
   }
 
-  async function checkComposerLayout(step: string) {
+  async function checkComposerLayout(step: string, withContext: boolean) {
     await check(step, `(() => {
       const controls = q('.controls');
       const row = selectors => selectors.map(selector => q(selector)?.getBoundingClientRect());
       const left = row(['.composer-leading #composer-add', '.composer-leading #composer-permission-picker']);
-      const right = row(['.composer-actions #composer-context-usage', '.composer-actions #composer-model-picker', '.composer-actions #send button']);
+      const right = row([
+        ...(${withContext} ? ['.composer-actions #composer-context-usage'] : []),
+        '.composer-actions #composer-model-picker', '.composer-actions #send button'
+      ]);
       if (!controls || [...left, ...right].some(rect => !rect?.width || !rect?.height)) return false;
       const bounds = controls.getBoundingClientRect();
       const aligned = group => group.every((rect, index) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
         (!index || rect.left >= group[index - 1].right - 1) && Math.abs(rect.top + rect.height / 2 - group[0].top - group[0].height / 2) < 2);
       return aligned(left) && aligned(right) && Math.abs(right.at(-1).right - bounds.right) <= 16;
     })()`);
+  }
+
+  async function checkContextPanel(withWindow = false) {
+    await click('#composer-context-usage');
+    await check('context details open above the ring with usage and a compact action', `(() => {
+      const panel = q('.composer-context-panel[role=dialog]:popover-open');
+      const trigger = q('#composer-context-usage');
+      if (!panel || !trigger) return false;
+      const bounds = panel.getBoundingClientRect();
+      return panel.id === trigger.getAttribute('aria-controls') &&
+        panel.contains(document.activeElement) &&
+        panel.querySelector('dd')?.textContent === Number(trigger.dataset.contextUsed).toLocaleString('zh-CN') &&
+        (${withWindow} ? panel.querySelector('.composer-context-gauge') && panel.textContent.includes('128,000')
+          : !panel.querySelector('.composer-context-gauge') && panel.textContent.includes('未配置')) &&
+        panel.querySelector('.composer-context-close:enabled') && panel.querySelector('#composer-context-compact:enabled') &&
+        bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth &&
+        Math.abs(bounds.bottom - trigger.getBoundingClientRect().top + 8) < 1;
+    })()`);
+  }
+
+  async function verifyContextCompaction() {
+    await click('#new-session:enabled');
+    await check('new conversation does not show the context ring', "q('#prompt:enabled') && !root && !q('#composer-context-usage')");
+    await send('Review the current version of the draft. '.repeat(100).trim());
+    const answer = await reply(1);
+    await run("input('#prompt', '保留的后续草稿')");
+    await checkContextPanel();
+    await click('#composer-context-compact:enabled');
+    await check('compacting from the panel keeps the draft and history', `
+      !q('.composer-context-panel:popover-open') && q('#prompt:enabled')?.value === '保留的后续草稿' &&
+      q('.composer-command-feedback')?.textContent === '已压缩上下文。' &&
+      root.querySelectorAll('.chat-group--user').length === 1
+    `);
+    assert.equal((await state()).messages.at(-1)?.text, answer);
+  }
+
+  async function verifyModelContextSettings(fixture: NonNullable<typeof model>) {
+    const { sessionId } = await state();
+    await checkContextPanel();
+    await capture('desktop-context-unconfigured.png');
+    await click('.composer-context-settings');
+    await check('context settings open the active model editor on its window field', `
+      q('#model-settings[open]') && q('.language-model-capability-modal[open]') && document.activeElement.id === 'model-context-window' &&
+      q('#model-name').value === 'controlled' && !q('.language-model-request-body[open]') && !q('#model-reasoning-effort')
+    `);
+    await run("input('#model-context-window', '128000')");
+    await run("input('#model-max-output', '1024')");
+    await click('.language-model-request-body summary');
+    await run(`input('#model-request-body', '{"top_p": 0.8}')`);
+    await capture('desktop-model-editor-capabilities.png');
+    await click('#confirm-model-entry');
+    await click('#save-model:enabled');
+    await check('saving model capabilities keeps the conversation and updates the window', `
+      !q('#model-settings') && q('#prompt:enabled') && q('#composer-context-usage').dataset.contextLimit === '128000' &&
+      (await window.harness.state()).sessionId === ${JSON.stringify(sessionId)}
+    `, 30000);
+    await checkContextPanel(true);
+    await capture('desktop-context-configured.png');
+    await click('.composer-context-close');
+    await send('验证模型专属参数');
+    await reply(2);
+    assert.deepEqual(fixture.modelOptionsRequest, { maxTokens: 1024, topP: 0.8 });
+    const saved = await run<ModelInfo>('window.harness.modelInfo()');
+    assert.deepEqual(saved.execution, {
+      contextWindow: 128000, maxOutputTokens: 1024, requestBody: { top_p: 0.8 },
+    });
+    const imported = importLanguageModelTransfer(serializeLanguageModelTransfer(saved.providers), []);
+    assert.deepEqual(imported.flatMap(row => row.models).find(row => row.model === saved.model)?.execution, saved.execution);
   }
 
   async function checkComposerEdges(step: string, avatars?: boolean) {
@@ -862,6 +939,12 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')", 30_000);
+    if (model && process.env.TEST_MODEL_SETTINGS_ONLY === '1') {
+      await verifyContextCompaction();
+      await verifyModelContextSettings(model);
+      console.info('[DesktopVerify] Passed model editor, context settings, compaction and model request parameters');
+      return;
+    }
     if (model && process.env.TEST_ASSISTANT_MEDIA_ONLY === '1') {
       const { workspace } = await run<ModelInfo>('window.harness.modelInfo()');
       assert.ok(workspace);
@@ -984,9 +1067,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('startup recovers after the test directory is restored', `
         q('#prompt:enabled') && (await window.harness.state()).sessionId === ${JSON.stringify(startup.sessionId)}
       `);
-      await checkComposerLayout('new conversation composer groups');
-      await check('fresh context ring has no reported token count',
-        "q('#composer-context-usage[role=img]:not([data-context-used])')");
+      await checkComposerLayout('new conversation composer groups', false);
+      await check('fresh conversation has no context ring', "!q('#composer-context-usage')");
       await run("q('#composer-add').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
       await check('plus opens the menu and focuses its attachment action',
         "q('#composer-add[aria-expanded=true]') && q('.composer-add-menu') && document.activeElement?.id === 'attach-files'");
@@ -1322,6 +1404,10 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       } finally { win.setSize(questionWidth, questionHeight); }
       await check('context ring retains the tool-proposal input while awaiting an answer',
         "q('#composer-context-usage')?.dataset.contextUsed === '11'");
+      await click('#composer-context-usage');
+      await check('context details can still be read while compaction is unavailable',
+        "q('.composer-context-panel:popover-open #composer-context-compact:disabled')");
+      await click('#composer-context-usage');
       await check('live tool progress', progress + ".includes('等待') && chat('.process-summary__tool-status--running')");
       const batch = await state();
       assert.ok(batch.runId && batch.question?.id);
@@ -1354,21 +1440,27 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await check('stream after tool', "chat('.chat-group--streaming .chat-bubble__text')?.textContent.includes('已选择')");
       model.answering.resume();
       assert.equal(await reply(1), '已选择摘要');
-      await checkComposerLayout('active conversation composer groups');
+      await checkComposerLayout('active conversation composer groups', true);
       await checkComposerEdges('composer aligns between visible avatars', true);
       await check('single turn has no minimap', "!chat('.chat-minimap')");
       await check('context ring shows one request instead of lifetime or output tokens',
         "q('#composer-context-usage[data-context-estimated=true]')?.dataset.contextUsed === '17' && (await window.harness.state()).usage?.input === 28");
       assert.equal((await state()).usage?.cacheRead, 8);
       await run("q('#composer-context-usage').focus()");
-      await check('context details visible on focus', "q('.composer-context-tooltip')?.checkVisibility()");
+      assert.equal(await run("!!q('.composer-context-panel:popover-open')"), false);
+      await checkContextPanel();
       await capture('desktop-composer-context.png');
+      await click('#composer-context-usage');
+      await check('clicking the ring again closes context details', "!q('.composer-context-panel:popover-open')");
       const [wide, tall] = win.getSize();
       try {
         win.setSize(900, tall);
         await check('desktop resized for composer check', "window.innerWidth <= 910");
-        await checkComposerLayout('narrow conversation composer groups');
+        await checkComposerLayout('narrow conversation composer groups', true);
         await checkComposerEdges('narrow composer aligns with message content');
+        await checkContextPanel();
+        await click('.composer-context-close');
+        await check('the narrow context panel can be closed from its header', "!q('.composer-context-panel:popover-open')");
       } finally { win.setSize(wide, tall); }
       await verifyApplicationSettings({ run, click, check, capture });
       await verifyChat({ run, click, check, capture });
@@ -1396,13 +1488,13 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
     await click('#new-session');
     await check('blank new session keeps only submitted history listed',
       `q('#prompt:enabled') && q('[data-session-id="${initial.sessionId}"]') &&
-        document.querySelectorAll('[data-session-id]').length === 1 && !root`);
+        document.querySelectorAll('[data-session-id]').length === 1 && !root && !q('#composer-context-usage')`);
     const abandoned = (await state()).sessionId;
     assert.notEqual(abandoned, initial.sessionId);
     await run("input('#prompt', '还未发送的草稿')");
     assert.deepEqual((await state()).sessions?.map(row => row.id), [initial.sessionId]);
     await click(`[data-session-id="${initial.sessionId}"]`);
-    await check('session switch', "q('#prompt:enabled') && root?.querySelector('.chat-group--user')");
+    await check('session switch', "q('#prompt:enabled') && root?.querySelector('.chat-group--user') && q('#composer-context-usage')");
     await restart();
     const restored = await state();
     assert.equal(restored.sessionId, initial.sessionId);
@@ -2278,6 +2370,8 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#new-session:enabled');
       await check('new conversation for native goal verification', "q('#prompt:enabled') && !root");
       await verifyComposerGoalSubmission({ run, click, check });
+      await verifyContextCompaction();
+      await verifyModelContextSettings(model);
     } else {
       const count = (await state()).messages.filter(row => row.role === 'thinking').length;
       console.info('[DesktopVerify] Local model returned ' + count + ' thinking segments');

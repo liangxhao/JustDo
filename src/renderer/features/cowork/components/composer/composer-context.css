@@ -1,0 +1,124 @@
+.composer-context-meter { flex: none; }
+#composer-context-usage {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+#composer-context-usage:hover,
+.composer-context-meter:has(:popover-open) #composer-context-usage {
+  color: var(--foreground);
+  background: var(--surface-raised);
+}
+.composer-context-ring { transform: rotate(-90deg); }
+.composer-context-ring circle { fill: none; }
+#composer-context-usage .composer-context-ring { width: 17px; height: 17px; stroke-width: 4.5px; }
+#composer-context-usage .composer-context-track { stroke: currentColor; opacity: .23; }
+.composer-context-fill { stroke: var(--primary); }
+
+.composer-context-panel {
+  --context-panel-width: min(324px, calc(100vw - 16px));
+  --context-accent: color-mix(in srgb, var(--primary) 73%, var(--foreground));
+  position: fixed;
+  inset: auto;
+  right: clamp(8px, anchor(right), calc(100% - var(--context-panel-width) - 8px));
+  bottom: calc(anchor(top) + 8px);
+  position-try-fallbacks: flip-block;
+  width: var(--context-panel-width);
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: 15px 18px 16px;
+  overflow: auto;
+  border: 1px solid color-mix(in srgb, var(--primary) 12%, var(--border));
+  border-radius: 20px;
+  background: radial-gradient(ellipse at 12% 8%, var(--primary-muted), transparent 65%), var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 18px 44px rgb(0 0 0 / 23%), 0 3px 10px rgb(0 0 0 / 10%);
+  font-size: 13px;
+}
+.composer-context-panel:popover-open { display: grid; gap: 14px; }
+.composer-context-panel:focus { outline: none; }
+.composer-context-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.composer-context-heading h3 { font-size: 15px; font-weight: 650; }
+.composer-context-close {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+}
+.composer-context-close svg { width: 15px; height: 15px; }
+.composer-context-close:hover { background: var(--surface-raised); color: var(--foreground); }
+
+.composer-context-overview {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-raised) 64%, var(--surface));
+}
+.composer-context-overview[data-window-configured=false] { display: block; padding: 14px; }
+.composer-context-overview[data-window-configured=false] .composer-context-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0;
+  border: 0;
+}
+.composer-context-overview[data-window-configured=false] .composer-context-stats > div + div {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
+}
+.composer-context-gauge { display: grid; place-items: center; width: 96px; aspect-ratio: 1; }
+.composer-context-gauge > * { grid-area: 1 / 1; }
+.composer-context-gauge .composer-context-ring { width: 100%; stroke-width: 2.4px; }
+.composer-context-gauge .composer-context-track { stroke: color-mix(in srgb, var(--primary) 15%, var(--border)); }
+.composer-context-gauge > div { display: grid; justify-items: center; gap: 2px; }
+.composer-context-gauge strong {
+  color: var(--context-accent);
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+.composer-context-gauge span { color: var(--text-secondary); font-size: 11px; }
+
+.composer-context-stats {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid var(--border);
+}
+.composer-context-stats dt { color: var(--text-secondary); font-size: 11px; }
+.composer-context-stats dd { margin: 2px 0 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.composer-context-gauge strong, .composer-context-stats dd { font-variant-numeric: tabular-nums; }
+.composer-context-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.composer-context-actions > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+.composer-context-actions svg { width: 15px; height: 15px; flex: none; }
+.composer-context-actions > .composer-context-compact {
+  border-color: color-mix(in srgb, var(--primary) 22%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  color: var(--context-accent);
+}
+.composer-context-settings { color: var(--text-secondary); }
+.composer-context-settings:hover { color: var(--foreground); background: var(--surface-raised); }
+.composer-context-compact:enabled:hover { background: color-mix(in srgb, var(--primary) 21%, var(--surface)); }
+.composer-context-actions > .composer-context-compact:disabled { border-color: var(--border); background: var(--surface-raised); color: var(--text-secondary); }
