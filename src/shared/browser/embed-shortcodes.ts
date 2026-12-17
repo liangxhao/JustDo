@@ -1,6 +1,6 @@
 import MarkdownIt from 'markdown-it';
 
-import { webAddress } from './browser.js';
+import { webAddress } from '../network/web-address.js';
 import { messageWebpageUrlLimit } from './message-webpages.js';
 
 const MAX_SHORTCODE_CHARS = 32_768;

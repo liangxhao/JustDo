@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { isBrowserMetadataHost } from '../core/network/metadata-host.js';
 
 const networkProtocols = new Set(['http:', 'https:', 'ws:', 'wss:']);

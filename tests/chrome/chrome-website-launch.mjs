@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { Context } from '@deepseek-ai/cordis';
 import { JsonlSessionPersistence } from '@deepseek-ai/dsh-session-persistence-jsonl';
 
-import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { assembleChromeExtension } from '../../scripts/chrome/build.mjs';
 import { replyToFixtureTitle } from '../tooling/fixture-model-title.mjs';
 import { extensionIdentity, startTestChromium, waitFor } from './chrome-test-fixture.mjs';
 

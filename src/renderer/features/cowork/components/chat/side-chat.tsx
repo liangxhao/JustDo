@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { Status } from '@shared/protocol.js';
 import { meetsSendShortcut } from '@shared/app/shortcuts.js';
-import { browserLinkAddress } from '@shared/browser/browser-link.js';
+import { browserLinkAddress } from '@shared/network/browser-link.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
 import { Conversation } from './conversation';
 import { WebLinkScope } from './markdown';
@@ -95,7 +95,7 @@ export function SideChat({ model, active, onOpenUrl }: { model: string; active: 
       if (!url) return;
       if (browserWebLinkTarget === BrowserLinkTarget.Embedded) onOpenUrl(url);
       else {
-        const open = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
+        const open = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.chrome.openLink : api.openSystemBrowserLink;
         void open(url).catch(() => false).then(ok => { if (!ok) setError('linkFailed'); });
       }
     }}>

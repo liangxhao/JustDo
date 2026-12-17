@@ -1,33 +1,18 @@
-import { execFile } from 'node:child_process';
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { build as bundle } from 'esbuild';
 import { build } from 'vite';
-import { assembleChromeExtension } from '../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { buildChromeAssets } from './chrome/build.mjs';
 import { buildAppServerLauncher } from './packaging/app-server-launcher.mjs';
 import { product as PRODUCT_NAME } from './packaging/product.mjs';
 import { BROWSER_AUTHENTICATION_CONFIG } from '../src/config/browserAuthentication.ts';
 import { BROWSER_AUTHENTICATION_BUILD_FILE, resolveBrowserAuthenticationConfig } from '../src/shared/browser/browserAuthentication.ts';
 
-async function buildChromeNativeHost() {
-  if (process.platform !== 'win32') return;
-  const directory = resolve('dist/chrome-native');
-  const compiler = resolve(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
-  await mkdir(directory, { recursive: true });
-  await promisify(execFile)(compiler, [
-    '/nologo', '/optimize+', '/r:System.Web.Extensions.dll',
-    '/out:' + resolve(directory, 'BrowserControlHost.exe'),
-    resolve('plugins/chrome-extensions/browser-control/scripts/native-host.cs'),
-  ], { windowsHide: true });
-}
-
 const { executableName, localEndpoint } = resolveBrowserAuthenticationConfig(BROWSER_AUTHENTICATION_CONFIG);
 await Promise.all([
-  assembleChromeExtension(),
-  buildChromeNativeHost(),
+  buildChromeAssets(),
   buildAppServerLauncher(resolve('dist', PRODUCT_NAME.toLowerCase() + '-cli.exe'), true),
   bundle({
     entryPoints: {
@@ -67,6 +52,5 @@ await Promise.all([
     },
   }),
 ]);
-await copyFile(resolve('resources/python/chrome-document-parser.py'), resolve('dist/chrome-document-parser.py'));
 await writeFile(resolve('dist', BROWSER_AUTHENTICATION_BUILD_FILE),
   JSON.stringify({ executableName, localEndpoint: localEndpoint.href }));

@@ -7,12 +7,12 @@ import { dialog, shell, type BrowserWindow } from 'electron';
 import MarkdownIt from 'markdown-it';
 
 import { sameConversationBinding, type ExternalConversationBinding, type ExternalConversationEvent, type ExternalWorkspaceEvent } from '../../shared/external-conversations.js';
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { installMessageFileLinks, messageFileTarget } from '../../shared/chat/markdown-file-links.js';
 import { parseMessageFileUrl } from '../../shared/chat/markdown-file-paths.js';
 import { previewAssetMime } from '../../shared/preview/file-preview.js';
 import type { DeviceAnswer, DeviceJob } from '../../shared/protocol.js';
-import type { AppServerBindingOptions, AppServerPeer } from '../clients/appServer/binding.js';
+import type { ChromeAppServerOptions, AppServerPeer } from '../clients/appServer/binding.js';
 import { AppServerErrorCode, AppServerRpcError, isAppServerRecord, type AppServerOperation } from '../clients/appServer/protocol/appServerProtocol.js';
 import { detectedImageMime } from '../core/network/remote-image.js';
 import { passiveWorkspaceFile, readWorkspaceFile } from '../storage/workspace-file.js';
@@ -90,7 +90,7 @@ export function chromeConversationOperations(options: {
     for (const [id, turn] of turns) if (turn.child === child) retire(id, turn);
   }
 
-  const prepare: NonNullable<AppServerBindingOptions['prepareChromeSend']> = (peer, params, input) => {
+  const prepare: NonNullable<ChromeAppServerOptions['prepareChromeSend']> = (peer, params, input) => {
     const grant = params.browserGrant;
     const previous = turns.get(input.sessionId);
     const owner = peer.owner(input.sessionId);
@@ -262,7 +262,7 @@ export function chromeConversationOperations(options: {
     if (saved.expires > Date.now()) return saved;
   }
 
-  const prepareCreate: NonNullable<AppServerBindingOptions['prepareChromeCreate']> = (peer, params, input) => {
+  const prepareCreate: NonNullable<ChromeAppServerOptions['prepareChromeCreate']> = (peer, params, input) => {
     if (params.workspaceSelectionToken !== undefined) {
       const saved = selection(peer, params.workspaceSelectionToken, params.draftId);
       if (!saved || input.cwd !== saved.cwd) throw new AppServerRpcError(AppServerErrorCode.InvalidParams, 'The workspace selection expired.');

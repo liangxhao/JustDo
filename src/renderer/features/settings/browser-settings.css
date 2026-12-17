@@ -1,0 +1,84 @@
+.browser-settings { min-width: 0; display: grid; gap: 16px; padding-bottom: 32px; }
+.settings-body > .browser-settings-description { margin: 0 0 32px; font-size: 14px; }
+.settings-body:has(> .browser-settings-description) > h1 { margin-bottom: 10px; }
+.browser-settings-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.browser-settings-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px;
+  background: var(--surface-raised); border-bottom: 1px solid var(--border);
+}
+.browser-settings-heading-control { border-bottom: 0; }
+.settings-body .browser-settings-heading h2 {
+  display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; line-height: 20px;
+}
+.browser-settings-heading h2 svg { flex: none; width: 16px; height: 16px; color: var(--text-secondary); }
+.browser-settings-card-body { min-width: 0; padding-inline: 16px; }
+.browser-settings-card-body > :not([hidden]) + :not([hidden]), .browser-settings-row + .browser-settings-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.browser-settings-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px;
+  padding-block: 8px; font-size: 14px; line-height: 20px;
+}
+.browser-settings-row > div { min-width: 0; }
+.settings-body .browser-settings :is(.browser-settings-row p, .browser-settings-heading p, .browser-settings-feedback) {
+  margin-top: 2px; font-size: 12px; line-height: 20px;
+}
+.settings-body .browser-settings-feedback { padding: 8px 0; }
+.browser-settings-heading + .browser-settings-feedback { padding-inline: 16px; }
+.browser-settings-heading-control ~ .browser-control-notice { margin: 0; padding: 6px 16px; }
+.browser-settings-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.browser-settings-actions button { white-space: nowrap; }
+.settings-body .browser-settings :is(.browser-settings-action, .browser-settings-row button:not(.browser-settings-switch), .browser-proxy-actions button:not(.primary-action)) {
+  min-height: 32px; padding: 4px 12px; border-radius: 8px; font-size: 11px; font-weight: 600;
+  color: var(--text-secondary); box-shadow: 0 1px 2px #0001;
+}
+.settings-body .browser-settings :is(.browser-settings-action, .browser-settings-row button:not(.browser-settings-switch)):enabled:hover {
+  border-color: var(--primary); color: var(--primary); background: var(--primary-muted);
+}
+.browser-settings-action { display: inline-flex; align-items: center; gap: 6px; }
+.settings-body .browser-settings .browser-settings-action {
+  border-color: color-mix(in srgb, var(--border) 70%, transparent); transition: all 200ms;
+}
+.settings-body .browser-settings .browser-settings-action:enabled:hover {
+  transform: translateY(-1px); border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface)); box-shadow: 0 2px 6px #0002;
+}
+.settings-body .browser-settings .browser-settings-action:enabled:active { transform: none; }
+.settings-body .browser-settings .browser-settings-action:disabled { opacity: .4; cursor: not-allowed; }
+.browser-settings-action:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 25%, transparent); outline-offset: 2px;
+}
+.browser-settings-action svg { width: 14px; height: 14px; flex: none; }
+.browser-settings-action[aria-busy=true] svg { animation: browser-settings-refresh 1s linear infinite; }
+@keyframes browser-settings-refresh { to { transform: rotate(360deg); } }
+
+.browser-settings-select { position: relative; display: block; width: fit-content; max-width: min(320px, 50%); flex: none; }
+.browser-settings-select > svg {
+  position: absolute; top: 50%; right: 12px; width: 16px; height: 16px; transform: translateY(-50%); pointer-events: none;
+  color: var(--text-secondary);
+}
+.settings-body .browser-settings :is(.browser-settings-select select, input:not([type=checkbox])) {
+  height: 36px; padding: 6px 12px; border-radius: 8px; background: var(--surface); font-size: 14px; line-height: 20px;
+}
+.settings-body .browser-settings .browser-settings-select select { appearance: none; padding-right: 36px; cursor: pointer; }
+.settings-body .browser-settings #browser-link-settings select { field-sizing: content; min-width: 104px; }
+.settings-body .browser-settings .browser-settings-select select:enabled:hover { border-color: var(--primary); background: var(--surface-raised); }
+.settings-body .browser-settings .browser-settings-switch {
+  display: flex; flex: none; align-items: center; width: 40px; height: 24px; padding: 2px; border: 0;
+  border-radius: 999px; background: var(--border); cursor: pointer;
+}
+.settings-body .browser-settings .browser-settings-switch:enabled:hover { background: var(--text-secondary); }
+.settings-body .browser-settings .browser-settings-switch[aria-checked=true] { background: var(--primary); }
+.settings-body .browser-settings .browser-settings-switch[aria-checked=true]:enabled:hover { background: var(--primary-hover); }
+.browser-settings-switch > span {
+  width: 20px; height: 20px; border-radius: 50%; background: white; box-shadow: 0 1px 2px #0003;
+  transition: transform 150ms;
+}
+.browser-settings-switch[aria-checked=true] > span { transform: translateX(16px); }
+.browser-proxy-fields { padding: 0 0 4px; }
+.browser-proxy-fields > .browser-settings-row { border-top: 1px solid var(--border); }
+.browser-proxy-fields .browser-settings-row input { width: min(48%, 400px); }
+.browser-proxy-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border); }
+@media (max-width: 860px) {
+  .browser-settings-actions { flex-shrink: 0; }
+}

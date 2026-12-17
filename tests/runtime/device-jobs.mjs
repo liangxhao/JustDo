@@ -8,7 +8,7 @@ const output = await build({
   stdin: {
     contents: `
       export * from './src/main/engine/cowork/device-jobs.ts';
-      export * from './src/main/browser/agent/browser-router.ts';
+      export * from './src/main/browser-control/browser-router.ts';
     `,
     resolveDir: resolve(import.meta.dirname, '../..'),
   },

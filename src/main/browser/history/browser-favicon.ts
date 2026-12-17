@@ -1,6 +1,7 @@
 import { net, type Session } from 'electron';
 
-import { browserFaviconBytes, isBrowserFaviconDataUrl, webAddress } from '../../../shared/browser/browser.js';
+import { browserFaviconBytes, isBrowserFaviconDataUrl } from '../../../shared/browser/browser.js';
+import { webAddress } from '../../../shared/network/web-address.js';
 import { detectedImageMime, remoteImageTarget } from '../../core/network/remote-image.js';
 
 type ProxyAuthentication = (details: Electron.AuthInfo) => { username: string; password: string } | undefined;

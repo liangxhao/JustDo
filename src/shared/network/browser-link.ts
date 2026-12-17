@@ -1,7 +1,6 @@
-import { webAddress } from './browser.js';
+import { webAddress } from './web-address.js';
 
 export const BrowserLinkChannel = 'browser:open-system-link';
-export const ChromeBrowserLinkChannel = 'browser:open-chrome-link';
 
 export function browserLinkAddress(value: unknown) {
   if (typeof value !== 'string' || value.length > 2048) return;

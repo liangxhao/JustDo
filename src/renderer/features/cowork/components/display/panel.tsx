@@ -12,7 +12,8 @@ import { defaultShortcuts, keyBinding } from '@shared/app/shortcuts.js';
 import { usePreferences } from '@/services/rendererPreferences';
 import { BrowserPanel, BrowserSiteIcon, RecentSites, useBrowser } from '@/features/browser/BrowserPanel';
 import { AddressBar } from '@/features/browser/BrowserAddressBar';
-import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from '@/features/browser/BrowserControl';
+import { ChromeConnection } from '@/chrome/browser/ChromeConnection';
+import { BrowserControlFeedback, type BrowserControl } from '@/features/browser-control/BrowserControl';
 import type { BrowserSettingsTarget } from '@/features/browser/BrowserOverflowMenu';
 import { BrowserRecordingReview } from '@/features/browser/recording/BrowserRecordingReview';
 import { Files, Review, type WorkspaceFileRequest, type WorkspaceFileTab } from '@/features/cowork/components/preview/files';
@@ -664,6 +665,12 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       closing.current = false;
     }
   };
+  const browserFeedback = <>
+    <BrowserControlFeedback control={browserControl} />
+    {browserControl.view?.effective === 'chrome' &&
+      <ChromeConnection key={browserControl.sessionId} control={browserControl} onSettings={() => onBrowserSettings('browser')} />}
+  </>;
+
   return <WorkspaceFileApps.Provider value={state.apps}>
     {!hidden && !full && <div role="separator" aria-label={t.resize} aria-orientation="vertical" tabIndex={0}
       aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={panelWidth} className="panel-grip" data-dragging={resizing}
@@ -691,9 +698,7 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
       <div className="panel-pages">
         {!hidden && launcher && <div className="panel-launcher">
           <AddressBar key={page} onOpen={navigateFromLauncher} />
-          {visible && <BrowserControlFeedback control={browserControl} />}
-          {visible && browserControl.view?.effective === 'chrome' &&
-            <ChromeConnection key={browserControl.sessionId} control={browserControl} onSettings={() => onBrowserSettings('browser')} />}
+          {visible && browserFeedback}
           {browserFailed && <p className="web-warning" role="alert">{t.browserFailed}</p>}
           <div className="panel-launcher-content">
             <section aria-label={t.tools}><h2>{t.tools}</h2>
@@ -725,7 +730,8 @@ export function Panel({ state, sessionId, model, browserControl, locked, visible
           </div>
         </div>}
         {!!browser?.tabs.length && <div className="panel-page" data-tool="browser" hidden={page !== 'browser'}>
-          <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'} sessionId={state.sessionId} control={browserControl}
+          <BrowserPanel state={browser} active={visible && !hidden && page === 'browser'} sessionId={state.sessionId}
+            toolbarFeedback={browserFeedback}
             onRecordingReview={() => showRecording()}
             onOpenRecording={sessionId ? async () => {
               const scope = currentReviewScope.current;

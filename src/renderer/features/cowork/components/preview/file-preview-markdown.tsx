@@ -5,8 +5,8 @@ import MarkdownIt from 'markdown-it';
 import texmath from 'markdown-it-texmath';
 import * as katex from 'katex';
 
-import { webAddress } from '@shared/browser/browser.js';
-import { mailLinkAddress } from '@shared/browser/browser-link.js';
+import { webAddress } from '@shared/network/web-address.js';
+import { mailLinkAddress } from '@shared/network/browser-link.js';
 import { installMarkdownAutolinks } from '@shared/markdown/autolinks.js';
 import { installMarkdownRules } from '@shared/markdown/parser.js';
 import { MarkdownCodeReader, MarkdownTableReader } from '@/features/cowork/components/chat/markdown-readers';

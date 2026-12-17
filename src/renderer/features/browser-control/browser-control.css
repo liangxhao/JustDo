@@ -1,0 +1,3 @@
+.browser-option-feedback { flex: none; margin: 5px 10px; color: var(--text-secondary); font-size: 12px; }
+.browser-option-feedback[role=alert] { color: var(--destructive); }
+.browser-control-notice { padding-inline: 8px; }

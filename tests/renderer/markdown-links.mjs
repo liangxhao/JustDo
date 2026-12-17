@@ -10,7 +10,7 @@ const entry = await build({
     contents: [
       "export * from './src/renderer/features/cowork/components/chat/markdown-file-paths.ts';",
       "export * from './src/renderer/features/cowork/components/chat/markdown-file-links.ts';",
-      "export * from './src/shared/browser/browser-link.ts';",
+      "export * from './src/shared/network/browser-link.ts';",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },

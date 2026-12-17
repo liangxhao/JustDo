@@ -1,7 +1,6 @@
 import { shell } from 'electron';
 
-import { browserLinkAddress, mailLinkAddress } from '../../../shared/browser/browser-link.js';
-import { launchChrome } from '../../chrome/chrome-launch.js';
+import { browserLinkAddress, mailLinkAddress } from '../../../shared/network/browser-link.js';
 
 export async function openSystemBrowserLink(input: unknown) {
   const address = browserLinkAddress(input) ?? mailLinkAddress(input);
@@ -12,9 +11,4 @@ export async function openSystemBrowserLink(input: unknown) {
   } catch {
     return false;
   }
-}
-
-export async function openChromeBrowserLink(input: unknown) {
-  const address = browserLinkAddress(input);
-  return address ? launchChrome(address) : false;
 }

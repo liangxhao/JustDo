@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { describeBrowserCapabilities, isBrowserEmbeddedAction } from '../../../../plugins/extensions/browser-control/browserToolContract.js';
-import { type BrowserControlView, type BrowserTarget, defaultBrowserProfile, webAddress } from '../../../shared/browser/browser.js';
-import { browserEmulationDevices } from './browser-emulation.js';
-import type { BrowserToolResult, DeviceAnswer, DeviceJob } from '../../../shared/protocol.js';
+import { describeBrowserCapabilities, isBrowserEmbeddedAction } from '../../../plugins/extensions/browser-control/browserToolContract.js';
+import type { BrowserControlView, BrowserTarget } from '../../shared/browser-control/browser-control.js';
+import { defaultBrowserProfile } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
+import type { BrowserToolResult, DeviceAnswer, DeviceJob } from '../../shared/protocol.js';
 
 type Proposal = NonNullable<DeviceAnswer['proposal']>;
 type BrowserDriver = {
@@ -41,7 +42,11 @@ function listsChromeTabs(result: string | BrowserToolResult) {
 }
 
 export function browserRouter(options: {
-  embedded: BrowserDriver & { profileNames?(): string[]; tabStatus?(profile?: string): { tabCount: number; running: boolean } };
+  embedded: BrowserDriver & {
+    profileNames?(): string[];
+    tabStatus?(profile?: string): { tabCount: number; running: boolean };
+    emulationDevices?: readonly string[];
+  };
   background?: BrowserDriver & { tabStatus?(runId: string, profile?: string): { tabCount: number; running: boolean } };
   chrome: BrowserDriver & { state(): BrowserControlView['chrome'] };
   daily?: BrowserDriver & { state(): { connected: boolean } };
@@ -188,7 +193,7 @@ export function browserRouter(options: {
         ...(connection && { connection, connected, ...(connection === 'extension' && job.source !== 'schedule' && { pageShared: !!chrome.page }) }),
         ...(route.target === 'embedded' && {
           profile, headless: route.driver === 'background',
-          emulationDevices: browserEmulationDevices,
+          emulationDevices: options.embedded.emulationDevices,
           ...(route.driver === 'background' ? options.background?.tabStatus?.(job.runId, String(profile)) :
             options.embedded.tabStatus?.(String(profile))),
         }),

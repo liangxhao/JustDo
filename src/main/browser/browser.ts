@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { localHtmlNavigationSuffix } from '../../shared/browser/browser-link.js';
+import { localHtmlNavigationSuffix } from '../../shared/network/browser-link.js';
 
 import { app, clipboard, dialog, shell, type BrowserWindow, type Session, WebContentsView } from 'electron';
 
 import { type BrowserBounds, BrowserChannel, type BrowserState, type BrowserVisit, type RecordingOpenedRevision, type RecordingReviewSource,
-  browserAddressQueryLimit, defaultBrowserProfile, webAddress } from '../../shared/browser/browser.js';
+  browserAddressQueryLimit, defaultBrowserProfile } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { AnnotationChannel } from '../../shared/browser/browser-annotation.js';
 import { BrowserCredentialGuestChannel } from '../../shared/browser/browser-import.js';
 import { browserLocalFile, localHtmlAddress } from '../../shared/browser/local-html.js';
@@ -15,6 +16,7 @@ import { browserRecordingDirectory } from '../../shared/browser/recording-refere
 import type { ProxyConfig } from '../../shared/network/proxy.js';
 import type { SelectedAttachment } from '../../shared/protocol.js';
 import { browserDiagnostics } from './agent/browser-diagnostics.js';
+import { browserEmulationDevices } from './agent/browser-emulation.js';
 import { browserProfileTools } from './agent/browser-profile-tools.js';
 import { browserTools, type BrowserWorkspaceFor } from './agent/browser-tools.js';
 import { createBrowserWorkspaceFiles } from './agent/browser-workspace-files.js';
@@ -159,7 +161,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
     finished(details: Electron.OnCompletedListenerDetails | Electron.OnErrorOccurredListenerDetails): void;
   }, workspaceFor?: BrowserWorkspaceFor, recordingAccess?: RecordingAccess,
   workspaceHtml?: (workspace: unknown, path: unknown) => Promise<string | undefined>,
-  messageWebpageRequest?: ReturnType<typeof connectMessageWebpages>['guard']) {
+  messageWebpageRequest?: ReturnType<typeof connectMessageWebpages>['guard'], openPasswordManager?: () => Promise<boolean>) {
   const file = resolve(browserDirectory, 'browser-visits.json');
   const profiles = browserProfiles(browserDirectory);
   const isolated = profiles.get();
@@ -385,7 +387,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
 
   const currentBrowserOption = () => annotation.active() ? undefined : optionTarget();
   const imports = connectBrowserImport({
-    win, listen, credentialDirectory: profiles.credentialDirectory, profiles: profiles.names,
+    win, listen, credentialDirectory: profiles.credentialDirectory, profiles: profiles.names, openPasswordManager,
     current: () => demonstration.isRecording() ? undefined : currentBrowserOption(), language,
     async importHistory(rows, current) {
       let imported = 0;
@@ -1205,6 +1207,7 @@ export function connectBrowser(win: BrowserWindow, listen: Listen, browserDirect
   return {
     prepare: tools.prepare, execute: tools.execute, cancel: tools.cancel, invalidate: tools.invalidate, finishRun: tools.finishRun, sync,
     profile: () => isolated, prepareProfile, profileNames: profiles.names, proxyCredentials,
+    emulationDevices: browserEmulationDevices,
     flushProfile: profiles.flush,
     safeTarget: (value: unknown) => webAddress(value) ? visit(value, '', false)?.url : undefined,
     tabStatus(profile?: string) {

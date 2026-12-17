@@ -13,13 +13,13 @@ import {
   type ExternalConversationCommand, type ExternalConversationNotification,
   type ExternalConversationReply, type ExternalConversationSource, type ExternalGoalEvent, type ExternalThread,
 } from '../../shared/external-conversations.js';
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import type { NativeModelRoute } from '../../shared/providers/external-models.js';
 import { ATTACHMENT_IMAGE_BYTES, ATTACHMENT_TEXT_BYTES, isPermissionMode, PermissionMode, Status, type AnswerItem,
   type InlineAttachment, type QuestionBatch, type RunStatus, type SessionView } from '../../shared/protocol.js';
 import type { MessageProjection } from './projection.js';
-import { ChromeActivityProjection } from './chrome-activity.js';
-import { rejectedChromeRequest, retryDelay, waitForChromeRetry } from './chrome-request-retry.js';
+import { ChromeActivityProjection } from '../chrome/chrome-activity.js';
+import { rejectedChromeRequest, retryDelay, waitForChromeRetry } from '../chrome/chrome-request-retry.js';
 import { externalGoalSnapshot, goalBudgetStop, goalTokens, saveGoalBudget, setExternalGoal, sumGoalTokens } from './external-goals.js';
 
 const pageContextSource = 'chrome-page-context';

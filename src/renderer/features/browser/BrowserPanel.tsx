@@ -2,7 +2,7 @@ import {
   ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, BookmarkIcon, GlobeAltIcon, PauseIcon, PlayIcon,
   StopIcon, VideoCameraIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
-import { type MutableRefObject, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type MutableRefObject, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
   type BrowserBounds, type BrowserState, type DemonstrationAction, type HistoryAction, isBrowserFaviconDataUrl,
@@ -17,7 +17,6 @@ import { AddressBar } from './BrowserAddressBar';
 import { BrowserLoadErrorPage } from './BrowserLoadErrorPage';
 import { type BrowserSettingsTarget, useBrowserMenu } from './BrowserOverflowMenu';
 import { BrowserHttpAuthModal } from './BrowserHttpAuthModal';
-import { BrowserControlFeedback, ChromeConnection, type BrowserControl } from './BrowserControl';
 import { availableNativeViewport, watchNativeViewport } from '@/shared/dom/native-viewport';
 import { RecentFileCards } from '@/features/cowork/components/preview/recent-files';
 import { WorkspaceFileIcon } from '@/features/cowork/components/shared/file-type-icon';
@@ -160,9 +159,9 @@ function useViewport(ref: RefObject<HTMLDivElement | null>, place: MutableRefObj
   }, [ref, place, active, id, revision, onRevealed]);
 }
 
-export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingReview, onOpenRecording, sessionId, control }: {
+export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingReview, onOpenRecording, sessionId, toolbarFeedback }: {
   state?: BrowserState; active: boolean; onSettings(section: BrowserSettingsTarget): void;
-  onDraft: DemoDraft; onRecordingReview(): void; sessionId: string; control: BrowserControl;
+  onDraft: DemoDraft; onRecordingReview(): void; sessionId: string; toolbarFeedback?: ReactNode;
   onOpenRecording?(): Promise<'opened' | 'cancelled' | 'failed'>;
 }) {
   const t = labels[i18nService.getLanguage()];
@@ -243,9 +242,7 @@ export function BrowserPanel({ state, active, onSettings, onDraft, onRecordingRe
       {menu.toolbar}
     </div>
     <div className="browser-address-suggestion-space" ref={setSuggestionsRoot} />
-    {active && <BrowserControlFeedback control={control} />}
-    {active && control.view?.effective === 'chrome' &&
-      <ChromeConnection key={control.sessionId} control={control} onSettings={() => onSettings('browser')} />}
+    {active && toolbarFeedback}
     {menu.content}
     {demonstration?.recording && (demonstration.pictures || demonstration.network) && active && !settingsOpen &&
       <Capture key={'capture:' + id} data={demonstration} act={demo} />}

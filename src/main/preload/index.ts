@@ -10,10 +10,12 @@ import { ScheduleChannel, ScheduleResultChannel } from '../../shared/cowork/sche
 import { ProxyChannel } from '../../shared/network/proxy.js';
 import { ExternalAccessChannel } from '../../shared/app/external-access.js';
 import type { ExternalViewerUpdate } from '../../shared/app/external-access.js';
-import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../../shared/browser/browser-link.js';
+import { BrowserLinkChannel } from '../../shared/network/browser-link.js';
 import { MessageWebpageChannel } from '../../shared/browser/message-webpages.js';
 import { OutboundHeaderChannel, OutboundHeaderPolicyChannel } from '../../shared/network/outbound-headers.js';
 import { browser } from './browser.js';
+import { browserControl } from './browser-control.js';
+import { chrome } from './chrome.js';
 import { files } from './files.js';
 import { terminal } from './terminal.js';
 import { mcpUi } from './mcp-ui.js';
@@ -32,7 +34,7 @@ const api: Window['harness'] = {
     synthesize: text => ipcRenderer.invoke(Channel.Synthesize, text),
     stop: kind => ipcRenderer.invoke(Channel.SpeechStop, kind),
   },
-  browser, files, terminal,
+  browser, browserControl, chrome, files, terminal,
   messageWebpages: {
     open: source => ipcRenderer.invoke(MessageWebpageChannel.Open, source),
     layout: (id, bounds) => ipcRenderer.invoke(MessageWebpageChannel.Layout, id, bounds),
@@ -58,7 +60,6 @@ const api: Window['harness'] = {
     selectOfficialProfile: reset => ipcRenderer.invoke(ExternalAccessChannel.SelectOfficialProfile, reset),
   },
   openSystemBrowserLink: url => ipcRenderer.invoke(BrowserLinkChannel, url),
-  openChromeBrowserLink: url => ipcRenderer.invoke(ChromeBrowserLinkChannel, url),
   mcpUi,
   application,
   worktrees,

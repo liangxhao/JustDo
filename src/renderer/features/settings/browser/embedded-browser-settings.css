@@ -1,0 +1,18 @@
+#browser-tab-limit { width: 80px; flex: none; }
+.browser-download-directory { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#browser-search-template { width: min(270px, 100%); }
+@media (max-width: 860px) {
+  .browser-custom-search { flex-wrap: wrap; }
+  .browser-custom-search .browser-settings-actions { max-width: 100%; }
+}
+
+.browser-profile-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.browser-profile-new input {
+  box-sizing: border-box;
+  width: min(180px, 100%);
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--surface);
+}

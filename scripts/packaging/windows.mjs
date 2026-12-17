@@ -5,7 +5,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { assembleChromeExtension } from '../chrome/build.mjs';
 import { buildAppServerLauncher } from './app-server-launcher.mjs';
 import { stagePython } from '../runtime/python.mjs';
 import { UPDATE_RELEASE_FILE, UPDATE_RELEASE_HISTORY_FILE } from '../../src/shared/app/update-release.ts';

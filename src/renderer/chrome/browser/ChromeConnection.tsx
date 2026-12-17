@@ -1,15 +1,14 @@
 import { ArrowPathIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import type { BrowserControlView } from '@shared/browser/browser.js';
+import type { BrowserControl } from '@/features/browser-control/BrowserControl';
 import { useLanguage } from '@/services/i18n';
 import { useToast } from '@/app/shell/toast-context';
-import './browser-control.css';
+import './chrome-connection.css';
 
 const labels = {
   zh: {
-    chrome: 'Chrome', switchPending: '正在确认上一个浏览器操作…', loading: '正在读取连接状态…',
-    unavailable: '无法读取浏览器控制状态。',
+    chrome: 'Chrome', loading: '正在读取连接状态…', unavailable: '无法读取浏览器控制状态。',
     chromeTitle: 'Chrome 网页控制', connected: '已连接', disconnected: '未连接', noTab: '尚未共享标签页。',
     settings: '连接设置', share: '请在要共享的 HTTP(S) 网页上打开扩展，并点按「共享当前标签页」。',
     refresh: '刷新连接状态', focus: '在 Chrome 中查看', disconnect: '断开连接',
@@ -18,8 +17,7 @@ const labels = {
     failed: '操作未完成，请重试。', expired: '配对码已过期，请重新生成。',
   },
   en: {
-    chrome: 'Chrome', switchPending: 'Confirming the previous browser action…', loading: 'Reading connection status…',
-    unavailable: 'Could not read browser control status.',
+    chrome: 'Chrome', loading: 'Reading connection status…', unavailable: 'Could not read browser control status.',
     chromeTitle: 'Chrome web control', connected: 'Connected', disconnected: 'Disconnected', noTab: 'No tab is shared yet.',
     settings: 'Connection settings', share: 'On the HTTP(S) page, open the extension and choose “Share current tab”.',
     refresh: 'Refresh connection status', focus: 'View in Chrome', disconnect: 'Disconnect',
@@ -29,83 +27,7 @@ const labels = {
   },
 };
 
-export function useBrowserControl(sessionId: string) {
-  const [view, setView] = useState<BrowserControlView>();
-  const [working, setWorking] = useState<string>();
-  const [errorSession, setErrorSession] = useState<string>();
-  const request = useRef<symbol>();
-  const version = useRef(0);
-  const api = window.harness.browser.control;
-
-  useEffect(() => {
-    let mounted = true;
-    const initial = ++version.current;
-    const unsubscribe = api.subscribe(next => {
-      if (!mounted || next.sessionId !== sessionId) return;
-      version.current++;
-      setErrorSession(undefined);
-      setView(next);
-    });
-    void api.state(sessionId).then(next => {
-      if (mounted && version.current === initial && next.sessionId === sessionId) setView(next);
-    }, () => {
-      if (mounted && version.current === initial) setErrorSession(sessionId);
-    });
-    return () => {
-      mounted = false;
-      request.current = undefined;
-      unsubscribe();
-    };
-  }, [api, sessionId]);
-
-  async function apply(operation: () => Promise<BrowserControlView>) {
-    if (request.current) return false;
-    const token = Symbol();
-    const current = version.current;
-    request.current = token;
-    setWorking(sessionId);
-    setErrorSession(undefined);
-    try {
-      const next = await operation();
-      if (request.current !== token || next.sessionId !== sessionId) return;
-      if (version.current === current) setView(next);
-      return next;
-    } catch {
-      return request.current === token ? false : undefined;
-    } finally {
-      if (request.current === token) {
-        request.current = undefined;
-        setWorking(undefined);
-      }
-    }
-  }
-
-  const currentView = view?.sessionId === sessionId ? view : undefined;
-  return {
-    view: currentView, pending: (working === sessionId && !!request.current) || !!currentView?.switching,
-    error: errorSession === sessionId, sessionId,
-    async setEmbeddedAllowed(allowed: boolean) { return apply(() => api.setEmbeddedAllowed(allowed)); },
-    async setAutomaticPairing(allowed: boolean) { return apply(() => api.setAutomaticPairing(allowed)); },
-    async refresh({ reportFailure = true } = {}) {
-      if (request.current) return;
-      const next = await apply(() => api.state(sessionId));
-      if (next === false && reportFailure) setErrorSession(sessionId);
-      return next || undefined;
-    },
-    async disconnect() { return apply(() => api.disconnect(sessionId)); },
-  };
-}
-
-export type BrowserControl = ReturnType<typeof useBrowserControl>;
-
-export function BrowserControlFeedback({ control }: { control: BrowserControl }) {
-  const t = labels[useLanguage()];
-  if (control.view?.switching) return <p className="browser-option-feedback browser-control-notice" role="status">{t.switchPending}</p>;
-  if (!control.error) return null;
-  return <p className="browser-option-feedback browser-control-notice" role="alert">{t.unavailable}</p>;
-}
-
-type Pairing = Awaited<ReturnType<Window['harness']['browser']['control']['pairing']>>;
+type Pairing = Awaited<ReturnType<Window['harness']['chrome']['pairing']>>;
 
 export function ChromeConnection({ control, onSettings }: {
   control: BrowserControl;
@@ -119,7 +41,7 @@ export function ChromeConnection({ control, onSettings }: {
   const [feedback, setFeedback] = useState<'failed' | 'expired'>();
   const connected = !!view?.chrome.connected;
   const shared = view?.chrome.page;
-  const api = window.harness.browser.control;
+  const api = window.harness.chrome;
   const displayed = pairing?.sessionId === sessionId && !connected && pairing.value.expiresAt > Date.now()
     ? pairing.value : undefined;
   const frozen = pending || activity !== undefined;
@@ -141,7 +63,7 @@ export function ChromeConnection({ control, onSettings }: {
     setFeedback(undefined);
     setActivity('pairing');
     try {
-      setPairing({ sessionId, value: await api.pairing(sessionId) });
+      setPairing({ sessionId, value: await api.pairing() });
     } catch {
       setFeedback('failed');
     } finally {
@@ -153,7 +75,7 @@ export function ChromeConnection({ control, onSettings }: {
     setFeedback(undefined);
     setActivity(action);
     try {
-      const ok = action === 'focus' ? await api.focusChrome(sessionId) : await control.disconnect();
+      const ok = action === 'focus' ? await api.focusChrome(sessionId) : await control.apply(() => api.disconnect());
       if (!ok) setFeedback('failed');
       if (ok && action === 'disconnect') setPairing(undefined);
     } catch {

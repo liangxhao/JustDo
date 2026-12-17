@@ -9,11 +9,12 @@ import {
 } from '@heroicons/react/24/outline';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
-import { chromeSetupAddresses, type BrowserCdpStatus } from '@shared/browser/browser.js';
-import type { BrowserControl } from '@/features/browser/BrowserControl';
+import { chromeSetupAddresses, type BrowserCdpStatus } from '@shared/chrome/chrome.js';
+import type { BrowserControl } from '@/features/browser-control/BrowserControl';
 import { useLanguage } from '@/services/i18n';
-import { BrowserSettingsSwitch } from './browser-settings-controls';
+import { BrowserSettingsSwitch } from '@/features/settings/browser-settings-controls';
 import { chromeSettingsLabels } from './chrome-settings-labels';
+import './chrome-settings.css';
 
 interface ConnectionRowProps {
   variant: 'extension' | 'cdp';
@@ -86,7 +87,7 @@ function ChromeExtensionConnection({ control }: { control: BrowserControl }) {
   async function copyPairing() {
     setPairing('copying');
     try {
-      await window.harness.browser.control.copyPairing();
+      await window.harness.chrome.copyPairing();
       setPairing('copied');
     } catch { setPairing('failed'); }
   }
@@ -105,7 +106,7 @@ function ChromeExtensionConnection({ control }: { control: BrowserControl }) {
       {automatic?.available && <BrowserSettingsSwitch id="chrome-automatic-pairing" aria-label={t.allowAutomatic}
         aria-checked={automatic.enabled} disabled={control.pending} onClick={async () => {
           setAutomaticFailed(false);
-          if (!await control.setAutomaticPairing(!automatic.enabled)) setAutomaticFailed(true);
+          if (!await control.apply(() => window.harness.chrome.setAutomaticPairing(!automatic.enabled))) setAutomaticFailed(true);
         }} />}
     </div>
     <details id="chrome-manual-pairing" className="browser-chrome-manual">
@@ -151,7 +152,7 @@ function ChromeCdpConnection() {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<'connected' | 'failed' | 'timeout'>();
   const [address, setAddress] = useState<'copying' | 'copied' | 'failed'>();
-  const bridge = window.harness.browser.control;
+  const bridge = window.harness.chrome;
   const refresh = useCallback(async () => {
     setLoading(true);
     setResult(undefined);

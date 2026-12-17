@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import type { DeviceAnswer, DeviceJob, SessionView } from '../../../shared/protocol.js';
 import { PermissionMode, Status } from '../../../shared/protocol.js';
-import type { browserRouter } from '../../browser/agent/browser-router.js';
+import type { browserRouter } from '../../browser-control/browser-router.js';
 import type { drawingControl } from '../../plugins/app/drawioControl.js';
 
 export function deviceJobs(browser: Pick<ReturnType<typeof browserRouter>, 'prepare' | 'execute' | 'cancel' | 'finishRun'>,

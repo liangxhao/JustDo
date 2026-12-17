@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { defaultBrowserProfile, importedBrowserProfile, isBrowserProfileName } from '@shared/browser/browser.js';
 import { useBrowser } from '@/features/browser/BrowserPanel';
 import { useLanguage } from '@/services/i18n';
-import { BrowserSettingsSelect } from './browser-settings-controls';
+import { BrowserSettingsSelect } from '../browser-settings-controls';
 
 const labels = {
   zh: {

@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const plugin = fileURLToPath(new URL('..', import.meta.url));
-const root = resolve(plugin, '../../..');
 const overlay = resolve(plugin, 'conversation-overlay');
 
 const translations = {
@@ -47,11 +46,10 @@ function extensionId(key) {
     .map(character => String.fromCharCode(97 + Number.parseInt(character, 16))).join('');
 }
 
-export async function assembleChromeExtension(outdir = resolve(root, 'dist/chrome-extension'), {
-  nativeHost = 'development',
-} = {}) {
+export async function assembleChromeExtension(outdir, {
+  nativeHost, productName, version, productIcon, fileIcons, fileLinks, questions,
+}) {
   if (nativeHost !== 'development' && nativeHost !== 'packaged') throw new Error('Unknown Chrome Native Host target');
-  const { productName, version } = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
   const { key } = JSON.parse(await readFile(resolve(plugin, 'manifest.json'), 'utf8'));
   const chromeId = extensionId(key);
   const common = { bundle: true, platform: 'browser', target: 'chrome125', legalComments: 'eof' };
@@ -80,10 +78,10 @@ export async function assembleChromeExtension(outdir = resolve(root, 'dist/chrom
       ...common,
       entryPoints: {
         'web-launch-contract': resolve(plugin, 'contracts/webLaunch.ts'),
-        'sidepanel-file-icons': resolve(root, 'src/renderer/chrome/chat/file-icons.tsx'),
-        'sidepanel-file-links': resolve(root, 'src/renderer/chrome/chat/file-links.ts'),
+        'sidepanel-file-icons': fileIcons,
+        'sidepanel-file-links': fileLinks,
         'sidepanel-markdown': resolve(plugin, 'scripts/chrome-extension-markdown-entry.mjs'),
-        'sidepanel-questions': resolve(root, 'src/renderer/chrome/questions/chrome-question-panel.tsx'),
+        'sidepanel-questions': questions,
       },
       outdir: resolve(outdir, 'modules'),
       format: 'esm',
@@ -92,7 +90,7 @@ export async function assembleChromeExtension(outdir = resolve(root, 'dist/chrom
     }),
     copyOverlay(outdir, productName, version),
     copyFile(resolve(plugin, 'manifest.json'), resolve(outdir, 'manifest.json')),
-    copyFile(resolve(root, 'resources/icons/logo.png'), resolve(outdir, 'icon.png')),
+    copyFile(productIcon, resolve(outdir, 'icon.png')),
     ...[16, 32, 48, 128].map(size =>
       copyFile(resolve(plugin, 'icons', 'icon' + size + '.png'), resolve(outdir, 'icons', 'icon' + size + '.png'))),
     ...Object.entries(translations).map(async ([language, entries]) => {

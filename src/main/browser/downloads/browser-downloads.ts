@@ -5,7 +5,7 @@ import { basename, dirname, extname, resolve } from 'node:path';
 import { shell, type DownloadItem, type Session, type WebContents } from 'electron';
 
 import { claimBrowserFileDownload } from '../agent/browser-file-operations.js';
-import { webAddress } from '../../../shared/browser/browser.js';
+import { webAddress } from '../../../shared/network/web-address.js';
 import { mainLog } from '../../core/logging/logger.js';
 import { withJsonFile } from '../../storage/replace-file.js';
 import {

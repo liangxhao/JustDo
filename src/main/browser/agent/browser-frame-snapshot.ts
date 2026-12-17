@@ -1,5 +1,6 @@
 import type { Debugger, Event, WebContents } from 'electron';
 
+import { isBrowserFrameSelector } from '../../browser-control/browser-operations.js';
 import { isBrowserAuthenticationAuthority } from '../authentication/browserTransportRequests.js';
 import { embeddedBrowserAddress } from '../browser-network-policy.js';
 import { acquireBrowserDebugger } from './browser-debugger.js';
@@ -47,13 +48,6 @@ function staleFrame() {
 
 function privateFrame() {
   return Object.assign(new Error('This embedded document is unavailable for assistant browsing.'), { code: 'BROWSER_UNSUPPORTED_ACTION' });
-}
-
-export function browserFrameOrigin(value: unknown) {
-  const address = embeddedBrowserAddress(value);
-  if (!address || address.length > 512) return;
-  const url = new URL(address);
-  if (url.href === url.origin + '/') return url.origin;
 }
 
 function send<T>(session: Debugger, method: string, params?: object, sessionId?: string): Promise<T> {
@@ -323,13 +317,6 @@ function runControlProbe<T>(remote: Remote, objectId: string, probe: FrameContro
 function interactionIdentity(intent: BrowserFrameInteraction) {
   return JSON.stringify([intent.action, intent.frame, intent.frameOrigin, intent.selector, intent.label,
     intent.action === 'fill' ? intent.text : undefined]);
-}
-
-const selectorSegment = /^(?:(?:[a-z][a-z\d-]*)?(?:[.#]-?[_\p{L}][_\p{L}\p{N}\p{M}-]*){1,3}|[a-z][a-z\d-]*)?(?::nth-(?:child|of-type)\([1-9]\d{0,2}\))?$/iu;
-
-export function isBrowserFrameSelector(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 300 && value.split('>').every(segment =>
-    segment.trim().length > 0 && selectorSegment.test(segment.trim()));
 }
 
 async function describeFrameControl(remote: Remote, objectId: string, probe: FrameControlProbe) {

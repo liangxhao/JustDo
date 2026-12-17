@@ -1,4 +1,4 @@
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { embeddedBrowserAddress } from './browser-network-policy.js';
 
 const pdfViewer = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html';

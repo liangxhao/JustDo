@@ -1,3 +1,6 @@
+import type { ChromeActivity, ChromeRequestRetry } from './chrome/session.js';
+import type { TaskProgressItem } from './cowork/task-progress.js';
+
 export const Status = {
   Starting: 'starting', Ready: 'ready', Running: 'running', Stopping: 'stopping', Unknown: 'unknown', Error: 'error',
 } as const;
@@ -110,23 +113,6 @@ export interface DiscoveredSkill {
   bundled?: true;
   managedId?: string;
   modelInvocable?: false;
-}
-
-export type TaskProgressItem = { content: string; status: 'pending' | 'in_progress' | 'completed' };
-
-export type ChromeActivityMarker = { id: string; afterMessageId?: string } & (
-  { kind: 'compaction'; status?: 'completed' | 'failed'; summary?: string; shadowedTokens?: number;
-    usage?: { inputTokens: number; outputTokens: number } } |
-  { kind: 'todo'; tasks: readonly TaskProgressItem[] });
-
-export interface ChromeActivity {
-  markers: readonly ChromeActivityMarker[];
-  compacting?: { id: string; startedAt: number };
-}
-
-export interface ChromeRequestRetry {
-  attempt: number;
-  wait?: { startedAt: number; retryAt: number };
 }
 
 export const SessionSubtaskStatus = {

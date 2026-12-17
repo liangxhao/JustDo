@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import type { DownloadLocation, DownloadLocationAction } from '@shared/browser/browser.js';
-import { BrowserSettingsSwitch } from './browser-settings-controls';
+import { BrowserSettingsSwitch } from '../browser-settings-controls';
 import { useLanguage } from '@/services/i18n';
 
 const labels = {

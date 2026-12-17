@@ -22,7 +22,7 @@ import { replaceFileSync } from '../node/storage/replacement.js';
 import { MessageProjection, project, turnChangesUpdate } from './session/projection.js';
 import { reviewTurn } from './session/turn-changes.js';
 import type { TurnChangesReply, TurnChangesResult } from '../shared/cowork/turn-changes.js';
-import type { ChromeActivityProjection } from './session/chrome-activity.js';
+import type { ChromeActivityProjection } from './chrome/chrome-activity.js';
 import { externalConversations, isWorkspaceIdentity, withExternalPageContext, type ExternalRun, type ExternalSessionMetadata } from './session/external-conversations.js';
 import { matchesGoalEnqueue } from './session/external-goals.js';
 import { readUsage, reportedContextUsage, reportedUsage } from './session/usage.js';

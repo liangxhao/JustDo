@@ -3,15 +3,15 @@ import { isAbsolute } from 'node:path';
 import {
   ExternalGoalStatus, sameConversationBinding, type ExternalConversationAction, type ExternalConversationBinding,
   type ExternalConversationCommand, type ExternalConversationEvent,
-  type ExternalConversationNotification, type ExternalConversationReply, type ExternalConversationSource, type ExternalGoalEvent, type ExternalThread,
+  type ExternalConversationNotification, type ExternalConversationReply, type ExternalGoalEvent, type ExternalThread,
 } from '../../../shared/external-conversations.js';
 import { PermissionMode, Status, type SessionView } from '../../../shared/protocol.js';
 import {
   chromePermission, externalWorkingDirectory, optionalRecord, publicPermission, rejectOverrides, requiredString, sendInput,
   type ChromeDocumentExtractor, type ExternalCreateAction, type ExternalSendAction,
 } from './input.js';
-import { chromeQuestions, PeerApprovals } from './interactions.js';
-import { activeTurn, chromeDisplay, chromeRetryStatus, historyTurns, settledStatus, threadMetadata, TurnProgress, type TurnEvidence } from './projection.js';
+import { PeerApprovals } from './interactions.js';
+import { historyTurns, settledStatus, threadMetadata, TurnProgress, type TurnEvidence } from './projection.js';
 import { invalidParams, optionalBoolean, optionalString, paginateIds, paginateThreads } from './protocol/appServerPagination.js';
 import {
   AppServerErrorCode, AppServerErrorStyle, AppServerNotificationMethod, AppServerRpcError,
@@ -62,17 +62,25 @@ export interface AppServerPeer {
   withThreadOwner<T>(action: ThreadQuery, scope: string, operation: (owner: ActiveBinding) => Promise<T>): Promise<T>;
 }
 
-export interface AppServerBindingOptions {
-  source: ExternalConversationSource;
+export interface ChromeAppServerOptions {
   home: string;
   extractChromeDocuments?: ChromeDocumentExtractor;
   recentChromeWorkspaces?: () => string[];
-  chrome?: (peer: AppServerPeer) => Readonly<Record<string, AppServerOperation>>;
+  operations?: (peer: AppServerPeer) => Readonly<Record<string, AppServerOperation>>;
   prepareChromeSend?: (peer: AppServerPeer, params: AppServerParams, input: ExternalSendAction) =>
     ExternalSendAction | Promise<ExternalSendAction>;
   prepareChromeCreate?: (peer: AppServerPeer, params: AppServerParams, input: ExternalCreateAction) =>
     ExternalCreateAction | Promise<ExternalCreateAction>;
 }
+
+type AppServerBindingOptions = { source: 'external'; home: string } | (ChromeAppServerOptions & {
+  source: 'chrome';
+  projection: {
+    display(view: SessionView): AppServerResult;
+    activeTurn(event: TurnEvidence): AppServerResult;
+    retryStatus(view: TurnEvidence['view']): AppServerResult | undefined;
+  };
+});
 
 type Run = {
   evidence?: TurnEvidence;
@@ -134,7 +142,7 @@ export function createAppServerBinding(
   backend: AppServerBackend, context: AppServerConnectionContext, options: AppServerBindingOptions,
 ): AppServerBinding {
   const { source } = options;
-  const chrome = source === 'chrome';
+  const chrome = options.source === 'chrome' ? options : undefined;
   const clientId = randomUUID();
   const lifetime = new AbortController();
   const subscriptions = new Map<string, ExternalConversationBinding | undefined>();
@@ -342,8 +350,8 @@ export function createAppServerBinding(
       const evidence = known.find(row => (!turnId && !row.executionSettled) || row.clientTurnId === turnId);
       projected.chrome = {
         ...(thread.binding && 'readOnly' in thread.binding && { readOnly: true }),
-        ...(view && projection.includeDisplay && { display: chromeDisplay(view) }),
-        activeTurn: evidence ? activeTurn(view?.runId === evidence.runId ? { ...evidence, view } : evidence) : null,
+        ...(view && projection.includeDisplay && { display: chrome.projection.display(view) }),
+        activeTurn: evidence ? chrome.projection.activeTurn(view?.runId === evidence.runId ? { ...evidence, view } : evidence) : null,
       };
     }
     return projected;
@@ -398,11 +406,11 @@ export function createAppServerBinding(
         context.notify(CHROME_QUESTIONS_CHANGED, { threadId: event.sessionId });
       }
       if (event.executionSettled) {
-        context.notify(CHROME_THREAD_UPDATED, { threadId: event.sessionId, display: chromeDisplay(view), activeTurn: activeTurn(event) });
+        context.notify(CHROME_THREAD_UPDATED, { threadId: event.sessionId, display: chrome.projection.display(view), activeTurn: chrome.projection.activeTurn(event) });
       } else {
         context.notify('chrome/thread/stream', {
           threadId: event.sessionId, turnId: event.clientTurnId, event: { runId: event.runId },
-          display: chromeDisplay(view), ...chromeRetryStatus(view),
+          display: chrome.projection.display(view), ...chrome.projection.retryStatus(view),
         });
       }
     }
@@ -504,8 +512,8 @@ export function createAppServerBinding(
       pendingId = threadId;
       const thread = await peer.thread(threadId);
       if (!sameConversationBinding(owner, thread.binding)) invalidParams('The conversation execution profile changed.');
-      let action = await sendInput(params, settings, chrome, thread, () => backend.models(activeOwner(owner)), lifetime.signal, options.extractChromeDocuments);
-      if (chrome && options.prepareChromeSend) action = await options.prepareChromeSend(peer, settings, action);
+      let action = await sendInput(params, settings, !!chrome, thread, () => backend.models(activeOwner(owner)), lifetime.signal, chrome?.extractChromeDocuments);
+      if (chrome?.prepareChromeSend) action = await chrome.prepareChromeSend(peer, settings, action);
       else if (settings.pageContext != null || settings.browserGrant != null)
         invalidParams('This host cannot validate the Chrome page context.');
       requireSubscribed(threadId);
@@ -535,7 +543,6 @@ export function createAppServerBinding(
   }
 
   const builtInChrome: Record<string, AppServerOperation> = {
-    ...chromeQuestions(peer),
     'chrome/composer/options': async params => {
       const sessionId = optionalString(params, 'threadId');
       const thread = sessionId ? await peer.thread(sessionId) : undefined;
@@ -546,10 +553,10 @@ export function createAppServerBinding(
       return { modelRef: thread?.model ?? model?.id ?? '', permissionMode: thread ? publicPermission(thread) : 'full',
         ...(archived && { readOnly: true }),
         ...(replacementModels?.length && { replacementModels }),
-        cwd: thread?.cwd ?? '', recentCwds: options.recentChromeWorkspaces?.() ?? [] };
+        cwd: thread?.cwd ?? '', recentCwds: chrome?.recentChromeWorkspaces?.() ?? [] };
     },
   };
-  const chromeEntries = chrome ? Object.entries({ ...builtInChrome, ...options.chrome?.(peer) })
+  const chromeEntries = chrome ? Object.entries({ ...builtInChrome, ...chrome.operations?.(peer) })
     .filter(([method]) => chromeMethods.has(method)) : [];
 
   return {
@@ -589,7 +596,7 @@ export function createAppServerBinding(
             kind: 'create', title: optionalString(settings, 'title'), cwd: optionalString(params, 'cwd'), model,
             ...(chrome && { chromePermission: chromePermission(settings.permissionMode) ?? 'full' }),
           };
-          if (chrome && options.prepareChromeCreate) action = await options.prepareChromeCreate(peer, settings, action);
+          if (chrome?.prepareChromeCreate) action = await chrome.prepareChromeCreate(peer, settings, action);
           else if (chrome && (action.cwd || settings.workspaceSelectionToken !== undefined))
             invalidParams('Chrome working directory selection requires a trusted host operation.');
           if (!chrome && action.cwd !== undefined)

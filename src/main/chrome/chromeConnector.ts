@@ -11,7 +11,7 @@ import {
 } from '../../../plugins/chrome-extensions/browser-control/contract.js';
 import type { PageTask } from '../../../plugins/extensions/browser-control/browserPage.js';
 import type { DeviceJob } from '../../shared/protocol.js';
-import { browserOperationWrites, browserProbeRequest, isPageOperation, parseBrowserOperation, previewBrowserOperation } from '../browser/agent/browser-tools.js';
+import { browserOperationWrites, browserProbeRequest, isPageOperation, parseBrowserOperation, previewBrowserOperation } from '../browser-control/browser-operations.js';
 
 const loopback = '127.0.0.1';
 export const chromeExtensionOrigin = 'chrome-extension://' + createHash('sha256').update(Buffer.from(manifest.key, 'base64'))

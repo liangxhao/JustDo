@@ -2,7 +2,7 @@ import { GlobeAltIcon } from '@heroicons/react/24/outline';
 import { useEffect, useState } from 'react';
 
 import { normalizeProxy, type ProxyConfig, type ProxyScope } from '@shared/network/proxy.js';
-import { BrowserSettingsSelect } from '@/features/settings/browser/browser-settings-controls';
+import { BrowserSettingsSelect } from '@/features/settings/browser-settings-controls';
 import { i18nService } from '@/services/i18n';
 import { useToast } from '@/app/shell/toast-context';
 

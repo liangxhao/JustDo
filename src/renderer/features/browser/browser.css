@@ -110,7 +110,5 @@
 #browser-find-bar button:enabled:hover { background: var(--surface-raised); }
 #browser-find-bar button:disabled { opacity: .4; }
 #browser-find-bar svg { width: 14px; height: 14px; }
-.browser-option-feedback { flex: none; margin: 5px 10px; color: var(--text-secondary); font-size: 12px; }
-.browser-option-feedback[role=alert] { color: var(--destructive); }
 .browser-clear-dialog label { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .browser-clear-dialog input { accent-color: var(--primary); }

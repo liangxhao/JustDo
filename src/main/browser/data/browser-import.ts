@@ -4,8 +4,7 @@ import { resolve } from 'node:path';
 import { type BrowserWindow, dialog, safeStorage, type WebContents } from 'electron';
 
 import { BrowserImportChannel, BrowserImportKind, type BrowserHistorySource, type BrowserImportResult, type BrowserSavedLogin } from '../../../shared/browser/browser-import.js';
-import { webAddress } from '../../../shared/browser/browser.js';
-import { launchChrome } from '../../chrome/chrome-launch.js';
+import { webAddress } from '../../../shared/network/web-address.js';
 import { isLoopback } from '../../providers/profile.js';
 import { writeDocument } from '../../storage/replace-file.js';
 import { readChromiumHistory } from './browser-history-import.js';
@@ -22,6 +21,7 @@ interface Context {
   importHistory(rows: HistoryRows, current: () => boolean): Promise<number>;
   current(): Target | undefined;
   language(): string;
+  openPasswordManager?(): Promise<boolean>;
 }
 
 interface Credential { origin: string; username: string; password: string }
@@ -259,7 +259,7 @@ function fillFields(locationHref: string, timeOrigin: number, origin: string, us
   return true;
 }
 
-export function connectBrowserImport({ win, listen, credentialDirectory, profiles, importHistory, current, language }: Context) {
+export function connectBrowserImport({ win, listen, credentialDirectory, profiles, importHistory, current, language, openPasswordManager }: Context) {
   const vault = (profile: string) => resolve(credentialDirectory(profile), storageFile);
   let picking = false;
   let filling = false;
@@ -312,7 +312,7 @@ export function connectBrowserImport({ win, listen, credentialDirectory, profile
   });
   listen(BrowserImportChannel.OpenPasswordManager, input => {
     const owner = claim(input);
-    return owner ? launchChrome('chrome://password-manager/settings') : false;
+    return owner ? openPasswordManager?.() ?? false : false;
   });
 
   listen(BrowserImportChannel.Import, async (input): Promise<BrowserImportResult> => {

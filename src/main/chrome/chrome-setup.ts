@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import type { BrowserCdpStatus } from '../../shared/browser/browser.js';
+import type { BrowserCdpStatus } from '../../shared/chrome/chrome.js';
 import { resolveChromeExecutable } from './chrome-launch.js';
 
 const run = promisify(execFile);

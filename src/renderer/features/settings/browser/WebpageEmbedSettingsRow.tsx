@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useLanguage } from '@/services/i18n';
 import { savePreferences, usePreferences } from '@/services/rendererPreferences';
 
-import { BrowserSettingsSwitch } from './browser-settings-controls';
+import { BrowserSettingsSwitch } from '../browser-settings-controls';
 
 export function WebpageEmbedSettingsRow() {
   const zh = useLanguage() === 'zh';

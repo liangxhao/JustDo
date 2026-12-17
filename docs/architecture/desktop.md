@@ -35,14 +35,18 @@ flowchart LR
 | 目录 | 职责 |
 | --- | --- |
 | `src/main/` | `application.ts` 组装 Electron 桌面。系统能力归 `core/`，窗口调用归 `ipc/app/`，会话相关调用归 `ipc/cowork/`，窗口桥接归 `preload/` |
-| `src/main/browser/` | 网页托管，以及 `agent/`、`data/`、`downloads/`、`history/`、`recording/` 下的浏览器业务 |
-| `src/main/clients/`、`src/main/chrome/` | 通用 app-server 传输和执行路由归 `clients/`，Chrome 原生发现、网页回执及浏览器授权归 `chrome/` |
+| `src/main/browser/` | 内置浏览器的原生视图、前后台标签、资料、历史、下载、标注和录制 |
+| `src/main/chrome/` | 外部 Chrome 的启动、扩展配对和 Native Messaging、CDP、网页授权、Chrome 侧栏的专用 WebSocket 和消息投影 |
+| `src/main/browser-control/` | 助手浏览器目标选择、运行绑定、操作与审批契约，以及向内置浏览器和 Chrome 派发 |
+| `src/main/clients/` | 通用 app-server 传输和执行路由 |
 | `src/main/plugins/` | 已安装扩展的管理、应用接入和 MCP 连接，分别归 `extensions/`、`app/` 和 `mcp/` |
 | `src/host/` | DSH 子进程入口与装配。会话、插件、模型服务和执行策略归对应领域 |
 | `src/renderer/` | `main.tsx` 加载 `app/App.tsx`，壳层归 `app/shell/`。会话组件归 `features/cowork/components/`，浏览器、插件和设置分别归对应功能目录。模型设置归 `features/settings/models/` |
 | `src/shared/` | 各进程使用的纯数据契约、IPC 名称及校验函数。预览归 `preview/`，会话归 `cowork/`，安全归 `security/`。Renderer 使用 `@shared/` 引用，`@/` 指向 Renderer 自身 |
 | `src/node/` | Main 和 Host 共用的 Node 实现，包含扩展包读取、代理连接和文件替换 |
 | `plugins/extensions/<id>/` | 随应用分发的扩展工具、自有界面、资源及构建脚本。应用通过扩展的契约和入口接入 |
+| `src/host/chrome/` | Node Host 内 Chrome 会话的原生活动投影和模型请求重试 |
+| `scripts/chrome/` | 为扩展构建提供桌面品牌和 Renderer 适配入口，编译 Windows Native Messaging 宿主 |
 | `plugins/chrome-extensions/browser-control/` | Chrome 侧栏、设置、网站 SDK 和浏览器桥接。宿主在构建时提供复用的渲染模块 |
 
 浏览器的手动录制、标注和下载由桌面宿主管理，Agent 浏览工具通过纯请求契约调用宿主。Draw.io 的画布、图标、图表协议及文件格式校验归插件。宿主注入语言和画布桥接，负责文件对话框、写入、导航保护及工具审批。工作区扩展接受 Host 注入的命令沙盒。参见[插件管理](../plugins/README.md)。
@@ -134,6 +138,8 @@ Main 持有浏览器原生视图、本地 shell 和文件读写权限。PDF、�
 拖动主对话和右侧工作区之间的分隔线可调整宽度，聚焦分隔线后也可用左右方向键调整。拖拽区位于原生视图左侧，拖动时原页面保持可见并随宽度变化。
 
 [浏览器操作](../plugins/extensions/browser-control/README.md)的启停和默认后端对所有模型生效。Host 发起请求，Main 绑定会话、执行和页面目标，用户批准后复核，再执行一次。空浏览器支持先批准打开指定网址，随后通过独立审批读取页面。
+
+桌面预加载分别提供 `harness.browser`、`harness.chrome` 和 `harness.browserControl`。各自的跨进程契约位于 `src/shared/browser/`、`src/shared/chrome/` 和 `src/shared/browser-control/`。Renderer 的内置浏览器面板归 `features/browser/`，Chrome 设置、连接卡片和扩展渲染适配归 `chrome/`，由浏览器设置总页和侧栏组合。
 
 内置浏览器的 JavaScript 求值由 Main 启动独立 Worker。Worker 在全新的 QuickJS WebAssembly 上下文中接收获批的有界页面数据，并向 Main 返回 JSON。读取仍由浏览器的固定观察逻辑执行，脚本源码只交给 Worker。
 

@@ -1,4 +1,5 @@
 import type { SelectedAttachment } from '../protocol.js';
+import { webAddress } from '../network/web-address.js';
 import type { BrowserOptionsBridge } from './browser-options.js';
 import type { BrowserAnnotationBridge } from './browser-annotation.js';
 import type { BrowserImportBridge } from './browser-import.js';
@@ -33,63 +34,7 @@ export const BrowserChannel = {
   RecordingOpen: 'browser:recording-open',
   Picture: 'browser:picture',
   Pictures: 'browser:pictures',
-  ControlState: 'browser-control:state',
-  ControlUpdate: 'browser-control:update',
-  ControlEmbedded: 'browser-control:embedded',
-  ControlAutomatic: 'browser-control:automatic',
-  ControlInspectCdp: 'browser-control:inspect-cdp',
-  ControlOpenChromeSetup: 'browser-control:open-chrome-setup',
-  ControlTestCdp: 'browser-control:test-cdp',
-  ControlPair: 'browser-control:pair',
-  ControlCopyPairing: 'browser-control:copy-pairing',
-  ControlReveal: 'browser-control:reveal',
-  ControlDisconnect: 'browser-control:disconnect',
-  ControlFocus: 'browser-control:focus',
 } as const;
-
-export type BrowserTarget = 'embedded' | 'chrome';
-
-export interface BrowserControlView {
-  sessionId: string;
-  effective: BrowserTarget;
-  embeddedAllowed: boolean;
-  switching: boolean;
-  bundledExtensionVersion?: string;
-  automaticPairing?: { available: boolean; enabled: boolean };
-  chrome: { connected: boolean; screenshot?: boolean; page?: { url: string; title: string } };
-}
-
-export const chromeSetupAddresses = {
-  extensions: 'chrome://extensions',
-  remoteDebugging: 'chrome://inspect/#remote-debugging',
-} as const;
-
-export type BrowserCdpIssue = 'unsupported-platform' | 'chrome-not-found' | 'remote-debugging-disabled' |
-  'port-occupied-by-other-process' | 'chrome-restart-required' | 'not-running';
-
-export interface BrowserCdpStatus {
-  chromeFound: boolean;
-  remoteDebuggingEnabled: boolean;
-  activePort: number | null;
-  activePortOwner: { pid: number; processName: string | null } | null;
-  endpointReachable: boolean;
-  issue: BrowserCdpIssue | null;
-}
-
-export interface BrowserControlBridge {
-  state(sessionId: string): Promise<BrowserControlView>;
-  subscribe(listener: (state: BrowserControlView) => void): () => void;
-  setEmbeddedAllowed(allowed: boolean): Promise<BrowserControlView>;
-  setAutomaticPairing(approved: boolean): Promise<BrowserControlView>;
-  inspectCdp(): Promise<BrowserCdpStatus>;
-  openChromeSetup(page: keyof typeof chromeSetupAddresses): Promise<boolean>;
-  testCdp(): Promise<void>;
-  pairing(sessionId: string): Promise<{ endpoint: string; code: string; expiresAt: number }>;
-  copyPairing(): Promise<void>;
-  revealExtension(): Promise<boolean>;
-  disconnect(sessionId: string): Promise<BrowserControlView>;
-  focusChrome(sessionId: string): Promise<boolean>;
-}
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserVisit = { url: string; title: string; pinned: boolean; faviconUrl?: string; lastVisitAt?: number };
@@ -217,7 +162,6 @@ export interface BrowserState {
 export type BrowserOpenTarget = string | { workspace: string; localHtml: string; navigationSuffix?: string };
 
 export interface BrowserBridge {
-  control: BrowserControlBridge;
   options: BrowserOptionsBridge;
   annotation: BrowserAnnotationBridge;
   imports: BrowserImportBridge;
@@ -248,17 +192,6 @@ export interface BrowserBridge {
   openRecordingRevision(sessionId: string, reference?: string, messageId?: string): Promise<RecordingOpenedRevision | null | undefined>;
   picture(source: RecordingReviewSource, step: number): Promise<string | undefined>;
   pictures(source: RecordingReviewSource, steps: number[]): Promise<SelectedAttachment[] | undefined>;
-}
-
-// Canonical HTTP(S) URLs only. Relative addresses and protocol conversion
-// belong to the address bar, never to page navigations or the IPC boundary.
-export function webAddress(value: unknown): string | undefined {
-  // Chromium accepts spaces in some IDN hostnames that Node rejects. Require
-  // a non-empty, space-free authority before handing the URL to either parser.
-  if (typeof value !== 'string' || !/^https?:\/\/[^/?#\s]+(?:[/?#]|$)/iu.test(value) || /[\p{Cc}\\]/u.test(value)) return;
-  const url = URL.parse(value);
-  if (!url || url.username || url.password) return;
-  return url.href;
 }
 
 const searchTerm = '{query}';

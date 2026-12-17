@@ -1,29 +1,11 @@
 import { ipcRenderer } from 'electron';
 
-import { type BrowserBridge, BrowserChannel, type BrowserControlView, type BrowserState } from '../../shared/browser/browser.js';
+import { type BrowserBridge, BrowserChannel, type BrowserState } from '../../shared/browser/browser.js';
 import { AnnotationChannel } from '../../shared/browser/browser-annotation.js';
 import { BrowserImportChannel } from '../../shared/browser/browser-import.js';
 import { BrowserOptionChannel, type BrowserFindResult } from '../../shared/browser/browser-options.js';
 
 export const browser: BrowserBridge = {
-  control: {
-    state: sessionId => ipcRenderer.invoke(BrowserChannel.ControlState, sessionId),
-    subscribe(listener) {
-      const update = (_event: Electron.IpcRendererEvent, state: BrowserControlView) => listener(state);
-      ipcRenderer.on(BrowserChannel.ControlUpdate, update);
-      return () => { ipcRenderer.removeListener(BrowserChannel.ControlUpdate, update); };
-    },
-    setEmbeddedAllowed: allowed => ipcRenderer.invoke(BrowserChannel.ControlEmbedded, allowed),
-    setAutomaticPairing: approved => ipcRenderer.invoke(BrowserChannel.ControlAutomatic, approved),
-    inspectCdp: () => ipcRenderer.invoke(BrowserChannel.ControlInspectCdp),
-    openChromeSetup: page => ipcRenderer.invoke(BrowserChannel.ControlOpenChromeSetup, page),
-    testCdp: () => ipcRenderer.invoke(BrowserChannel.ControlTestCdp),
-    pairing: sessionId => ipcRenderer.invoke(BrowserChannel.ControlPair, sessionId),
-    copyPairing: () => ipcRenderer.invoke(BrowserChannel.ControlCopyPairing),
-    revealExtension: () => ipcRenderer.invoke(BrowserChannel.ControlReveal),
-    disconnect: sessionId => ipcRenderer.invoke(BrowserChannel.ControlDisconnect, sessionId),
-    focusChrome: sessionId => ipcRenderer.invoke(BrowserChannel.ControlFocus, sessionId),
-  },
   options: {
     command: input => ipcRenderer.invoke(BrowserOptionChannel.Command, input),
     onFindResult(listener) {

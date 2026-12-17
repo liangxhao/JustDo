@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { build } from 'esbuild';
 
-import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { assembleChromeExtension } from '../../scripts/chrome/build.mjs';
 import { extensionIdentity, startTestChromium, waitFor } from './chrome-test-fixture.mjs';
 
 const chromium = process.env.HARNESS_TEST_CHROMIUM;

@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
+import { browserLinkAddress } from '../../shared/network/browser-link.js';
+
 export function resolveChromeExecutable() {
   const candidates = process.platform === 'win32'
     ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
@@ -28,6 +30,15 @@ export async function launchChrome(address?: string) {
   } catch {
     return false;
   }
+}
+
+export async function openChromeBrowserLink(input: unknown) {
+  const address = browserLinkAddress(input);
+  return address ? launchChrome(address) : false;
+}
+
+export function openChromePasswordManager() {
+  return launchChrome('chrome://password-manager/settings');
 }
 
 export function focusRunningChrome() {

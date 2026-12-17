@@ -8,7 +8,7 @@ import { app, type BrowserWindow, shell } from 'electron';
 
 import { validateDiagram } from '../../../../plugins/extensions/drawio/editor-resource.mjs';
 import { DRAWIO_XML_MAX_BYTES } from '../../../../plugins/extensions/drawio/file-contracts.mjs';
-import { localHtmlNavigationSuffix } from '../../../shared/browser/browser-link.js';
+import { localHtmlNavigationSuffix } from '../../../shared/network/browser-link.js';
 import { filePreviewKind, previewAssetMime } from '../../../shared/preview/file-preview.js';
 import { FileChannel, type FileEdit, type FilePreview, type FileReview, type FolderPage } from '../../../shared/preview/files.js';
 import { connectFilePreviewAssets } from './file-preview-assets.js';

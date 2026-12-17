@@ -72,7 +72,7 @@ test('Chrome DevTools connects to an isolated Chrome and owns only the approved 
 }, async () => {
   const built = await build({ stdin: { resolveDir: root, contents: `
       export * from './src/main/chrome/dailyChromeBrowser.ts';
-      export * from './src/main/browser/agent/browser-router.ts';
+      export * from './src/main/browser-control/browser-router.ts';
     ` },
     platform: 'node', format: 'cjs', bundle: true, write: false, packages: 'external' });
   const compiled = { exports: {} };

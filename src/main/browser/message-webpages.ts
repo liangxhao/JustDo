@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { type BrowserWindow, type Session, WebContentsView } from 'electron';
 
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { MessageWebpageChannel, messageWebpageUrlLimit, type WebpageSource, WebpageAdmission } from '../../shared/browser/message-webpages.js';
 import { isBrowserMetadataHost } from '../core/network/metadata-host.js';
 import { isBrowserAuthenticationAuthority } from './authentication/browserTransportRequests.js';

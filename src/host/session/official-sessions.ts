@@ -15,7 +15,7 @@ import type {
 import { type InlineAttachment, Status, type SessionView } from '../../shared/protocol.js';
 import { attachmentCount, encodedTextAttachment, previewExternalAttachment } from './attachments.js';
 import { MessageProjection } from './projection.js';
-import { ChromeActivityProjection } from './chrome-activity.js';
+import { ChromeActivityProjection } from '../chrome/chrome-activity.js';
 
 const nativeId = /^[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,191}$/u;
 const imagePreviewLimit = 8 * 1024 * 1024;

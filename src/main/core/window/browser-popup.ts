@@ -1,5 +1,5 @@
 import { BaseWindow, type BrowserWindow, WebContentsView, type WebContents } from 'electron';
-import { webAddress } from '../../../shared/browser/browser.js';
+import { webAddress } from '../../../shared/network/web-address.js';
 
 export function popupAddress(value: string) {
   const address = webAddress(value);

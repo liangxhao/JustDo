@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import texmath from 'markdown-it-texmath';
 import * as katex from 'katex';
 
-import { browserLinkAddress } from '@shared/browser/browser-link.js';
+import { browserLinkAddress } from '@shared/network/browser-link.js';
 import { browserRecordingReference } from '@shared/browser/recording-reference.js';
 import { installMarkdownAutolinks } from '@shared/markdown/autolinks.js';
 import { highlightCode } from '@shared/markdown/codeHighlighting.js';

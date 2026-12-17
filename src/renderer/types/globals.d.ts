@@ -30,9 +30,10 @@ interface Window {
     watchPermission(listener: (action: import('@shared/protocol.js').AppPermission | null) => void): () => void;
     decideApp(id: string, decision: import('@shared/protocol.js').AppPermissionDecision): Promise<void>;
     browser: import('@shared/browser/browser.js').BrowserBridge;
+    browserControl: import('@shared/browser-control/browser-control.js').BrowserControlBridge;
+    chrome: import('@shared/chrome/chrome.js').ChromeBridge;
     externalAccess: import('@shared/app/external-access.js').ExternalAccessBridge;
     openSystemBrowserLink(url: string): Promise<boolean>;
-    openChromeBrowserLink(url: string): Promise<boolean>;
     files: import('@shared/preview/files.js').FilesBridge;
     terminal: import('@shared/app/terminal.js').TerminalBridge;
     side(id: string, action: 'open' | 'close' | 'send' | 'stop', value?: string): Promise<boolean>;

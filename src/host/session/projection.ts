@@ -11,7 +11,7 @@ import { toolArgumentDetails } from './tool-argument-details.js';
 import { appResultIdentity, viewKey } from '../plugins/mcp-history.js';
 import { historyPoints } from './history-points.js';
 import { conversationContent, isConversationInput, recordAutomaticInputs } from './conversation-inputs.js';
-import type { ChromeActivityProjection } from './chrome-activity.js';
+import type { ChromeActivityProjection } from '../chrome/chrome-activity.js';
 
 type Row = SessionView['messages'][number];
 

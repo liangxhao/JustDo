@@ -5,8 +5,8 @@ import { basename, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session';
-import { ChromeActivityProjection } from '../../../host/session/chrome-activity.js';
-import { rejectedChromeRequest, retryDelay } from '../../../host/session/chrome-request-retry.js';
+import { ChromeActivityProjection } from '../../../host/chrome/chrome-activity.js';
+import { rejectedChromeRequest, retryDelay } from '../../../host/chrome/chrome-request-retry.js';
 import type { ExternalConversationCommand, ExternalConversationEvent, ExternalConversationNotification, ExternalThread } from '../../../shared/external-conversations.js';
 import { PermissionMode, Status, type SessionView } from '../../../shared/protocol.js';
 import type { NativeSessionSnapshot } from '../../../shared/native-session-reader.js';
@@ -14,7 +14,9 @@ import { partitionedConversations } from '../shared/partitioned-conversations.js
 import { ProductSessionCatalog } from '../shared/product-session-catalog.js';
 import { createAppServerBinding, type AppServerBackend, type AppServerPeer } from './binding.js';
 import { PeerApprovals } from './interactions.js';
-import { chromeDisplay, historyTurns } from './projection.js';
+import { createChromeAppServerBinding } from '../../chrome/chat-binding.js';
+import { chromeDisplay } from '../../chrome/chat-projection.js';
+import { historyTurns } from './projection.js';
 import { AppServerConnection } from './protocol/appServerConnection.js';
 import { isAppServerRecord } from './protocol/appServerProtocol.js';
 
@@ -179,8 +181,8 @@ test('scoped subscriptions retain only loaded owners and exact admissions releas
   };
   let peer: AppServerPeer | undefined;
   const frames: Record<string, unknown>[] = [];
-  const connection = new AppServerConnection(context => createAppServerBinding(backend, context, {
-    source: 'chrome', home: 'C:/example', chrome: value => { peer = value; return {}; },
+  const connection = new AppServerConnection(context => createChromeAppServerBinding(backend, context, {
+    home: 'C:/example', operations: value => { peer = value; return {}; },
   }), message => { if (isAppServerRecord(message)) frames.push(message); });
   try {
     await connection.receive({ id: 1, method: 'initialize', params: { clientInfo: { name: 'fixture', version: '1' } } });
@@ -258,8 +260,7 @@ test('routes authenticated Chrome app-server requests, publishes native deltas a
     subscribe(listener) { observer = listener; return () => { observer = undefined; }; },
   };
   const sent: Record<string, unknown>[] = [];
-  const connection = new AppServerConnection(context => createAppServerBinding(backend, context,
-    { source: 'chrome', home: 'C:/example' }), message => {
+  const connection = new AppServerConnection(context => createChromeAppServerBinding(backend, context, { home: 'C:/example' }), message => {
     if (isAppServerRecord(message)) sent.push(message);
   });
   try {
@@ -375,11 +376,7 @@ test('the native app-server cannot invoke or negotiate Chrome operations', async
     command: async ({ action }) => action.kind === 'disconnect' ? { ok: true } : backend.command({
       action, type: 'externalConversation', source: 'external', clientId: 'test',
     }),
-  }, context, {
-    source: 'external', home: 'C:/example', chrome: () => ({
-      'chrome/workspace/select': () => assert.fail('Unexpected Chrome permissions'),
-    }),
-  }), message => received.push(message));
+  }, context, { source: 'external', home: 'C:/example' }), message => received.push(message));
   try {
     await connection.receive({ id: 1, method: 'initialize', params: { clientInfo: { name: 'chrome-extension-sidepanel', version: '1' } } });
     await connection.receive({ method: 'initialized' });
@@ -402,14 +399,18 @@ test('thread display options are validated before creating or loading a thread',
       permissionMode: PermissionMode.Workspace, createdAt: 1, updatedAt: 2, hasMessages: true, status: Status.Ready,
     };
     const received: Record<string, unknown>[] = [];
-    const connection = new AppServerConnection(context => createAppServerBinding({
+    const backend: AppServerBackend = {
       command: async ({ action }) => {
         actions.push(action);
         return { ok: true, thread, view: { sessionId: thread.id, status: Status.Ready, messages: [] } };
       },
       models: () => [{ id: thread.model, name: 'Replacement', isDefault: true }],
       subscribe: () => () => {},
-    }, context, { source, home: 'C:/example' }), message => {
+    };
+    const home = 'C:/example';
+    const connection = new AppServerConnection(context => source === 'chrome'
+      ? createChromeAppServerBinding(backend, context, { home })
+      : createAppServerBinding(backend, context, { source, home }), message => {
       if (isAppServerRecord(message)) received.push(message);
     });
     try {

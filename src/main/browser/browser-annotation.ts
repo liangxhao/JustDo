@@ -1,7 +1,7 @@
 import type { WebContents } from 'electron';
 
 import type { AnnotationPoint, BrowserAnnotationElement, BrowserAnnotationFrame } from '../../shared/browser/browser-annotation.js';
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { screenshot } from './recording/browser-evidence.js';
 
 export interface BrowserAnnotationPage { web: WebContents; scope: string }

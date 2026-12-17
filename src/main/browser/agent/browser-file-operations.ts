@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { DownloadItem, Event, WebContents } from 'electron';
 
-import { webAddress } from '../../../shared/browser/browser.js';
+import { webAddress } from '../../../shared/network/web-address.js';
 import { remoteImageTarget } from '../../core/network/remote-image.js';
 import { acquireBrowserDebugger } from './browser-debugger.js';
 import { resolveBrowserFileInputReference, type BrowserFileInputReference } from './browser-file-input-reference.js';

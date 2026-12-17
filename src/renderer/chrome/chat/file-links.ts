@@ -1,2 +1,2 @@
-export { installMessageFileLinks, messageFileTarget } from '@/features/cowork/components/chat/markdown-file-links';
-export { parseMessageFileDestination } from '@/features/cowork/components/chat/markdown-file-paths';
+export { installMessageFileLinks, messageFileTarget } from '@shared/chat/markdown-file-links.js';
+export { parseMessageFileDestination } from '@shared/chat/markdown-file-paths.js';

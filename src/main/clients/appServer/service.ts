@@ -1,10 +1,11 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import type { ExternalAccessStatus } from '../../../shared/app/external-access.js';
-import { createAppServerBinding, type AppServerBackend, type AppServerBindingOptions } from './binding.js';
+import { sameSecret } from './access-token.js';
+import { createAppServerBinding, type AppServerBackend } from './binding.js';
 import { AppServerConnection } from './protocol/appServerConnection.js';
 import { AppServerWebSocketServer } from './protocol/appServerWebSocketServer.js';
 import { writeDocument } from '../../storage/replace-file.js';
@@ -16,28 +17,18 @@ function validPort(port: unknown): port is number {
   return typeof port === 'number' && Number.isInteger(port) && port >= 0 && port <= 65535;
 }
 
-function sameSecret(expected: string, offered: string | null | undefined) {
-  return typeof offered === 'string' && offered.length === expected.length && /^[0-9a-f]{64}$/.test(offered)
-    && timingSafeEqual(Buffer.from(expected), Buffer.from(offered));
-}
-
 export function externalAccess(options: {
   backend: AppServerBackend;
   home: string;
   settings: string;
   launcher?: string;
-  chromeOrigin: string;
-  chromeBinding: Pick<AppServerBindingOptions,
-    'chrome' | 'prepareChromeSend' | 'prepareChromeCreate' | 'extractChromeDocuments' | 'recentChromeWorkspaces'>;
   clientsChanged(count: number): void;
   warning(message: string): void;
 }) {
   const file = resolve(options.settings, 'app-server.json');
-  const chromeToken = randomBytes(32).toString('hex');
   let configured: Config | undefined;
   let general: AppServerWebSocketServer | undefined;
   let effectiveConfig: Config | undefined;
-  let chrome: AppServerWebSocketServer | undefined;
   let pipe: Awaited<ReturnType<typeof openAppServerPipe>> | undefined;
   let stdioClients = 0;
   let webSocketClients = 0;
@@ -55,15 +46,10 @@ export function externalAccess(options: {
       changes = closingListener.catch(() => {});
     }
   }
-  const connection = (source: 'external' | 'chrome', send: (message: unknown) => void) =>
+  const connection = (send: (message: unknown) => void) =>
     new AppServerConnection(context => createAppServerBinding(options.backend, context, {
-      source, home: options.home, ...(source === 'chrome' && options.chromeBinding),
+      source: 'external', home: options.home,
     }), send);
-
-  function discoverChrome() {
-    if (!chrome?.running) return;
-    return chrome.getUrl() + '?token=' + chromeToken;
-  }
 
   function status(): ExternalAccessStatus {
     return {
@@ -89,25 +75,12 @@ export function externalAccess(options: {
       }
     }
     if (!closing) {
-      pipe = await openAppServerPipe(options.settings, send => connection('external', send), (count, leases) => {
+      pipe = await openAppServerPipe(options.settings, connection, (count, leases) => {
         stdioClients = count;
         listenerClients = leases;
         reportClients();
       }, openStandaloneWebSocket).catch(() => { options.warning('Could not start the app-server stdio bridge'); return undefined; });
     }
-  }
-
-  async function startChrome() {
-    if (closing || chrome) return;
-    chrome = new AppServerWebSocketServer({
-      pathname: '/app-server',
-      authorize: (request, url) => request.headers.origin === options.chromeOrigin &&
-        [...url.searchParams].length === 1 && sameSecret(chromeToken, url.searchParams.get('token')),
-      createConnection: send => connection('chrome', send),
-      maxOutputFrameBytes: 32 * 1024 * 1024, maxPendingOutputBytes: 64 * 1024 * 1024,
-    });
-    try { await chrome.start(); }
-    catch { chrome = undefined; options.warning('Could not start Chrome chat discovery'); }
   }
 
   async function bindGeneral(config?: Config, save = true) {
@@ -124,7 +97,7 @@ export function externalAccess(options: {
         request.headers.authorization?.length === header.length && request.headers.authorization.startsWith('Bearer ') &&
         sameSecret(config.token, request.headers.authorization.slice(7)),
       createConnection(send) {
-        const rpc = connection('external', send);
+        const rpc = connection(send);
         webSocketClients++;
         reportClients();
         let counted = true;
@@ -197,9 +170,9 @@ export function externalAccess(options: {
   async function close() {
     closing = true;
     await changes;
-    await Promise.allSettled([pipe?.close(), chrome?.stop(), general?.stop()]);
+    await Promise.allSettled([pipe?.close(), general?.stop()]);
   }
 
-  return { start, startChrome, discoverChrome, status, configure, rotate, currentWebSocket, close,
+  return { start, status, configure, rotate, currentWebSocket, close,
     hasClients: () => stdioClients > 0 || webSocketClients > 0 };
 }

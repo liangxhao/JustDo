@@ -41,17 +41,18 @@ import { diagnosticSummary, saveConversation, saveDiagnosticLog } from './cowork
 import { isSessionExportFormat, SessionExportFormat } from '../shared/cowork/session-export.js';
 import { flushFileWrites, replaceFile, writeDocument } from './storage/replace-file.js';
 import { sessionGroups } from './ipc/cowork/groups.js';
-import { BrowserLinkChannel, ChromeBrowserLinkChannel } from '../shared/browser/browser-link.js';
+import { BrowserLinkChannel } from '../shared/network/browser-link.js';
 import { connectBrowser } from './browser/browser.js';
 import { connectMessageWebpages } from './browser/message-webpages.js';
 import { defaultBrowserProfile } from '../shared/browser/browser.js';
 import { prepareBrowserAuthenticationTransport, stopBrowserAuthenticationTransport } from './browser/authentication/browserAuthenticationTransport.js';
 import { browserRecordingOrigins, browserRecordingRoot } from './browser/recording/browser-recording-origins.js';
-import { connectChromeControl } from './browser/agent/chrome-control.js';
+import { connectBrowserControl } from './browser-control/browser-control.js';
 import { createBrowserWorkspaceFiles } from './browser/agent/browser-workspace-files.js';
 import type { BrowserWorkspaceFor } from './browser/agent/browser-tools.js';
 import { chromeDevToolsPackageEntry } from './chrome/dailyChromeBrowser.js';
-import { openChromeBrowserLink, openSystemBrowserLink } from './ipc/app/browser-link.js';
+import { openChromePasswordManager } from './chrome/chrome-launch.js';
+import { openSystemBrowserLink } from './ipc/app/browser-link.js';
 import { connectTerminal } from './ipc/app/terminal.js';
 import { pythonRuntime } from './core/runtime/python-runtime.js';
 import { initLogger, mainLog } from './core/logging/logger.js';
@@ -90,6 +91,8 @@ import {
 } from '../shared/external-conversations.js';
 import { chromeExtensionOrigin } from './chrome/chromeConnector.js';
 import { externalAccess } from './clients/appServer/service.js';
+import type { AppServerBackend } from './clients/appServer/binding.js';
+import { chromeChatServer } from './chrome/chat-server.js';
 import { desktopConversations } from './clients/shared/desktop-conversations.js';
 import { NativeSessionReader } from './clients/shared/native-session-reader.js';
 import { partitionedConversations } from './clients/shared/partitioned-conversations.js';
@@ -123,6 +126,7 @@ const side = new SideChat();
 let jobs: ReturnType<typeof deviceJobs>;
 let syncBrowser: (sessionId: string) => void = () => {};
 let external: ReturnType<typeof externalAccess> | undefined;
+let chromeChat: ReturnType<typeof chromeChatServer> | undefined;
 let desktopViewer: ReturnType<typeof desktopConversations>;
 let chromeWebLaunch: ReturnType<typeof createChromeWebLaunch> | undefined;
 let chromeConversations: ReturnType<typeof chromeConversationOperations> | undefined;
@@ -754,14 +758,16 @@ async function connectRenderer() {
     }, async (workspace, path) => {
       const lease = await files.access(workspace, path);
       return lease?.current() ? lease.file : undefined;
-    }, messageWebpages.guard);
-  const control = connectChromeControl({
+    }, messageWebpages.guard, openChromePasswordManager);
+  const control = connectBrowserControl({
     win, listen, embedded: browser, browserDirectory: layout.browser, workspaceFor,
-    extensionDirectory: resolve(__dirname, 'chrome-extension'),
-    chromeDevToolsEntry: resolve(__dirname, '../node_modules', chromeDevToolsPackageEntry),
-    nodePath: hostNode, packaged: app.isPackaged,
-    registerNativeHost: !testing && !app.commandLine.hasSwitch('user-data-dir'),
-    discoverAppServer: () => external?.discoverChrome(),
+    chrome: {
+      extensionDirectory: resolve(__dirname, 'chrome-extension'),
+      chromeDevToolsEntry: resolve(__dirname, '../node_modules', chromeDevToolsPackageEntry),
+      nodePath: hostNode, packaged: app.isPackaged,
+      registerNativeHost: !testing && !app.commandLine.hasSwitch('user-data-dir'),
+      discoverAppServer: () => chromeChat?.discover(),
+    },
     enabled: () => availableTools.includes(browserToolName),
     maxTabs: () => preferences.browserTabLimit(),
     language: () => preferences.language(),
@@ -774,7 +780,6 @@ async function connectRenderer() {
     finally { await browser.flushProfile(); }
   };
   listen(BrowserLinkChannel, openSystemBrowserLink);
-  listen(ChromeBrowserLinkChannel, openChromeBrowserLink);
   jobs = deviceJobs(control, drawingControl((owner, name, args, deadline, signal) => {
     if (!ui || !host?.connected || closing || switching || owner.sessionId !== workspaceSession || owner.runId !== workspaceRun)
       throw new Error('No active drawing run');
@@ -1562,7 +1567,7 @@ async function quit(code: number) {
   editor?.close();
   desktopViewer?.close();
   try {
-    await external?.close();
+    await Promise.allSettled([external?.close(), chromeChat?.close()]);
     await chromeWebLaunch?.close();
     await Promise.all([
       shutdown(), preferences?.close(), flushFileWrites(), disposeBrowserControl?.(), stopBrowserAuthenticationTransport(), detachAttachments,
@@ -1770,27 +1775,32 @@ async function start(test?: DesktopTest) {
       return archivedReader ??= new NativeSessionReader(executable);
     },
   });
-  external = externalAccess({
-    backend: {
-      command: scopedConversations.command,
-      binding: externalBinding,
-      retain: owner => scopedHosts?.retain(owner) ?? (() => {}),
-      subscribe(listener) {
-        externalReaders.add(listener);
-        return () => externalReaders.delete(listener);
-      },
-      models: owner => owner && !sameConversationBinding(externalHostBinding, owner)
-        ? scopedHosts?.owner(owner)?.models ?? [] : models.externalModels(),
-      async replacementModels(scope) {
-        const selection = await scopeLaunches.read(scope);
-        return selection ? models.replacementModels(selection) : [];
-      },
+  const backend: AppServerBackend = {
+    command: scopedConversations.command,
+    binding: externalBinding,
+    retain: owner => scopedHosts?.retain(owner) ?? (() => {}),
+    subscribe(listener) {
+      externalReaders.add(listener);
+      return () => externalReaders.delete(listener);
     },
-    home: app.getPath('home'), settings: layout.settings, chromeOrigin: chromeExtensionOrigin,
+    models: owner => owner && !sameConversationBinding(externalHostBinding, owner)
+      ? scopedHosts?.owner(owner)?.models ?? [] : models.externalModels(),
+    async replacementModels(scope) {
+      const selection = await scopeLaunches.read(scope);
+      return selection ? models.replacementModels(selection) : [];
+    },
+  };
+  external = externalAccess({
+    backend, home: app.getPath('home'), settings: layout.settings,
     launcher: process.platform === 'win32' ? resolve(app.isPackaged ? resolve(process.execPath, '..') : __dirname,
       PRODUCT_NAME.toLowerCase() + '-cli.exe') : undefined,
-    chromeBinding: {
-      chrome: peer => ({ ...chrome.operations(peer), ...webLaunch.operations(peer) }),
+    clientsChanged: updateExternalIdle, warning: message => mainLog.warn('ExternalAccess', message),
+  });
+  chromeChat = chromeChatServer({
+    backend, origin: chromeExtensionOrigin,
+    binding: {
+      home: app.getPath('home'),
+      operations: peer => ({ ...chrome.operations(peer), ...webLaunch.operations(peer) }),
       recentChromeWorkspaces: () => chromeWorkspaceHistory.list(),
       prepareChromeSend: chrome.prepare, prepareChromeCreate: chrome.prepareCreate,
       extractChromeDocuments(files, signal) {
@@ -1800,7 +1810,6 @@ async function start(test?: DesktopTest) {
           parserPath: resolve(__dirname, 'chrome-document-parser.py'), signal });
       },
     },
-    clientsChanged: updateExternalIdle, warning: message => mainLog.warn('ExternalAccess', message),
   });
   await external.start();
   initialized = true;
@@ -1814,7 +1823,7 @@ async function start(test?: DesktopTest) {
 }
 
 async function openDesktopWindow(test: DesktopTest | undefined, evidence: string) {
-  await external?.startChrome();
+  await chromeChat?.start();
   const windowsChrome = process.platform === 'win32' ? {
     frame: false, titleBarStyle: 'hidden' as const, backgroundColor: windowBackground(await preferences.read()),
   } : {};

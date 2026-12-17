@@ -5,7 +5,7 @@ import { app, type BrowserWindow, dialog, type Session, type WebContents } from 
 import {
   BrowserClearCategory, BrowserOption, BrowserOptionChannel, type BrowserOptionReply, type BrowserOptionRequest, browserZoom,
 } from '../../shared/browser/browser-options.js';
-import { webAddress } from '../../shared/browser/browser.js';
+import { webAddress } from '../../shared/network/web-address.js';
 import { localHtmlAddress, workspaceBrowserAddress } from '../../shared/browser/local-html.js';
 import { writeDocument } from '../storage/replace-file.js';
 import { isBrowserPdf } from './browser-navigation.js';

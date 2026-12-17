@@ -1,6 +1,6 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
-import type { ChromeActivity, ChromeActivityMarker } from '../../shared/protocol.js';
+import type { ChromeActivity, ChromeActivityMarker } from '../../shared/chrome/session.js';
 
 /** Chrome history projects native UI events without adding transcript messages. */
 export class ChromeActivityProjection {

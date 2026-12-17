@@ -3,7 +3,7 @@ import { readFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 
-import { assembleChromeExtension } from '../../plugins/chrome-extensions/browser-control/scripts/build.mjs';
+import { assembleChromeExtension } from '../../scripts/chrome/build.mjs';
 import { ChromeExtensionStream } from '../../plugins/chrome-extensions/browser-control/conversation-overlay/modules/sidepanel-stream.js';
 import { chromeDisplayThread, isSettledTurnNotification, messagesFromThread } from '../../plugins/chrome-extensions/browser-control/conversation-overlay/modules/sidepanel-state.js';
 import { normalizeInput, publicReceipt } from '../../plugins/chrome-extensions/browser-control/conversation-overlay/modules/web-launch-security.js';

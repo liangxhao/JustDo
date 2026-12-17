@@ -6,9 +6,10 @@ import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useR
 
 import logo from '../../../resources/icons/logo.png';
 import { drawioAppId, drawioCreateTool, drawioUpdateTool } from '../../../plugins/extensions/drawio/contracts.js';
-import { browserLinkAddress } from '@shared/browser/browser-link.js';
-import { useBrowserControl } from '@/features/browser/BrowserControl';
-import { type BrowserOpenTarget, type RecordingOpenedRevision, webAddress } from '@shared/browser/browser.js';
+import { browserLinkAddress } from '@shared/network/browser-link.js';
+import { useBrowserControl } from '@/features/browser-control/BrowserControl';
+import type { BrowserOpenTarget, RecordingOpenedRevision } from '@shared/browser/browser.js';
+import { webAddress } from '@shared/network/web-address.js';
 import { localHtmlAddress } from '@shared/browser/local-html.js';
 import { browserRecordingReference } from '@shared/browser/recording-reference.js';
 import { BrowserLinkTarget } from '@shared/app/preferences.js';
@@ -746,7 +747,7 @@ export function Desktop() {
     if (web) {
       if (browserWebLinkTarget === BrowserLinkTarget.Embedded) openEmbeddedPage(web);
       else {
-        const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.openChromeBrowserLink : api.openSystemBrowserLink;
+        const external = browserWebLinkTarget === BrowserLinkTarget.Chrome ? api.chrome.openLink : api.openSystemBrowserLink;
         void external(web).catch(() => false).then(ok => { if (!ok) showToast(t.failed, 'error'); });
       }
       return;

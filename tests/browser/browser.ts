@@ -15,6 +15,7 @@ import { BrowserRecordingGuestChannel, type BrowserRecordingGuestReady } from '.
 import { browserRecordingDirectory } from '../../src/shared/browser/recording-reference.js';
 import type { ScheduleDocument, ScheduleDraft } from '../../src/shared/cowork/schedules.js';
 import type { ProxyConfig } from '../../src/shared/network/proxy.js';
+import { verifyChromeDesktopSettings } from '../chrome/chrome-desktop-settings.js';
 import { dragPanel, showLauncher } from '../workspace-window/panel.js';
 import { verifyBrowserAnnotation } from './browser-annotation.js';
 import { verifyBrowserImport } from './browser-import.js';
@@ -542,58 +543,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       [...document.querySelectorAll('.browser-settings > .browser-settings-card')].map(card => card.id).join(',') ===
         'browser-assistant-control,browser-chrome-install,browser-chrome-connections,browser-link-settings,browser-embedded-settings,browser-proxy'
     `);
-    const bundledVersion = JSON.parse(readFileSync(resolve(__dirname, 'chrome-extension', 'manifest.json'), 'utf8')).version;
-    await check('extension setup shows the packaged version and starts collapsed', `
-      q('#chrome-extension-bundled-version')?.textContent.includes(${JSON.stringify(bundledVersion)}) &&
-      q('details#chrome-extension-install-steps:not([open])') &&
-      q('#copy-chrome-extension-page:enabled') && q('#open-chrome-extension-folder:enabled') &&
-      q('#chrome-extension-connection-toggle[aria-expanded=false]') &&
-      q('#test-chrome-extension-connection:enabled')
-    `);
-    await capture('desktop-browser-settings.png');
-    const openExtensionFolder = shell.openPath;
-    let revealedExtensionFolder: string | undefined;
-    try {
-      shell.openPath = async path => { revealedExtensionFolder = path; return ''; };
-      await click('#open-chrome-extension-folder');
-      await waitFor('the installed Chrome extension folder opens', () => !!revealedExtensionFolder);
-      assert.equal(revealedExtensionFolder, resolve(__dirname, 'chrome-extension'));
-    } finally {
-      shell.openPath = openExtensionFolder;
-    }
-    await click('#chrome-extension-install-steps summary');
-    await check('Chrome install steps expand in place', "q('details#chrome-extension-install-steps[open]')");
-    await click('#test-chrome-extension-connection');
-    await check('Chrome connection test reports the live disconnected state',
-      "q('#browser-chrome-connections [data-result=disconnected] [role=alert]')?.checkVisibility() && q('#chrome-extension-connection-toggle[aria-expanded=false]')");
-    await click('#chrome-extension-connection-toggle');
-    await check('Chrome connection row exposes collapsible manual pairing',
-      "q('#chrome-extension-connection-toggle[aria-expanded=true]') && q('#chrome-manual-pairing:not([open])')?.checkVisibility()");
-    await click('#chrome-manual-pairing summary');
-    await check('Chrome manual pairing is a single copy action', "q('#copy-chrome-pairing:enabled')?.checkVisibility()");
-    const writeClipboard = clipboard.writeText;
-    let pairingText = '';
-    try {
-      clipboard.writeText = text => { pairingText = text; };
-      await click('#copy-chrome-pairing');
-      await waitFor('the Chrome manual pairing ticket is copied', () => /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}$/.test(pairingText));
-      await check('Chrome pairing confirms the copied ticket', "q('#chrome-manual-pairing[open] [role=status]')?.checkVisibility()");
-    } finally {
-      clipboard.writeText = writeClipboard;
-    }
-    await click('#chrome-extension-connection-toggle');
-    await check('Chrome connection row closes in place', "q('#chrome-extension-connection-toggle[aria-expanded=false]')");
-    await check('CDP connection has its own collapsed row and test action',
-      "q('#chrome-cdp-connection-toggle[aria-expanded=false]') && q('#test-chrome-cdp-connection')");
-    await click('#chrome-cdp-connection-toggle');
-    await click('#refresh-chrome-cdp-status:enabled');
-    await check('CDP uses the detected readiness and provides all four setup steps',
-      "q('#chrome-cdp-connection-toggle[aria-expanded=true]') && q('#refresh-chrome-cdp-status:enabled') && " +
-      "document.querySelectorAll('#chrome-cdp-connection-details .browser-chrome-setup-step').length === 4 && " +
-      "q('#copy-chrome-debugging-address')?.checkVisibility() && " +
-      "q('#test-chrome-cdp-connection').disabled === (q('#chrome-cdp-connection-details .browser-chrome-cdp-status').dataset.ready !== 'true')");
-    await capture('desktop-browser-settings-cdp.png');
-    await click('#chrome-cdp-connection-toggle');
+    await verifyChromeDesktopSettings({ click, check, capture, waitFor });
     for (const selector of ['#browserWebLinkTarget', '#browserHtmlLinkTarget']) {
       await check('explicit Google Chrome link choice', `q('${selector} option[value=chrome]')?.textContent === 'Google Chrome'`);
     }
@@ -603,7 +553,7 @@ export async function verifyBrowser({ run, click, check, capture }: Harness) {
       await click('#browser-control-toggle');
       await check('settings switch changes the default browser target', `await (async () => {
         const session = await window.harness.state();
-        const browser = await window.harness.browser.control.state(session.sessionId);
+        const browser = await window.harness.browserControl.state(session.sessionId);
         return q('#browser-control-toggle[aria-checked=${enabled}]:enabled') && session.registeredTools?.includes('browser') &&
           browser.embeddedAllowed === ${enabled} && browser.effective === '${enabled ? 'embedded' : 'chrome'}';
       })()`);
@@ -1322,7 +1272,7 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
     assert.equal((await run<Snapshot>('window.harness.state()')).messages.at(-2)?.isError, true);
     await click('[data-panel-tab=browser]');
     await check('tool browser visible', "q('#panel-close') && q('#new-session:enabled')");
-    const control = 'window.harness.browser.control';
+    const control = 'window.harness.browserControl';
     const previous = await run<string>('(await window.harness.state()).sessionId');
     await send('browser-test ' + JSON.stringify({ name: 'browser', args: { action: 'status' } }));
     await reply(++turn);

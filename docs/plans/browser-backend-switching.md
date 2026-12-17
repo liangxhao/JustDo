@@ -2,7 +2,7 @@
 
 当前实现从插件页统一启停 Browser Control。桌面对话可在同一会话的不同轮次选择内置浏览器或 Chrome。Chrome 支持扩展配对和远程调试。内置浏览器已支持命名资料、浏览记录导入、企业自动登录配置、录制审阅、工作区文件交互及离线 JavaScript 求值。[当前浏览器行为](../features/browser.md) · [工具动作和后端差异](../plugins/extensions/browser-control/README.md)
 
-以下保留分阶段设计。后续范围包括右侧工作区拆出与停靠、恢复已关闭标签、按时段清理数据、异常中断录制恢复及无人值守预授权。Chrome 扩展侧栏对话和网站发起对话按此前范围暂缓。旧版 Chrome 凭据兼容沿用现有导入行为。
+以下保留分阶段设计。后续范围包括右侧工作区拆出与停靠、恢复已关闭标签、按时段清理数据、异常中断录制恢复及无人值守预授权。Chrome 扩展侧栏与网站对话见[外部连接](../features/external-connections.md#chrome-扩展)。旧版 Chrome 凭据兼容沿用现有导入行为。
 
 ## 交付决策
 
@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **插件**挂载 DSH 工具和技能，接收真实 `ToolRunContext`，将调用项目化为窄的宿主请求。工具用按动作区分的参数，规范化深层 `act` 输入。模型可以提出目标、操作或不透明页面引用。连接端点、文件系统根、原生句柄和授权只能由宿主确定。
-- **Main 路由**归 `src/main/browser/`，由现有 `src/main/application.ts` 组装。它按浏览器设置和本轮请求选路，按运行保存连接和页面绑定，管理审批和操作回执。内置页面继续由 `src/main/browser/browser.ts` 持有，Chrome 模块归 `src/main/chrome/`。扩展执行固定动作，网页内容作为不可信数据交付模型。
+- **Main 路由**归 `src/main/browser-control/`，由现有 `src/main/application.ts` 组装。它按浏览器设置和本轮请求选路，按运行保存连接和页面绑定，管理审批和操作回执。内置页面继续由 `src/main/browser/browser.ts` 持有，Chrome 模块归 `src/main/chrome/`。扩展执行固定动作，网页内容作为不可信数据交付模型。
 - **工具接口**在内置等效通过后将模型入口切为单个 `browser`。现有七项工具先作为内部适配，避免同时公布重复工具。保留操作能力、参数、错误和图片结果在新原生会话中的显示，历史消息由现有原生历史投影读取。
 - **后端边界**支持描述连接能力、绑定目标、只读准备、派发已确认原始动作、撤销和释放。状态查询只返回选路与可用能力，保持页面和连接按需建立。标签枚举只返回当前来源可用的页面。浏览器授权与工作目录权限独立。后台事件按实际连接与版本更新，无需常驻状态轮询。
 - **工具启停**在 Main 立即更新准入，同时更新 Host 后续模型步骤的工具注册。已起始的模型请求可能持有先前工具列表，Main 仍按当前状态拒绝新派发。以 G0 验证动态注册或按步骤过滤。更改浏览器默认设置继续使用同一 Host、模型和原生会话。
@@ -164,5 +164,5 @@ G1 通过即可交付桌面对话的浏览器切换。以 dev 浏览器功能完
 
 - 内置与 Chrome 目标、工具清单、持久 profile、后台及文件，见 dev `docs/features/browser/browser-settings-design.md` 和 `plugins/extensions/browser-control/browserToolContract.ts`。
 - 录制产物、人工接管，见 dev `docs/features/browser/browser-operation-recording.md`、`browser-recording-workspace-files.md` 和 `browser-intervention.md`。
-- Chrome 配对、侧栏和网站入口，见 dev `src/main/chrome/` 和 `docs/plugins/chrome-extensions/browser-control/`。
+- Chrome 配对、侧栏和网站入口，见 dev `src/main/chrome/` 和 `docs/plugins/chrome-extensions/chrome-assistant/`。
 - DeepDesk 已有的内置浏览、工具和插件管理，见[内置浏览器](../features/browser.md)、[浏览器操作插件](../plugins/extensions/browser-control/README.md)及[插件管理](../plugins/README.md)。

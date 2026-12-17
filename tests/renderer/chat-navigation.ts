@@ -271,8 +271,8 @@ Pick<Harness, 'run' | 'click' | 'check' | 'messageLink' | 'messageLinkRequests'>
   }
 
   await chooseTarget('chrome');
-  assert.equal(await run("window.harness.openChromeBrowserLink('file:///C:/Windows/test.html')"), false);
-  assert.equal(await run("window.harness.openChromeBrowserLink('https://name:secret@example.invalid/hello')"), false);
+  assert.equal(await run("window.harness.chrome.openLink('file:///C:/Windows/test.html')"), false);
+  assert.equal(await run("window.harness.chrome.openLink('https://name:secret@example.invalid/hello')"), false);
   assert.equal(await run("window.harness.files.open((await window.harness.modelInfo()).workspace, '../outside.html', 'chrome')"), false);
   if (process.platform === 'win32') {
     const scratch = mkdtempDisposableSync(resolve(app.getPath('userData'), 'chrome-link-'));
