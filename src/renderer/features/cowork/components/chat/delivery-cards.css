@@ -1,4 +1,4 @@
-.chat-delivery { display: grid; gap: 8px; min-width: 0; margin-block: 10px; }
+.chat-delivery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; margin-block: 10px; }
 .chat-delivery-path {
   display: flex;
   flex: 1;

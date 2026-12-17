@@ -11,7 +11,8 @@ import { CopyButton, Markdown } from './markdown';
 import { ChatActions } from './find';
 import { SessionSummary, type SummaryTab } from '../display/summary/session-summary';
 import { FileScope } from './file-links';
-import { DeliveryCards, type DragDelivery } from './delivery-cards';
+import { DeliveryCards } from './delivery-cards';
+import type { DragDelivery } from './assistant-media';
 import { UserMessageActions, UserMessageDeleteDialog, UserMessageEditor } from './user-message-actions';
 import type { Reference } from '../composer/references';
 import { ChatMinimap } from './minimap';
@@ -109,7 +110,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
     }
   }, [canChangeUser, committing]);
   const last = rows.at(-1);
-  const files = main && !active ? rows.flatMap(row => row.delivery?.files ?? []) : [];
+  const files = main && !active && onOpenDelivery ? rows.flatMap(row => row.delivery?.files ?? []) : [];
+  const screenshots = rows.flatMap(row => row.browserScreenshot ? [row.browserScreenshot] : []);
   const start = active ? 0 : answerStart(rows);
   const answer = !active && (main || onHistory) ? rows.slice(start).filter(row => row.role === 'assistant').map(row => row.text).join('') : '';
   const replyModel = active ? undefined :
@@ -163,10 +165,8 @@ const Exchange = memo(function Exchange({ turn, active, stopping, sessionId, mai
           <div className="chat-avatar"><SparklesIcon width={16} /></div>
           <div className="chat-content">
             <Timeline rows={rows} active={active} turnId={turn.id} start={start} apps={messageApps} />
-            {rows.map(row => row.browserScreenshot && <div key={row.id} data-browser-screenshot>
-              <AttachmentList sessionId={sessionId} messageId={row.browserScreenshot.seq} files={[row.browserScreenshot.file]} />
-            </div>)}
-            {!!files.length && onOpenDelivery && <DeliveryCards files={files} onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
+            {(!!files.length || !!screenshots.length) && <DeliveryCards sessionId={sessionId} files={files} screenshots={screenshots}
+              onOpen={onOpenDelivery} onDrag={onDragDelivery} />}
             {active ? <Working started={user?.timestamp} stopping={stopping} />
               : last && <Attribution row={last} speechText={main ? answer : undefined} model={replyModel}
                 branch={onHistory && !historyWaiting && user?.canFork && answer ? () => void onHistory({ type: 'fork', messageId: user.id }) : undefined} />}

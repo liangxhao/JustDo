@@ -1289,7 +1289,10 @@ export async function verifyBrowserTools({ run, click, check, send, reply, captu
       await owner.webContents.capturePage();
       const screenshot = JSON.parse(await toolRequest({ action: 'screenshot', targetId: first.targetId, deliver: true }, '截取网页'));
       assert.equal(screenshot.captured, true);
-      await check('deliver screenshot as a browser attachment', 'q(\'[data-browser-screenshot] [data-preview="0"]\')');
+      await check('delivered screenshot belongs to the current reply', "q('[data-browser-screenshot]')");
+      await run("q('[data-browser-screenshot]').scrollIntoView({ block: 'center' })");
+      await check('deliver screenshot inline in the assistant reply',
+        "q('[data-browser-screenshot] [data-preview]:enabled img')?.naturalWidth > 0");
       await click('[data-browser-screenshot] [data-preview="0"]');
       await check('the actual browser screenshot is previewable', 'q(\'.attachment-preview[open] img\')?.src.startsWith("data:image/png;base64,")');
       await click('.attachment-preview[open] button');

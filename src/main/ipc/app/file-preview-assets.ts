@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { type BrowserWindow, protocol, session, WebContentsView } from 'electron';
 
 import { previewAssetMime } from '../../../shared/preview/file-preview.js';
-import type { FilePreviewBounds } from '../../../shared/preview/files.js';
+import type { FilePreviewBounds, MessageMediaKind } from '../../../shared/preview/files.js';
 import { workspaceBrowserScheme } from '../../../shared/browser/local-html.js';
 import { previewFileResponse, type PreviewFileLease } from '../../storage/preview-file.js';
 
@@ -33,18 +33,19 @@ function sameDocument(a: string, b: string) {
 const htmlPolicy = "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data:; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-type AssetKind = 'pdf' | 'html' | 'audio' | 'video' | 'image';
+type AssetKind = 'pdf' | 'html' | MessageMediaKind;
 type Asset = {
   url: string;
   path: string;
   kind: AssetKind;
   mime: string;
   lease: PreviewFileLease;
-  resource(name: string): Promise<PreviewFileLease | null>;
+  resource?(name: string): Promise<PreviewFileLease | null>;
 };
 
 export function connectFilePreviewAssets(win: BrowserWindow) {
   const caps = new Map<string, Asset>();
+  const messageCaps = new Map<string, Asset>();
   // Electron 42 cannot initialize the native PDF component in an in-memory partition.
   // The dedicated profile keeps its cache disabled, and only its current document may load.
   const partition = session.fromPartition('persist:workspace-documents', { cache: false });
@@ -56,12 +57,12 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
   async function serve(request: Request, document: boolean) {
     const url = URL.parse(request.url);
     const path = url && pathFromURL(url);
-    const asset = url && path ? caps.get(url.hostname) : undefined;
+    const asset = url && path ? caps.get(url.hostname) ?? messageCaps.get(url.hostname) : undefined;
     if (!path || !asset || !asset.lease.connected() ||
         (document ? active?.asset !== asset : !['audio', 'video', 'image'].includes(asset.kind)))
       return new Response(null, { status: 404 });
     if (path === asset.path) return previewFileResponse(request, asset.lease, asset.mime, asset.kind === 'html' ? htmlPolicy : undefined);
-    if (asset.kind !== 'html' || !asset.lease.current()) return new Response(null, { status: 404 });
+    if (asset.kind !== 'html' || !asset.resource || !asset.lease.current()) return new Response(null, { status: 404 });
     const mime = previewAssetMime(path);
     // Local HTML is a static sandbox. A prepared page may request only passive local assets.
     if (!mime || (!mime.startsWith('image/') && !mime.startsWith('font/') && mime !== 'text/css' &&
@@ -75,7 +76,7 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
   renderer.protocol.handle(scheme, request => serve(request, false));
   renderer.webRequest.onBeforeRequest({ urls: [scheme + '://*/*'] }, (details, finish) => {
     const url = URL.parse(details.url);
-    const kind = url && caps.get(url.hostname)?.kind;
+    const kind = url && (caps.get(url.hostname) ?? messageCaps.get(url.hostname))?.kind;
     const type = kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' ? 'media' : undefined;
     finish({ cancel: !type || details.resourceType !== type || owner.isDestroyed() ||
       details.webContentsId !== ownerId || details.frame !== owner.mainFrame });
@@ -127,6 +128,24 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
   function clear() {
     dispose();
     caps.clear();
+    messageCaps.clear();
+  }
+
+  function prepare(assets: Map<string, Asset>, path: string, kind: AssetKind, mime: string, lease: PreviewFileLease,
+    resource?: Asset['resource']) {
+    const id = randomUUID();
+    const url = scheme + '://' + id + '/' + path.split('/').map(encodeURIComponent).join('/');
+    const source = assets === messageCaps ? {
+      ...lease,
+      connected: () => assets.has(id) && lease.connected(),
+      current: () => assets.has(id) && lease.current(),
+    } : lease;
+    assets.set(id, { url, path, kind, mime, lease: source, resource });
+    if (assets.size > capLimit) {
+      const oldest = [...assets.keys()].find(key => key !== active?.id);
+      if (oldest) assets.delete(oldest);
+    }
+    return url;
   }
 
   owner.on('did-start-navigation', event => {
@@ -156,14 +175,15 @@ export function connectFilePreviewAssets(win: BrowserWindow) {
   return {
     clear,
     prepare(path: string, kind: AssetKind, mime: string, lease: PreviewFileLease, resource: Asset['resource']) {
-      const id = randomUUID();
-      const url = scheme + '://' + id + '/' + path.split('/').map(encodeURIComponent).join('/');
-      caps.set(id, { url, path, kind, mime, lease, resource });
-      if (caps.size > capLimit) {
-        const oldest = [...caps.keys()].find(key => key !== active?.id);
-        if (oldest) caps.delete(oldest);
-      }
-      return url;
+      return prepare(caps, path, kind, mime, lease, resource);
+    },
+    prepareMessageMedia(path: string, kind: MessageMediaKind, mime: string, lease: PreviewFileLease) {
+      return prepare(messageCaps, path, kind, mime, lease);
+    },
+    releaseMessageMedia(input: unknown) {
+      if (typeof input !== 'string') return;
+      const id = URL.parse(input)?.hostname;
+      if (id && messageCaps.get(id)?.url === input) messageCaps.delete(id);
     },
     layout(input: unknown, bounds: unknown, permitted: boolean) {
       if (win.isDestroyed() || typeof input !== 'string') return false;

@@ -382,6 +382,17 @@ export function connectFiles(win: BrowserWindow, listen: Listen, workspace: () =
       return lease.current() ? result : null;
     } catch { return null; }
   });
+  listen(FileChannel.PreviewMessageMedia, async (input, selected) => {
+    const { sessionId, path } = (input ?? {}) as { sessionId?: unknown; path?: unknown };
+    if (typeof sessionId !== 'string' || sessionId !== session() || typeof path !== 'string' || path.length > 4096)
+      return null;
+    const type = filePreviewKind(path);
+    const mime = previewAssetMime(path);
+    if ((type !== 'audio' && type !== 'video' && type !== 'image') || !mime) return null;
+    const lease = await access(selected, path, true);
+    return lease?.current() ? { type, url: assets.prepareMessageMedia(path, type, mime, lease) } : null;
+  });
+  listen(FileChannel.ReleaseMessageMedia, assets.releaseMessageMedia);
   listen(FileChannel.PreviewImage, async (input, selected) => {
     const { path, source } = (input ?? {}) as { path?: unknown; source?: unknown };
     if (typeof path !== 'string' || filePreviewKind(path) !== 'markdown' || typeof source !== 'string' ||

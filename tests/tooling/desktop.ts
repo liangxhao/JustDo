@@ -29,6 +29,7 @@ import { verifyToolSettings } from '../renderer/tool-settings.js';
 import { verifyCodeWrap, verifyPreferences } from '../renderer/preferences.js';
 import { verifyApplicationSettings } from '../renderer/application-settings.js';
 import { verifyChat, verifyRichChat } from '../renderer/chat.js';
+import { verifyAssistantMedia } from '../renderer/assistant-media.js';
 import { verifySpeech } from '../runtime/speech.js';
 import { verifyWorktrees } from '../workspace-window/worktrees.js';
 import { verifySchedules } from '../renderer/schedules.js';
@@ -246,6 +247,14 @@ async function provider(win: BrowserWindow) {
       if (action.thenSnapshot === true) firstNavigationCall = 'call_' + id;
       else fileCall = 'call_' + id;
       tool(action.name, action.args);
+    } else if (last.role === 'user' && userText.startsWith('assistant-media-present ')) {
+      const batches = JSON.parse(userText.slice('assistant-media-present '.length)) as { path: string }[][];
+      const calls = batches.map((files, index) => ({ index, id: 'present_' + id + '_' + index, type: 'function',
+        function: { name: 'present', arguments: JSON.stringify({ files }) },
+      }));
+      fileCall = calls.at(-1)!.id;
+      emit({ tool_calls: calls });
+      emit({}, 'tool_calls');
     } else if (last.role === 'tool' && last.tool_call_id === firstNavigationCall) {
       firstNavigationCall = '';
       fileCall = 'call_' + id;
@@ -689,6 +698,16 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#save-model');
     }
     await check('setup', "q('#prompt:enabled') && !q('#model-settings')");
+    if (model && process.env.TEST_ASSISTANT_MEDIA_ONLY === '1') {
+      const { workspace } = await run<ModelInfo>('window.harness.modelInfo()');
+      assert.ok(workspace);
+      await verifyAssistantMedia({ run, click, check, send, reply, capture, workspace });
+      await click('#new-session');
+      await check('new conversation for inline browser screenshots', "q('#prompt:enabled') && !root");
+      await verifyBrowserTools({ run, click, check, send, reply, capture });
+      console.info('[DesktopVerify] Passed inline delivered images, audio, video and browser screenshots');
+      return;
+    }
     const verifyTitles = (fixture: NonNullable<typeof model>) =>
       verifySessionTitles({ run, click, check, send, reply, restart, profiles, ...fixture });
     if (model && (process.env.TEST_PLUGIN_SETTINGS_ONLY === '1' || process.env.TEST_WEB_SEARCH_ONLY === '1')) {
@@ -1795,6 +1814,7 @@ export async function verifyDesktop(win: BrowserWindow, capture: (name: string) 
       await click('#panel-close');
       await click('#panel-close');
       assert.equal(model.requests, requestsWithSummary, 'Reopening history must not repeat child execution or file delivery');
+      await verifyAssistantMedia({ run, click, check, send, reply, capture, workspace: folder });
       await verifyWorktrees({ run, click, check, capture, directory });
       const requestsBeforeRestoringWorkspace = model.requests;
       await check('working folder action available', "q('#chat-workspace:enabled') && !q('#pending-approval')");

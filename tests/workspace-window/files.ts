@@ -182,6 +182,21 @@ function wav() {
   return Buffer.concat([header, pcm]);
 }
 
+export function writeMediaFixtures(folder: string) {
+  writeFileSync(resolve(folder, '声音.wav'), wav());
+  // A local two-frame colour sample, encoded as VP9/WebM.
+  writeFileSync(resolve(folder, '视频.webm'), Buffer.from([
+    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIIEU2bdLpNu4tTq4QVSalmU6yBoU27i1O',
+    'rhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggHy7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalms',
+    'irXsYMPQkBNgI1MYXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiEB5AAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgG',
+    '3ccsQriR5JyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAvrwgDgkLCBILqBIJqBAlWwhFW5gQESVMNnQIBzc6BjwIBnyJp',
+    'Fo4dFTkNPREVSRIeNTGF2ZjYyLjEyLjEwMXNz2mPAi2PFiAbdxyxCuJHkZ8ilRaOHRU5DT0RFUkSHmExhdmM2Mi4yOC4xMD',
+    'EgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuNDAwMDAwMDAwAB9DtnXC54EAo6iBAACAgkmDQgAB8AH2A',
+    'DgkHBhKAAAwYAAAcPn/+TYM8vl//+EAywYYo5OBAMgAhgBAkpwAUAAAAyAAAENAHFO7a5G7j7OBALeK94EB8YIBq/CBAw==',
+  ].join(''), 'base64'));
+}
+
 export async function verifyFilePreviews({ run, click, check, capture, directory }: Harness) {
   const folder = resolve(directory, 'workspace');
   const md = resolve(folder, '项目说明.md');
@@ -195,18 +210,7 @@ export async function verifyFilePreviews({ run, click, check, capture, directory
   writeFileSync(resolve(folder, '浏览.html'), '<title>本地网页</title><p id="native-file">项目文档</p><link rel="stylesheet" href="样式.css">');
   writeFileSync(resolve(folder, '样式.css'), '#native-file { color: rgb(25, 51, 73); }');
   writeFileSync(resolve(folder, '样例.pdf'), pdf());
-  writeFileSync(resolve(folder, '声音.wav'), wav());
-  // A local two-frame colour sample, encoded as VP9/WebM.
-  writeFileSync(resolve(folder, '视频.webm'), Buffer.from([
-    'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIIEU2bdLpNu4tTq4QVSalmU6yBoU27i1O',
-    'rhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggHy7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalms',
-    'irXsYMPQkBNgI1MYXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiEB5AAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgG',
-    '3ccsQriR5JyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAvrwgDgkLCBILqBIJqBAlWwhFW5gQESVMNnQIBzc6BjwIBnyJp',
-    'Fo4dFTkNPREVSRIeNTGF2ZjYyLjEyLjEwMXNz2mPAi2PFiAbdxyxCuJHkZ8ilRaOHRU5DT0RFUkSHmExhdmM2Mi4yOC4xMD',
-    'EgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuNDAwMDAwMDAwAB9DtnXC54EAo6iBAACAgkmDQgAB8AH2A',
-    'DgkHBhKAAAwYAAAcPn/+TYM8vl//+EAywYYo5OBAMgAhgBAkpwAUAAAAyAAAENAHFO7a5G7j7OBALeK94EB8YIBq/CBAw==',
-  ].join(''), 'base64'));
+  writeMediaFixtures(folder);
   writeFileSync(resolve(folder, '没有处理器.docx'), Buffer.from([0x50, 0x4b, 0x01, 0x02, 0x00]));
   writeLargeDrawingFixture(folder);
 

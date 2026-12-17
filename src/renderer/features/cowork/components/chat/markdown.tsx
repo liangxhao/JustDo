@@ -1,12 +1,13 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { CheckIcon, ClipboardIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import 'katex/dist/katex.min.css';
 
 import { highlightCode } from '@shared/markdown/codeHighlighting.js';
 import { markdownParseLimit, streamingMarkdownParts } from '@shared/markdown/streaming.js';
 import { useLanguage } from '@/services/i18n';
 import type { Reference } from '../composer/references';
+import { MessageImagePreview, type MessageImage } from '../shared/message-image-preview';
 import { FileScope } from './file-links';
 import { chatMarkdown, renderChatMarkdown } from './markdown-render';
 import { MarkdownCodeReader, MarkdownTableReader, type MarkdownReaderPreferences } from './markdown-readers';
@@ -51,30 +52,13 @@ export function CodeText({ text, language }: { text: string; language: string })
 
 type DisclosureChoices = Map<string, boolean>;
 type ReaderChoices = Map<string, MarkdownReaderPreferences>;
-type InlineImage = { src: string; alt: string };
 type SectionOptions = Parameters<typeof renderChatMarkdown>[1];
 const noTargets: HTMLElement[] = [];
 
 const markdownLabels = {
-  zh: { details: '查看详情', image: '预览图片', close: '关闭预览' },
-  en: { details: 'View details', image: 'Preview image', close: 'Close preview' },
+  zh: { details: '查看详情', image: '预览图片' },
+  en: { details: 'View details', image: 'Preview image' },
 };
-
-function ImagePreview({ image, onClose }: { image: InlineImage; onClose(): void }) {
-  const t = markdownLabels[useLanguage()];
-  const modal = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = modal.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-  return createPortal(<dialog className="attachment-preview" ref={modal} aria-label={t.image}
-    onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header><strong>{image.alt}</strong><button type="button" aria-label={t.close}
-      title={t.close} onClick={onClose}><XMarkIcon /></button></header>
-    <img src={image.src} alt={image.alt} />
-  </dialog>, document.body);
-}
 
 const MarkdownSection = memo(function MarkdownSection({
   text, className, options, disclosures, readerChoices, onReference,
@@ -89,7 +73,7 @@ const MarkdownSection = memo(function MarkdownSection({
   const root = useRef<HTMLDivElement>(null);
   const userToggles = useRef(new WeakSet<HTMLDetailsElement>());
   const [targets, setTargets] = useState<HTMLElement[]>([]);
-  const [image, setImage] = useState<InlineImage>();
+  const [image, setImage] = useState<MessageImage>();
   const rendered = useMemo(() => renderChatMarkdown(text, options), [text, options]);
 
   useLayoutEffect(() => {
@@ -147,7 +131,7 @@ const MarkdownSection = memo(function MarkdownSection({
       return createPortal(<MarkdownCodeReader source={reader.source} language={reader.language}
         complete={reader.complete} preferences={preferences} />, node, id);
     })}
-    {image && <ImagePreview image={image} onClose={() => setImage(undefined)} />}
+    {image && <MessageImagePreview image={image} onClose={() => setImage(undefined)} />}
   </>;
 });
 
