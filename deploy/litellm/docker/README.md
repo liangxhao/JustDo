@@ -18,7 +18,7 @@ docker compose logs --tail 100 litellm
 
 入口为 `http://服务器地址:9108`，端口通过 `LITELLM_PORT` 配置；生产环境接入现有 HTTPS 入口。
 项目名通过 `LITELLM_DEPLOYMENT_NAME` 配置，默认 `litellm`；部署后保持不变，以复用数据卷。
-在管理页面为初始化生成的默认 Team 设置模型和限额；旧 Key 登记见公共 README。
+在管理页面为初始化生成的默认 Team 设置模型和限额。其他调用方需要 API Key 时，可[按需签发 Virtual Key](../README.md#按需签发-virtual-key)。
 
 初始化执行原生版本化迁移并准备默认组；活动记录复用原生 UserTable.metadata，无额外增列，正常启动禁用自动 schema 同步。
 Compose 等待数据库健康后执行 `init`，成功后才启动 LiteLLM；`init` 显示 `Exited (0)` 为正常完成。

@@ -36,13 +36,13 @@ chmod 600 .env
 
 ## 初始化和启动
 
-```sh
-.venv/bin/python start.py up
+```bash
+bash start.sh up
 ```
 
 `up` 先执行 LiteLLM 版本化迁移、初始化 Hook 表结构和默认 Team，成功后才启动服务；失败不会启动。
-Linux 也可执行 `bash start.sh up`。已有数据库升级前须停服、备份并安排维护窗口。
-日常重启用 `.venv/bin/python start.py` 或 `bash start.sh`，不执行迁移。
+已有数据库升级前须停服、备份并安排维护窗口。日常运行用 `bash start.sh`，不执行迁移。
+Linux 的 `start.sh` 自动轮转服务日志。需要直接查看终端输出时，用 `.venv/bin/python start.py`。
 
 使用已有虚拟环境时，将 `.venv/bin/python` 替换为该环境 Python 的绝对路径。
 也可先 `export LITELLM_PYTHON=/data/sjx/envs/litellm/bin/python`，再使用 `start.sh`。
@@ -51,9 +51,8 @@ Linux 也可执行 `bash start.sh up`。已有数据库升级前须停服、备�
 只有一个 LiteLLM 实例，默认监听 `127.0.0.1:9108`，接入现有 HTTPS 入口即可。
 `LITELLM_HOST` 配置监听地址，`LITELLM_PORT` 配置端口，`LITELLM_WORKERS` 配置 worker 数量。
 HTTPS 入口位于其他机器时，可监听指定内网地址或 `0.0.0.0`，并用防火墙限制访问来源。
-模型、旧 Key、JWT、
-管理页面和活动接口共用此实例。在网页为默认组选择模型，之后的分组和成员管理无需重启。
-分组和旧 Key 设置见[公共 README](../README.md)。
+模型、JWT 认证、管理页面和活动接口共用此实例。在网页为默认组选择模型，之后的分组和成员管理无需重启。
+其他调用方需要 API Key 时，可[按需签发 Virtual Key](../README.md#按需签发-virtual-key)。
 
 `MAX_STRING_LENGTH_PROMPT_IN_DB` 示例为 100000，控制写入数据库的 prompt 字符串截断长度，
 不是模型上下文或请求大小限制，也不会单独开启正文存储；启用正文存储时需评估隐私、磁盘和写入压力。
@@ -71,11 +70,38 @@ Windows 使用 `py -3.12 install.py` 安装，再运行
 输出请求方法、路径和 HTTP 状态；默认 INFO 级别保留正常运行信息、校验告警和运行错误，
 不输出 DEBUG。每个 worker 还会记录一条启动配置摘要。
 
-程序只向标准输出/标准错误输出，不自行创建日志文件，更新部署文件并重启 Python
-进程即可生效。若启动命令使用 `> service.log`、`nohup` 或 `tee` 保存输出，
-这些外部文件不受本服务管理，Docker 的轮转配置也不会作用于它们；须由部署环境
-配置日志轮转和保留上限。`nohup` 未显式重定向时也可能创建 `nohup.out`，
-不能将其视为自动轮转的日志。仅使用终端输出时无需增加文件日志配置。
+直接运行 `python start.py` 时，日志写到标准输出和标准错误。Linux 使用 `start.sh` 时，由脚本汇总并轮转文件日志。
+
+### 按大小轮转到文件
+
+在 `native/` 目录用 Bash 前台启动。Ctrl+C 停止服务后，轮转进程会读完停服日志。
+
+```bash
+bash start.sh
+```
+
+在另一个终端运行 `tail -F logs/rotating/litellm.log` 查看日志。需要后台启动时，用下面的命令。
+
+```bash
+nohup bash start.sh &
+echo "$!"
+```
+
+`start.sh` 自动把服务日志写到 `logs/rotating/litellm.log` 并轮转。从交互终端启动时，`nohup` 自行创建的 `nohup.out` 仅接收启动脚本和轮转进程自身的诊断。用 `kill <PID>` 停止服务，PID 是上面 `echo "$!"` 打印的值。`bash start.sh up` 同时捕获初始化和服务日志。显式执行 `bash start.sh init` 时，初始化日志输出到终端。
+
+Windows 可以在命令提示符（CMD）中给 Python 启动命令接同一个轮转程序。
+
+```cmd
+.venv\Scripts\python.exe start.py 2>&1 | .venv\Scripts\python.exe rotate_logs.py logs\rotating\litellm.log
+```
+
+所有 worker 的日志由一个进程写入。每个实例使用自己的活动文件。Linux 默认路径以 `start.sh` 所在目录为准。可在启动 shell 中设置 `LITELLM_LOG_FILE` 指定其他普通文件路径，用 `LITELLM_LOG_MAX_SIZE_MIB` 和 `LITELLM_LOG_MAX_FILES` 调整单文件大小和文件数。直接调用 `rotate_logs.py` 也可使用 `--max-size-mib` 和 `--max-files`。现有 systemd 服务通过 journal 收集日志。
+
+新路径默认每个文件最多 100 MiB，保留 5 个文件，总计最多 500 MiB。保留份数包含活动文件 `litellm.log` 和最多 4 个备份 `litellm.1.log` 至 `litellm.4.log`。`.1.log` 是最新备份。重启后续写活动文件，达到限制时用重命名轮转并淘汰最旧备份。调小单个文件上限后，已有的较大备份随之后的轮转淘汰。
+
+切换前先停止向原文件写入的进程，再用默认的新日志路径启动。启动命令可以省略 `> service.log` 和 `tee`。对已有大文件，按保留要求归档到有足够空间的其他磁盘，或确认后清理。同盘重命名不会释放空间。轮转脚本只管理指定文件及其编号备份。
+
+日志文件打开后 `start.sh` 才启动服务。轮转进程无法打开文件或取得锁时，前台查终端，使用 `nohup` 后可查 `nohup.out`。`.env`、数据库初始化和 Uvicorn 的启动错误写入轮转后的 `litellm.log`。如果运行中写入失败，轮转进程会报错并继续读取和丢弃后续日志。修复磁盘空间或权限后，重启服务恢复文件日志。
 
 ## 可选 Linux 服务
 

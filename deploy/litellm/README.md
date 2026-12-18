@@ -1,355 +1,185 @@
 # LiteLLM 部署与运维
 
-本目录提供单个 LiteLLM 服务的部署配置：新版客户端使用短期 JWT，旧版客户端可使用限期
-Virtual Key；两者共用模型入口，模型权限、预算和限流由 Team 管理。
+## 认证与授权
 
-## 阅读入口
+这套部署在同一个 LiteLLM 实例上提供模型推理和管理 API。先区分三种凭证。
 
-| 要做的事 | 阅读位置 |
-| --- | --- |
-| 直接用 Python 部署或启动 | [普通机器部署](native/README.md) |
-| 用 Docker 管理服务及 PostgreSQL、Redis | [Docker 部署](docker/README.md) |
-| 更新或重启已有部署 | [存量部署更新与重启](UPGRADE.md) |
-| 首次部署前核对共同配置 | [复制与首次启动](#复制与首次启动) |
-| 对接登录服务和客户端 | [认证与授权](#认证与授权)、[客户端配置](../client/README.md) |
-| 管理模型权限和用户 | [Team 与用户分组](#team-与用户分组) |
-| 调整连接池、超时等参数 | [服务配置](#服务配置) |
-| 查看日志、确认长期运行的保留策略 | [日志与长期运行](#日志与长期运行) |
-| 迁移旧客户端或接入活动上报 | [旧版兼容](#旧版客户端只兼容-30-天)、[活动记录](#用户活动记录) |
-| 使用模拟模型联调或开发 Hook | [本地认证联调](tests/integration/README.md)、[开发与验证](#开发与验证) |
+| 凭证 | 谁使用 | 权限与有效期 |
+| --- | --- | --- |
+| `LITELLM_MASTER_KEY` | 服务端管理员及运维脚本 | LiteLLM 的管理员凭证，可以增删模型、调整 Team 与额度、签发或撤销 Virtual Key，也能以管理员身份调用模型。撤销旧值靠轮换。 |
+| 短期 JWT | 应用客户端 | 登录服务签发。LiteLLM 验签后按账号和所属 Team 授权。JWT 默认有效期上限为 300 秒，可配置。 |
+| Virtual Key | 需要 API Key 的独立调用方 | 管理员按需签发，配置可调用的模型、额度和有效期。 |
+
+Docker Compose 和普通机器的启动脚本都要求填写 `LITELLM_MASTER_KEY`。管理页面也要求服务端配置 Master Key，管理员在 `/ui` 使用 `UI_USERNAME` 和 `UI_PASSWORD` 登录。Master Key 保存在服务端。客户端用登录服务签发的 JWT 认证。见 [LiteLLM 管理 API](https://docs.litellm.ai/docs/proxy/configuration/api)及[密钥配置](#密钥与模型配置)。
+
+请求带有 `X-ACCESS-JWT` 或 JWT 形式的 Bearer 时，进入 JWT 校验。校验失败直接拒绝。普通 API Key、Master Key 和管理页面会话由 LiteLLM 原生鉴权处理。模型请求还须满足[请求头要求](#模型请求头)，并经过适用的模型权限、预算及 RPM/TPM 检查。JWT 也用于[活动上报](#用户活动记录)。
+
+## 按需签发 Virtual Key
+
+应用客户端使用 JWT。需要 API Key 的调用方可以由管理员在 `/ui` 的 **Virtual Keys → Create New Key** 创建独立凭证。选择 **AI APIs** 类型和所属 Team，设置允许访问的模型、限额和有效期。有效期按调用方需求设置，以该 Key 的 `expires` 为准。见 [LiteLLM 模型访问说明](https://docs.litellm.ai/docs/proxy/access_management/llm)。
+
+调用方将 Virtual Key 作为 Bearer 发送，并携带[模型请求要求的请求头](#模型请求头)。需要撤权时，在该 Key 的操作菜单选 **Block Key**。授权缓存传播后，在模型入口验证新的请求被拒绝。见 [LiteLLM Virtual Key 禁用接口](https://docs.litellm.ai/docs/proxy/virtual_keys#enabledisable-virtual-keys)。
 
 ## 复制与首次启动
 
-### 1. 准备目录和依赖
+复制整个 `deploy/litellm`，保留目录层级。Docker 和普通机器部署都使用根目录下的 `start.py`、`register.py`、`logging.json`、`hooks/` 和依赖文件。`tests/` 用于开发与联调。
 
-复制整个 `deploy/litellm` 目录并保留层级，不能只复制 `native/` 或 `docker/`。
-两种部署都依赖父目录的 `start.py`、`register.py`、`logging.json`、`hooks/` 和依赖文件；
-正式部署可以不复制 `tests/`。
+- [普通机器部署](native/README.md)需要 Python 3.11/3.12、PostgreSQL 和 Redis。数据库账号须有原生迁移所需权限。安装依赖使用组织软件源，离线环境需准备 Python 包及匹配平台的 Prisma 引擎。
+- [Docker 部署](docker/README.md)由 Compose 启动 PostgreSQL、Redis 和 LiteLLM。
+- [已有部署更新与重启](UPGRADE.md)保留原数据库、模型、用户和加密盐。原生表已就绪时，可用[增量更新脚本](UPGRADE.md#使用增量更新脚本)检查 User metadata 和默认组。
 
-直接用 Python 部署时，需提前准备 Python 3.11/3.12、可访问的 PostgreSQL 数据库和 Redis，
-数据库账号须具有迁移建表权限。按 [native 安装说明](native/README.md#安装和配置)安装依赖；
-首次安装需要软件源访问，或预先准备离线 Python 包和匹配的 Prisma 引擎。
-Docker 的基础服务准备见 [Docker 部署](docker/README.md)。
+### 环境变量
 
-### 2. 填写部署配置
+首次部署在所选子目录由 `.env.example` 创建 `.env`。存量部署将缺少的配置合并到原 `.env`。
 
-在所选部署子目录将 `.env.example` 复制为 `.env`，不要覆盖已有配置。
-先完成基础设施和管理设置：
-
-| 配置 | 要求 |
+| 配置 | 填写要求 |
 | --- | --- |
-| `DATABASE_URL`、`LITELLM_ACTIVITY_DATABASE_URL` | 指向同一数据库，密码需 URL 编码；活动数据库 URL 不能包含 Prisma 专用参数 |
-| `LITELLM_MASTER_KEY`、`LITELLM_SALT_KEY` | 全新数据库使用独立随机密钥；已有数据库必须保留原加密盐，见[密钥与模型配置](#密钥与模型配置) |
-| `UI_USERNAME`、`UI_PASSWORD` | 管理页面登录账号和密码，不用于客户端调用 |
-| Redis 配置 | Docker 填写密码；native 还需填写地址和端口 |
-| `POSTGRES_PASSWORD`（仅 Docker） | 与两个数据库 URL 中的密码一致 |
+| `DATABASE_URL`、`LITELLM_ACTIVITY_DATABASE_URL` | 指向同一数据库，密码需 URL 编码。活动数据库地址采用 asyncpg 支持的参数。 |
+| `LITELLM_MASTER_KEY`、`LITELLM_SALT_KEY` | 全新部署分别生成随机值。复用数据库时保留原加密盐。见[密钥与模型配置](#密钥与模型配置)。 |
+| `UI_USERNAME`、`UI_PASSWORD` | 管理页面登录账号和密码。 |
+| Redis 配置 | Docker 填写密码。普通机器还需填写地址和端口。 |
+| `POSTGRES_PASSWORD` | Docker 中须与两个数据库 URL 使用的密码一致。 |
+| `LITELLM_JWT_ISSUER`、`LITELLM_JWT_AUDIENCE`、`LITELLM_JWT_JWKS_URL` | 与真实签发服务配置一致，确保 LiteLLM 可访问 JWKS。 |
+| `LITELLM_JWT_ALLOW_HTTP_JWKS` | 模板设为 `true` 以支持内网 HTTP JWKS。省略或设为 `false` 时允许 HTTPS 和回环 HTTP。 |
+| `LITELLM_JWT_MAX_LIFETIME_SECONDS` | 默认 300 秒，范围 30–10800 秒，至少覆盖令牌签发时配置的有效期。 |
+| `LITELLM_DEFAULT_TEAM_ID` | 模板默认 `standard`。设为空值关闭新用户自动入组。 |
 
-再完成 JWT 和默认分组设置：
+### 初始化与验收
 
-| 配置 | 要求 |
-| --- | --- |
-| `LITELLM_JWT_ISSUER`、`LITELLM_JWT_AUDIENCE`、`LITELLM_JWT_JWKS_URL` | 与真实签发服务一致；JWKS 必须可访问，示例域名不能直接使用 |
-| `LITELLM_JWT_ALLOW_HTTP_JWKS` | 内网 HTTP JWKS 使用 `true`；未设置或 `false` 时只允许 HTTPS 和回环 HTTP；部署模板已显式设为 `true` |
-| `LITELLM_JWT_MAX_LIFETIME_SECONDS` | 不小于签发令牌的有效期，默认 300 秒，可配置 30–10800 秒 |
-| `LITELLM_DEFAULT_TEAM_ID` | 模板默认 `standard`；首次创建后在网页管理模型和成员；空值关闭自动入组 |
-
-### 3. 初始化并启动
-
-完成依赖安装和 `.env` 配置后，在对应子目录执行首次启动命令：
-
-| 部署方式 | 执行目录 | 首次启动命令 |
+| 方式 | 执行目录 | 首次启动 |
 | --- | --- | --- |
-| Python 直接启动 | `native/` | `.venv/bin/python start.py up` |
+| Linux | `native/` | `bash start.sh up` |
+| Windows | `native/` | `.venv\Scripts\python.exe start.py up` |
 | Docker | `docker/` | `docker compose up -d --build` |
 
-Python 使用已有虚拟环境时，将 `.venv/bin/python` 替换为该环境 Python 的绝对路径；
-Windows 命令见 [native 部署说明](native/README.md#初始化和启动)。
+普通机器使用已有虚拟环境时，替换命令中的 Python 路径。Windows 命令见[普通机器部署](native/README.md#初始化和启动)。
 
-启动后依次完成：
+1. 访问 `/health/liveliness` 检查服务，登录 `/ui` 添加模型及上游凭据，为默认 Team 选择允许的模型。
+2. 按[客户端配置](../client/README.md)填写换证 URL、模型 URL 和出站请求头白名单。模型入口使用客户端可访问的地址，接入组织现有 HTTPS 服务。
+3. 按[上线验证](#开发与验证)检查授权范围、限流和认证失败行为。需要模拟模型、测试 Virtual Key 或测试 JWT 签发服务时，使用独立的[本地认证联调](tests/integration/README.md)。
 
-1. 访问 `/health/liveliness` 检查服务，访问 `/ui` 登录管理页面。
-2. 在网页添加真实模型及上游凭据，再为默认 Team 选择允许的模型；空模型列表会拒绝调用。
-3. 配置客户端的换证 URL、模型 URL 和出站请求头白名单，见[客户端配置](../client/README.md)。
-   模型 URL 应使用可访问的非回环地址，接入组织现有 HTTPS 入口；服务端不会自动修改客户端配置。
-4. 按[验证要求](#开发与验证)核对授权、限流和认证失败行为后，再开放客户端流量。
-
-生产部署不会自动创建测试 Key、模拟模型或 JWT 签发服务。无真实上游时可使用独立的
-[本地联调入口](tests/integration/README.md)；旧 Key 需按[旧版兼容步骤](#旧版客户端只兼容-30-天)单独登记。
-
-已有部署更新或重启时，按 [UPGRADE.md](UPGRADE.md)操作。原生表结构已就绪、只需检查 User metadata
-或准备默认组时，可使用 [upgrade.py](upgrade.py)，命令见[增量更新步骤](UPGRADE.md#使用增量更新脚本)。
-
-## 认证与授权
-
-### 凭证与请求流程
-
-| 客户端 | 请求凭证 | LiteLLM 授权主体 | 有效期 |
-| --- | --- | --- | --- |
-| 新版客户端 | 登录服务签发的短期 JWT | 长期存在的 User + 唯一受管 Team | JWT 默认上限 5 分钟，可配置；Team 长期有效 |
-| 未升级旧版 | 历史共享值注册成一枚 legacy Virtual Key | 专用 legacy Team | 30 天，禁止续期 |
-
-单个 LiteLLM 实例按以下方式处理请求：
-
-- 带 `X-ACCESS-JWT` 或 JWT 形式 Bearer 的请求：校验 JWT 和受管 Team，失败直接拒绝，不回退普通 Key 或 legacy Key。
-- 普通 API Key、管理员密钥和管理页面会话：由 LiteLLM 原生认证校验。
-- 活动请求：JWT 绑定当前 User，仅更新已存在用户的活动资料，见[活动记录](#用户活动记录)。
-
-所有模型请求仍经过 LiteLLM 的公共权限、预算和 TPM/RPM 限流检查。
-JWT 泄露后可在剩余有效期内被重放，应按需设置最短有效期。
+## JWT 签发与模型请求头
 
 ### 登录服务签发 JWT
 
-登录服务必须使用非对称算法签名并提供 JWKS，默认只启用 `RS256`。
-每枚 JWT 必须包含以下字段：
+签发端使用非对称算法并发布 JWKS，部署默认允许 `RS256`。客户端负责换证和续签，LiteLLM 的 JWT Hook 负责验签和身份校验。
 
-| 位置 | 字段 | 要求 |
+| 位置 | 字段 | 检查 |
 | --- | --- | --- |
-| Header | `kid` | 签名公钥 ID |
-| Payload | `iss` | 与 `LITELLM_JWT_ISSUER` 完全一致 |
-| Payload | `aud` | 与 `LITELLM_JWT_AUDIENCE` 一致；模板值为 `justdo-litellm` |
-| Payload | `sub` | LiteLLM `user_id`，并与 `X-User-Account` 一致 |
-| Payload | `iat`、`exp` | 整数时间戳，生命周期不超过配置上限 |
-| Payload | `jti` | 每枚 token 唯一 |
+| Header | `kid` | 本目录的 Hook 要求签名公钥 ID，并据此选取公钥。 |
+| Payload | `iss` | 与 `LITELLM_JWT_ISSUER` 一致。 |
+| Payload | `aud` | 与 `LITELLM_JWT_AUDIENCE` 一致，模板为 `justdo-litellm`。 |
+| Payload | `sub` | LiteLLM 的 `user_id`，并与 `X-User-Account` 一致。 |
+| Payload | `iat`、`exp` | 整数时间戳，生命周期不超过部署上限。 |
+| Payload | `jti` | 每枚令牌的唯一 ID。 |
 
-客户端自动换证和续签；Hook 使用 JWKS 校验签名及上述字段。
-客户端换证地址及有效期上限见[客户端配置](../client/README.md)。
+`LITELLM_JWT_ALLOW_HTTP_JWKS` 也接受 `1`、`yes`，忽略大小写和首尾空格。它只影响 LiteLLM 获取 JWKS 使用的协议。修改后让所有实例重新加载环境，Docker 需重建 LiteLLM 容器。
 
-**JWKS 的 HTTP 开关。** Hook 未设置开关时只接受 HTTPS 或回环 HTTP。
-内网 HTTP JWKS 需在所选部署目录的 `.env` 设置 `LITELLM_JWT_ALLOW_HTTP_JWKS=true`
-（也接受 `1`、`yes`，忽略大小写和前后空格），并填写真实公钥地址。
-两种 `.env.example` 已包含此开关，Docker Compose 会透传给容器；已有 `.env` 补充后须重启，
-Docker 使用 `docker compose up -d --build` 重新构建并应用环境变量。
-此开关只控制获取公钥的协议，不修改客户端换证地址，也不放宽 issuer、audience、算法或签名校验。
-
-**时间校验。** `LITELLM_JWT_CLOCK_SKEW_SECONDS` 默认 30 秒，用于以下未来上界：
-
-- `iat <= 服务端时间 + 容差`。
-- `exp <= 服务端时间 + 有效期上限 + 容差`。
-- `exp - iat` 仍不能超过有效期上限。
-
-已到期的 token 立即拒绝，容差不延长实际有效期，也不放宽 `nbf`。
-客户端本地预检使用固定 30 秒容差，各端仍应同步系统时间。
+`LITELLM_JWT_CLOCK_SKEW_SECONDS` 默认 30 秒。`iat` 最大可为服务端时间加容差，`exp` 最大可为服务端时间加生命周期上限与容差，`exp - iat` 仍受生命周期上限约束。已到期及尚未达到 `nbf` 的令牌立即拒绝。客户端预检使用固定 30 秒容差，各端应同步时钟。令牌有效期也决定了泄露后的可重放时间。
 
 ### 模型请求头
 
-强制 Hook `model_headers` 校验模型 API（含实时 WebSocket）的以下请求头，旧 Key 同样适用：
+强制 Hook `model_headers` 检查推理请求及实时 WebSocket 握手，包括使用 Virtual Key 或 Master Key 的模型请求。
 
-| 请求头 | 要求 |
+| 请求头 | 格式 |
 | --- | --- |
-| `X-User-Account` | ASCII 字母开头，总长 9–12 字符，其余为字母或数字，末尾 6 位必须为数字，例如 `h00658810` |
-| `X-Cookie` | 非空，最多 16 KiB，格式为 `name=value; name2=value2`；按 RFC 6265 校验键值字符，拒绝控制字符、非 ASCII 和畸形键值对 |
+| `X-User-Account` | ASCII 字母开头，总长 9–12 个字符，其余为字母或数字，末尾 6 位为数字，例如 `h00658810`。 |
+| `X-Cookie` | 非空，最大 16 KiB，采用 `name=value; name2=value2` 格式。按 RFC 6265 检查键和值，拒绝非 ASCII、控制字符及畸形键值对。 |
 
-两个字段均只允许出现一次。缺失或不合法返回 HTTP 400；WebSocket 拒绝握手。
-旧客户端必须已经注入合法字段；管理接口、健康检查、模型列表/信息查询和 OPTIONS 预检不受该 Hook 限制。
+每个字段只能出现一次。缺失、重复或格式错误会返回 HTTP 400 或拒绝 WebSocket 握手。该 Hook 跳过管理接口、健康检查、模型列表及信息查询和 OPTIONS 预检。
 
-请求头校验不读取请求正文、不记录或回显字段值。Cookie 仅验证格式，不证明会话有效，
-不能代替 JWT 或 Key 认证。请求头错误仅含通用提示、错误码和请求 ID；JWT 错误使用相同结构，
-并说明具体原因。定位方法见[统一错误码](hooks/ERRORS.md)，Cookie 语法参考
-[RFC 6265](https://www.rfc-editor.org/rfc/rfc6265.html#section-4.2.1)。
+Cookie 校验只检查格式。JWT 或普通 Key 提供身份凭证。该 Hook 不读取请求正文，也不记录或回显请求头的值。诊断按错误码和请求 ID 进行。见[统一错误码](hooks/ERRORS.md)和 [RFC 6265](https://www.rfc-editor.org/rfc/rfc6265.html#section-4.2.1)。
 
 ## Team 与用户分组
 
 ### 默认组与首次自动入组
 
-首次部署设置 `LITELLM_DEFAULT_TEAM_ID=standard`，数据库初始化会创建名为 Default 的默认组；
-组已存在时不作修改。初始模型列表为空，管理员须先在网页选择允许使用的模型，再开放客户端。
-空 ID 关闭自动入组。初始化不创建用户 Key，也不预设成员或覆盖已有预算、模型和限额。
+首次初始化使用 `LITELLM_DEFAULT_TEAM_ID=standard` 时，服务创建名为 Default 的默认组。已有组及其预算、限额和模型由管理员维护，初始化会保留这些设置。新建默认组的模型列表为空，管理员在网页选好模型后才能开放调用。
 
-新用户首次通过 JWT 校验后自动加入默认组，继承默认成员策略。
-已有用户即使没有组也不自动回填，避免覆盖管理员移组或撤权。
+通过 JWT 认证的新用户首次加入默认组，继承该组的成员策略。已有无组用户需要管理员手动处理。默认组 ID 为空时关闭自动入组。初始化不会预设成员或为用户发放 Virtual Key。
 
-### 网页管理与权限变更
+### 管理模型、成员和额度
 
-在 LiteLLM 网页创建 Team，设置 Models/Budget/Limits，并添加或移动成员：
+在管理页面为 JWT 用户创建 Team 时，设置 metadata `{"jwt_managed": true}`。每位用户只能有一个符合条件的非 legacy Team。管理员手动开户时可关闭自动生成 Key。
 
-- 新组 metadata 设置 `{"jwt_managed": true}`；每个用户只能属于一个此类非 legacy Team。
-- 管理员手动创建用户时关闭自动生成 Key；新用户也可通过客户端首次登录自动入组。
-- 成员默认沿用 Team 的模型与额度设置；个人预算和限流按需配置。
-- 移组时先移除旧组，再加入新组；中间无组阶段的请求被拒绝。
-- 封禁时保留用户记录并移除成员关系，或放入 blocked 组。**不要通过删除用户记录封禁**：
-  仍持有效组织身份的已删除用户会被识别为新用户。
+- 在 **Models**、**Budget** 和 **Limits** 配置团队权限与额度。成员继承团队设置，个人预算及限额按需配置。
+- 移组时先移除旧组，再加入新组。中间的无组请求会被拒绝。
+- 撤权时保留 User 记录并移除成员关系，或将用户放入 blocked 组。删除 User 后，仍持有效组织身份的用户可能被识别为新用户并重新入组。
 
-成员和权限存储在数据库中，日常管理不修改代码、不重启服务、不主动中断进行中的模型请求。
-权限变更受 LiteLLM 授权缓存传播影响；模型列表变化后，客户端可手动刷新。
+变更写入原生数据库，等 LiteLLM 授权缓存传播后核对新请求。运行中的模型请求可能继续完成。模型列表变更后，客户端可手动刷新。
 
 ## 服务配置
 
-环境变量在所选部署子目录的 `.env` 中修改；下述参数在各自的 `config.yaml` 中修改，
-两种部署使用相同默认值。
+环境变量来自所选子目录的 `.env`，其余参数来自 `config.yaml`。两种部署使用相同的服务默认值。
 
 ### 密钥与模型配置
 
-`LITELLM_SALT_KEY` 用于数据库模型凭据加密，必须稳定，不能跟随 master key 随意轮换：
+`LITELLM_SALT_KEY` 用于加解密数据库保存的上游模型凭据。新库使用独立随机盐，复用数据库保留原盐。旧服务未设置独立盐时，轮换 Master Key 前可把旧 Master Key 作为盐保留以维持解密。若该旧值曾分发给客户端，仍需另行安排存量凭据重加密。见 [LiteLLM 密钥轮换说明](https://docs.litellm.ai/docs/proxy/master_key_rotations)。
 
-- 全新数据库使用独立随机 salt。
-- 复用旧数据库时保留原 salt；旧服务未设置 salt 时，将旧 master key 作为 salt 保留，再单独更换管理 master key。
-- 若旧 master key 曾分发给客户端，上述操作只保证旧数据可解密，仍应另外安排数据库凭据重加密，不能直接改 salt 后重启。
+使用独立加密盐时，轮换 Master Key 只需更新服务端的 `LITELLM_MASTER_KEY`，保留加密盐并让所有实例重新加载。Docker 在原部署目录执行 `docker compose up -d --no-deps --force-recreate litellm`，普通机器重启 LiteLLM 服务。
 
-不要打印这些值。模型通过 LiteLLM UI 配置。`config.yaml` 加载 JWT Hook，并必须保留：
-
-```yaml
-general_settings:
-  custom_auth_run_common_checks: true
-```
-
-关闭该开关后，自定义认证成功也不会执行 Team 的模型、预算和限流检查。
+通过 LiteLLM UI 添加模型及其上游凭据。`config.yaml` 加载 JWT Hook，`general_settings.custom_auth_run_common_checks: true` 负责在自定义鉴权成功后继续执行公共模型、预算与限流检查。
 
 ### 数据库与请求参数
 
-**连接池和批量写入。** 以下参数属于 `general_settings`：
-
-| 参数 | 默认值 | 含义 |
+| 参数 | 默认值 | 作用 |
 | --- | --- | --- |
-| `database_connection_pool_limit` | 4 | 每个 worker 的 Prisma 数据库连接上限 |
-| `database_connection_timeout` | 30 | 等待获取 Prisma 池连接的超时（秒），不是模型请求超时 |
-| `proxy_batch_write_at` | 60 | 消费用量批量写入间隔（秒），明细显示存在延迟 |
+| `general_settings.database_connection_pool_limit` | 4 | 每个 worker 的 Prisma 连接池上限。 |
+| `general_settings.database_connection_timeout` | 30 | 等待从 Prisma 池获得连接的秒数。 |
+| `general_settings.proxy_batch_write_at` | 60 | 消费用量批量写入间隔，单位为秒。 |
+| `litellm_settings.request_timeout` | 1800 | 模型调用的默认超时，单位为秒。 |
+| `router_settings.timeout`、`stream_timeout` | 1800 | 普通和流式 Router 调用的默认超时，单位为秒。 |
+| `router_settings.num_retries` | 2 | 最多重试次数，实际受错误类型和 Router 策略影响。 |
+| `litellm_settings.drop_params` | true | 丢弃上游不支持的参数。 |
+| `general_settings.always_include_stream_usage` | true | 尽量在流式响应中返回用量，取决于上游支持。 |
 
-启动入口在加载 LiteLLM 前将连接池参数写入进程内 `DATABASE_URL` 的 `connection_limit`、
-`pool_timeout`，覆盖同名参数并保留其他连接参数；`database_url` 必须为 `os.environ/DATABASE_URL`。
-不修改 `.env` 或活动 Hook 的 `LITELLM_ACTIVITY_DATABASE_URL`，后者不能带 Prisma 参数。
+配置里的 `database_url` 必须为 `os.environ/DATABASE_URL`。启动时将 `connection_limit`、`pool_timeout` 覆盖写入进程内的模型数据库 URL，其余参数保留。`.env` 文件和 `LITELLM_ACTIVITY_DATABASE_URL` 不受该过程影响。4 个 worker 的原生池最多 16 个连接，活动池最多另用 16 个。数据库还需为初始化及其他服务预留连接。
 
-4 个 worker 的连接预算为原生池 16 加活动池最多 16，合计最多约 32 个；
-数据库还须为初始化、管理及其他服务预留连接。worker 数不是模型请求并发上限。
-多个 worker 通过 Redis 共享用量和限流计数；上线前须验证 Redis 故障行为、数据库连接池和
-上游模型容量，并按目标并发执行流式请求压测。这些默认值不代表已完成容量压测。
-
-**模型请求与 Router。**
-
-| 配置 | 默认值 | 含义 |
-| --- | --- | --- |
-| `litellm_settings.request_timeout` | 1800 | 模型调用默认超时（秒），不是整个 Agent 任务的时限 |
-| `router_settings.timeout` / `stream_timeout` | 1800 | Router 普通与流式调用的默认超时（秒） |
-| `router_settings.num_retries` | 2 | 默认最多重试 2 次，是否重试取决于错误类型和 Router 策略 |
-| `litellm_settings.drop_params` | true | 丢弃上游不支持的参数，调用方应注意相关功能可能不生效 |
-| `general_settings.always_include_stream_usage` | true | 请求流式用量信息，具体返回取决于上游支持 |
-
-慢模型使用 30 分钟默认超时，为较长首 token 等待和生成留出时间。具体语义取决于上游适配器，
-不保证整条流在第 30 分钟强制结束，也不是包含重试的总耗时上限。
-模型单独配置、请求参数和网页保存的 Router 设置可能覆盖默认值；部署时须检查是否残留
-较短超时或额外重试、fallback 策略。
+超时的具体语义取决于上游适配器。默认值照顾首 token 较慢的模型，流式结束时间和含重试的总时长可能不同。检查网页和单模型、单请求配置是否覆盖这些值。多个 worker 经 Redis 共享用量与限流计数。上线前按目标并发验证 Redis 故障行为、数据库连接池、上游容量和流式请求表现。
 
 ### 正文存储与请求头转发
 
-两种部署均开启 `store_prompts_in_spend_logs`、`forward_client_headers_to_llm_api`
-和 `litellm_settings.enable_preview_features`：
+部署开启 `store_prompts_in_spend_logs`、`forward_client_headers_to_llm_api` 和 `litellm_settings.enable_preview_features`。消费明细可包含请求及响应正文。`MAX_STRING_LENGTH_PROMPT_IN_DB` 限制落库的正文字符串长度，示例为 100000。控制数据库访问范围及保留周期。
 
-- 消费明细包含请求/响应正文，需限制数据库访问权限并配置保留周期。
-  `.env` 中的 `MAX_STRING_LENGTH_PROMPT_IN_DB` 控制正文字符串截断长度，示例值为 100000。
-- 请求头转发会将 `X-User-Account`、`X-Cookie`、`X-ACCESS-JWT` 等字段发送给上游，
-  只允许接入有权接收这些凭据的可信模型服务，并限制上游日志访问。
-
-`user_header_mappings` 将账号映射为 Customer/EndUser；同时配置同名的 `user_header_name`，
-供原生旧式用户字段读取路径使用。JWT 用户身份仍以签名中的 `sub` 为准，账号头必须与其一致；
-这些配置不代替 JWT 校验或 Team 授权。
+转发给上游的请求头可包含 `X-User-Account`、`X-Cookie`、`X-ACCESS-JWT`。上游须有权接收这些数据，并受日志访问控制。`user_header_mappings` 把账号映射为 Customer/EndUser，`user_header_name` 为旧式读取路径提供同一字段。JWT 用户身份由签名中的 `sub` 决定，Team 授权仍由 LiteLLM 执行。
 
 ## 日志与长期运行
 
-### 程序日志：输出位置与轮转
+### 程序日志
 
-两种启动方式共用 `logging.json`。Uvicorn 的启动及自定义 Hook 日志包含完整日期、时间、
-时区偏移、级别、日志名和进程号；时间使用运行环境的本地时区，Docker 容器通常为 UTC。
-LiteLLM 原生日志由 `litellm_settings.json_logs: true` 配置为 JSON，
-`litellm_settings.set_verbose: false` 关闭详细调试输出。
+两种部署共用 `logging.json`。Uvicorn 的启动日志和 Hook 日志包含日期、时间、时区偏移、级别、日志名和进程号。时间采用运行环境的本地时区，Docker 容器通常为 UTC。
 
-默认开启 Uvicorn 逐请求访问日志，记录请求方法、路径和 HTTP 状态；root 与自定义 Hook
-的日志级别均为 INFO，保留正常运行信息、校验告警和运行异常，默认不输出 DEBUG。
-LiteLLM 原生日志名为 `LiteLLM`、`LiteLLM Router`、`LiteLLM Proxy`，默认继承 root 的
-INFO 级别；小写 `litellm` 配置用于自定义 Hook，不控制这些原生日志。
-每个 worker 还会记录一条 Hook 与数据库池配置摘要；显式初始化记录迁移及 Hook 初始化阶段。
-自定义诊断不输出连接串、凭据或请求正文，按错误码和请求 ID 定位，见[统一错误码](hooks/ERRORS.md)。
+Uvicorn 默认记录每个请求的方法、路径和状态码。root 和 Hook 默认使用 INFO。LiteLLM 原生 `LiteLLM`、`LiteLLM Router`、`LiteLLM Proxy` 日志继承 root，启用 `litellm_settings.json_logs` 并关闭 `set_verbose`。小写 `litellm` 配置只管自定义 Hook。每个 worker 还会记录 Hook 与数据库池摘要，显式初始化会记录迁移与 Hook 初始化阶段。
 
-| 运行方式 | 日志去向 | 保留与轮转 |
+| 运行方式 | 日志去向及轮转 |
+| --- | --- |
+| 直接运行 `python start.py` | 标准输出和标准错误，通常显示在终端。 |
+| Linux `bash start.sh` | 前台和后台都[自动轮转](native/README.md#按大小轮转到文件)，默认每个新文件最多 100 MiB，共保留 5 个文件。 |
+| systemd | `journalctl -u litellm` 查询，由 journal 管理轮转和容量。 |
+| Docker Compose | 容器标准输出和标准错误，`json-file` 驱动单文件最多 10 MB，最多 3 个文件。已有容器重建后应用配置。 |
+
+Python 启动方式更新部署文件后重启即可应用日志配置。见[原生日志说明](native/README.md#python-直接启动时的日志)。自定义诊断通过[错误码和请求 ID](hooks/ERRORS.md)定位，省略凭据、连接串和请求正文。
+
+### 消费明细与失败记录
+
+| `general_settings` 参数 | 默认值 | 作用 |
 | --- | --- | --- |
-| Python 直接启动 | 标准输出/标准错误，通常显示在终端 | 程序不自行创建日志文件；仅终端输出时无需文件轮转 |
-| Python 配合 `nohup`、重定向或 `tee` | 启动命令指定的文件，也可能是默认 `nohup.out` | 外部文件须由部署环境配置轮转和保留上限，本服务不会自动管理 |
-| systemd | journal，使用 `journalctl -u litellm` 查看 | 由 journal 管理轮转和容量，长期部署需核对主机 journald 配额 |
-| Docker Compose | 容器标准输出/标准错误 | 每个容器使用 `json-file`，单文件最多 10 MB，最多保留 3 个文件；已有容器需重新创建才能应用 |
+| `disable_spend_logs` | false | 启用消费明细落库。 |
+| `disable_error_logs` | false | 启用失败请求落库。 |
+| `maximum_spend_logs_retention_period` | 30d | 消费记录保留期。 |
+| `maximum_spend_logs_retention_interval` | 1d | 消费记录清理间隔。 |
 
-直接用 Python 启动时，更新部署文件并重启进程即可应用日志配置，详见
-[native 日志说明](native/README.md#python-直接启动时的日志)。不要将长期输出保存到没有轮转的文件。
+清理覆盖 `LiteLLM_SpendLogs` 及关联工具索引。`LiteLLM_ErrorLogs` 需要独立的数据库维护任务。修改保留配置后重启服务，首次清理通常在启动约 24 小时后执行，积压可能需分多轮清理。PostgreSQL 可将释放的空间继续用于写入。
 
-### 数据库记录：消费明细与失败请求
-
-数据库中的请求记录与上述程序日志分别管理。以下参数属于 `general_settings`：
-
-| 参数 | 默认值 | 含义 |
-| --- | --- | --- |
-| `disable_spend_logs` | false | 开启原生消费记录落库 |
-| `disable_error_logs` | false | 开启原生失败请求记录落库，不控制程序日志输出 |
-| `maximum_spend_logs_retention_period` | 30d | 保留最近 30 天的消费日志，过期记录分批删除 |
-| `maximum_spend_logs_retention_interval` | 1d | 每 24 小时清理一次消费日志，不是固定在午夜执行 |
-
-消费清理覆盖 `LiteLLM_SpendLogs` 及其关联工具索引，**不清理 `LiteLLM_ErrorLogs`**；
-错误日志表需单独配置数据库维护任务。修改保留配置后重启服务；首次清理通常在启动约
-24 小时后执行，积压记录可能需要多轮清理。删除记录后，PostgreSQL 通常保留空间供后续写入复用，
-不保证磁盘文件立即缩小。
-
-批量写入会让消费及失败记录延迟显示，异常退出时尚未落库的数据存在丢失风险。
-请求头 Hook 在进入 LiteLLM 前拒绝的请求不生成原生消费记录，应查程序日志中的错误码和请求 ID；
-开启错误落库不等于覆盖所有入口拒绝或数据库故障。
-
-## 旧版客户端只兼容 30 天
-
-仅在仍需保留旧客户端调用时执行本节。
-
-### 1. 更换管理密钥并准备 legacy Team
-
-若历史客户端使用的固定值也是当前 `LITELLM_MASTER_KEY`，必须先生成新 master key、修改
-`.env` 并重启服务，同时[保留原加密盐](#密钥与模型配置)。绝不能直接把 master key 当 legacy Key，
-否则它仍拥有管理权限。旧值也不能是三段 base64url 的 JWT 外形或等于 `access-jwt-auth`，
-这些凭证保留给 JWT 认证，避免歧义。
-
-在网页创建独立的 legacy Team，设置模型列表和限额，metadata 设置 `{"legacy_clients": true}`。
-下面的登记脚本不会创建或更新 Team 和成员。
-
-### 2. 一次性登记旧 Key
-
-在部署根目录执行，以下为 PowerShell 示例：
-
-```powershell
-$env:LITELLM_MASTER_KEY = '<new-server-master-key>'
-$env:LITELLM_LEGACY_KEY = '<exact-old-client-key>'
-python -m hooks.jwt_auth.legacy_key --team-id '<legacy-team-id>' --base-url http://127.0.0.1:9108
-Remove-Item Env:LITELLM_LEGACY_KEY
-```
-
-脚本把旧值登记为 alias 为 `legacy-client` 的**唯一 legacy Virtual Key**，并强制：
-
-- `allowed_routes=["llm_api_routes", "/models", "/v1/models"]`，只开放推理与客户端模型发现。
-- 只继承 legacy Team 的模型列表。
-- `duration=30d`。
-
-第一次补迁移一个原先无过期时间的同 alias Key 时，脚本会加上 30 天期限；之后重复运行
-不会延长已有期限。已经过期或过期时间超过迁移窗口时，脚本直接拒绝。
-
-旧 Key 若短于 16 字符，可在迁移时把 `MINIMUM_CUSTOM_KEY_LENGTH` 临时降到旧值长度，
-完成后立刻恢复为 16 并重启。该设置不会改变现有 Key。
-
-### 3. 到期后清理
-
-30 天后 LiteLLM 会自动拒绝过期 Key。确认旧版流量结束后再删除记录：
-
-```powershell
-$body = @{ key_aliases = @('legacy-client') } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9108/key/delete `
-  -Headers @{ Authorization = "Bearer $env:LITELLM_MASTER_KEY" } `
-  -ContentType 'application/json' -Body $body
-```
-
-删除旧 Key 不影响 JWT 和管理功能，无需重启服务。
+批量写入可能延迟消费明细和失败记录的显示，异常退出可能丢失未落库批次。请求头 Hook 在进入 LiteLLM 前拒绝的请求，按应用日志中的错误码及请求 ID 排查。
 
 ## 用户活动记录
 
-### 上报流程
+新版客户端可用同一短期 JWT 调用 `POST /user/activity`。服务端先执行 JWT 和受管 Team 校验，正文 `user_id` 必须等于 JWT 的 `sub`。存储阶段锁定已有 `LiteLLM_UserTable` 行，事务内合并 `metadata.user_activity` 并保留其他 metadata。活动存储本身只更新已有用户，找不到记录返回 404。前置 JWT 认证仍执行已有的自动开户及默认入组逻辑。活动不改变模型权限。消费记录仍以原生 `end_user_id` 和 Customer 映射归属，管理页面可按 EndUser 筛选。
 
-客户端使用同一短期 JWT 调用 `POST /user/activity`。服务端保留现有 JWT 与受管 Team 校验，并要求正文 `user_id` 等于签名中的 `sub`。
-活动存储只锁定已存在的 `LiteLLM_UserTable` 行，合并 `metadata.user_activity` 并保留其他 metadata；缺用户返回 404，不创建用户、不修改角色或 Team、不开通管理 API。
-这些约束指活动存储阶段；之前的共享 JWT 认证仍按既有配置处理自动开户和默认入组。404 仅表示认证完成后活动存储未找到 User，认证或 Team 授权失败仍返回原有错误。
-旧 `/customer/activity` 及旧共享活动令牌不再支持。允许先更新客户端、过几天再更新服务端；客户端将接口或字段尚不支持视为可选上报延后，不回退旧接口，也不影响登录、模型目录或聊天。
+### 请求格式与存储
 
-原生请求中的 `end_user_id` 和 Customer 账号映射保持不变，继续供消费记录及网页 EndUser 筛选使用；User 活动与 EndUser 消费归属是两条独立路径。
-
-请求正文示例：
+请求顶层包含四个字段 `event_id`（UUID）、`user_id`、`event_type`、`metadata`。`event_type` 接受 `[a-z][a-z0-9._-]{0,63}`。`usage.snapshot` 用于当前客户端的用量快照，既有 `startup`、`heartbeat`、`login` 仍可上报。`loginTime`、`clientTime` 由客户端声明，活动统计用数据库接收时间。
 
 ```json
 {
@@ -358,45 +188,29 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:9108/key/delete `
   "event_type": "usage.snapshot",
   "metadata": {
     "userName": "Example User",
-    "loginTime": "2026-09-22T09:00:00Z",
-    "productName": "Example",
-    "version": "1",
-    "clientTime": "2026-09-22T10:00:00Z"
+    "clientTime": "2026-11-05T10:00:00Z"
   }
 }
 ```
 
-客户端启动就绪至少 15 分钟后择空闲采集：已有 Gateway 连接、没有已知活动运行且系统至少 60 秒无输入。每个客户端数据目录按北京时间每日最多 3 个报告窗口，间隔至少 6 小时；窗口在 Main KV 预留，准备失败、无变化与网络失败也消耗机会，重启/换账号不重置。每窗口至多一次原生统计查询和一次 HTTP 请求，无分钟级补试、无退出网络等待。400/404/405/413/415/422/501 或未确认的成功响应至少冷却 24 小时，其他失败等待下一合格窗口。
-每个新窗口使用新事件 ID 和最新累计快照，不排队补发过期快照；同一个 ID 的正文不变。发送前重新取得当前 JWT。只有有界读取到成功响应 `{"ok":true}` 才保存成功指纹；动态时间不参与变化判断，同一快照 24 小时内不重复发送。重定向禁止，错误正文不进入日志。服务端保留最近 256 个 ID 去重及最近 90 个有活动的 UTC 接收日期；原有 startup 接收计数不代表客户端真实启动次数。
-数据库时间用于活动统计，客户端 loginTime 仅为声明值。正文最多 8 KiB，不接收 Cookie 或登录凭据。
-开发环境 API Key 模式仅验证模型，不上报活动。
+请求正文上限为 8 KiB。`metadata` 是 JSON 对象，支持嵌套对象、数组、字符串、布尔、null 和有限数值。根深度为 0，最大 6 层、256 个节点、128 个对象键，单键最多 128 字符，单字符串最多 2048 字符。拒绝额外顶层字段、任意层级的明确凭据字段、畸形 Unicode、U+0000 及超界结构，返回受控 400/413。
 
-### 数据库要求与查询
-
-`LITELLM_ACTIVITY_DATABASE_URL` 是 asyncpg 使用的 PostgreSQL URI，必须与模型数据库一致，
-不能带 Prisma 专有的 `schema`、`connection_limit`、`pool_timeout` 等参数；默认 schema 为 public。
-活动使用原生 `LiteLLM_UserTable.metadata`，不增加列。运行账号需要 User 表的 SELECT 和 metadata UPDATE 权限，不需要通过活动接口 INSERT 用户。
-行锁与事务保护并发合并；缺失或类型不正确的原生 metadata 应先处理原生 schema，不能给 EndUser 增列代替。
-
-可查询：
+`LITELLM_ACTIVITY_DATABASE_URL` 使用 asyncpg 的 PostgreSQL URI，指向模型数据库，省略 Prisma 专用的 `schema`、`connection_limit`、`pool_timeout`。默认 schema 为 public。运行账号需要对 User 表执行 SELECT 及 metadata UPDATE，活动存储无需额外列或 INSERT 权限。表结构或原生 metadata 类型异常时，先处理原生 schema。
 
 ```sql
 SELECT user_id, user_alias, metadata->'user_activity' AS activity
 FROM public."LiteLLM_UserTable";
 ```
 
-### 活动与模型用量的边界
+服务端保存最近 256 个事件 ID 用于去重，并保留最近 90 个有活动的 UTC 接收日期。`latest_event_type` 保存最近事件类型。`startup`、`login` 按既有规则处理专属计数，接收次数不能当作设备真实启动次数。其他自定义事件及数值作为快照保存。
 
-协议保持四个顶层字段 `event_id`（UUID）、`user_id`（匹配 JWT）、`event_type`、`metadata`，不接受其他顶层字段。
-`event_type` 接受 `[a-z][a-z0-9._-]{0,63}`，例如 `usage.snapshot`、`session.summary`。已有 startup、heartbeat、login 继续有效；客户端发送 `usage.snapshot`，loginTime 是声明的登录资料。
+### 客户端采集与发送
 
-未来字段统一放在 `metadata` 中，不必为每个指标修改服务端白名单。它必须是 JSON 对象，支持嵌套对象、数组、字符串、布尔、null 和有限数值。
-整个请求最多 8 KiB；metadata 根深度为 0、最大深度 6、最多 256 个节点、128 个对象键，单键最多 128 字符、单字符串最多 2048 字符。
-任意层级的明确凭据字段（如 Cookie、Authorization、mtoken、api_key、accessToken、privateKey）会被拒绝，NaN/Infinity、无效 Unicode、JSONB 不支持的 U+0000 或超限结构返回受控 400/413。
+应用启动就绪至少 15 分钟后择空闲采集。此时需要已有 Gateway 连接、没有已知活动运行，系统至少 60 秒无输入。每个客户端数据目录按北京时间每天最多 3 个窗口，间隔至少 6 小时。窗口在 Main KV 预留，准备失败、快照无变化或网络失败均消耗机会。应用重启和切换账号保留窗口状态。
 
-客户端通过单次 `sessions.usage` 读取最近 7 个北京时间日期的本机每日活跃原生会话数与已记录输入/输出/总 Token，所有模型统一统计，不拆分本机登录账号。`costDaily` 和全部 creator 的日期 cohort 已由原生聚合，客户端只提取有界数字，不读正文或逐会话明细。原生缓存可能后台刷新；客户端不轮询等待完整，缺失统计跳过，有效空统计才报零。会话数包含子任务等原生实例，不是当天新建产品聊天数；同一实例同日只计一次，跨日分别计数。
+每个窗口最多一次 `sessions.usage` 查询和一次 HTTP 请求。查询读取最近 7 个北京时间日期的本机活跃原生会话数及已记录输入、输出和总 Token，通过原生的 `costDaily` 和各 creator 的日期 cohort 取得聚合数据。统计覆盖所有模型并包含子任务等原生实例，按实例及日期去重，范围是当前数据目录。客户端只取有界数字。缺少统计时跳过，确认空统计时上报零。缓存可能在后台刷新，客户端无需轮询。
 
-当前 metadata 中的用量形状如下（daily 最多 7 条）：
+快照保存到 `UserTable.metadata.user_activity.metadata`。`usage` 示例中的 `daily` 最多 7 条。
 
 ```json
 {
@@ -412,51 +226,27 @@ FROM public."LiteLLM_UserTable";
 }
 ```
 
-这些值仅作为客户端提供的最新快照，写入 `UserTable.metadata.user_activity.metadata`，事件类型记在 `latest_event_type`。
-自定义事件和数值不自动累计、不反写原生消费或权限；只有 startup/login 执行已有的专属聚合。
-此接口不是长期每日历史账本或多设备用量聚合服务；保存最后一次客户端近 7 天快照。已记录 Token 不保证模型提供了所有调用用量，不估算缺失值，也不进入原生账单。内置服务消费仍可查询原生 DailyUserSpend。
+发送前获取当前 JWT。新窗口生成新事件 ID 并采集新快照，同一个 ID 的正文固定。客户端禁止重定向，收到有界读取的 `{"ok":true}` 才保存成功指纹。相同快照 24 小时内跳过发送，动态时间不参与指纹计算。400/404/405/413/415/422/501 或未确认的成功响应至少冷却 24 小时，其他故障等待下一合格窗口。客户端只记录受控错误，退出时取消请求。
+
+保存结果是最后一次客户端快照，供活动查看。原生消费由 LiteLLM 单独统计，内置模型可查 DailyUserSpend。客户端只上报已记录的 Token，缺失值不会被估算，也不会进入原生账单。
 
 ### 分批升级与失败隔离
 
-活动接口是可选旁路。客户端的上报 Promise 不向调用者抛出错误，登录和启动不等待网络上报，也不因上报错误修改模型认证、Team 或 EndUser 归属。
-旧服务仍可能返回 HTTP 404、400 或其他错误状态，这是服务端未更新时的真实响应；新版客户端静默延后并仅记录受控信息，不弹出活动错误、不清除 JWT、不改用旧共享 Key。
-服务更新后，后续合格窗口会重新探测并恢复上报，无须再次发布客户端；应用重启保留配额和冷却，不绕过等待。
-不持久排队未确认事件，不承诺跨重启或停服期间的完整历史补报。原生用量留在 OpenClaw，下个窗口重新采样；退出只取消请求。未来添加字段只需扩展 metadata；`getMetadata` 同步回调只提供小对象，异步统计使用可取消的 `collectMetadata`，失败均不影响主流程。
+活动上报是可选流程，登录、模型目录和聊天可继续运行。旧 `/customer/activity` 和旧共享活动令牌已退役。客户端可先升级，遇到旧服务不支持接口或字段时按冷却规则延后，待服务更新后在下一个合格窗口再探测。客户端不持久排队或跨重启补发旧快照，退出时无需等待网络。开发环境 API Key 模式只验证模型调用。
 
 ## 开发与验证
 
-### 注册更多 Hook
+### Hook 开发
 
-每种 Hook 位于独立的 `hooks/` 子目录，根目录 `register.py` 统一注册，`start.py` 负责启动和初始化。
-新增 `hooks/<名称>/` → 在 `register.py` 注册 → 用 `LITELLM_HOOKS` 启用。
-默认开启 `activity`；空值关闭可选 Hook，不影响强制 JWT 认证和模型请求头校验。
-目录职责、可运行示例与测试要求见 [Hook 开发指南](hooks/README.md)。
+`register.py` 集中注册 `hooks/` 下的 Hook，`start.py` 负责启动和初始化。通过 `LITELLM_HOOKS` 启用可选 Hook，模板默认开启 `activity`。空值关闭可选 Hook，JWT 认证与模型请求头校验始终启用。开发与测试入口见 [Hook 指南](hooks/README.md)。
 
-`hooks/jwt_auth/dispatch.py` 在启动时连接 LiteLLM 1.99.1 的认证回调入口，
-普通 Key 返回原生认证流程，JWT 异常不回退。该适配固定支持此版本，升级前须验证。
+`hooks/jwt_auth/dispatch.py` 使用当前锁定 LiteLLM 版本的原生认证回调入口处理 JWT 和普通 Key。LiteLLM 版本升级前须重新验证回调与授权行为。
 
-### 测试与上线验证
+### 上线验证
 
-在安装锁定 LiteLLM 版本及测试依赖的 Python 环境中，从 `deploy/litellm` 运行：
+在安装锁定依赖的 Python 环境中，从 `deploy/litellm` 执行 `python -m pytest -q tests`。真实 SQL 测试使用 `LITELLM_TEST_DATABASE_URL` 指向测试数据库，通过临时表验证，缺少该设置时跳过。生产登录、数据库升级及千级并发需要在预发布环境验证。
 
-```sh
-python -m pytest -q tests
-```
-
-上线前至少验证：
-
-- 同一 Team 只能看到自己的模型；跨 Team 模型返回 403。
-- blocked、预算及 RPM/TPM 限制生效。
-- 篡改签名、issuer、audience、`sub` 或账号 header 均返回 401/403。
-- 带无效 JWT 的请求不回退 legacy；旧 Key 到期后返回 401。
-- 程序诊断中不出现 JWT、Cookie、Authorization 或 master key 明文；上游转发与正文落库范围按[配置说明](#正文存储与请求头转发)单独核对。
-
-真实 SQL 测试通过 `LITELLM_TEST_DATABASE_URL` 连接测试数据库并使用临时表，未配置时跳过。
-千级并发、生产登录服务及数据库升级需在预发布环境验证。
-
-### 参考资料
-
-- LiteLLM [Custom Authentication](https://docs.litellm.ai/docs/proxy/custom_auth)
-- LiteLLM [Virtual Keys](https://docs.litellm.ai/docs/proxy/virtual_keys)
-- LiteLLM [Team Budgets](https://docs.litellm.ai/docs/proxy/team_budgets)
-- LiteLLM [Model Access](https://docs.litellm.ai/docs/proxy/model_access)
+- 用 JWT 验证受管 Team 的模型列表、模型调用、跨组模型拒绝、blocked、预算及 RPM/TPM。
+- 验证签名、issuer、audience、sub 或账号请求头错误被拒绝，带有无效 JWT 的请求不会回退到普通 Key。
+- 如果签发了 [Virtual Key](#按需签发-virtual-key)，用它验证模型范围和额度，确认到期或封禁后新的推理请求被拒绝。
+- 按请求 ID 关联认证失败，核对自定义诊断未记录 JWT、Cookie、Authorization 或 Master Key 明文。上游转发与正文落库范围见[正文存储与请求头转发](#正文存储与请求头转发)。

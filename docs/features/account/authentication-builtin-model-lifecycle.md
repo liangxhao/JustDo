@@ -303,9 +303,9 @@ MCP、语音、视频、浏览器和执行权限沿用已发布配置。自定�
 
 仓库内参考 LiteLLM JWT Hook 验证非对称签名、kid、issuer/audience、时间与账号，解析 internal user 和唯一非 legacy jwt_managed Team，再进入公共模型、blocked、预算和 RPM/TPM 检查。该 Hook 的 kid 策略与当前内网签发形态不同；内网服务应使用其实际配置的可信验签密钥，客户端允许缺少 kid 不会替代服务端验签。JWT 轮换不会重新创建 Team 或每用户 Virtual Key。
 
-认证 dispatch 将 JWT 与普通 Key/管理会话分开，JWT 失败不得回退到旧 Key。多 worker 用量协调与权限缓存传播属于部署范围，不能承诺权限变更瞬时生效。
+认证 dispatch 分别处理 JWT、普通 Key 和管理会话。JWT 校验失败会直接拒绝请求。多 worker 用量协调与权限缓存传播属于部署范围，不能承诺权限变更瞬时生效。
 
-旧客户端限时 legacy Key 是独立服务端兼容机制，不是新版客户端凭据。部署前若旧值仍为 master key，先旋转 master；兼容期限不自动延长。操作步骤见 [LiteLLM 部署](../../../deploy/litellm/README.md)。
+内置模型客户端使用 JWT。其他调用方需要 API Key 时，由管理员[按需签发 Virtual Key](../../../deploy/litellm/README.md#按需签发-virtual-key)。
 
 ## 8. 活动上报不是认证
 

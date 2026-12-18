@@ -182,7 +182,7 @@ docker compose up -d --no-deps --force-recreate litellm
 | --- | --- |
 | `DATABASE_URL` | 继续指向原 LiteLLM 数据库；执行原生迁移的账号需有相应建表和改表权限 |
 | `LITELLM_ACTIVITY_DATABASE_URL` | 与上项指向同一数据库，默认 schema 为 `public`；不能带 Prisma 专用的 `schema`、`connection_limit`、`pool_timeout` 等参数 |
-| `LITELLM_MASTER_KEY`、`LITELLM_SALT_KEY` | 保留稳定加密盐；master key 只用于服务端管理，不分发给客户端 |
+| `LITELLM_MASTER_KEY`、`LITELLM_SALT_KEY` | 保留稳定加密盐。Master Key 留在服务端，它既能调用管理 API，也能以管理员身份调用模型。 |
 | `UI_USERNAME`、`UI_PASSWORD` | 补齐管理页面登录配置 |
 | Redis 配置 | 保留实际连接信息；native 需要地址、端口和密码，Docker 核对密码 |
 | `LITELLM_JWT_ISSUER`、`LITELLM_JWT_AUDIENCE`、`LITELLM_JWT_JWKS_URL` | 填真实签发方参数和可访问的 JWKS 地址，与客户端换证服务一致 |
@@ -425,16 +425,6 @@ Customer/EndUser 继续作为原生消费归属和网页筛选维度；存在 En
 
 分组和成员调整优先使用网页管理，等待授权缓存传播后再验证。
 
-## 旧客户端兼容需要单独处理
-
-只有仍需保留旧客户端调用时才执行此项，普通代码更新无需重新登记旧 Key。
-`upgrade.py` 和 `init` 都不会创建 legacy Team，不会登记旧 Key，也不会延长它的期限。
-
-按[旧版客户端兼容步骤](README.md#旧版客户端只兼容-30-天)完成：若旧共享值仍是 master key，
-先保留加密盐并更换服务端 master key；手动创建独立 legacy Team、设置模型和
-`{"legacy_clients": true}`，再运行一次登记脚本。重复登记不会续期，不能在每次重启时重新开始 30 天窗口。
-旧 `/customer/activity` 和旧共享活动令牌不再支持，活动客户端须配套更新为 `/user/activity`。旧模型 Key 兼容与活动接口分别管理。
-
 ## 开放客户端前验证
 
 1. 检查 `/health/liveliness` 可达、`/ui` 可登录。健康检查成功只代表进程可用，不能代替以下授权验证。
@@ -451,7 +441,7 @@ Customer/EndUser 继续作为原生消费归属和网页筛选维度；存在 En
    ```
 
    将账号替换为测试账号；活动摘要位于 User metadata；EndUser 消费筛选和原有 JWT/Team 授权保持不变。
-5. 仍需旧客户端时，验证旧 Key 可调用且保持原到期时间；检查日志中没有凭据明文。
+5. 如果配置了 [Virtual Key](README.md#按需签发-virtual-key)，验证保留的凭证仍受原有模型权限和有效期限制。在管理页面封禁已停用的凭证。检查日志中没有凭据明文。
 
 | 现象 | 优先检查 |
 | --- | --- |
