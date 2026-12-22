@@ -46,7 +46,7 @@ export async function offerRepairAfterStartupFailure(
       detail,
       buttons: [messages.enter, messages.close],
       cancelId: 1,
-      defaultId: 0,
+      defaultId: 1,
       noLink: true,
     });
     if (response !== 0) return false;

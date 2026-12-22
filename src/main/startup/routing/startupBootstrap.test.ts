@@ -105,6 +105,7 @@ function fixture() {
     registerLocalFileScheme: vi.fn(), registerContentSecurityPolicy: vi.fn(),
     bindOpenClawGatewayPortProxyBypass: vi.fn(),
     applySystemProxyPreference: async () => { calls.push('proxy'); },
+    getLoginService: () => ({ prepareMtokenExpiryAtStartup: vi.fn().mockResolvedValue(undefined) }),
     shortcutService: { initialize: () => { calls.push('shortcuts'); } },
     createStartupBootstrapWindow: () => ({ window: {} }),
     startupWindowHandoff: { setBootstrap: vi.fn(), showBootstrap: vi.fn() },

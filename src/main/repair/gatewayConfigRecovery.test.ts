@@ -55,6 +55,7 @@ test('rechecks the selected file on confirmation and the original source after h
   });
   const recovery = createGatewayConfigRecovery({
     dataRoot, controlRoot, runtimeRoot: 'runtime', available: () => true,
+    getWriteBlocker: () => undefined,
     selectFile: async () => selected, openFile: async () => true, enterMaintenance,
   });
   const inspected = await recovery.selectGatewayConfig();
@@ -83,6 +84,7 @@ test('rejects a native backup changed after preview', async () => {
   const enterMaintenance = vi.fn(async () => true);
   const recovery = createGatewayConfigRecovery({
     dataRoot, controlRoot, runtimeRoot: 'runtime', available: () => true,
+    getWriteBlocker: () => undefined,
     selectFile: async () => undefined, openFile: async () => true, enterMaintenance,
   });
   vi.mocked(inspectGatewayConfigRecovery).mockResolvedValue({
@@ -97,4 +99,23 @@ test('rejects a native backup changed after preview', async () => {
 
   expect(await recovery.applyGatewayConfig(option!.planId)).toBe(false);
   expect(enterMaintenance).not.toHaveBeenCalled();
+});
+
+test('shows the startup blocker instead of offering recovery that cannot be applied', async () => {
+  vi.mocked(inspectGatewayConfigRecovery).mockResolvedValue({
+    candidate: {
+      filename, source: fs.readFileSync(filename), replacement: Buffer.from('{}'),
+      code: RepairFindingCode.ConfigRestoreBackup, fingerprint: 'f'.repeat(64),
+    },
+  });
+  const recovery = createGatewayConfigRecovery({
+    dataRoot, controlRoot, runtimeRoot: 'runtime', available: () => true,
+    getWriteBlocker: () => RepairFindingCode.StartupStatePending,
+    selectFile: async () => undefined, openFile: async () => true, enterMaintenance: vi.fn(),
+  });
+
+  expect(await recovery.inspectGatewayConfig()).toEqual({
+    finding: RepairFindingCode.StartupStatePending,
+    canOpenConfig: true,
+  });
 });

@@ -1,13 +1,17 @@
 const en = {
   repairModeTitle: 'Troubleshooting',
   repairModeMaintenanceTitle: 'Repair mode',
+  repairModeHomeTitle: 'The app is closed',
+  repairModeHomeDescription: 'Open the app normally or run diagnostics to check for problems.',
   repairModeSearchTerms: 'repair diagnose diagnosis startup failure fix',
-  repairModeSettingsDescription: 'Check AI settings, app data, and the local runtime.',
-  repairModeBegin: 'Start diagnostics',
+  repairModeBegin: 'Run diagnostics',
   repairModeClose: 'Close',
   repairModePreparing: 'Starting diagnostics',
   repairModeScanning: 'Checking for problems',
-  repairModeNoFindings: 'No problems found',
+  repairModeNoFindings: 'No issues found in the checks performed',
+  repairModeScanScope: 'These checks cover AI settings, the app database, and required runtime files.',
+  repairModeOfflineScanScope:
+    'These checks cover AI settings, the app database, and required runtime files. Open the app to check whether the AI engine starts.',
   repairModeFindings: 'Problems found',
   repairModeFindingsDescription: '{automatic} of {total} can be repaired automatically.',
   repairModeReportAvailable: 'Copy the diagnostic report if you need help.',
@@ -86,6 +90,9 @@ const en = {
   repairFinding_productDatabaseCorrupt_title: 'App data could not pass its integrity check',
   repairFinding_productDatabaseCorrupt_description:
     'Some records may be inaccessible. Use the diagnostic report when asking support about recovery.',
+  repairFinding_productDatabaseMissing_title: 'The app database is missing',
+  repairFinding_productDatabaseMissing_description:
+    'This profile had already been initialized. Keep any existing backups and share the diagnostic report with support.',
   repairFinding_productDatabaseBusy_title: 'App data is in use',
   repairFinding_productDatabaseBusy_description:
     'Wait for the app or other software using the data to close, then run diagnostics again.',
@@ -101,6 +108,15 @@ const en = {
   repairFinding_profileUnavailable_title: 'The active data folder could not be confirmed',
   repairFinding_profileUnavailable_description:
     'Use the diagnostic report to help support find the right data folder.',
+  repairFinding_profileChanged_title: 'The active data folder changed',
+  repairFinding_profileChanged_description:
+    'The current data folder differs from the one originally checked. Run diagnostics again from the application.',
+  repairFinding_startupStatePending_title: 'Startup preparation is incomplete',
+  repairFinding_startupStatePending_description:
+    'Open the app to resume startup. Run diagnostics again after startup preparation finishes.',
+  repairFinding_recoveryRecordUnavailable_title: 'The startup or repair record could not be verified',
+  repairFinding_recoveryRecordUnavailable_description:
+    'Keep the data and any restore points. Share the diagnostic report with support.',
   repairFinding_retirementUnconfirmed_title: 'A background process may still be running',
   repairFinding_retirementUnconfirmed_description:
     'Repair can continue after the app and its background processes have closed.',
@@ -110,6 +126,9 @@ const en = {
   repairFinding_repairInterrupted_title: 'An earlier repair was interrupted',
   repairFinding_repairInterrupted_description:
     'Keep the data and restore point available for support to check the interrupted repair.',
+  repairFinding_configurationChangedSinceRepair_title: 'The engine configuration changed after repair was interrupted',
+  repairFinding_configurationChangedSinceRepair_description:
+    'Keep the current configuration and its restore point. Share the diagnostic report with support.',
   repairFinding_repairFailed_title: 'The repair could not finish',
   repairFinding_repairFailed_description:
     'Copy the diagnostic report if you need help with the remaining problem.',
@@ -121,13 +140,16 @@ const en = {
 const zh: Record<keyof typeof en, string> = {
   repairModeTitle: '故障排查',
   repairModeMaintenanceTitle: '修复模式',
+  repairModeHomeTitle: '应用尚未打开',
+  repairModeHomeDescription: '可以直接打开应用，也可以运行诊断检查问题。',
   repairModeSearchTerms: '诊断 修复 故障 启动失败 一键修复',
-  repairModeSettingsDescription: '检查 AI 设置、应用数据和本机运行组件。',
-  repairModeBegin: '开始诊断',
+  repairModeBegin: '运行诊断',
   repairModeClose: '关闭',
   repairModePreparing: '正在启动诊断',
   repairModeScanning: '正在扫描诊断',
-  repairModeNoFindings: '本次检查未发现异常',
+  repairModeNoFindings: '已检查的项目未发现异常',
+  repairModeScanScope: '本次检查涵盖 AI 设置、应用数据库和必需的运行文件。',
+  repairModeOfflineScanScope: '本次检查涵盖 AI 设置、应用数据库和必需的运行文件。打开应用后可确认 AI 引擎能否启动。',
   repairModeFindings: '发现待处理的问题',
   repairModeFindingsDescription: '共 {total} 项，{automatic} 项可自动修复。',
   repairModeReportAvailable: '如需协助，可以复制诊断报告。',
@@ -195,6 +217,8 @@ const zh: Record<keyof typeof en, string> = {
   repairFinding_productIndexes_description: '部分列表可能无法加载，可以用原始记录重新构建索引。',
   repairFinding_productDatabaseCorrupt_title: '应用数据未通过完整性检查',
   repairFinding_productDatabaseCorrupt_description: '部分记录可能暂时无法访问。可以复制诊断报告，联系技术支持协助恢复。',
+  repairFinding_productDatabaseMissing_title: '应用数据库缺失',
+  repairFinding_productDatabaseMissing_description: '此数据目录已完成过初始化。请保留现有备份，并将诊断报告交给技术支持。',
   repairFinding_productDatabaseBusy_title: '应用数据正被占用',
   repairFinding_productDatabaseBusy_description: '请等待应用或占用数据的其他程序关闭，再重新检查。',
   repairFinding_productDatabaseUnreadable_title: '暂时无法检查应用数据',
@@ -205,12 +229,20 @@ const zh: Record<keyof typeof en, string> = {
   repairFinding_gatewayFailed_description: '在引擎恢复前，聊天和其他 AI 功能可能暂时无法使用。',
   repairFinding_profileUnavailable_title: '无法确认当前数据目录',
   repairFinding_profileUnavailable_description: '可以复制诊断报告，请技术支持确认数据位置。',
+  repairFinding_profileChanged_title: '当前数据目录已变更',
+  repairFinding_profileChanged_description: '当前数据目录与最初检查的目录不一致。请从应用重新运行诊断。',
+  repairFinding_startupStatePending_title: '应用启动准备尚未完成',
+  repairFinding_startupStatePending_description: '请打开应用继续启动，等待启动准备完成后再运行诊断。',
+  repairFinding_recoveryRecordUnavailable_title: '无法核实启动或修复记录',
+  repairFinding_recoveryRecordUnavailable_description: '请保留数据和现有还原点，并将诊断报告交给技术支持。',
   repairFinding_retirementUnconfirmed_title: '后台进程可能仍在运行',
   repairFinding_retirementUnconfirmed_description: '应用和相关后台进程完全退出后，才能继续修复。',
   repairFinding_planChanged_title: '文件在检查后发生变化',
   repairFinding_planChanged_description: '请重新检查，查看最新的问题和修复方式。',
   repairFinding_repairInterrupted_title: '上次修复中断',
   repairFinding_repairInterrupted_description: '请保留数据和还原点，联系技术支持检查中断的修复。',
+  repairFinding_configurationChangedSinceRepair_title: '修复中断后，引擎配置已发生变化',
+  repairFinding_configurationChangedSinceRepair_description: '请保留当前配置和还原点，并将诊断报告交给技术支持。',
   repairFinding_repairFailed_title: '修复未能完成',
   repairFinding_repairFailed_description: '可以复制诊断报告，请技术支持协助处理。',
   repairFinding_checkUnavailable_title: '有项目未能完成检查',

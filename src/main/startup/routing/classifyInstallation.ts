@@ -29,6 +29,33 @@ function inspectProductDatabase(file: string): 'absent' | 'legacy' | 'current' {
   }
 }
 
+/** Inspect legacy index metadata and SQLite path presence without reading transcripts. */
+export function inspectStartupNativeHistory(state: string, readIndex: (file: string) => string) {
+  let jsonl = false;
+  let sqlite = false;
+  const agents = path.join(state, 'agents');
+  if (startupPathExists(agents)) {
+    for (const folder of [path.dirname(state), state, agents])
+      if (fs.lstatSync(folder).isSymbolicLink())
+        throw new Error('Linked native data requires manual recovery.');
+    for (const entry of fs.readdirSync(agents, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) throw new Error('Linked native data requires manual recovery.');
+      if (!entry.isDirectory()) continue;
+      const folder = path.join(agents, entry.name);
+      const index = path.join(folder, 'sessions', 'sessions.json');
+      if (startupPathExists(index)) {
+        const rows: unknown = JSON.parse(readIndex(index));
+        if (!rows || typeof rows !== 'object' || Array.isArray(rows))
+          throw new Error('Invalid legacy session index. Existing data has been preserved.');
+        jsonl ||= Object.keys(rows).length > 0;
+      }
+      // Only the active canonical native database counts, never archives/backups.
+      sqlite ||= startupPathExists(path.join(folder, 'agent', 'openclaw-agent.sqlite'));
+    }
+  }
+  return { jsonl, sqlite };
+}
+
 /** Read-only admission, before SqliteStore, config projection or Gateway may touch a profile. */
 export function classifyInstallation(userData: string, includeRecovery = true): StartupDecision {
   const journal = includeRecovery ? readStartupJournal(userData) : null;
@@ -48,28 +75,7 @@ export function classifyInstallation(userData: string, includeRecovery = true): 
   // legacy execution identities are archived, never admitted as user profiles.
   if (product === 'legacy') return { route: StartupRoute.Migration, journal: null };
   const state = path.join(userData, 'openclaw', 'state');
-  let jsonl = false;
-  let sqlite = false;
-  const agents = path.join(state, 'agents');
-  if (startupPathExists(agents)) {
-    for (const folder of [path.dirname(state), state, agents])
-      if (fs.lstatSync(folder).isSymbolicLink())
-        throw new Error('Linked native data requires manual recovery.');
-    for (const entry of fs.readdirSync(agents, { withFileTypes: true })) {
-      if (entry.isSymbolicLink()) throw new Error('Linked native data requires manual recovery.');
-      if (!entry.isDirectory()) continue;
-      const folder = path.join(agents, entry.name);
-      const index = path.join(folder, 'sessions', 'sessions.json');
-      if (startupPathExists(index)) {
-        const rows: unknown = JSON.parse(fs.readFileSync(index, 'utf8'));
-        if (!rows || typeof rows !== 'object' || Array.isArray(rows))
-          throw new Error('Invalid legacy session index. Existing data has been preserved.');
-        jsonl ||= Object.keys(rows).length > 0;
-      }
-      // Only the active canonical native database counts, never archives/backups.
-      sqlite ||= startupPathExists(path.join(folder, 'agent', 'openclaw-agent.sqlite'));
-    }
-  }
+  const { jsonl, sqlite } = inspectStartupNativeHistory(state, index => fs.readFileSync(index, 'utf8'));
   if (sqlite && jsonl)
     throw new Error(
       'Mixed native history formats require recovery. Existing data has been preserved.',

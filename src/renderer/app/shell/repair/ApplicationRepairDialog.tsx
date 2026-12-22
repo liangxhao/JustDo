@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 
 import { i18nService } from '@/services/i18n';
 
+import GatewayConfigRecovery from './GatewayConfigRecovery';
 import RepairModePanel from './RepairModePanel';
 
 function subscribe(listener: () => void): () => void {
@@ -22,6 +23,14 @@ export default function ApplicationRepairDialog({
 }) {
   const language = useSyncExternalStore(subscribe, getLanguage);
   return (
-    <RepairModePanel mode={RepairMode.Application} api={api} language={language} onClose={onClose} />
+    <RepairModePanel
+      mode={RepairMode.Application}
+      api={api}
+      language={language}
+      onClose={onClose}
+      renderGatewayConfigRecovery={onHandoffChange => (
+        <GatewayConfigRecovery onHandoffChange={onHandoffChange} />
+      )}
+    />
   );
 }

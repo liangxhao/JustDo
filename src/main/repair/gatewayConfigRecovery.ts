@@ -63,6 +63,7 @@ export function createGatewayConfigRecovery(deps: {
   controlRoot: string;
   runtimeRoot: string;
   available: () => boolean;
+  getWriteBlocker: () => RepairFindingCode | undefined;
   selectFile: () => Promise<string | undefined>;
   openFile: (filename: string) => Promise<boolean>;
   enterMaintenance: (plan: RepairHandoffPlan, stage?: (directory: string) => void) => Promise<boolean>;
@@ -96,6 +97,8 @@ export function createGatewayConfigRecovery(deps: {
     const result: GatewayConfigRecoveryInspection = { finding: inspection.finding, canOpenConfig: !!openableConfig() };
     const { candidate } = inspection;
     if (!candidate || !isGatewayConfigRecoveryCode(candidate.code) || !deps.available()) return result;
+    const blocker = deps.getWriteBlocker();
+    if (blocker) return { ...result, finding: blocker };
     const id = randomUUID();
     const selected = candidate.code === RepairFindingCode.ConfigRestoreBackup
       ? resolveNativeConfigBackupPath(dataRoot) : replacementFile;
@@ -135,7 +138,7 @@ export function createGatewayConfigRecovery(deps: {
       if (!pending || pending.id !== id) return false;
       const { code, sourceDigest, fingerprint, replacement } = pending;
       pending = undefined;
-      if (!deps.available() || hasInterruptedRepair(controlRoot) ||
+      if (!deps.available() || deps.getWriteBlocker() || hasInterruptedRepair(controlRoot) ||
           repairDigest(readRepairFile(filename, MAX_CONFIG_BYTES)) !== sourceDigest) return false;
       let stage: ((directory: string) => void) | undefined;
       if (replacement) {

@@ -15,6 +15,7 @@ import {
   beginRepairStartupVerification,
   ensureRepairControlRoot,
   findRepairControlRoot,
+  getAuthorizedRepairPlan,
   readRepairHandoff,
   REPAIR_MODE_SWITCH,
   retireRepairHandoff,
@@ -24,6 +25,7 @@ import { assertStorageProcessesRetiredSync } from './relocationProcessRetirement
 import {
   assertCanonicalDirectory,
   readRelocationJournal,
+  readStorageDirectoryIdentity,
   readStorageLocator,
   readStorageLocatorMetadata,
   readStorageRootIdentity,
@@ -110,15 +112,16 @@ async function openRepairIfRequested(
   }
   if (!process.argv.includes(REPAIR_MODE_SWITCH) && !hasInterruptedRepair(controlRoot)) {
     if (!request) return false;
-    if (request.plan === undefined) {
-      try {
+    try {
+      if (!request.plan || (dataRoot &&
+          !getAuthorizedRepairPlan(request, app.getVersion(), readStorageDirectoryIdentity(dataRoot)))) {
         // Normal startup still needs to register privileged protocols before Electron is ready.
         assertStorageProcessesRetiredSync(request.processes);
         retireRepairHandoff(controlRoot, request.id);
         return false;
-      } catch {
-        // Retain the diagnostic handoff until its writers and exact receipt can be retired.
       }
+    } catch {
+      // Retain the handoff until its authorization, writers and receipt can be checked.
     }
   }
 

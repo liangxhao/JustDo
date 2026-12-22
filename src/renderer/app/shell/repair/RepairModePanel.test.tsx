@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  GatewayConfigRecoveryKind,
   RepairFindingCode,
   RepairMode,
   RepairPhase,
@@ -10,19 +11,23 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import RepairDiagnosticsCard from '@/features/settings/repair/RepairDiagnosticsCard';
+import RepairDiagnosticsButton from '@/features/settings/repair/RepairDiagnosticsButton';
+import { appTranslations } from '@/services/i18n/appTranslations.mts';
 import { repairModeTranslations } from '@/services/i18n/repairModeTranslations';
 
+import ApplicationRepairDialog from './ApplicationRepairDialog';
 import RepairModeDialogHost from './RepairModeDialogHost';
 import RepairModePanel from './RepairModePanel';
 
 vi.mock('@/services/i18n', async () => {
+  const { appTranslations } = await import('@/services/i18n/appTranslations.mts');
   const { repairModeTranslations } = await import('@/services/i18n/repairModeTranslations');
+  const copy = { ...appTranslations.zh, ...repairModeTranslations.zh };
   return {
     i18nService: {
       getLanguage: () => 'zh',
       subscribe: () => () => {},
-      t: (key: keyof typeof repairModeTranslations.zh) => repairModeTranslations.zh[key],
+      t: (key: keyof typeof copy) => copy[key],
     },
   };
 });
@@ -57,6 +62,34 @@ afterEach(() => {
 });
 
 describe('repair mode', () => {
+  it('opens the application directly from the maintenance home without running diagnostics', async () => {
+    const { api, status, emit } = createBridge();
+    render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
+    expect(screen.queryByRole('button', { name: copy.repairModeRestart })).toBeNull();
+    await act(async () => emit(status(RepairPhase.Idle, { canStartApplication: true })));
+
+    const openApplication = await screen.findByRole('button', { name: copy.repairModeRestart });
+    expect(screen.getByRole('button', { name: copy.repairModeBegin })).toBeTruthy();
+    fireEvent.click(openApplication);
+    expect(await screen.findByText(copy.repairModeRestarting)).toBeTruthy();
+    expect(api.startApplication).toHaveBeenCalledOnce();
+    expect(api.scan).not.toHaveBeenCalled();
+    expect(api.apply).not.toHaveBeenCalled();
+  });
+
+  it('shows diagnostics on request from the maintenance home', async () => {
+    const { api, status } = createBridge();
+    api.getStatus.mockResolvedValue(status(RepairPhase.Idle, { canStartApplication: true }));
+    api.scan.mockResolvedValue(status(RepairPhase.Findings, { canStartApplication: true }));
+    render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.repairModeBegin }));
+
+    expect(await screen.findByText(copy.repairModeNoFindings)).toBeTruthy();
+    expect(api.scan).toHaveBeenCalledOnce();
+    expect(api.startApplication).not.toHaveBeenCalled();
+  });
+
   it('scans from Settings and shows the cause before sending the current one-click plan', async () => {
     const { api, status, emit } = createBridge();
     let finishScan!: (value: RepairStatus) => void;
@@ -65,7 +98,7 @@ describe('repair mode', () => {
     vi.stubGlobal('electron', { repairMode: api });
     render(
       <StrictMode>
-        <RepairDiagnosticsCard />
+        <RepairDiagnosticsButton />
         <RepairModeDialogHost />
       </StrictMode>,
     );
@@ -106,6 +139,7 @@ describe('repair mode', () => {
     const { api, status } = createBridge();
     api.getStatus.mockResolvedValue(status(RepairPhase.Complete, {
       repaired: [RepairFindingCode.ConfigLegacyBinding],
+      canStartApplication: true,
     }));
     vi.useFakeTimers();
     render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="en" />);
@@ -126,6 +160,7 @@ describe('repair mode', () => {
     api.getStatus.mockResolvedValue(status(RepairPhase.Complete, {
       repaired: [RepairFindingCode.ConfigLegacyBinding],
       findings: [{ automatic: false, code: RepairFindingCode.ProductDatabaseCorrupt }],
+      canStartApplication: true,
     }));
     vi.useFakeTimers();
     render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
@@ -140,6 +175,7 @@ describe('repair mode', () => {
 
     await act(async () => emit(status(RepairPhase.Complete, {
       repaired: [RepairFindingCode.ConfigLegacyBinding],
+      canStartApplication: true,
     })));
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(api.startApplication).toHaveBeenCalledOnce();
@@ -149,6 +185,7 @@ describe('repair mode', () => {
     const { api, status } = createBridge();
     api.getStatus.mockResolvedValue(status(RepairPhase.Blocked, {
       findings: [{ automatic: false, code: RepairFindingCode.RepairInterrupted }],
+      canStartApplication: false,
     }));
     render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
     expect(await screen.findByText(copy.repairFinding_repairInterrupted_title)).toBeTruthy();
@@ -160,6 +197,7 @@ describe('repair mode', () => {
     const { api, status } = createBridge();
     api.getStatus.mockResolvedValue(status(RepairPhase.Complete, {
       repaired: [RepairFindingCode.ConfigLegacyBinding],
+      canStartApplication: true,
     }));
     api.startApplication.mockResolvedValue(false);
     render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
@@ -168,5 +206,54 @@ describe('repair mode', () => {
     expect(await screen.findByText(copy.repairModeRestartFailed)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: copy.repairModeRescan }));
     expect(api.scan).toHaveBeenCalledOnce();
+  });
+
+  it('offers a return to the app when startup preparation blocks repair writes', async () => {
+    const { api, status } = createBridge();
+    api.getStatus.mockResolvedValue(status(RepairPhase.Blocked, {
+      findings: [{ automatic: false, code: RepairFindingCode.StartupStatePending }],
+      canStartApplication: true,
+    }));
+    render(<RepairModePanel api={api} mode={RepairMode.Maintenance} language="zh" />);
+
+    expect(await screen.findByText(copy.repairFinding_startupStatePending_title)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: copy.repairModeRestartWithFindings }));
+    expect(api.startApplication).toHaveBeenCalledOnce();
+  });
+
+  it('offers configuration recovery from diagnostics when the engine can be recovered', async () => {
+    const { api, status, emit } = createBridge();
+    const result = status(RepairPhase.Findings, {
+      findings: [{ automatic: false, code: RepairFindingCode.ConfigInvalid }],
+      canRecoverGatewayConfig: false,
+    });
+    api.scan.mockResolvedValue(result);
+    const applicationApi = {
+      ...api,
+      inspectGatewayConfig: vi.fn(async () => ({
+        canOpenConfig: true,
+        option: { planId: 'verified-backup', kind: GatewayConfigRecoveryKind.RestoreBackup },
+      })),
+      selectGatewayConfig: vi.fn(async () => null),
+      applyGatewayConfig: vi.fn(async (_planId: string) => true),
+      openGatewayConfig: vi.fn(async () => true),
+      onStartupVerification: vi.fn(() => () => {}),
+    };
+    vi.stubGlobal('electron', { repairMode: applicationApi });
+    render(<ApplicationRepairDialog api={applicationApi} onClose={vi.fn()} />);
+    const dialog = document.querySelector('dialog')!;
+    if (!dialog.open) dialog.setAttribute('open', '');
+    const panel = within(dialog);
+    const recoveryCopy = appTranslations.zh;
+    await panel.findByText(copy.repairFinding_configInvalid_title);
+    expect(panel.queryByText(recoveryCopy.engineConfigRecoveryTitle)).toBeNull();
+
+    await act(async () => emit({ ...result, canRecoverGatewayConfig: true }));
+    fireEvent.click(panel.getByRole('button', { name: recoveryCopy.engineConfigRecoveryCheck }));
+    fireEvent.click(await panel.findByRole('button', { name: recoveryCopy.engineConfigRecoveryConfirm }));
+
+    expect(applicationApi.applyGatewayConfig).toHaveBeenCalledExactlyOnceWith('verified-backup');
+    expect(await panel.findByText(recoveryCopy.engineConfigRecoveryHandoff)).toBeTruthy();
+    expect(panel.getByRole<HTMLButtonElement>('button', { name: copy.repairModeRescan }).disabled).toBe(true);
   });
 });

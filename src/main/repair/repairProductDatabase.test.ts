@@ -6,7 +6,9 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RepairFindingCode } from '../../shared/app/repairMode';
+import { StartupRoute, StartupStage } from '../../shared/app/startup/routing';
 import { DB_FILENAME } from '../core/appConstants';
+import { newStartupJournal, STARTUP_STATE_FILE, writeStartupJson } from '../startup/routing/startupState';
 import { inspectProductDatabase, repairProductIndexes } from './repairProductDatabase';
 
 let sandbox: string;
@@ -48,6 +50,31 @@ describe('isolated product SQLite repair', () => {
   });
 
   afterEach(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+
+  it('reports a missing database after completed startup while allowing a fresh profile', () => {
+    const scan = directory('scan');
+    const journal = newStartupJournal(StartupRoute.Fresh);
+
+    expect(inspectProductDatabase(profile, scan)).toEqual({});
+    writeStartupJson(path.join(profile, STARTUP_STATE_FILE), { ...journal, stage: StartupStage.Complete });
+
+    expect(inspectProductDatabase(profile, scan)).toEqual({ finding: RepairFindingCode.ProductDatabaseMissing });
+    expect(fs.existsSync(database)).toBe(false);
+  });
+
+  it.each([
+    ['agent/openclaw-agent.sqlite', 'opaque native database'],
+    ['sessions/sessions.json', '{"session":{}}'],
+  ])('reports a missing product database when historical %s exists without a startup journal', (relative, content) => {
+    const history = path.join(profile, 'openclaw', 'state', 'agents', 'main', relative);
+    fs.mkdirSync(path.dirname(history), { recursive: true });
+    fs.writeFileSync(history, content);
+
+    expect(inspectProductDatabase(profile, directory('scan')))
+      .toEqual({ finding: RepairFindingCode.ProductDatabaseMissing });
+    expect(fs.readFileSync(history, 'utf8')).toBe(content);
+    expect(fs.existsSync(database)).toBe(false);
+  });
 
   it('rebuilds a supported derived index after a byte-verified backup, preserving session rows', () => {
     seedProductDatabase('product');

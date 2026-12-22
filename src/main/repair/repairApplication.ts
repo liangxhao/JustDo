@@ -1,6 +1,6 @@
 import { app, type BrowserWindow, dialog, shell } from 'electron';
 
-import { RepairMode, RepairModeIpc, RepairStartupVerificationOutcome } from '../../shared/app/repairMode';
+import { RepairFindingCode, RepairMode, RepairModeIpc, RepairStartupVerificationOutcome } from '../../shared/app/repairMode';
 import { type AppShutdownController } from '../core/app/appShutdown';
 import { freezeStorageExecutionAdmission, isStorageExecutionFrozen } from '../storage/relocationAdmission';
 import { findStorageProcessIdentity, readStorageProcessIdentity } from '../storage/relocationProcessRetirement';
@@ -8,11 +8,11 @@ import { getStorageBootstrapContext, readRelocationJournal, RelocationStage } fr
 import { createGatewayConfigRecovery } from './gatewayConfigRecovery';
 import { getRepairEnvironment, relaunchRepairApplication } from './repairEnvironment';
 import {
-  canRepairProfile,
   confirmRepairShutdown,
   ensureRepairControlRoot,
   findRepairControlRoot,
   finishBootRepairVerification,
+  getProfileRepairBlocker,
   getRepairStartupVerification,
   prepareRepairHandoff,
   REPAIR_MODE_SWITCH,
@@ -47,11 +47,17 @@ export function createRepairApplication(deps: {
   const dataRoot = app.getPath('userData');
   const bootstrapRoot = getStorageBootstrapContext()?.bootstrapRoot ?? dataRoot;
   const controlRoot = findRepairControlRoot(bootstrapRoot);
+  const canRecoverGatewayConfig = () => !deps.shutdown.isQuitting() && !isStorageExecutionFrozen() &&
+    deps.gatewayConfigRecoveryAvailable();
+  const getWriteBlocker = (): RepairFindingCode | undefined => {
+    if (deps.shutdown.isQuitting() || isStorageExecutionFrozen()) return RepairFindingCode.CheckUnavailable;
+    return getProfileRepairBlocker(dataRoot);
+  };
 
   async function enterMaintenance(plan?: RepairHandoffPlan, stage?: (directory: string) => void): Promise<boolean> {
     const currentEnvironment = getRepairEnvironment(deps.getDevelopmentUrl());
     if (!currentEnvironment || deps.shutdown.isQuitting() || isStorageExecutionFrozen()) return false;
-    if (plan && !canRepairProfile(dataRoot)) return false;
+    if (plan && getWriteBlocker()) return false;
     const unfreeze = freezeStorageExecutionAdmission();
     let prepared: string | undefined;
     try {
@@ -89,9 +95,12 @@ export function createRepairApplication(deps: {
       mode: RepairMode.Application,
       language: deps.getLanguage(),
       dataRoot,
+      controlRoot,
       runtimeRoot: environment?.runtimeRoot,
       developmentRuntime: !!environment?.devServerUrl,
       getGatewayFailed: deps.getGatewayFailed,
+      getWriteBlocker,
+      canRecoverGatewayConfig,
       onEnterMaintenance: enterMaintenance,
     });
     service.subscribe(status => {
@@ -112,8 +121,8 @@ export function createRepairApplication(deps: {
         dataRoot,
         controlRoot,
         runtimeRoot: environment.runtimeRoot,
-        available: () => !deps.shutdown.isQuitting() && !isStorageExecutionFrozen() &&
-          deps.gatewayConfigRecoveryAvailable(),
+        available: canRecoverGatewayConfig,
+        getWriteBlocker,
         selectFile: async () => {
           const window = deps.getWindow();
           if (!window || window.isDestroyed()) return undefined;

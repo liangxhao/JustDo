@@ -226,7 +226,7 @@ if (!snapshot.exists || snapshot.issues.some(issue => issue.errorCode === 'CONFI
 
 function runNativeValidation(
   executable: string,
-  validatorArgs: readonly string[],
+  entry: string,
   runtimeRoot: string,
   directory: string,
   filename: string,
@@ -236,7 +236,7 @@ function runNativeValidation(
       '--permission',
       `--allow-fs-read=${runtimeRoot}`,
       `--allow-fs-read=${directory}`,
-      ...validatorArgs,
+      '--input-type=module', '--eval', STARTUP_SNAPSHOT_VALIDATION, '--', entry,
     ], {
       cwd: directory,
       env: {
@@ -269,12 +269,6 @@ function runNativeValidation(
         if (!isRecord(report) || report.path !== filename) return resolve({ kind: 'unavailable' });
         if (!error && report.valid === true) return resolve({ kind: 'valid' });
         if (error && report.valid === false && Array.isArray(report.issues) && report.issues.length) {
-          const [issue] = report.issues;
-          // The CLI reports snapshot read failures as one root issue, even when the file parses.
-          if (report.issues.length === 1 && isRecord(issue) && issue.path === '<root>' &&
-              typeof issue.message === 'string' && issue.message.startsWith(`read failed at ${filename}:`)) {
-            return resolve({ kind: 'unavailable' });
-          }
           const issuePaths = report.issues.every(item => isRecord(item) && typeof item.path === 'string')
             ? report.issues.map(item => item.path as string)
             : [];
@@ -288,10 +282,9 @@ function runNativeValidation(
   });
 }
 
-async function validateConfiguration(
+async function validateStartupConfiguration(
   runtimeRoot: string | undefined,
   config: string,
-  mode: 'cli' | 'startup' = 'cli',
 ): Promise<NativeValidation> {
   if (!runtimeRoot || !path.isAbsolute(runtimeRoot)) return { kind: 'unavailable' };
   let directory: string | undefined;
@@ -309,9 +302,7 @@ async function validateConfiguration(
           arch: process.arch,
         }).executable
       : path.join(runtime, 'node-runtime', process.platform === 'win32' ? 'node.exe' : 'bin/node');
-    const entry = mode === 'startup'
-      ? path.join(runtime, 'dist', 'plugin-sdk', 'health.js')
-      : path.join(runtime, 'openclaw.mjs');
+    const entry = path.join(runtime, 'dist', 'plugin-sdk', 'health.js');
     if (
       !(await lstat(executable)).isFile() || !(await lstat(entry)).isFile() ||
       await realpath(executable) !== executable || await realpath(entry) !== entry
@@ -323,12 +314,9 @@ async function validateConfiguration(
     restrictCredentialDirectory(directory, { replaceWindowsAccess: true });
     filename = path.join(directory, CONFIG_FILENAME);
     await writeFile(filename, config, { flag: 'wx', mode: 0o600 });
-    // Gateway startup reads the native schema before activating trusted SecretRefs.
-    // The strict CLI also probes exec command locations and Windows ACLs outside this sandbox.
-    const validatorArgs = mode === 'startup'
-      ? ['--input-type=module', '--eval', STARTUP_SNAPSHOT_VALIDATION, '--', entry]
-      : [entry, 'config', 'validate', '--json'];
-    return await runNativeValidation(executable, validatorArgs, runtime, directory, filename);
+    // Read the native startup schema in isolation. Normal Gateway startup verifies
+    // the real SecretRef commands, credentials and services after repair.
+    return await runNativeValidation(executable, entry, runtime, directory, filename);
   } catch {
     return { kind: 'unavailable' };
   } finally {
@@ -348,6 +336,14 @@ function buildCandidate(
   return { filename, source, replacement, fingerprint, code };
 }
 
+export async function validatesStandaloneRecoveryConfig(
+  runtimeRoot: string | undefined,
+  source: Buffer,
+): Promise<boolean> {
+  const text = decodeStandaloneRecoveryConfig(source);
+  return text !== undefined && (await validateStartupConfiguration(runtimeRoot, text)).kind === 'valid';
+}
+
 async function readRecoveryReplacement(
   replacementFile: string,
   runtimeRoot: string | undefined,
@@ -361,10 +357,7 @@ async function readRecoveryReplacement(
     return undefined;
   }
   if (source.equals(replacement.bytes)) return undefined;
-  const replacementText = decodeStandaloneRecoveryConfig(replacement.bytes);
-  if (replacementText === undefined) return undefined;
-  const validation = await validateConfiguration(runtimeRoot, replacementText, 'startup');
-  return validation.kind === 'valid' ? replacement : undefined;
+  return await validatesStandaloneRecoveryConfig(runtimeRoot, replacement.bytes) ? replacement : undefined;
 }
 
 /** Inspect a failed Gateway's authored config without editing files or starting the Gateway. */
@@ -392,13 +385,13 @@ export async function inspectGatewayConfigRecovery(
   }
 
   if (text && parsed) {
-    const validation = await validateConfiguration(runtimeRoot, text, 'startup');
+    const validation = await validateStartupConfiguration(runtimeRoot, text);
     if (validation.kind === 'valid') return {};
     if (validation.kind === 'unavailable') return { finding: RepairFindingCode.CheckUnavailable };
     const isolated = isolateMcpDefinition(text, parsed, validation.issuePaths);
     if (isolated) {
       const { replacement, ...target } = isolated;
-      if ((await validateConfiguration(runtimeRoot, replacement, 'startup')).kind === 'valid') {
+      if ((await validateStartupConfiguration(runtimeRoot, replacement)).kind === 'valid') {
         const code = RepairFindingCode.ConfigMcpIsolation;
         return { finding: code, candidate: buildCandidate(filename, source, Buffer.from(replacement), code), ...target };
       }
@@ -442,7 +435,7 @@ export async function inspectRepairConfiguration(
   if (!selected) return { finding: RepairFindingCode.ConfigInvalid };
   if (hasInclude(selected)) return { finding: RepairFindingCode.CheckUnavailable };
 
-  const validation = await validateConfiguration(runtimeRoot, replacementText ?? text);
+  const validation = await validateStartupConfiguration(runtimeRoot, replacementText ?? text);
   if (validation.kind === 'invalid') return { finding: RepairFindingCode.ConfigInvalid };
   if (!replacementText) {
     return validation.kind === 'valid' ? {} : { finding: RepairFindingCode.CheckUnavailable };

@@ -5,9 +5,12 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { RepairFindingCode } from '../../shared/app/repairMode';
+import { StartupStage } from '../../shared/app/startup/routing';
 import { DB_FILENAME } from '../core/appConstants';
+import { inspectStartupNativeHistory } from '../startup/routing/classifyInstallation';
+import { readStartupJournal, STARTUP_STATE_FILE } from '../startup/routing/startupState';
 import { assertCanonicalDirectory } from '../storage/relocationState';
-import { publishRepairFile, repairDigest, repairFileIdentity, repairFileStat } from './repairFiles';
+import { publishRepairFile, readRepairFile, repairDigest, repairFileIdentity, repairFileStat } from './repairFiles';
 
 export type ProductDatabaseInspection = { finding?: RepairFindingCode; fingerprint?: string };
 
@@ -24,6 +27,7 @@ const INDEX_DEFINITIONS = {
 type ProductIndex = keyof typeof INDEX_DEFINITIONS;
 
 const databaseSuffixes = ['', '-wal'] as const;
+const MAX_LEGACY_INDEX_BYTES = 16 * 1024 * 1024;
 const integrityFailure = /^(?:row \d+ missing from index|wrong # of entries in index) (\w+)$/u;
 const FILE_CHUNK_BYTES = 1024 * 1024;
 
@@ -188,7 +192,18 @@ function productDatabaseFailure(error: unknown): RepairFindingCode {
 export function inspectProductDatabase(dataRoot: string, temporaryDirectory: string): ProductDatabaseInspection {
   try {
     const database = path.join(assertCanonicalDirectory(dataRoot), DB_FILENAME);
-    if (!repairFileStat(database)) return {};
+    if (!repairFileStat(database)) {
+      const journal = repairFileStat(path.join(dataRoot, STARTUP_STATE_FILE)) ? readStartupJournal(dataRoot) : null;
+      if (journal?.stage === StartupStage.Complete) {
+        return { finding: RepairFindingCode.ProductDatabaseMissing };
+      }
+      if (!journal) {
+        const history = inspectStartupNativeHistory(path.join(dataRoot, 'openclaw', 'state'),
+          index => readRepairFile(index, MAX_LEGACY_INDEX_BYTES).toString('utf8'));
+        if (history.sqlite || history.jsonl) return { finding: RepairFindingCode.ProductDatabaseMissing };
+      }
+      return {};
+    }
     const copy = path.join(temporaryDirectory, DB_FILENAME);
     const snapshot = captureProductSnapshot(database, copy);
     const indexes = readProductIndexIssues(copy);

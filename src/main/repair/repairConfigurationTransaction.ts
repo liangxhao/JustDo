@@ -5,7 +5,12 @@ import path from 'node:path';
 import { RepairFindingCode } from '../../shared/app/repairMode';
 import { assertCanonicalDirectory } from '../storage/relocationState';
 import { isGatewayConfigRecoveryCode } from './gatewayConfigRecovery';
-import { type ConfigurationRepairCandidate, MAX_CONFIG_BYTES, resolveRepairConfigPath } from './repairConfiguration';
+import {
+  type ConfigurationRepairCandidate,
+  MAX_CONFIG_BYTES,
+  resolveRepairConfigPath,
+  validatesStandaloneRecoveryConfig,
+} from './repairConfiguration';
 import { publishRepairFile, readRepairFile, repairDigest, repairFileIdentity } from './repairFiles';
 import { hasInterruptedRepair, REPAIR_CONFIGURATION_RECORD } from './repairModePaths';
 import { loadRepairConfigLock, withRepairGatewayConfigOwner } from './repairRuntimeConfigLock';
@@ -14,10 +19,14 @@ const digestPattern = /^[a-f0-9]{64}$/u;
 const backupIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 
 class ConfigurationChanged extends Error {}
+class RecoveryRecordUnavailable extends Error {}
 
 type ConfigurationRepairResult =
   | { applied: true }
   | { applied: false; finding: RepairFindingCode };
+type InterruptedRecoveryResult =
+  | { recovered: true }
+  | { recovered: false; finding: RepairFindingCode };
 
 type ConfigurationRepairContext = {
   dataRoot: string;
@@ -49,18 +58,32 @@ function backupFile(controlRoot: string, backupId: string): string {
   return path.join(controlRoot, 'configuration-backup-' + backupId + '.json');
 }
 
-function readRecord(controlRoot: string): ConfigurationRepairRecord {
-  const bytes = readRepairFile(path.join(controlRoot, REPAIR_CONFIGURATION_RECORD), 4096);
-  const record = JSON.parse(bytes.toString('utf8')) as Partial<ConfigurationRepairRecord> | null;
-  if (record?.version !== 1 || typeof record.profile !== 'string' ||
-      typeof record.original !== 'string' || !digestPattern.test(record.original) ||
-      typeof record.replacement !== 'string' || !digestPattern.test(record.replacement) ||
-      record.original === record.replacement ||
-      (record.requiresGatewayOwner !== undefined && record.requiresGatewayOwner !== true) ||
-      typeof record.backupId !== 'string' || !backupIdPattern.test(record.backupId)) {
-    throw new Error('The repair record is invalid.');
+function readRecord(controlRoot: string): { record: ConfigurationRepairRecord; fingerprint: string } {
+  try {
+    const bytes = readRepairFile(path.join(controlRoot, REPAIR_CONFIGURATION_RECORD), 4096);
+    const record = JSON.parse(bytes.toString('utf8')) as Partial<ConfigurationRepairRecord> | null;
+    if (record?.version === 1 && typeof record.profile === 'string' &&
+        typeof record.original === 'string' && digestPattern.test(record.original) &&
+        typeof record.replacement === 'string' && digestPattern.test(record.replacement) &&
+        record.original !== record.replacement &&
+        (record.requiresGatewayOwner === undefined || record.requiresGatewayOwner === true) &&
+        typeof record.backupId === 'string' && backupIdPattern.test(record.backupId)) {
+      return { record: record as ConfigurationRepairRecord, fingerprint: repairDigest(bytes) };
+    }
+  } catch {
+    // Invalid or unreadable records cannot authorize a rollback.
   }
-  return record as ConfigurationRepairRecord;
+  throw new RecoveryRecordUnavailable('The repair record is unavailable.');
+}
+
+function readVerifiedBackup(controlRoot: string, record: ConfigurationRepairRecord): Buffer {
+  try {
+    const backup = readRepairFile(backupFile(controlRoot, record.backupId), MAX_CONFIG_BYTES);
+    if (repairDigest(backup) === record.original) return backup;
+  } catch {
+    // The recorded original is unavailable.
+  }
+  throw new RecoveryRecordUnavailable('The backup could not be verified.');
 }
 
 /** Under the native configuration lock, restore only bytes this repair published. */
@@ -73,8 +96,7 @@ function rollBack(
   const current = repairDigest(readRepairFile(filename, MAX_CONFIG_BYTES));
   if (current !== record.original) {
     if (current !== record.replacement) throw new Error('Configuration changed after the repair.');
-    const backup = readRepairFile(backupFile(context.controlRoot, record.backupId), MAX_CONFIG_BYTES);
-    if (repairDigest(backup) !== record.original) throw new Error('The backup is invalid.');
+    const backup = readVerifiedBackup(context.controlRoot, record);
     publishRepairFile(filename, backup, () => {
       assertAuthority(context, record.profile);
       if (repairDigest(readRepairFile(filename, MAX_CONFIG_BYTES)) !== record.replacement) {
@@ -90,7 +112,7 @@ function rollBack(
 
 async function underConfigurationLock<T>(
   context: ConfigurationRepairContext,
-  operation: (filename: string) => T,
+  operation: (filename: string) => T | Promise<T>,
 ): Promise<T> {
   const file = resolveRepairConfigPath(context.dataRoot);
   assertCanonicalDirectory(path.dirname(file));
@@ -103,28 +125,62 @@ async function underConfigurationLock<T>(
   }, async () => operation(file));
 }
 
-export async function recoverInterruptedConfiguration(context: ConfigurationRepairContext): Promise<boolean> {
+export async function recoverInterruptedConfiguration(
+  context: ConfigurationRepairContext,
+): Promise<InterruptedRecoveryResult> {
+  const { controlRoot, dataRoot, runtimeRoot } = context;
   try {
-    const record = readRecord(context.controlRoot);
-    const restore = (authority: ConfigurationRepairContext) => underConfigurationLock(authority, filename => {
-      const current = readRecord(context.controlRoot);
-      if (current.backupId !== record.backupId || current.requiresGatewayOwner !== record.requiresGatewayOwner) {
-        throw new ConfigurationChanged();
-      }
-      rollBack(authority, filename, current);
-    });
+    const { record, fingerprint } = readRecord(controlRoot);
+    if (rootIdentity(dataRoot) !== record.profile) {
+      return { recovered: false, finding: RepairFindingCode.ProfileChanged };
+    }
+    const recover = (authority: ConfigurationRepairContext) => underConfigurationLock<InterruptedRecoveryResult>(
+      authority, async filename => {
+        assertAuthority(authority, record.profile);
+        if (readRecord(controlRoot).fingerprint !== fingerprint) {
+          return { recovered: false, finding: RepairFindingCode.RecoveryRecordUnavailable };
+        }
+        const source = readRepairFile(filename, MAX_CONFIG_BYTES);
+        const current = repairDigest(source);
+        if (current === record.original || current === record.replacement) {
+          rollBack(authority, filename, record);
+          return { recovered: true };
+        }
+
+        // Preserve the newer configuration. Retire the journal only after
+        // verifying that the current bytes and the original backup are usable.
+        if (!await validatesStandaloneRecoveryConfig(runtimeRoot, source)) {
+          return { recovered: false, finding: RepairFindingCode.ConfigurationChangedSinceRepair };
+        }
+        assertAuthority(authority, record.profile);
+        if (readRecord(controlRoot).fingerprint !== fingerprint) {
+          return { recovered: false, finding: RepairFindingCode.RecoveryRecordUnavailable };
+        }
+        readVerifiedBackup(controlRoot, record);
+        if (repairDigest(readRepairFile(filename, MAX_CONFIG_BYTES)) !== current) {
+          return { recovered: false, finding: RepairFindingCode.ConfigurationChangedSinceRepair };
+        }
+        fs.renameSync(
+          path.join(controlRoot, REPAIR_CONFIGURATION_RECORD),
+          path.join(controlRoot, `configuration-repair-superseded-${randomUUID()}.json`),
+        );
+        return { recovered: true };
+      },
+    );
     if (record.requiresGatewayOwner) {
-      await withRepairGatewayConfigOwner(context.runtimeRoot, resolveRepairConfigPath(context.dataRoot), assertCurrent =>
-        restore({ ...context, canWrite: () => {
+      return await withRepairGatewayConfigOwner(runtimeRoot, resolveRepairConfigPath(dataRoot), assertCurrent =>
+        recover({ ...context, canWrite: () => {
           assertCurrent();
           return context.canWrite();
         } }));
-    } else {
-      await restore(context);
     }
-    return true;
-  } catch {
-    return false;
+    return await recover(context);
+  } catch (error) {
+    return {
+      recovered: false,
+      finding: error instanceof RecoveryRecordUnavailable
+        ? RepairFindingCode.RecoveryRecordUnavailable : RepairFindingCode.RepairInterrupted,
+    };
   }
 }
 

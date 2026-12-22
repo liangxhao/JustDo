@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { USER_DATA_DIRECTORY_NAME } from '../../shared/productMetadata';
+import type { RepairHandoff } from '../repair/repairHandoff';
 import { runStorageBootstrap } from './storageBootstrap';
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     isPackaged: true,
     setName: vi.fn(),
     getPath: vi.fn(),
+    getVersion: vi.fn(),
     setPath: vi.fn(),
     requestSingleInstanceLock: vi.fn(),
     exit: vi.fn(),
@@ -20,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   readMetadata: vi.fn(),
   readJournal: vi.fn(),
   readIdentity: vi.fn(),
+  readDirectoryIdentity: vi.fn(),
   recoverInitialBinding: vi.fn(),
   assertCanonical: vi.fn(),
   parseBridge: vi.fn(),
@@ -47,6 +50,7 @@ vi.mock('./relocationState', () => ({
   readStorageLocatorMetadata: mocks.readMetadata,
   readRelocationJournal: mocks.readJournal,
   readStorageRootIdentity: mocks.readIdentity,
+  readStorageDirectoryIdentity: mocks.readDirectoryIdentity,
   recoverInitialStorageBinding: mocks.recoverInitialBinding,
   setStorageBootstrapContext: mocks.setContext,
   RelocationStage: { Cancelled: 'cancelled', Activated: 'activated', Committed: 'committed' },
@@ -67,8 +71,8 @@ vi.mock('./relocationProcessRetirement', () => ({
   assertStorageProcessesRetiredSync: mocks.assertStorageProcessesRetiredSync,
 }));
 vi.mock('../repair/repairEnvironment', () => ({ getRepairEnvironment: mocks.repairEnvironment }));
-vi.mock('../repair/repairHandoff', () => ({
-  REPAIR_MODE_SWITCH: '--repair-mode',
+vi.mock('../repair/repairHandoff', async importOriginal => ({
+  ...await importOriginal<typeof import('../repair/repairHandoff')>(),
   findRepairControlRoot: (root: string) => path.join(root, 'repair-mode'),
   readRepairHandoff: mocks.readRepairHandoff,
   retireRepairHandoff: mocks.retireRepairHandoff,
@@ -87,6 +91,27 @@ vi.mock('../application', () => {
 
 const appData = path.resolve('storage-bootstrap-fixture');
 const bootstrap = path.join(appData, USER_DATA_DIRECTORY_NAME);
+const appVersion = '1.2.3';
+const directoryIdentity = '1:2:3';
+
+function repairRequest(overrides: Partial<RepairHandoff> = {}): RepairHandoff {
+  return {
+    version: 1,
+    id: '903e9856-c97d-4828-930c-4165ec18cc24',
+    language: 'zh',
+    appVersion,
+    profileIdentity: directoryIdentity,
+    startedAt: Date.now(),
+    cleanShutdown: true,
+    processes: [{ pid: 1234, creationTime: 5678 }],
+    plan: {
+      id: 'b9943297-12af-4210-90ed-4fbd961676b6',
+      targets: [{ kind: 'configuration', fingerprint: 'b'.repeat(64) }],
+    },
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   vi.stubEnv('NODE_ENV', 'development');
   vi.stubEnv('JUSTDO_DEV_USER_DATA_DIR', '');
@@ -99,12 +124,14 @@ beforeEach(() => {
   });
   mocks.app.isPackaged = true;
   mocks.app.getPath.mockImplementation(name => (name === 'appData' ? appData : process.execPath));
+  mocks.app.getVersion.mockReturnValue(appVersion);
   mocks.app.requestSingleInstanceLock.mockReturnValue(true);
   mocks.repairEnvironment.mockImplementation(() => mocks.app.isPackaged
     ? { runtimeRoot: path.resolve('packaged-runtime') } : undefined);
   mocks.readLocator.mockReturnValue(null);
   mocks.readMetadata.mockReturnValue(null);
   mocks.readJournal.mockReturnValue(null);
+  mocks.readDirectoryIdentity.mockReturnValue(directoryIdentity);
   mocks.assertCanonical.mockImplementation(directory => directory);
   mocks.lstat.mockReturnValue(undefined);
   mocks.ensureRepairControl.mockImplementation(root => path.join(root, 'repair-mode'));
@@ -215,13 +242,10 @@ test.each([false, true])('a Windows development relaunch opens repair against it
   if (isolated) expect(mocks.setContext).not.toHaveBeenCalled();
 });
 
-test('a normal second launch finds a pending repair plan before opening the original profile', async () => {
+test('a normal second launch resumes an authorized repair before opening the original profile', async () => {
   const controlRoot = path.join(bootstrap, 'repair-mode');
   mocks.lstat.mockImplementation(filename => filename === controlRoot ? {} : undefined);
-  mocks.readRepairHandoff.mockReturnValue({
-    cleanShutdown: false,
-    plan: { id: 'approved-plan', targets: [{ kind: 'configuration', fingerprint: 'configuration-digest' }] },
-  });
+  mocks.readRepairHandoff.mockReturnValue(repairRequest());
 
   await runStorageBootstrap();
 
@@ -230,6 +254,46 @@ test('a normal second launch finds a pending repair plan before opening the orig
   expect(mocks.retireRepairHandoff).not.toHaveBeenCalled();
   expect(mocks.application).not.toHaveBeenCalled();
 });
+
+test.each([
+  { name: 'expired plan', overrides: { startedAt: 0 } },
+  { name: 'previous application version', overrides: { appVersion: '1.2.2' } },
+  { name: 'different data directory', overrides: { profileIdentity: '1:2:4' } },
+  { name: 'failed shutdown', overrides: { cleanShutdown: false } },
+])('ordinary startup retires a stale repair plan after checking its writers ($name)', async ({ overrides }) => {
+  const request = repairRequest(overrides);
+  mocks.readRepairHandoff.mockReturnValue(request);
+
+  await runStorageBootstrap();
+
+  expect(mocks.assertStorageProcessesRetiredSync).toHaveBeenCalledExactlyOnceWith(request.processes);
+  expect(mocks.assertStorageProcessesRetiredSync).toHaveBeenCalledBefore(mocks.retireRepairHandoff);
+  expect(mocks.retireRepairHandoff).toHaveBeenCalledExactlyOnceWith(path.join(bootstrap, 'repair-mode'), request.id);
+  expect(mocks.retireRepairHandoff).toHaveBeenCalledBefore(mocks.application);
+  expect(mocks.application).toHaveBeenCalledOnce();
+  expect(mocks.repairMaintenance).not.toHaveBeenCalled();
+});
+
+test.each(['active writer', 'interrupted write'] as const)(
+  'a stale repair plan retains the maintenance fence for an %s',
+  async condition => {
+    const request = repairRequest({ cleanShutdown: false });
+    mocks.readRepairHandoff.mockReturnValue(request);
+    if (condition === 'active writer') {
+      mocks.assertStorageProcessesRetiredSync.mockImplementation(() => {
+        throw new Error('The previous process is still running.');
+      });
+    } else {
+      mocks.interruptedRepair.mockReturnValue(true);
+    }
+
+    await runStorageBootstrap();
+
+    expect(mocks.repairMaintenance).toHaveBeenCalledWith(expect.objectContaining({ request }));
+    expect(mocks.retireRepairHandoff).not.toHaveBeenCalled();
+    expect(mocks.application).not.toHaveBeenCalled();
+  },
+);
 
 test.each(['writers retired', 'retirement unconfirmed', 'handoff changed', 'repair interrupted'] as const)(
   'ordinary development startup handles a diagnostic-only handoff when %s', async outcome => {

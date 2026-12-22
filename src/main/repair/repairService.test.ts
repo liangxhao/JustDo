@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RepairFindingCode, RepairMode, RepairPhase, RepairScanStep } from '../../shared/app/repairMode';
 import { readApprovedGatewayConfig } from './gatewayConfigRecovery';
 import { inspectRepairConfiguration } from './repairConfiguration';
-import { applyRepairConfiguration } from './repairConfigurationTransaction';
+import { applyRepairConfiguration, recoverInterruptedConfiguration } from './repairConfigurationTransaction';
+import { hasInterruptedRepair } from './repairModePaths';
 import { runRepairProductIndexes, scanRepairProductDatabase } from './repairProductWorkerClient';
 import { canLockRepairConfiguration } from './repairRuntimeConfigLock';
 import { RepairService } from './repairService';
@@ -14,7 +15,7 @@ vi.mock('./repairConfigurationTransaction', () => ({
   applyRepairConfiguration: vi.fn(),
   recoverInterruptedConfiguration: vi.fn(),
 }));
-vi.mock('./repairModePaths', () => ({ hasInterruptedRepair: () => false }));
+vi.mock('./repairModePaths', () => ({ hasInterruptedRepair: vi.fn() }));
 vi.mock('./repairRuntimeConfigLock', () => ({
   canLockRepairConfiguration: vi.fn(),
   withRepairGatewayConfigOwner: vi.fn((_root, _filename, operation) => operation(() => {})),
@@ -45,6 +46,7 @@ const options = {
 describe('repair approval and verification', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(hasInterruptedRepair).mockReturnValue(false);
     vi.mocked(inspectRepairConfiguration).mockResolvedValue({ candidate, finding: candidate.code });
     vi.mocked(canLockRepairConfiguration).mockResolvedValue(true);
     vi.mocked(scanRepairProductDatabase).mockResolvedValue({});
@@ -72,7 +74,7 @@ describe('repair approval and verification', () => {
   });
 
   it('displays a changed plan without making any writes or adding new targets to old approval', async () => {
-    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, canWrite: () => true });
+    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, getWriteBlocker: () => undefined });
     const initial = await service.scan();
     vi.mocked(scanRepairProductDatabase).mockResolvedValue({
       finding: RepairFindingCode.ProductIndexes, fingerprint: '8'.repeat(64),
@@ -90,7 +92,7 @@ describe('repair approval and verification', () => {
   });
 
   it('keeps failures visible after a verified partial repair', async () => {
-    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, canWrite: () => true });
+    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, getWriteBlocker: () => undefined });
     vi.mocked(scanRepairProductDatabase).mockResolvedValue({
       finding: RepairFindingCode.ProductIndexes, fingerprint: '5'.repeat(64),
     });
@@ -119,7 +121,10 @@ describe('repair approval and verification', () => {
   });
 
   it('requires positive writer-retirement authority before executing a handed-off plan', async () => {
-    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, canWrite: () => false });
+    const service = new RepairService({
+      ...options, mode: RepairMode.Maintenance,
+      getWriteBlocker: () => RepairFindingCode.RetirementUnconfirmed,
+    });
 
     const status = await service.resume({
       id: '8eaf9f92-281c-4ff1-8b17-4c2b4305e639',
@@ -134,7 +139,7 @@ describe('repair approval and verification', () => {
   });
 
   it('applies an approved Gateway-only candidate without scanning the product database', async () => {
-    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, canWrite: () => true });
+    const service = new RepairService({ ...options, mode: RepairMode.Maintenance, getWriteBlocker: () => undefined });
     const recovery = { ...candidate, code: RepairFindingCode.ConfigMcpIsolation };
     vi.mocked(readApprovedGatewayConfig).mockResolvedValue(recovery);
     vi.mocked(applyRepairConfiguration).mockResolvedValue({ applied: true });
@@ -162,11 +167,28 @@ describe('repair approval and verification', () => {
     expect(status.findings).toEqual([{ code: RepairFindingCode.CheckUnavailable, automatic: false }]);
   });
 
+  it('shows the known engine failure and its recovery entry when a config check is unavailable', async () => {
+    const service = new RepairService({
+      ...options, mode: RepairMode.Application,
+      getGatewayFailed: () => true,
+      canRecoverGatewayConfig: () => true,
+    });
+    vi.mocked(inspectRepairConfiguration).mockResolvedValue({ finding: RepairFindingCode.CheckUnavailable });
+
+    expect(await service.scan()).toMatchObject({
+      findings: [
+        { code: RepairFindingCode.CheckUnavailable, automatic: false },
+        { code: RepairFindingCode.GatewayFailed, automatic: false },
+      ],
+      canRecoverGatewayConfig: true,
+    });
+  });
+
   it('lets an admitted repair finish and does not start another after installer shutdown arrives', async () => {
     let installing = false;
     const service = new RepairService({
       ...options, mode: RepairMode.Maintenance,
-      canWrite: () => true, canStartRepair: () => !installing,
+      getWriteBlocker: () => undefined, canStartRepair: () => !installing,
     });
     vi.mocked(scanRepairProductDatabase).mockResolvedValue({
       finding: RepairFindingCode.ProductIndexes, fingerprint: '5'.repeat(64),
@@ -186,5 +208,34 @@ describe('repair approval and verification', () => {
       findings: [{ code: RepairFindingCode.ProductIndexes, automatic: false }],
     });
     expect(runRepairProductIndexes).not.toHaveBeenCalled();
+  });
+
+  it('shows the startup blocker without withdrawing the option to return to the application', async () => {
+    const service = new RepairService({
+      ...options, mode: RepairMode.Maintenance,
+      getWriteBlocker: () => RepairFindingCode.StartupStatePending,
+      canStartApplication: () => true,
+    });
+
+    expect(await service.scan()).toEqual({
+      language: 'zh',
+      phase: RepairPhase.Blocked,
+      findings: [
+        { code: RepairFindingCode.StartupStatePending, automatic: false },
+        { code: candidate.code, automatic: false },
+      ],
+      canStartApplication: true,
+    });
+  });
+
+  it('keeps the application scan read-only when a configuration write was interrupted', async () => {
+    const service = new RepairService({ ...options, mode: RepairMode.Application });
+    vi.mocked(hasInterruptedRepair).mockReturnValue(true);
+
+    expect(await service.scan()).toMatchObject({
+      phase: RepairPhase.Blocked,
+      findings: [{ code: RepairFindingCode.RepairInterrupted, automatic: false }],
+    });
+    expect(recoverInterruptedConfiguration).not.toHaveBeenCalled();
   });
 });

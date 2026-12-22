@@ -21,9 +21,9 @@ import { readStorageDirectoryIdentity } from '../storage/relocationState';
 import { discardStagedGatewayConfig, isGatewayConfigRecoveryCode } from './gatewayConfigRecovery';
 import { relaunchRepairApplication, type RepairEnvironment } from './repairEnvironment';
 import {
-  canRepairProfile,
   consumeRepairHandoffPlan,
   getAuthorizedRepairPlan,
+  getProfileRepairBlocker,
   prepareStartupVerification,
   REPAIR_VERIFICATION_SWITCH,
   type RepairHandoff,
@@ -56,33 +56,41 @@ export async function runRepairMaintenanceWindow(options: {
   let retirementCheck: Promise<void> | undefined;
   let quitPending = false;
   const { devServerUrl, runtimeRoot } = environment;
-  const refreshRetirement = async (): Promise<void> => {
+  const refreshKnownProcesses = async () => {
+    if (!validRecord || !request || knownProcessesRetired) return;
+    try {
+      await assertStorageProcessesRetired(request.processes);
+      knownProcessesRetired = true;
+    } catch {
+      // The user can recheck after the old process exits.
+    }
+  };
+  const refreshRetirement = async (checkKnownProcesses = true): Promise<void> => {
     if (!validRecord || (knownProcessesRetired && gatewayRetired)) return;
     retirementCheck ??= (async () => {
-      if (request && !knownProcessesRetired) {
-        try {
-          await assertStorageProcessesRetired(request.processes);
-          knownProcessesRetired = true;
-        } catch {
-          // The user can recheck after the old process exits.
-        }
-      }
+      if (checkKnownProcesses) await refreshKnownProcesses();
       if (knownProcessesRetired && !gatewayRetired && options.allowOrphanGatewayProbe) {
         gatewayRetired = await probeRepairGatewayRetirement(path.join(runtimeRoot, 'node-runtime', 'node.exe'));
       }
     })().finally(() => { retirementCheck = undefined; });
     await retirementCheck;
   };
-  const canWrite = () => {
-    if (!validRecord || !knownProcessesRetired || !gatewayRetired || !dataRoot || !ownsApprovedProfile || !profileIdentity)
-      return false;
+  const getWriteBlocker = (): RepairFindingCode | undefined => {
+    if (!validRecord) return RepairFindingCode.RecoveryRecordUnavailable;
+    if (!dataRoot || !profileIdentity) return RepairFindingCode.ProfileUnavailable;
+    if (!knownProcessesRetired || !gatewayRetired) return RepairFindingCode.RetirementUnconfirmed;
     try {
-      return options.readActiveRoot() === dataRoot && canRepairProfile(dataRoot) &&
-        readStorageDirectoryIdentity(dataRoot) === profileIdentity;
+      if (!ownsApprovedProfile || options.readActiveRoot() !== dataRoot ||
+          readStorageDirectoryIdentity(dataRoot) !== profileIdentity) return RepairFindingCode.ProfileChanged;
     } catch {
-      return false;
+      return RepairFindingCode.ProfileUnavailable;
     }
+    return getProfileRepairBlocker(dataRoot);
   };
+  const canReturnToApplication = () => knownProcessesRetired && !hasInterruptedRepair(controlRoot);
+  const authorizedPlan = () => request && profileIdentity
+    ? getAuthorizedRepairPlan(request, app.getVersion(), profileIdentity)
+    : undefined;
   const service = new RepairService({
     mode: RepairMode.Maintenance,
     language,
@@ -90,8 +98,9 @@ export async function runRepairMaintenanceWindow(options: {
     controlRoot,
     runtimeRoot,
     developmentRuntime: !!devServerUrl,
-    canWrite,
+    getWriteBlocker,
     canStartRepair: () => !quitPending,
+    canStartApplication: () => !quitPending && canReturnToApplication(),
   });
   await app.whenReady();
   const host = devServerUrl ? undefined : await startApplicationRendererHost(
@@ -145,7 +154,6 @@ export async function runRepairMaintenanceWindow(options: {
   let activeWork = 0;
   let handoffRetired = false;
   let verificationId: string | undefined;
-  const canReturnToApplication = () => knownProcessesRetired && !hasInterruptedRepair(controlRoot);
   const busy = () => activeWork > 0;
   const closeAfterWork = () => {
     if (busy() || window.isDestroyed()) return;
@@ -250,11 +258,13 @@ export async function runRepairMaintenanceWindow(options: {
     await window.loadURL(url);
     if (window.isDestroyed() || quitPending) return;
     await runWork(async () => {
-      await refreshRetirement();
+      const checkBeforeHome = !authorizedPlan() && !hasInterruptedRepair(controlRoot);
+      if (checkBeforeHome) await refreshKnownProcesses();
       if (quitPending) return service.getStatus();
-      const plan = request && profileIdentity && canWrite()
-        ? getAuthorizedRepairPlan(request, app.getVersion(), profileIdentity)
-        : undefined;
+      if (validRecord && !authorizedPlan() && canReturnToApplication()) return service.showHome();
+      await refreshRetirement(!checkBeforeHome);
+      if (quitPending) return service.getStatus();
+      const plan = !getWriteBlocker() ? authorizedPlan() : undefined;
       if (plan && request) {
         if (plan.gatewayConfigCode) {
           const status = await service.resume(plan);

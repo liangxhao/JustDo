@@ -45,8 +45,10 @@ type RepairServiceOptions = {
   controlRoot?: string;
   runtimeRoot?: string;
   developmentRuntime?: boolean;
-  canWrite?: () => boolean;
+  getWriteBlocker?: () => RepairFindingCode | undefined;
   canStartRepair?: () => boolean;
+  canStartApplication?: () => boolean;
+  canRecoverGatewayConfig?: () => boolean;
   getGatewayFailed?: () => boolean;
   onEnterMaintenance?: (plan: RepairHandoffPlan) => boolean | Promise<boolean>;
 };
@@ -90,6 +92,12 @@ export class RepairService {
     return this.status;
   }
 
+  showHome(): RepairStatus {
+    return this.publish(RepairPhase.Idle, [], {
+      canStartApplication: this.options.canStartApplication?.() === true,
+    });
+  }
+
   subscribe(listener: (status: RepairStatus) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -118,16 +126,19 @@ export class RepairService {
     const { findings } = this.status;
     return this.run(async () => {
       if (this.options.mode === RepairMode.Maintenance) return this.applyPreparedPlan(plan, findings);
+      const blocker = this.options.getWriteBlocker?.();
+      if (blocker) return this.block(blocker, findings);
       this.publish(RepairPhase.WaitingForExit, findings);
       if (await this.options.onEnterMaintenance?.(plan.receipt)) return this.status;
-      return this.block(RepairFindingCode.RetirementUnconfirmed);
+      return this.block(RepairFindingCode.CheckUnavailable, findings);
     });
   }
 
   resume(approved: RepairHandoffPlan): Promise<RepairStatus> {
     if (this.options.mode !== RepairMode.Maintenance) return Promise.resolve(this.status);
     return this.run(async () => {
-      if (!this.authorized()) return this.block(RepairFindingCode.RetirementUnconfirmed);
+      const blocker = this.writeBlocker();
+      if (blocker) return this.block(blocker);
       return approved.gatewayConfigCode ? this.resumeGatewayConfig(approved) : this.performScan(approved);
     });
   }
@@ -157,28 +168,42 @@ export class RepairService {
   private publish(
     phase: RepairPhase,
     findings: readonly RepairFinding[],
-    details: Pick<RepairStatus, 'step' | 'planId' | 'repaired'> = {},
+    details: Pick<RepairStatus, 'step' | 'planId' | 'repaired' | 'canStartApplication'> = {},
   ): RepairStatus {
     const distinct = [...new Map(findings.map(item => [item.code, item])).values()];
-    this.status = { language: this.options.language, phase, findings: distinct, ...details };
+    const showResults = phase === RepairPhase.Findings || phase === RepairPhase.Blocked ||
+      phase === RepairPhase.Complete || phase === RepairPhase.Failed;
+    this.status = {
+      language: this.options.language,
+      phase,
+      findings: distinct,
+      ...details,
+      ...(showResults && this.options.canStartApplication &&
+        { canStartApplication: this.options.canStartApplication() }),
+      ...(showResults && this.options.canRecoverGatewayConfig &&
+        { canRecoverGatewayConfig: this.options.canRecoverGatewayConfig() }),
+    };
     for (const listener of this.listeners) {
       try { listener(this.status); } catch { /* A closed window cannot interrupt maintenance. */ }
     }
     return this.status;
   }
 
-  private block(code: RepairFindingCode): RepairStatus {
+  private block(code: RepairFindingCode, findings: readonly RepairFinding[] = []): RepairStatus {
     this.plan = undefined;
-    return this.publish(RepairPhase.Blocked, [finding(code)]);
+    return this.publish(RepairPhase.Blocked, [finding(code), ...findings.map(item => finding(item.code))]);
   }
 
-  private readonly authorized = () =>
-    this.options.mode === RepairMode.Maintenance && this.options.canWrite?.() === true;
+  private writeBlocker(): RepairFindingCode | undefined {
+    const { mode, getWriteBlocker } = this.options;
+    if (mode !== RepairMode.Maintenance || !getWriteBlocker) return RepairFindingCode.RetirementUnconfirmed;
+    return getWriteBlocker();
+  }
 
   private configurationContext() {
     const { dataRoot, controlRoot, runtimeRoot } = this.options;
     if (!dataRoot || !controlRoot || !runtimeRoot) return undefined;
-    return { dataRoot, controlRoot, runtimeRoot, canWrite: this.authorized };
+    return { dataRoot, controlRoot, runtimeRoot, canWrite: () => !this.writeBlocker() };
   }
 
   private async performScan(approved?: RepairHandoffPlan): Promise<RepairStatus> {
@@ -190,11 +215,14 @@ export class RepairService {
     if (!dataRoot) return this.block(RepairFindingCode.ProfileUnavailable);
 
     if (controlRoot && hasInterruptedRepair(controlRoot)) {
+      if (this.options.mode !== RepairMode.Maintenance) return this.block(RepairFindingCode.RepairInterrupted);
       const context = this.configurationContext();
-      if (!context || !this.authorized() || this.options.canStartRepair?.() === false)
-        return this.block(RepairFindingCode.RepairInterrupted);
+      const blocker = this.writeBlocker();
+      if (!context || blocker || this.options.canStartRepair?.() === false)
+        return this.block(RepairFindingCode.RepairInterrupted, blocker ? [finding(blocker)] : []);
       this.publish(RepairPhase.Rechecking, [finding(RepairFindingCode.RepairInterrupted)]);
-      if (!await recoverInterruptedConfiguration(context)) return this.block(RepairFindingCode.RepairInterrupted);
+      const recovery = await recoverInterruptedConfiguration(context);
+      if (recovery.recovered === false) return this.block(recovery.finding);
       this.publish(RepairPhase.Scanning, [], { step: RepairScanStep.Configuration });
     }
 
@@ -213,14 +241,12 @@ export class RepairService {
     this.publish(RepairPhase.Scanning, [], { step: RepairScanStep.Runtime });
     if (!runtimePresent(runtimeRoot, this.options.developmentRuntime))
       findings.push(finding(RepairFindingCode.RuntimeUnavailable));
-    else if (getGatewayFailed?.() && !config.finding) findings.push(finding(RepairFindingCode.GatewayFailed));
+    if (getGatewayFailed?.()) findings.push(finding(RepairFindingCode.GatewayFailed));
 
-    if (this.options.mode === RepairMode.Maintenance && !this.authorized()) {
-      return this.publish(RepairPhase.Blocked, [
-        finding(RepairFindingCode.RetirementUnconfirmed),
-        ...findings.map(({ code }) => finding(code)),
-      ]);
-    }
+    const blocker = this.options.mode === RepairMode.Maintenance
+      ? this.writeBlocker()
+      : targets.length ? this.options.getWriteBlocker?.() : undefined;
+    if (blocker) return this.block(blocker, findings);
     if (targets.length) {
       this.plan = { receipt: { id: randomUUID(), targets }, configuration, productFingerprint };
     }
@@ -234,7 +260,8 @@ export class RepairService {
   private async applyPreparedPlan(plan: PreparedPlan, findings: readonly RepairFinding[]): Promise<RepairStatus> {
     const { dataRoot, controlRoot } = this.options;
     if (!dataRoot || !controlRoot) return this.block(RepairFindingCode.ProfileUnavailable);
-    if (!this.authorized()) return this.block(RepairFindingCode.RetirementUnconfirmed);
+    const blocker = this.writeBlocker();
+    if (blocker) return this.block(blocker, findings);
     if (hasInterruptedRepair(controlRoot)) return this.block(RepairFindingCode.RepairInterrupted);
     if (this.options.canStartRepair?.() === false) return this.block(RepairFindingCode.CheckUnavailable);
     const { configuration, productFingerprint } = plan;
@@ -268,7 +295,8 @@ export class RepairService {
         unresolved.push(finding(RepairFindingCode.ProductIndexes));
       } else {
         if (configuration) {
-          if (!this.authorized()) return this.block(RepairFindingCode.RetirementUnconfirmed);
+          const blocker = this.writeBlocker();
+          if (blocker) return this.block(blocker, unresolved);
           this.publish(RepairPhase.BackingUp, findings);
         }
         const result = await runRepairProductIndexes(dataRoot, controlRoot, productFingerprint, phase => {

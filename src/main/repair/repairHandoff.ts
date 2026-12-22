@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { RepairStartupVerificationOutcome } from '../../shared/app/repairMode';
+import { RepairFindingCode, RepairStartupVerificationOutcome } from '../../shared/app/repairMode';
 import { StartupStage } from '../../shared/app/startup/routing';
 import { restrictCredentialDirectory } from '../openclaw/config/models/providerSecretFile';
 import { readStartupJournal, STARTUP_STATE_FILE } from '../startup/routing/startupState';
@@ -164,16 +164,20 @@ function writeRecord(
   }
 }
 
-export function canRepairProfile(dataRoot: string): boolean {
+export function getProfileRepairBlocker(dataRoot: string): RepairFindingCode | undefined {
   try {
     assertCanonicalDirectory(dataRoot);
-    const metadata = fs.lstatSync(path.join(dataRoot, STARTUP_STATE_FILE), { throwIfNoEntry: false });
-    if (metadata && !isOrdinaryFile(metadata)) return false;
-    const journal = readStartupJournal(dataRoot);
-    return !journal || (journal.stage === StartupStage.Complete &&
-      !journal.targetIdentity && !journal.schemaPreparationPending);
   } catch {
-    return false;
+    return RepairFindingCode.ProfileUnavailable;
+  }
+  try {
+    const metadata = fs.lstatSync(path.join(dataRoot, STARTUP_STATE_FILE), { throwIfNoEntry: false });
+    if (metadata && !isOrdinaryFile(metadata)) return RepairFindingCode.RecoveryRecordUnavailable;
+    const journal = readStartupJournal(dataRoot);
+    if (journal && (journal.stage !== StartupStage.Complete ||
+        journal.targetIdentity || journal.schemaPreparationPending)) return RepairFindingCode.StartupStatePending;
+  } catch {
+    return RepairFindingCode.RecoveryRecordUnavailable;
   }
 }
 

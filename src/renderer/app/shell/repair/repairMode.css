@@ -1,5 +1,4 @@
 .repair-panel,
-.repair-settings-card,
 .repair-standalone {
   --repair-ink: var(--justdo-foreground, light-dark(#182136, #eef3ff));
   --repair-muted: var(--justdo-text-secondary, light-dark(#53627c, #b6c2d8));
@@ -16,23 +15,6 @@
   --repair-shadow: 0 28px 90px #11284f24, 0 8px 28px #0c163616;
   color: var(--repair-ink);
 }
-
-.repair-settings-card {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.9rem 1rem;
-  padding: 1.125rem;
-  border: 1px solid color-mix(in srgb, var(--repair-accent) 19%, var(--repair-border));
-  border-radius: 1rem;
-  background: linear-gradient(112deg, var(--repair-accent-fill), var(--repair-surface) 82%);
-}
-
-.repair-settings-card > div { flex: 1 1 15rem; min-width: 0; }
-.repair-settings-card h3 { margin: 0; font-size: 1rem; font-weight: 650; }
-.repair-settings-card p { margin: 0.2rem 0 0; color: var(--repair-muted); font-size: 0.875rem; }
-.repair-settings-card .repair-button { margin-inline-start: auto; }
 
 .repair-dialog {
   -webkit-app-region: no-drag;

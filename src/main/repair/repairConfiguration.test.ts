@@ -33,7 +33,6 @@ beforeEach(async () => {
   await mkdir(path.dirname(binary), { recursive: true });
   await mkdir(path.dirname(configPath), { recursive: true });
   await writeFile(binary, '');
-  await writeFile(path.join(runtimeRoot, 'openclaw.mjs'), '');
   await mkdir(path.join(runtimeRoot, 'dist', 'plugin-sdk'), { recursive: true });
   await writeFile(path.join(runtimeRoot, 'dist', 'plugin-sdk', 'health.js'), '');
   replacement = '';
@@ -68,6 +67,31 @@ describe('configuration repair candidates', () => {
     expect(replacement).toBe(result.candidate?.replacement.toString('utf8'));
     expect(result.candidate?.fingerprint).toMatch(/^[a-f0-9]{64}$/u);
     expect(await readFile(configPath, 'utf8')).toBe(text);
+  });
+
+  it('validates a binding repair using the startup schema when an exec SecretRef is outside the sandbox', async () => {
+    const command = path.join(dataRoot, 'credentials', 'node.exe');
+    await mkdir(path.dirname(command), { recursive: true });
+    await writeFile(command, '');
+    const text = JSON.stringify({
+      gateway: {
+        mode: 'local', bind: 'localhost',
+        auth: { mode: 'token', token: { source: 'exec', provider: 'fixture', id: 'token' } },
+      },
+      secrets: { providers: { fixture: { source: 'exec', command, jsonOnly: true } } },
+    });
+    await writeFile(configPath, text);
+
+    const result = await inspectRepairConfiguration(dataRoot, runtimeRoot);
+
+    expect(result.candidate?.replacement.toString('utf8')).toBe(text.replace('"localhost"', '"loopback"'));
+    const [, args, { env }] = validation.mock.calls[0];
+    expect(args).toEqual([
+      '--permission', `--allow-fs-read=${runtimeRoot}`, `--allow-fs-read=${path.dirname(env.OPENCLAW_CONFIG_PATH)}`,
+      '--input-type=module', '--eval', expect.stringContaining('readConfigFileSnapshot'), '--',
+      path.join(runtimeRoot, 'dist', 'plugin-sdk', 'health.js'),
+    ]);
+    expect(env.OPENCLAW_CONFIG_READONLY).toBe('1');
   });
 
   it('proposes the complete configuration after plain-text contamination', async () => {
@@ -137,16 +161,9 @@ describe('configuration repair candidates', () => {
     validation.mockImplementation((
       _executable: string,
       _argv: string[],
-      { env }: { env: { OPENCLAW_CONFIG_PATH: string } },
+      _options: unknown,
       callback: ValidationCallback,
-    ) => {
-      const filename = env.OPENCLAW_CONFIG_PATH;
-      callback({ code: 1 }, JSON.stringify({
-        valid: false,
-        path: filename,
-        issues: [{ path: '<root>', message: `read failed at ${filename}: Error: Access to this API has been restricted.` }],
-      }));
-    });
+    ) => callback({ code: 2 }, ''));
     await writeFile(configPath, '{ "gateway": { "bind": "loopback" } }');
 
     expect(await inspectRepairConfiguration(dataRoot, runtimeRoot)).toEqual({

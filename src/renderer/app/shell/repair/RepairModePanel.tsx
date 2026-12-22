@@ -24,7 +24,7 @@ import {
   RepairScanStep,
   type RepairStatus,
 } from '@shared/app/repairMode';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { repairModeTranslations } from '@/services/i18n/repairModeTranslations';
 
@@ -34,7 +34,12 @@ type Copy = typeof repairModeTranslations.en;
 type CopyKey = keyof Copy;
 
 type Props = { language: RepairStatus['language'] } & (
-  | { mode: typeof RepairMode.Application; api: RepairModeApi; onClose: () => void }
+  | {
+      mode: typeof RepairMode.Application;
+      api: RepairModeApi;
+      onClose: () => void;
+      renderGatewayConfigRecovery: (onHandoffChange: (pending: boolean) => void) => ReactNode;
+    }
   | { mode: typeof RepairMode.Maintenance; api: MaintenanceRepairModeApi }
 );
 
@@ -93,6 +98,7 @@ export default function RepairModePanel(props: Props) {
   const openApplication = props.mode === RepairMode.Maintenance ? props.api.startApplication : undefined;
   const getStatus = props.mode === RepairMode.Maintenance ? props.api.getStatus : undefined;
   const [postponed, setPostponed] = useState(false);
+  const [configHandoff, setConfigHandoff] = useState(false);
   const { status, pending, notice, unavailable, run } = useRepairMode(api, getStatus);
   const language = (maintenance ? status?.language : undefined) ?? props.language;
   const copy = repairModeTranslations[language];
@@ -104,20 +110,25 @@ export default function RepairModePanel(props: Props) {
   const complete = phase === RepairPhase.Complete;
   const clean = Boolean(status) && phase === RepairPhase.Findings && findings.length === 0;
   const localChecksPassed = complete && repaired.length > 0 && findings.length === 0;
-  const restartIsPrimary = localChecksPassed || clean;
+  const home = maintenance && phase === RepairPhase.Idle && status?.canStartApplication === true;
+  const restartIsPrimary = home || localChecksPassed || clean;
   const planId = phase === RepairPhase.Findings && !unavailable ? status?.planId : undefined;
   const inProgress =
-    !unavailable && (scanning || working || pending === 'apply' || phase === RepairPhase.Idle);
-  const showResults = !unavailable && !inProgress;
-  const startupBlocked = findings.some(({ code }) =>
-    code === RepairFindingCode.RetirementUnconfirmed || code === RepairFindingCode.RepairInterrupted,
-  );
-  const canOpen = maintenance && showResults && !startupBlocked;
+    !unavailable && (scanning || working || pending === 'apply' || (phase === RepairPhase.Idle && !home));
+  const showResults = !unavailable && !inProgress && !home;
+  const canOpen = maintenance && !inProgress && !unavailable && status?.canStartApplication === true;
+  const showGatewayConfigRecovery = !maintenance && showResults &&
+    status?.canRecoverGatewayConfig === true && findings.some(({ code }) =>
+      code === RepairFindingCode.ConfigInvalid ||
+      code === RepairFindingCode.ConfigUnreadable ||
+      code === RepairFindingCode.GatewayFailed,
+    );
   const autoOpen = canOpen && localChecksPassed && !postponed;
   const relaunching = pending === 'restart' || notice === 'repairModeRestarting';
   const warning = !unavailable && (phase === RepairPhase.Blocked || phase === RepairPhase.Failed);
   const activeScanStep = scanSteps.find(({ id }) => id === status?.step);
-  const reportIsPrimary = !planId && !restartIsPrimary && (warning || findings.length > 0);
+  const reportIsPrimary = !showGatewayConfigRecovery && !planId &&
+    !restartIsPrimary && (warning || findings.length > 0);
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const start = useCallback(() => {
@@ -153,11 +164,13 @@ export default function RepairModePanel(props: Props) {
       ? phaseText[RepairPhase.Idle]
       : pending === 'apply' && phase === RepairPhase.Findings
         ? ['repairModePreparingRepair']
-        : clean
-          ? ['repairModeNoFindings']
-          : complete && findings.length
-            ? ['repairModePartial', 'repairModePartialDescription']
-            : phaseText[phase];
+        : home
+          ? ['repairModeHomeTitle', 'repairModeHomeDescription']
+          : clean
+            ? ['repairModeNoFindings', maintenance ? 'repairModeOfflineScanScope' : 'repairModeScanScope']
+            : complete && findings.length
+              ? ['repairModePartial', 'repairModePartialDescription']
+              : phaseText[phase];
   const tone = warning || unavailable || (showResults && findings.length)
     ? 'attention'
     : showResults && (complete || clean) ? 'success' : 'active';
@@ -170,12 +183,13 @@ export default function RepairModePanel(props: Props) {
     : descriptionKey && copy[descriptionKey];
   const StatusIcon = tone === 'attention' ? ExclamationTriangleIcon
     : tone === 'success' ? CheckCircleIcon : progressIcons[phase] ?? MagnifyingGlassIcon;
-  const closable = !working && pending !== 'apply' && !relaunching;
+  const actionsDisabled = Boolean(pending) || relaunching || configHandoff;
+  const closable = !working && pending !== 'apply' && !relaunching && !configHandoff;
   const openButton = canOpen && (
     <button
       type="button"
       className={restartIsPrimary ? 'repair-button repair-button-primary' : 'repair-button'}
-      disabled={Boolean(pending) || relaunching}
+      disabled={actionsDisabled}
       onClick={start}
     >
       {copy[restartIsPrimary ? 'repairModeRestart' : 'repairModeRestartWithFindings']}
@@ -251,6 +265,8 @@ export default function RepairModePanel(props: Props) {
         {showResults && planId && mode === RepairMode.Application && (
           <p className="repair-action-guidance">{copy.repairModeApplyImpact}</p>
         )}
+        {props.mode === RepairMode.Application && showGatewayConfigRecovery &&
+          props.renderGatewayConfigRecovery(setConfigHandoff)}
       </div>
 
       {(!inProgress || notice) && (
@@ -262,18 +278,18 @@ export default function RepairModePanel(props: Props) {
             </div>
           )}
           <div className="repair-footer-actions">
-            {!inProgress && (!(canOpen && restartIsPrimary) || notice === 'repairModeRestartFailed') && (
+            {!inProgress && (home || !(canOpen && restartIsPrimary) || notice === 'repairModeRestartFailed') && (
               <button
                 type="button"
                 className={unavailable ? 'repair-button repair-button-primary' : 'repair-button'}
-                disabled={Boolean(pending) || relaunching}
+                disabled={actionsDisabled}
                 onClick={() => {
                   setPostponed(false);
                   void run('scan', () => api.scan());
                 }}
               >
                 <ArrowPathIcon aria-hidden="true" />
-                {copy.repairModeRescan}
+                {copy[home ? 'repairModeBegin' : 'repairModeRescan']}
               </button>
             )}
             {!restartIsPrimary && openButton}
@@ -281,7 +297,7 @@ export default function RepairModePanel(props: Props) {
               <button
                 type="button"
                 className={reportIsPrimary ? 'repair-button repair-button-primary' : 'repair-button'}
-                disabled={Boolean(pending) || relaunching}
+                disabled={actionsDisabled}
                 onClick={() => void run('copy', () => api.copyReport())}
               >
                 <ClipboardDocumentIcon aria-hidden="true" />
@@ -292,7 +308,7 @@ export default function RepairModePanel(props: Props) {
               <button
                 type="button"
                 className="repair-button repair-button-primary"
-                disabled={Boolean(pending) || relaunching}
+                disabled={actionsDisabled}
                 onClick={() => void run('apply', () => api.apply(planId))}
               >
                 <WrenchScrewdriverIcon aria-hidden="true" />

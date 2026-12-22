@@ -5,6 +5,9 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { RepairFindingCode } from '../../shared/app/repairMode';
+import { StartupRoute } from '../../shared/app/startup/routing';
+import { newStartupJournal, STARTUP_STATE_FILE } from '../startup/routing/startupState';
 import { readStorageDirectoryIdentity } from '../storage/relocationState';
 import {
   claimStartupVerification,
@@ -14,6 +17,7 @@ import {
   findRepairControlRoot,
   finishStartupVerification,
   getAuthorizedRepairPlan,
+  getProfileRepairBlocker,
   prepareRepairHandoff,
   prepareStartupVerification,
   readRepairHandoff,
@@ -98,4 +102,15 @@ test('a deferred verification is claimed on the next normal launch and an interr
   expect(claimStartupVerification(control, undefined, '1.0.0', profile)).toBeNull();
   expect(takeStartupVerification(control, '1.0.0', profile)).toBe('unconfirmed');
   expect(takeStartupVerification(control, '1.0.0', profile)).toBeNull();
+});
+
+test('distinguishes incomplete startup from a damaged startup record', () => {
+  const record = path.join(profile, STARTUP_STATE_FILE);
+  expect(getProfileRepairBlocker(profile)).toBeUndefined();
+
+  fs.writeFileSync(record, JSON.stringify(newStartupJournal(StartupRoute.Fresh)));
+  expect(getProfileRepairBlocker(profile)).toBe(RepairFindingCode.StartupStatePending);
+
+  fs.writeFileSync(record, '{broken');
+  expect(getProfileRepairBlocker(profile)).toBe(RepairFindingCode.RecoveryRecordUnavailable);
 });

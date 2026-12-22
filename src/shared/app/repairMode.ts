@@ -35,15 +35,20 @@ export const RepairFindingCode = {
   ConfigInvalid: 'configInvalid',
   ConfigUnreadable: 'configUnreadable',
   ProductIndexes: 'productIndexes',
+  ProductDatabaseMissing: 'productDatabaseMissing',
   ProductDatabaseCorrupt: 'productDatabaseCorrupt',
   ProductDatabaseBusy: 'productDatabaseBusy',
   ProductDatabaseUnreadable: 'productDatabaseUnreadable',
   RuntimeUnavailable: 'runtimeUnavailable',
   GatewayFailed: 'gatewayFailed',
   ProfileUnavailable: 'profileUnavailable',
+  ProfileChanged: 'profileChanged',
+  StartupStatePending: 'startupStatePending',
   RetirementUnconfirmed: 'retirementUnconfirmed',
   PlanChanged: 'planChanged',
   RepairInterrupted: 'repairInterrupted',
+  RecoveryRecordUnavailable: 'recoveryRecordUnavailable',
+  ConfigurationChangedSinceRepair: 'configurationChangedSinceRepair',
   RepairFailed: 'repairFailed',
   CheckUnavailable: 'checkUnavailable',
 } as const;
@@ -80,6 +85,8 @@ export type RepairStatus = {
   findings: readonly RepairFinding[];
   planId?: string;
   repaired?: readonly RepairFindingCode[];
+  canStartApplication?: boolean;
+  canRecoverGatewayConfig?: boolean;
 };
 
 export const RepairStartupVerificationOutcome = {
