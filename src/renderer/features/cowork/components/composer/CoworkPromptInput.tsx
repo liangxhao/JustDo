@@ -1994,7 +1994,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
     const textareaClass = isLarge
       ? COMPOSER_TEXTAREA_CLASS
-      : 'block flex-1 resize-none bg-transparent text-foreground placeholder:placeholder:text-secondary focus:outline-none text-sm leading-6 min-h-[24px] max-h-[200px]';
+      : 'block flex-1 resize-none bg-transparent text-foreground placeholder:text-secondary focus:outline-none text-sm leading-6 min-h-[24px] max-h-[200px]';
 
     const truncatePath = (path: string, maxLength = 30): string => {
       if (!path) return i18nService.t('noFolderSelected');
@@ -2945,7 +2945,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         <div
           className={
             isLarge && showFolderSelector && !remoteManaged
-              ? 'rounded-[20px] bg-surface-raised p-1 shadow-subtle'
+              ? 'rounded-[20px] bg-[var(--composer-frame-bg)] p-1 shadow-subtle'
               : undefined
           }
         >

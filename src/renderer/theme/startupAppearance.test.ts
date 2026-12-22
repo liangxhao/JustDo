@@ -6,6 +6,8 @@ import type { WindowAppearance } from '@shared/app/windowAppearance';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { createRendererPreferences } from '@/services/rendererPreferences';
+import { generateAllThemesCSS } from '@/theme/engine/css-generator';
+import { allThemes } from '@/theme/themes';
 
 import { startupPresentationPlugin } from '../../../scripts/build/startupPresentationPlugin.mjs';
 
@@ -20,6 +22,10 @@ const html = startupPresentationPlugin(rendererRoot).transformIndexHtml.handler(
 );
 const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)][0][1];
 const styles = html.match(/<style>([\s\S]*?)<\/style>/u)![1];
+
+test('ships the current shared colors for every built-in theme in the startup document', () => {
+  expect(styles.replaceAll('\r\n', '\n')).toContain(generateAllThemesCSS(allThemes));
+});
 
 afterEach(() => {
   document.head.innerHTML = '';

@@ -298,9 +298,9 @@ const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={() => navigateFromRail(onNewChat)}
                   title={i18nService.t('newChat')}
-                  className="relative min-w-0 flex-auto inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-sm font-medium text-primary hover:bg-surface transition-colors"
+                  className="relative min-w-0 flex-auto inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-sm font-medium text-foreground hover:bg-surface transition-colors"
                 >
-                  <ComposeIcon className="h-4 w-4 shrink-0" />
+                  <ComposeIcon className="h-4 w-4 shrink-0 text-primary" />
                   <span className="min-w-0 truncate">{i18nService.t('newChat')}</span>
                 </button>
               )}

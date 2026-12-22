@@ -5,7 +5,7 @@ export const COMPOSER_SURFACE_CLASS =
   'relative min-h-[80px] rounded-2xl border border-border bg-[var(--composer-bg)] shadow-card focus-within:shadow-elevated focus-within:ring-1 focus-within:ring-primary/40 focus-within:border-primary';
 
 export const COMPOSER_TEXTAREA_CLASS =
-  'block w-full resize-none bg-transparent px-4 py-2 text-foreground placeholder:dark:text-foregroundSecondary/60 placeholder:text-secondary/60 focus:outline-none text-[15px] leading-6';
+  'block w-full resize-none bg-transparent px-4 py-2 text-foreground placeholder:text-secondary focus:outline-none text-[15px] leading-6';
 
 // 40px text + 38px toolbar + 2px border gives an 80px initial surface.
 export const COMPOSER_TEXTAREA_MIN_HEIGHT = 40;

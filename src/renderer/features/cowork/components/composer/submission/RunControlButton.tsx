@@ -57,7 +57,7 @@ export const RunControlButton = ({
       aria-busy={isStopping || undefined}
       aria-label={label}
       title={stoppingControl || queueControl ? label : sendTitle}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 ${shapeClass} bg-primary hover:bg-primary-hover text-white transition-all shadow-subtle hover:shadow-card active:scale-95 disabled:cursor-not-allowed ${disabled ? 'opacity-50' : ''}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 ${shapeClass} bg-primary hover:bg-primary-hover text-primary-foreground dark:enabled:text-[color:var(--justdo-gray-11)] transition-all shadow-subtle hover:shadow-card active:scale-95 disabled:cursor-not-allowed ${disabled ? 'opacity-50' : ''}`}
     >
       {stoppingControl ? <StopIcon className="h-4 w-4" /> : <ArrowUpIcon className="h-4 w-4" />}
       {showSendText && <span className="whitespace-nowrap text-xs font-medium">{sendText}</span>}

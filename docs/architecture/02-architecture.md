@@ -152,6 +152,8 @@ Main 的 `core/i18n.ts` 保留同一个语言状态与翻译、跨语言匹配�
 
 主题生命周期服务位于 `renderer/theme/themeService.ts`，与浏览器主题解析和 CSS 引擎同域。内置配色数据位于 `shared/theme/`，供桌面与 HTML 会话导出共用。入口直接导入主题服务，不经主题聚合入口反向导出；`rendererPreferences` 完成水合后再加载 App 和主题消费者，保持每个 Renderer 的单例与原有初始化时序。
 
+桌面外壳和输入框的区域配色在 `renderer/theme/css/base.css` 中从当前主题派生。彩色深色主题的窗口边缘沿用聊天底色，侧栏与输入框外框使用更接近底色的过渡色，编辑区保持独立的表面色。经典深色使用专门的区域配色。
+
 定时任务字典仅包含调度、任务表单和结果收件箱，插件管理文案归 `pluginsTranslations`；文件树与文件编辑归 `filePreviewTranslations`，侧栏与标签组合归 `workspaceDisplayTranslations`，终端归 `terminalTranslations`。聊天、侧聊和审批文案归 `chatTranslations`，通用设置、执行配置、沙箱与引擎端口归 `settingsTranslations`。
 
 每个翻译键只有一个所属字典，`zh`/`en` 成对维护；移动词条保留既有键和值，不依赖组合顺序覆盖不同文案。

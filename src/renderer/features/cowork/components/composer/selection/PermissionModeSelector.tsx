@@ -28,6 +28,9 @@ const MODE_ICONS: Record<
   [PermissionMode.Full]: ExclamationCircleIcon,
 };
 
+const WARNING_TEXT_CLASS =
+  'text-[color:color-mix(in_srgb,var(--justdo-warning)_50%,var(--justdo-foreground))] dark:text-warning';
+
 interface PermissionModeSelectorProps {
   disabled?: boolean;
 }
@@ -136,7 +139,7 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
         }}
         className={`flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-wait disabled:opacity-70 ${
           isFull
-            ? 'bg-warning/10 text-warning hover:bg-warning/20'
+            ? `hover:bg-surface-raised ${WARNING_TEXT_CLASS}`
             : 'text-secondary hover:bg-surface-raised hover:text-foreground'
         }`}
         aria-label={i18nService.t('permissionModeTitle')}
@@ -165,9 +168,9 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
             {confirmingFullAccess ? (
               <div className="w-64 max-w-full p-2">
                 <div className="flex items-start gap-2">
-                  <ExclamationCircleIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning" />
+                  <ExclamationCircleIcon className={`mt-0.5 h-4 w-4 flex-shrink-0 ${WARNING_TEXT_CLASS}`} />
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-warning">
+                    <div className={`text-xs font-semibold ${WARNING_TEXT_CLASS}`}>
                       {i18nService.t('permissionModeFullConfirmTitle')}
                     </div>
                     <div className="mt-1 text-[11px] leading-4 text-secondary">
@@ -189,7 +192,7 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
                     type="button"
                     disabled={isSaving}
                     onClick={() => void handleSelect(fullAccessOption)}
-                    className="rounded-md bg-warning px-2.5 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-60"
+                    className="rounded-md bg-warning px-2.5 py-1.5 text-[11px] font-medium text-[color:var(--justdo-gray-11)] hover:opacity-90 disabled:opacity-60"
                   >
                     {i18nService.t('permissionModeFullConfirmAction')}
                   </button>
@@ -215,7 +218,7 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
                       <OptionIcon
                         className={`h-3.5 w-3.5 ${
                           option.value === PermissionMode.Full
-                            ? 'text-warning'
+                            ? WARNING_TEXT_CLASS
                             : selected
                               ? 'text-primary'
                               : 'text-secondary'
@@ -225,14 +228,14 @@ const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({ disable
                     <span className="min-w-0 flex-1">
                       <span
                         className={`block whitespace-nowrap text-[11px] font-medium leading-4 ${
-                          option.value === PermissionMode.Full ? 'text-warning' : 'text-foreground'
+                          option.value === PermissionMode.Full ? WARNING_TEXT_CLASS : 'text-foreground'
                         }`}
                       >
                         {option.label}
                       </span>
                       <span
                         className={`block text-[10px] leading-3.5 ${
-                          option.value === PermissionMode.Full ? 'text-warning' : 'text-secondary'
+                          option.value === PermissionMode.Full ? WARNING_TEXT_CLASS : 'text-secondary'
                         }`}
                       >
                         {option.description}

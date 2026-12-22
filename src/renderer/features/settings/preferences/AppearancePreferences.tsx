@@ -10,7 +10,8 @@ const APPEARANCE_PREVIEW_CARD_CLASS_NAME =
 
 const APPEARANCE_PREVIEW_CLASS_NAME = 'mb-1.5 h-auto w-full overflow-hidden rounded-md';
 
-const APPEARANCE_PREVIEW_LABEL_CLASS_NAME = 'w-full truncate text-center text-xs font-medium';
+const APPEARANCE_PREVIEW_LABEL_CLASS_NAME =
+  'w-full truncate text-center text-xs font-medium text-[color:var(--justdo-text-primary)]';
 
 interface AppearancePreferencesProps {
   appearance: AppearanceConfig;
@@ -47,6 +48,7 @@ export function AppearancePreferences({
               <button
                 key={mode}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => {
                   setTheme(mode);
                   themeService.setTheme(mode);
@@ -143,12 +145,7 @@ export function AppearancePreferences({
                     </>
                   )}
                 </svg>
-                <span
-                  className={APPEARANCE_PREVIEW_LABEL_CLASS_NAME}
-                  style={{
-                    color: isSelected ? 'var(--justdo-primary)' : 'var(--justdo-text-primary)',
-                  }}
-                >
+                <span className={APPEARANCE_PREVIEW_LABEL_CLASS_NAME}>
                   {i18nService.t(mode)}
                 </span>
               </button>
@@ -172,6 +169,7 @@ export function AppearancePreferences({
               <button
                 key={t.meta.id}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => {
                   themeService.setThemeById(t.meta.id);
                   setThemeId(t.meta.id);
@@ -194,12 +192,7 @@ export function AppearancePreferences({
                   <circle cx="78" cy="40" r="12" fill={c3} opacity="0.8" />
                   <rect x="48" y="56" width="60" height="6" rx="3" fill={c1} opacity="0.6" />
                 </svg>
-                <span
-                  className={APPEARANCE_PREVIEW_LABEL_CLASS_NAME}
-                  style={{
-                    color: isSelected ? 'var(--justdo-primary)' : 'var(--justdo-text-primary)',
-                  }}
-                >
+                <span className={APPEARANCE_PREVIEW_LABEL_CLASS_NAME}>
                   {t.meta.name}
                 </span>
               </button>
