@@ -30,6 +30,7 @@ interface SessionProjectionRow {
   history_native_session_id?: string;
   history_availability?: HistorySessionBinding['availability'];
   branch_pending?: number;
+  hidden_from_session_list: number;
 }
 
 export const SESSION_PENDING_FIRST_SEND_KEY_PREFIX = 'sessionPendingFirstSend:';
@@ -73,6 +74,13 @@ const readProjection = (
 ): SessionProjectionRow[] => {
   if (sessionIds?.length === 0) return [];
   const { external, history } = readProjectionTables(db);
+  // Agent Team owns these optional tables. Read existing membership even while
+  // the plugin is inactive. A later directory read can see newly created tables.
+  const hasCollaborationTables = !summaries && Boolean(db.prepare(
+    `SELECT COUNT(*) FROM sqlite_master
+    WHERE type = 'table' AND name IN ('collaboration_members', 'collaboration_rooms')
+    HAVING COUNT(*) = 2`,
+  ).get());
   const predicates: string[] = [];
   const parameters: string[] = [];
   if (excludeNativeChildren) predicates.push('session.native_parent_session_id IS NULL');
@@ -95,7 +103,12 @@ const readProjection = (
       ${external ? 'external.source' : 'NULL'} AS external_source,
       ${external ? 'external.status' : 'NULL'} AS external_status,
       ${external ? 'external.openclaw_session_key' : 'NULL'} AS external_session_key,
-      ${history ? 'history.session_key' : 'NULL'} AS history_session_key
+      ${history ? 'history.session_key' : 'NULL'} AS history_session_key,
+      ${hasCollaborationTables ? `EXISTS (
+        SELECT 1 FROM collaboration_members AS member
+        JOIN collaboration_rooms AS room ON room.id = member.room_id
+        WHERE member.session_id = session.id AND room.anchor_session_id <> session.id
+      )` : '0'} AS hidden_from_session_list
       ${
         summaries
           ? `, session.title,
@@ -137,6 +150,7 @@ const mapDirectoryEntry = (row: SessionProjectionRow): SessionDirectoryEntry => 
     cwd: row.cwd,
     ...(row.source === CoworkSessionSource.ChromeExtension ? { source: row.source } : {}),
     ...(nativeSessionKey ? { nativeSessionKey } : {}),
+    ...(row.hidden_from_session_list ? { hiddenFromSessionList: true as const } : {}),
     ...(row.external_source && row.external_status
       ? {
           external: {

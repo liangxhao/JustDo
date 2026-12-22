@@ -96,6 +96,17 @@ describe('complete directory and partial row summaries', () => {
     expect(state.sessionDirectory).toEqual([]);
   });
 
+  test('loading a team peer retains its directory visibility', () => {
+    let state = reducer(undefined, setSessionDirectory([
+      entry('peer', { hiddenFromSessionList: true }),
+    ]));
+
+    state = reducer(state, setCurrentSession(fullSession('peer')));
+
+    expect(state.currentSession?.id).toBe('peer');
+    expect(state.sessionDirectory?.[0].hiddenFromSessionList).toBe(true);
+  });
+
   test('a confirmed workspace change updates sidebar metadata after changing conversations', () => {
     const moved = fullSession('moved');
     const current = fullSession('current');

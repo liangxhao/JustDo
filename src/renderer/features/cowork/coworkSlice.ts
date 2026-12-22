@@ -177,6 +177,7 @@ const rememberDirectoryEntry = (
     source: session.source,
     external: session.external,
     nativeSessionKey: session.nativeSessionKey,
+    ...(previous?.hiddenFromSessionList ? { hiddenFromSessionList: true } : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };

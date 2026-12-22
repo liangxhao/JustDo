@@ -5,6 +5,7 @@ import { appBrowserRegistry } from '@/features/plugins/app/runtime';
 import { store } from '@/store';
 
 export function isShellSessionVisible(session: SessionDirectoryEntry): boolean {
+  if (session.hiddenFromSessionList) return false;
   const anchor = appBrowserRegistry.sessionPresentation(session.id).anchorSessionId;
   return !anchor || anchor === session.id;
 }

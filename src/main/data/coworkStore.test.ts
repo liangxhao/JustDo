@@ -927,6 +927,29 @@ test('excludes existing child bindings from desktop lists and keeps them address
   expect(reloaded.listNativeChildBindings(parent.id)).toEqual([{ id: child.id, sessionKey: childKey }]);
 });
 
+test('projects collaboration peer visibility from existing tables without loading Agent Team', () => {
+  insertSession('source', 3);
+  insertSession('peer', 2);
+  insertSession('independent', 1);
+  db.exec("UPDATE cowork_sessions SET agent_id = 'reviewer' WHERE id IN ('peer', 'independent')");
+
+  expect(store.listSessionDirectory('reviewer').map(entry => entry.hiddenFromSessionList))
+    .toEqual([undefined, undefined]);
+
+  db.exec(`
+    CREATE TABLE collaboration_rooms (id TEXT PRIMARY KEY, anchor_session_id TEXT);
+    CREATE TABLE collaboration_members (room_id TEXT, session_id TEXT UNIQUE);
+    INSERT INTO collaboration_rooms VALUES ('room', 'source');
+    INSERT INTO collaboration_members VALUES ('room', 'source'), ('room', 'peer');
+  `);
+
+  const directory = store.listSessionDirectory();
+  expect(directory.map(entry => entry.id)).toEqual(['source', 'peer', 'independent']);
+  expect(directory.filter(entry => entry.hiddenFromSessionList).map(entry => entry.id))
+    .toEqual(['peer']);
+  expect(store.getSession('peer')?.id).toBe('peer');
+});
+
 test('keeps the prepared Chrome draft out of desktop lists and search until it is published', () => {
   insertSession('chrome-draft', 2);
   insertSession('desktop', 1);

@@ -21,6 +21,9 @@ const exportSource = vi.hoisted(() => ({ id: 'target-chat', title: 'Target chat'
 const assistantSession = vi.hoisted(() => ({
   id: 'assistant-chat', title: 'Assistant chat', status: 'idle', agentId: 'reviewer',
 }));
+const teamPeer = vi.hoisted(() => ({
+  ...assistantSession, id: 'team-peer', title: 'Team peer', hiddenFromSessionList: true,
+}));
 
 vi.mock('react-redux', () => ({
   useSelector: (selector: (value: typeof state) => unknown) => selector(state),
@@ -28,7 +31,7 @@ vi.mock('react-redux', () => ({
 vi.mock('@/store', () => ({ store: { getState: () => state } }));
 vi.mock('@/features/cowork/coworkSelectors', () => ({
   selectCoworkSessions: () => [exportSource],
-  selectSessionDirectory: () => [exportSource, assistantSession],
+  selectSessionDirectory: () => [exportSource, assistantSession, teamPeer],
   selectGroups: () => [],
   selectCurrentSessionId: () => 'existing-chat',
   selectIsOpenClawEngine: () => true,
@@ -86,11 +89,12 @@ const createProps = () => ({
 });
 
 describe('Sidebar', () => {
-  it('shows conversations from a selected assistant alongside main conversations', () => {
+  it('shows independent conversations and hides collaboration peers without a plugin presentation', () => {
     render(<Sidebar {...createProps()} />);
 
     expect(screen.getByText('Target chat')).toBeTruthy();
     expect(screen.getByText('Assistant chat')).toBeTruthy();
+    expect(screen.queryByText('Team peer')).toBeNull();
   });
 
   it('exports the selected row without opening its conversation and passes the raw data choice', async () => {

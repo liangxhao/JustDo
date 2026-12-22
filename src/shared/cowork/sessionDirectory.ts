@@ -21,6 +21,7 @@ export interface SessionDirectoryEntry {
   source?: CoworkSessionSource;
   external?: ExternalSessionMetadata;
   nativeSessionKey?: string;
+  hiddenFromSessionList?: true;
   createdAt: number;
   updatedAt: number;
 }
