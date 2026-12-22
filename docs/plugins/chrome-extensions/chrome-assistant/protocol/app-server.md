@@ -129,6 +129,9 @@ thread.chrome = {
 | 显式附加接口                    | 用途                                                                                                                                                                   |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `chrome/composer/options`       | 当前会话模型选择与权限模式；模型目录使用标准 `model/list`                                                                                                              |
+| `chrome/composer/catalog`       | 读取当前输入框可选的原生命令和技能                                                                                                                                     |
+| `chrome/thread/compact`         | 发起一次原生上下文压缩，限已订阅且经核验空闲的 Chrome 会话                                                                                                             |
+| `chrome/thread/compaction/status` | 读取同一压缩操作的原生回执和中断后的核对结果                                                                                                                         |
 | `chrome/thread/image`           | 读取原生授权媒体或历史明确引用的图片，保留目录与来源验证                                                                                                               |
 | `chrome/extension/pair`         | 已鉴权的浏览器自动化配对，不创建聊天会话                                                                                                                               |
 | `chrome/webLaunch/*`            | 已有网页关联操作，继续保留文档／草稿／单次发送身份边界                                                                                                                 |
@@ -182,19 +185,43 @@ Main 在发送前保存精确原生会话绑定。审批若早于发送 ACK，�
 - **未接入能力。** 未安装交互 handler 时默认拒绝，未知服务端方法返回 method-not-found。
   原生独立文件变更审批仍未实现。结构化问答通过下节的专属接口，普通插件确认不承担该功能。
 
-## 工作目录与结构化问答
+## 输入框目录、工作目录与结构化问答
 
 以下能力仅注册到 Chrome binding，不为通用 app-server 或网页 SDK 开放。
 
 | 方法／通知                        | 参数与结果                                                                                                                                                      |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `chrome/composer/options`         | 额外返回 `cwd`、`recentCwds`（默认与 Chrome 会话近期目录，最多八项）                                                                                            |
+| `chrome/composer/catalog`         | `{threadId?}` → `{commands}`。新草稿按默认助手读取，已有对话按当前连接订阅的 Chrome 会话读取                                                                  |
 | `chrome/workspace/select`         | `{draftId}` 或 `{threadId,expectedCwd}`，可选 `recentCwd` 必须属于服务端近期列表；省略则打开 Main 系统选择器。返回 `{cancelled:true}` 或 `{cwd,selectionToken}` |
 | `chrome/thread/workspace/set`     | `{threadId,expectedCwd,selectionToken}`；返回 `{success:true,cwd}` 或 `{success:false,reason}`，原因与桌面目录修改合同一致                                      |
 | `chrome/thread/workspace/changed` | `{threadId,cwd}`，目录保存后通知当前订阅者刷新元数据                                                                                                            |
 | `chrome/questions/list`           | `{threadId}` → `{questions:[{requestId,questions,waitPolicy,expiresAt?,createdAt?}]}`                                                                           |
 | `chrome/questions/respond`        | `{threadId,requestId,behavior:'submit',answers}` 或 `{threadId,requestId,behavior:'cancel'}` → `{}`                                                             |
 | `chrome/questions/changed`        | `{threadId}`，只作快照失效信号，重新 list 后才能恢复交互                                                                                                        |
+
+### 输入框命令目录
+
+打开目录只读取当前 Gateway 的文本命令。新草稿查询默认助手，无需创建会话。
+已有会话使用 Main 核验的 Chrome 来源、助手及已绑定的原生会话；没有原生绑定时按助手读取。
+请求完成前若连接、订阅、会话身份或 Gateway 代次改变，丢弃目录结果。
+
+条目保留原生名称、说明、参数和 `source`，其中 `source: "skill"` 用于技能分组。
+目录省略 `/new`、`/reset` 和 `/stop`，`/goal` 仅提供创建入口。
+已有原生会话的目录展示 `/compact`，无需输入参数。其他命令和技能继续使用现有 `turn/start`。
+当前原生连接明确拒绝创建目标时，可以恢复同一份草稿。没有确定结果时沿用发送对账流程。
+
+### 手动压缩
+
+`chrome/thread/compact` 和 `chrome/thread/compaction/status` 都以 `{threadId,operationId}` 请求，
+结果为 `{operationId,status}`。Main 从已订阅的 Chrome 会话解析原生绑定；扩展提供本次操作的 UUID。
+提交前核验原生会话、连接和空闲状态。压缩使用独立操作回执，不创建聊天消息或运行记录。
+
+`pending` 和 `unknown` 表示继续核对原操作。只有原生证明完成、跳过、失败或取消时才返回对应结果，
+分别为 `completed`、`skipped`、`failed` 和 `aborted`。发起请求的结果丢失时按原 UUID 核对，不重发。
+若原发请求已退役且当前原生目录找不到操作，则对已归属 Main 的原操作建立原生取消围栏。
+`unconfirmed` 表示已排除本宿主迟到发起同一操作，原结果仍无法确认。
+本连接重新订阅同一会话后，`chrome/composer/options` 可返回存在的 `pendingCompaction` 供侧栏恢复核对。
 
 ### 目录选择凭据
 

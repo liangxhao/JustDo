@@ -1189,6 +1189,7 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 详见[输入框功能菜单](../features/chat/composer-feature-menu.md)。
 内置 OpenClaw 会话执行支持的斜杠命令。桌面已有会话的 `/compact` 使用手动压缩入口，
 `/goal` 使用原生 Goal 能力，其余符合命令语法的输入交给 Gateway 判断，发送不等待补全目录。
+Chrome 侧栏在已有会话中通过独立的手动压缩入口执行 `/compact`，由 Gateway 根据同一个操作 ID 提供终态。详见[侧栏命令与技能](../plugins/chrome-extensions/chrome-assistant/side-panel.md#5-模型权限与附件)。
 `/config` 等未开放的命令以及 `/workspace/file` 等路径作为普通消息发送。
 固定外部运行时会话和只接收任务提示的入口也按原文提交斜杠文本。此时使用原生
 `suppressCommandInterpretation`，所以 `/stop` 也是消息正文。停止按钮仍走独立的取消接口。

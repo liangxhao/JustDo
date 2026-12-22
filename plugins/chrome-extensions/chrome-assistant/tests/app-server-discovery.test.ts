@@ -486,9 +486,11 @@ describe('Chrome extension discovers existing app instances', () => {
     expect(FixtureSocket.instances[1].readyState).toBe(FixtureSocket.OPEN);
   });
 
-  it.each([false, true, undefined])(
-    'preserves explicit RPC delivery evidence %s',
-    async requestSent => {
+  it.each([
+    [false, undefined], [true, undefined], [undefined, undefined], [undefined, -32601],
+  ] as const)(
+    'preserves RPC delivery evidence %s and error code %s',
+    async (requestSent, rpcCode) => {
       sendMessage.mockResolvedValue({ ok: true, localAppServerUrl });
       client = new AppServerClient(vi.fn());
       await client.connect();
@@ -499,12 +501,13 @@ describe('Chrome extension discovers existing app instances', () => {
 
       socket.emit('message', {
         id: request.id,
-        error: { message: 'Unavailable', data: { requestSent } },
+        error: { code: rpcCode, message: 'Unavailable', data: { requestSent } },
       });
 
       expect(await result).toMatchObject({
         requestSent: requestSent !== false,
         responseReceived: true,
+        rpcCode,
       });
     },
   );

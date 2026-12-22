@@ -4,6 +4,7 @@ import type { ChromeExtensionStreamEvent } from '../../shared/chrome/chromeExten
 import type { CoworkAttachmentPayload } from '../../shared/cowork/attachments';
 import type { AskUserRequest } from '../../shared/cowork/interactions/askUserQuestion';
 import type { SetSessionWorkspaceInput, SetSessionWorkspaceResult } from '../../shared/cowork/sessionWorkspace';
+import type { SlashCommand } from '../../shared/cowork/slashCommands';
 import type { MessageFileLinkTarget } from '../../shared/preview/messageFileLink';
 import type { PermissionMode } from '../../shared/security/approvals';
 import type { AppServerConnectionContext } from '../clients/appServer/protocol/appServerProtocol';
@@ -140,6 +141,9 @@ export interface ChromeExtensionChatApi {
   selectWorkspace?: (options: { defaultPath?: string; recentCwd?: string }) => Promise<string | null>;
   setThreadWorkspace?: (input: SetSessionWorkspaceInput, isCurrent: () => boolean) => Promise<SetSessionWorkspaceResult>;
   getComposerOptions: (sessionId?: string) => Promise<ChromeExtensionComposerOptions>;
+  getComposerCatalog?: (sessionId: string | undefined, assertCurrent: () => void) => Promise<SlashCommand[]>;
+  compactThread?: (sessionId: string, operationId: string, assertCurrent: () => void) => Promise<ChromeThreadCompactionResult>;
+  readThreadCompaction?: (sessionId: string, operationId: string, assertCurrent: () => void) => Promise<ChromeThreadCompactionResult>;
   sendMessage: (request: ChromeExtensionChatRequest, trusted?: ChromeExtensionTrustedSendHooks) => Promise<ChromeExtensionTurnResult>;
   getThreadRuntimeStatus: (
     sessionId: string,
@@ -162,6 +166,25 @@ export interface ChromeExtensionComposerOptions {
   modelRef?: string;
   models: Array<{ id: string; name: string }>;
   permissionMode: PermissionMode;
+  pendingCompaction?: ChromeThreadCompactionResult;
+}
+
+export const ChromeThreadCompactionStatus = {
+  Pending: 'pending',
+  Completed: 'completed',
+  Skipped: 'skipped',
+  Failed: 'failed',
+  Aborted: 'aborted',
+  Unknown: 'unknown',
+  Unconfirmed: 'unconfirmed',
+} as const;
+
+export type ChromeThreadCompactionStatus =
+  (typeof ChromeThreadCompactionStatus)[keyof typeof ChromeThreadCompactionStatus];
+
+export interface ChromeThreadCompactionResult {
+  operationId: string;
+  status: ChromeThreadCompactionStatus;
 }
 
 export interface ChromeExtensionAppServerCapability {

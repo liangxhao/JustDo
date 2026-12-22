@@ -308,7 +308,11 @@ export class AppServerClient {
               'request',
               message.error.data?.requestSent !== false,
             ),
-            { messageKey: message.error.data?.messageKey, responseReceived: true },
+            {
+              messageKey: message.error.data?.messageKey,
+              responseReceived: true,
+              rpcCode: Number.isSafeInteger(message.error.code) ? message.error.code : undefined,
+            },
           ),
         );
       } else pending.resolve(message.result);

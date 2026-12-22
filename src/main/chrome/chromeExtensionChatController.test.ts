@@ -3,8 +3,10 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 import { messagesFromThread } from '../../../plugins/chrome-extensions/chrome-assistant/conversation-overlay/modules/sidepanel-state.js';
+import { SESSION_GOAL_MAX_OBJECTIVE_LENGTH } from '../../shared/cowork/sessionGoal';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import type { NativeRunTerminalReceipt } from '../engine/gateway/types';
+import type { CoworkStartOptions } from '../engine/types';
 import { toChromeDisplay } from './chromeAppServerProjection';
 import {
   buildChromeExtensionContext,
@@ -1566,6 +1568,139 @@ describe('ChromeExtensionChatController', () => {
     ).rejects.toThrow('already has a running response');
     expect(startSession).toHaveBeenCalledTimes(1);
     expect(finishSessionRun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'oversized Goal in a fresh conversation', existing: false, literal: false, oversized: true },
+    { name: 'Goal at the native boundary', existing: true, literal: false, oversized: false },
+    { name: 'oversized literal website text', existing: true, literal: true, oversized: true },
+  ])('applies the native objective length only to a $name', async ({ existing, literal, oversized }) => {
+    const session = {
+      id: 'session-1',
+      source: CoworkSessionSource.ChromeExtension,
+      agentId: 'main',
+      cwd: 'C:\\workspace',
+      permissionMode: 'auto',
+    };
+    // Goal-start admission measures UTF-16 code units, including surrogate pairs.
+    const lengthBoundary = '😀'.repeat(SESSION_GOAL_MAX_OBJECTIVE_LENGTH / 2);
+    const message = `/goal start ${lengthBoundary}${oversized ? 'x' : ''}`;
+    const createSession = vi.fn();
+    const beginSessionRun = vi.fn(() => ({ id: 'timing-1' }));
+    const prepareSession = vi.fn(async () => ({ sessionKey: 'key', gatewaySessionId: 'native-1' }));
+    const startSession = vi.fn(async (_id: string, _message: string, options: CoworkStartOptions) => {
+      options.onAccepted?.();
+    });
+    const controller = new ChromeExtensionChatController({
+      ensureEngineRunning: async () => ({ phase: 'running' }) as never,
+      getRouter: () => ({ isSessionActive: () => false, prepareSession, startSession }) as never,
+      getRuntime: () => null,
+      getStore: () => ({ getSession: () => session, createSession, beginSessionRun }) as never,
+    });
+    const result = controller.sendMessage(
+      { sessionId: existing ? session.id : undefined, message },
+      literal ? { assertCurrent: () => {}, interpretSlashCommands: false } : undefined,
+    );
+
+    if (oversized && !literal) {
+      await expect(result).rejects.toMatchObject({
+        requestSent: false,
+        data: { messageKey: 'composerGoalObjectiveTooLong' },
+      });
+      expect(createSession).not.toHaveBeenCalled();
+      expect(prepareSession).not.toHaveBeenCalled();
+      expect(beginSessionRun).not.toHaveBeenCalled();
+      expect(startSession).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ sessionId: session.id });
+      expect(startSession).toHaveBeenCalledExactlyOnceWith(session.id, message, expect.any(Object));
+    }
+  });
+
+  it.each([
+    {
+      name: 'a current native Goal conflict',
+      gatewayCode: 'INVALID_REQUEST',
+      details: { code: 'GOAL_OPERATION_REJECTED', reason: 'invalid' },
+      current: true,
+      verified: true,
+      rejected: true,
+    },
+    {
+      name: 'a current native busy-session rejection',
+      gatewayCode: 'UNAVAILABLE',
+      details: { reason: 'goal-session-busy' },
+      current: true,
+      verified: true,
+      rejected: true,
+    },
+    {
+      name: 'an ambiguous Goal response',
+      gatewayCode: 'UNAVAILABLE',
+      details: undefined,
+      current: true,
+      verified: true,
+      rejected: false,
+    },
+    {
+      name: 'a Goal conflict from a retired connection',
+      gatewayCode: 'INVALID_REQUEST',
+      details: { code: 'GOAL_OPERATION_REJECTED', reason: 'invalid' },
+      current: false,
+      verified: true,
+      rejected: false,
+    },
+    {
+      name: 'an unverified error with Goal details',
+      gatewayCode: 'INVALID_REQUEST',
+      details: { code: 'GOAL_OPERATION_REJECTED', reason: 'invalid' },
+      current: true,
+      verified: false,
+      rejected: false,
+    },
+  ])('only restores the Goal draft on proved non-admission for $name', async input => {
+    const session = {
+      id: 'session-1',
+      source: CoworkSessionSource.ChromeExtension,
+      agentId: 'main',
+      cwd: 'C:\\workspace',
+      permissionMode: 'auto',
+    };
+    const native = { sessionKey: 'key', nativeSessionId: 'native-1', lifecycleRevision: 'r1', clientGeneration: 3 };
+    const rejection = Object.assign(new Error('Goal start failed.'), {
+      gatewayCode: input.gatewayCode, details: input.details,
+    });
+    const finishSessionRun = vi.fn();
+    const runtime = {
+      getGatewayClientGeneration: () => native.clientGeneration,
+      captureGatewayResponseContext: () => ({
+        isCurrent: () => input.current,
+        isResponseError: (error: unknown) => input.verified && error === rejection,
+      }),
+    };
+    const controller = new ChromeExtensionChatController({
+      ensureEngineRunning: async () => ({ phase: 'running' }) as never,
+      getRouter: () => ({
+        isSessionActive: () => false,
+        prepareSession: async () => ({ sessionKey: native.sessionKey, gatewaySessionId: native.nativeSessionId }),
+        startSession: async (_sessionId: string, _prompt: string, options: CoworkStartOptions) => {
+          options.finalSyncAdmission?.(native);
+          throw rejection;
+        },
+      }) as never,
+      getRuntime: () => runtime as never,
+      getStore: () => ({
+        getSession: () => session,
+        beginSessionRun: () => ({ id: 'timing-1' }),
+        finishSessionRun,
+      }) as never,
+    });
+
+    await expect(controller.sendMessage({
+      sessionId: session.id, message: '/goal start Verify project changes',
+    })).rejects.toBe(rejection);
+    expect((rejection as Error & { requestSent?: boolean }).requestSent).toBe(input.rejected ? false : undefined);
+    expect(finishSessionRun).toHaveBeenCalledTimes(input.rejected ? 1 : 0);
   });
 
   it.each(['sidebar', 'website'] as const)('uses the runtime lifecycle and returns after Gateway accepts the %s turn', async surface => {

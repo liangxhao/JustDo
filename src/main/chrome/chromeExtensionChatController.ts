@@ -12,9 +12,11 @@ import {
   isAutomaticErrorRetryActive,
 } from '../../shared/cowork/automaticErrorRetry';
 import { hasMessageInput } from '../../shared/cowork/messageInput';
+import { SESSION_GOAL_MAX_OBJECTIVE_LENGTH } from '../../shared/cowork/sessionGoal';
 import type { SessionRunTiming } from '../../shared/cowork/sessionRun';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import { SessionWorkspaceFailure, type SetSessionWorkspaceInput } from '../../shared/cowork/sessionWorkspace';
+import { parseGoalStartObjective, supportsOpenClawSlashCommands } from '../../shared/cowork/slashCommands';
 import { normalizeAgentEvent, normalizeChatEvent } from '../../shared/openclaw/agentEvent';
 import { unwrapAssistantDeliverableSource } from '../../shared/openclaw/assistantDeliverables';
 import type {
@@ -24,6 +26,7 @@ import type {
 import { parseManagedOutgoingMediaSource } from '../../shared/openclaw/assistantMedia';
 import { matchAssistantDocumentSupplement } from '../../shared/openclaw/assistantMediaSupplement';
 import { isKnownAutomaticRetryFailureCopy, projectRetryFailureMessages } from '../../shared/openclaw/automaticErrorRetryDisplay';
+import { OPENCLAW_COMPACTION_TIMEOUT_SECONDS } from '../../shared/openclaw/compaction';
 import { readErrorDisplayMessage } from '../../shared/openclaw/errorDisplay';
 import { isGatewayRequestOutcomeUnknown } from '../../shared/openclaw/gatewayRequestOutcome';
 import { normalizeMessageSessionKey } from '../../shared/openclaw/messageDomain';
@@ -59,6 +62,8 @@ import type { OpenClawEngineStatus } from '../openclaw/runtime/openclawEngineMan
 import type { GatewayHistoryEntry } from '../openclaw/sessions/openclawHistory';
 import { extractGatewayHistoryEntries } from '../openclaw/sessions/openclawHistory';
 import { buildManagedSessionKey } from '../openclaw/sessions/openclawSessionKeys';
+import { justDoSlashCommandPolicy } from '../openclaw/slashCommands/slashCommandPolicies';
+import { type SlashCommandPolicy, SlashCommandService } from '../openclaw/slashCommands/slashCommandService';
 import { ChromeAppServerApprovals } from './chromeAppServerApprovals';
 import type {
   ChromeExtensionAppServerStreamEvent,
@@ -70,7 +75,9 @@ import type {
   ChromeExtensionThreadListOptions,
   ChromeExtensionTrustedSendHooks,
   ChromeExtensionTurnState,
+  ChromeThreadCompactionResult,
 } from './chromeAppServerTypes';
+import { ChromeThreadCompactionStatus as CompactionStatus } from './chromeAppServerTypes';
 import {
   CHROME_MANAGED_DELIVERY_MIME_TYPES,
   ChromeDeliveryOpenError,
@@ -97,7 +104,21 @@ const MAX_ATTACHMENT_BASE64_LENGTH = 6 * 1024 * 1024;
 const MAX_MODEL_REF_LENGTH = 500;
 const MAX_TRACKED_TURN_ERRORS = 100;
 const MAX_RETAINED_TURN_RECEIPTS = 100;
+const MAX_RETAINED_COMPACTIONS = 256;
 const NEW_CHROME_CHAT_PERMISSION_MODE = PermissionMode.Full;
+const CHROME_COMPOSER_HIDDEN_COMMANDS = new Set(['new', 'reset', 'stop']);
+
+const isCompactCommand = (command: { name: string; key: string }) =>
+  command.name === 'compact' || command.key === 'compact';
+
+const chromeComposerCommandPolicy: SlashCommandPolicy = {
+  include: (command, { options }) => !CHROME_COMPOSER_HIDDEN_COMMANDS.has(command.name) &&
+    !CHROME_COMPOSER_HIDDEN_COMMANDS.has(command.key) && (Boolean(options.sessionKey) || !isCompactCommand(command)),
+  // The side panel only offers creating a goal from the draft body.
+  transform: command => command.name === 'goal'
+    ? { ...command, args: undefined, argOptions: undefined, acceptsArgs: true }
+    : isCompactCommand(command) ? { ...command, args: undefined, argOptions: undefined, acceptsArgs: false } : command,
+};
 
 function isRetryFailureStreamCopy(value: ChromeExtensionStreamEvent): boolean {
   const hasMedia = (data: Record<string, unknown>) =>
@@ -164,6 +185,16 @@ type RetainedWaitReceipt = {
   lifecycleRevision?: string;
   receipt: WaitTerminalReceipt;
 };
+type RetainedCompaction = ChromeThreadCompactionResult & {
+  threadId: string;
+  key: string;
+  request?: {
+    releaseAdmission: () => void;
+    connectionCurrent: () => boolean;
+    pending: boolean;
+  };
+  read?: Promise<void>;
+};
 
 type ChromeExtensionChatControllerDependencies = {
   ensureEngineRunning: () => Promise<OpenClawEngineStatus>;
@@ -187,6 +218,23 @@ const limit = (value: unknown, maxLength: number): string =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+const compactionIsUnsettled = (record: RetainedCompaction): boolean =>
+  record.status === CompactionStatus.Pending || record.status === CompactionStatus.Unknown;
+
+const compactionResult = ({ operationId, status }: RetainedCompaction): ChromeThreadCompactionResult =>
+  ({ operationId, status });
+
+const nativeCompactionReceipt = (value: unknown, { key, operationId }: RetainedCompaction) =>
+  isRecord(value) && value.key === key && value.operationId === operationId ? value : undefined;
+
+function isGoalStartAdmissionRejection(error: unknown): boolean {
+  if (!isRecord(error) || !isRecord(error.details)) return false;
+  const { code, reason } = error.details;
+  return (error.gatewayCode === 'INVALID_REQUEST' && (
+    reason === 'goal-invalid' || (code === 'GOAL_OPERATION_REJECTED' && reason === 'invalid')
+  )) || (error.gatewayCode === 'UNAVAILABLE' && reason === 'goal-session-busy');
+}
 
 const chromeHistoryIdentity = (session: CoworkSession): string => JSON.stringify([
   session.id, session.source, session.agentId, session.cwd, session.nativeSessionKey ?? null,
@@ -589,6 +637,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
   }
   readonly supportsClientApprovals = true;
   private readonly pendingAdmissions = new Map<string, symbol>();
+  private readonly compactions = new Map<string, RetainedCompaction>();
   private readonly activeTurns = new Map<string, TrackedTurn>();
   private readonly completedTurnErrors = new Map<string, { sessionId: string; message: string }>();
   private readonly waitTerminalReceipts = new Map<string, RetainedWaitReceipt>();
@@ -1312,7 +1361,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         // A reconnect or startup race must not remove the current/default model controls.
       }
     }
-    if (sessionId) this.requireChromeSession(sessionId);
+    const currentSession = sessionId ? this.requireChromeSession(sessionId) : undefined;
     const modelRefs = new Set(models.map(model => model.id.toLowerCase()));
     const addStoredModel = (modelRef: string | undefined) => {
       const id = modelRef?.trim();
@@ -1327,6 +1376,10 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     addStoredModel(defaultModelRef);
     addStoredModel(session?.modelRef);
     const cwd = session?.cwd ?? store.getConfig().workingDirectory?.trim();
+    const key = currentSession?.external ? undefined
+      : currentSession?.nativeSessionKey ?? currentSession?.historyBinding?.sessionKey;
+    const pendingCompaction = key && [...this.compactions.values()].find(record =>
+      record.threadId === sessionId && record.key === key && compactionIsUnsettled(record));
     return {
       ...(cwd ? { cwd, recentCwds: this.recentWorkspaces() } : {}),
       modelRef: session?.modelRef ?? defaultModelRef,
@@ -1334,7 +1387,266 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
       permissionMode: session
         ? resolvePermissionMode(session.permissionMode)
         : NEW_CHROME_CHAT_PERMISSION_MODE,
+      ...(pendingCompaction ? { pendingCompaction: compactionResult(pendingCompaction) } : {}),
     };
+  }
+
+  async getComposerCatalog(sessionId: string | undefined, assertPeerCurrent: () => void) {
+    assertPeerCurrent();
+    const session = sessionId ? this.requireChromeSession(sessionId) : undefined;
+    const runtimeId = session?.executionSelection?.runtimeId;
+    if (!supportsOpenClawSlashCommands(runtimeId)) return [];
+    const sessionIdentity = session && chromeHistoryIdentity(session);
+    const assertCurrent = () => {
+      assertPeerCurrent();
+      if (!sessionId) return;
+      const current = this.requireChromeSession(sessionId);
+      if (chromeHistoryIdentity(current) !== sessionIdentity || current.executionSelection?.runtimeId !== runtimeId)
+        throw new Error('Chrome conversation changed during the catalog read.');
+    };
+
+    const runtime = this.deps.getRuntime();
+    const client = runtime?.getGatewayClient();
+    if (!runtime || !client) throw new Error('Gateway is unavailable for catalog reads.');
+    const generation = runtime.getGatewayClientGeneration();
+    const sessionKey = session?.nativeSessionKey ?? session?.historyBinding?.sessionKey;
+    const commands = await new SlashCommandService({
+      getGatewayClient: () => client,
+      policies: [justDoSlashCommandPolicy, chromeComposerCommandPolicy],
+    }).list({ agentId: session?.agentId ?? 'main', ...(sessionKey ? { sessionKey } : {}) });
+    assertCurrent();
+    if (this.deps.getRuntime() !== runtime || runtime.getGatewayClient() !== client ||
+        runtime.getGatewayClientGeneration() !== generation)
+      throw new Error('Gateway changed during the catalog read.');
+    return commands;
+  }
+
+  private compactionConnection() {
+    const runtime = this.deps.getRuntime();
+    const client = runtime?.getGatewayClient();
+    if (!runtime || !client) throw new Error('Gateway is unavailable for compaction.');
+    const generation = runtime.getGatewayClientGeneration();
+    return {
+      client,
+      isCurrent: () => this.deps.getRuntime() === runtime && runtime.getGatewayClient() === client &&
+        runtime.getGatewayClientGeneration() === generation,
+    };
+  }
+
+  private requireCompactionSession(sessionId: string) {
+    const session = this.requireChromeSession(sessionId);
+    const key = session.nativeSessionKey ?? session.historyBinding?.sessionKey;
+    if (!key || session.external || session.branchCreationPending ||
+        !supportsOpenClawSlashCommands(session.executionSelection?.runtimeId)) {
+      throw new Error('Compaction requires an existing OpenClaw conversation.');
+    }
+    return { session, key };
+  }
+
+  async compactThread(sessionId: string, operationId: string, assertPeerCurrent: () => void) {
+    try {
+      return await this.startThreadCompaction(sessionId, operationId, assertPeerCurrent);
+    } catch (error) {
+      // The initial request is detached once issued. Only preflight can throw.
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), { requestSent: false });
+    }
+  }
+
+  private keepThreadCompaction(record: RetainedCompaction) {
+    if (this.compactions.size >= MAX_RETAINED_COMPACTIONS) {
+      const oldestSettled = [...this.compactions.values()].find(entry => !compactionIsUnsettled(entry));
+      if (!oldestSettled) throw new Error('Too many unconfirmed compaction operations.');
+      this.compactions.delete(oldestSettled.operationId);
+    }
+    this.compactions.set(record.operationId, record);
+  }
+
+  private async startThreadCompaction(sessionId: string, operationId: string, assertPeerCurrent: () => void) {
+    assertPeerCurrent();
+    const { session, key } = this.requireCompactionSession(sessionId);
+    const prior = this.compactions.get(operationId);
+    if (prior) {
+      if (prior.threadId !== sessionId || prior.key !== key) throw new Error('Compaction operation belongs to another conversation.');
+      return compactionResult(prior);
+    }
+    if (this.pendingAdmissions.has(sessionId) || this.activeTurns.has(sessionId))
+      throw new Error('This conversation already has a pending operation.');
+
+    const token = Symbol();
+    this.pendingAdmissions.set(sessionId, token);
+    const releaseAdmission = () => {
+      if (this.pendingAdmissions.get(sessionId) === token) this.pendingAdmissions.delete(sessionId);
+    };
+    let issued = false;
+    try {
+      const connection = this.compactionConnection();
+      const identity = chromeHistoryIdentity(session);
+      const assertCurrent = () => {
+        assertPeerCurrent();
+        const current = this.requireCompactionSession(sessionId).session;
+        if (chromeHistoryIdentity(current) !== identity || current.permissionMode !== session.permissionMode ||
+            this.pendingAdmissions.get(sessionId) !== token || !connection.isCurrent()) {
+          throw new Error('The conversation or Gateway changed before compaction.');
+        }
+      };
+      const activity = await this.getThreadRuntimeStatus(sessionId, { forceRefresh: true });
+      assertCurrent();
+      if (!activity.known || activity.running) throw new Error('Compaction requires a confirmed idle conversation.');
+      const described = await connection.client.request<{ session?: Record<string, unknown> }>(
+        'sessions.describe', { key, agentId: session.agentId },
+      );
+      assertCurrent();
+      if (described.session?.key !== key || typeof described.session.sessionId !== 'string' ||
+          !described.session.sessionId || typeof described.session.lifecycleRevision !== 'string' ||
+          !described.session.lifecycleRevision ||
+          (described.session.agentId !== undefined && described.session.agentId !== session.agentId) ||
+          (session.historyBinding && described.session.sessionId !== session.historyBinding.nativeSessionId)) {
+        throw new Error('The native conversation binding could not be verified.');
+      }
+      if (described.session.hasActiveRun !== false ||
+          this.deps.getRouter().isSessionActive(sessionId))
+        throw new Error('Compaction requires a confirmed idle conversation.');
+      if (this.compactions.has(operationId)) throw new Error('Compaction operation was already submitted.');
+      const request = { connectionCurrent: connection.isCurrent, pending: true, releaseAdmission };
+      const record: RetainedCompaction = {
+        operationId, threadId: sessionId, key, status: CompactionStatus.Pending, request,
+      };
+      this.keepThreadCompaction(record);
+      issued = true;
+      void this.runThreadCompaction(record, request, connection.client);
+      return compactionResult(record);
+    } finally {
+      if (!issued) releaseAdmission();
+    }
+  }
+
+  private recordCompactionOutcome(record: RetainedCompaction, outcome: unknown) {
+    if (!compactionIsUnsettled(record)) return;
+    if (outcome === CompactionStatus.Completed || outcome === CompactionStatus.Skipped ||
+        outcome === CompactionStatus.Failed || outcome === CompactionStatus.Aborted ||
+        outcome === CompactionStatus.Unconfirmed) {
+      record.status = outcome;
+      record.request?.releaseAdmission();
+    }
+  }
+
+  private async runThreadCompaction(
+    record: RetainedCompaction,
+    request: NonNullable<RetainedCompaction['request']>,
+    client: GatewayClientLike,
+  ) {
+    const { key, operationId } = record;
+    try {
+      const value = await client.request('sessions.compact', { key, operationId }, {
+        timeoutMs: OPENCLAW_COMPACTION_TIMEOUT_SECONDS * 1000,
+      });
+      if (!request.connectionCurrent() || !compactionIsUnsettled(record)) return;
+      const receipt = nativeCompactionReceipt(value, record);
+      if (receipt && (receipt.phase === undefined || receipt.phase === 'settled'))
+        this.recordCompactionOutcome(record, receipt.outcome);
+      if (compactionIsUnsettled(record)) record.status = CompactionStatus.Unknown;
+    } catch (error) {
+      if (!request.connectionCurrent() || !compactionIsUnsettled(record)) return;
+      if (isRecord(error) && error.requestSent === false)
+        this.recordCompactionOutcome(record, CompactionStatus.Failed);
+      else record.status = CompactionStatus.Unknown;
+    } finally {
+      request.pending = false;
+    }
+  }
+
+  async readThreadCompaction(sessionId: string, operationId: string, assertPeerCurrent: () => void) {
+    assertPeerCurrent();
+    const { key } = this.requireCompactionSession(sessionId);
+    const record = this.compactions.get(operationId);
+    if (record && (record.threadId !== sessionId || record.key !== key))
+      throw new Error('Compaction operation does not belong to this conversation.');
+    const assertCurrent = () => {
+      assertPeerCurrent();
+      if (this.requireCompactionSession(sessionId).key !== key)
+        throw new Error('The conversation changed during the compaction read.');
+    };
+    if (!record) return this.readUnownedCompaction(sessionId, operationId, key, assertCurrent);
+    if (compactionIsUnsettled(record)) {
+      record.read ??= this.reconcileThreadCompaction(record, assertCurrent).finally(() => {
+        record.read = undefined;
+      });
+      await record.read;
+      assertCurrent();
+    }
+    return compactionResult(record);
+  }
+
+  private async readUnownedCompaction(
+    sessionId: string, operationId: string, key: string, assertCurrent: () => void,
+  ) {
+    const record: RetainedCompaction = { threadId: sessionId, operationId, key, status: CompactionStatus.Unknown };
+    let receipt: ReturnType<typeof nativeCompactionReceipt>;
+    try {
+      const connection = this.compactionConnection();
+      const response = await connection.client.request('sessions.compaction.status', { key, operationId });
+      assertCurrent();
+      if (connection.isCurrent()) receipt = nativeCompactionReceipt(response, record);
+    } catch {
+      // No exact native observation yet. A caller can continue checking status.
+    }
+    assertCurrent();
+    const owned = this.compactions.get(operationId);
+    if (owned) {
+      if (owned.threadId !== sessionId || owned.key !== key)
+        throw new Error('Compaction operation does not belong to this conversation.');
+      return compactionResult(owned);
+    }
+    if (receipt?.phase === 'in-progress') record.status = CompactionStatus.Pending;
+    else if (receipt?.phase === 'settled') this.recordSettledCompactionReceipt(record, receipt);
+    if (!compactionIsUnsettled(record)) this.keepThreadCompaction(record);
+    return compactionResult(record);
+  }
+
+  private recordSettledCompactionReceipt(record: RetainedCompaction, receipt: Record<string, unknown>) {
+    if (receipt.admitted === true) this.recordCompactionOutcome(record, receipt.outcome);
+    else if (receipt.admitted === false && receipt.outcome === CompactionStatus.Aborted)
+      this.recordCompactionOutcome(record, CompactionStatus.Unconfirmed);
+  }
+
+  private async reconcileThreadCompaction(record: RetainedCompaction, assertCurrent: () => void) {
+    const { key, operationId } = record;
+    try {
+      const connection = this.compactionConnection();
+      const read = async (method: 'sessions.compaction.status' | 'sessions.compaction.abort') => {
+        const value = await connection.client.request(method, { key, operationId });
+        assertCurrent();
+        return connection.isCurrent() ? nativeCompactionReceipt(value, record) : undefined;
+      };
+      const receipt = await read('sessions.compaction.status');
+      if (!compactionIsUnsettled(record)) return;
+      if (receipt?.phase === 'in-progress') {
+        record.status = CompactionStatus.Pending;
+        return;
+      }
+      if (receipt?.phase === 'settled') {
+        this.recordSettledCompactionReceipt(record, receipt);
+        return;
+      }
+      const request = record.request;
+      if (receipt?.phase === 'unknown' && request && !(request.pending && request.connectionCurrent()) &&
+          connection.isCurrent()) {
+        assertCurrent();
+        const fence = await read('sessions.compaction.abort');
+        if (!compactionIsUnsettled(record)) return;
+        if (fence?.phase === 'settled') {
+          this.recordSettledCompactionReceipt(record, fence);
+          return;
+        }
+        if (fence?.phase === 'in-progress') {
+          record.status = CompactionStatus.Pending;
+          return;
+        }
+      }
+      record.status = CompactionStatus.Unknown;
+    } catch {
+      if (compactionIsUnsettled(record)) record.status = CompactionStatus.Unknown;
+    }
   }
 
   async getTurnState(
@@ -1737,6 +2049,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         throw new Error('Invalid client turn identity.');
       }
       const message = limit(request.message, MAX_PROMPT_LENGTH);
+      const goalObjective = trusted?.interpretSlashCommands === false ? null : parseGoalStartObjective(message);
       const attachments = parseCoworkAttachments(request.attachments);
       if (!hasMessageInput({ prompt: message, attachments })) throw new Error('Message or attachment is required.');
       const untrustedContext = trusted?.untrustedContext !== undefined
@@ -1757,6 +2070,14 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         );
       }
       let session = request.sessionId ? this.requireChromeSession(request.sessionId) : undefined;
+      if (goalObjective !== null && goalObjective.length > SESSION_GOAL_MAX_OBJECTIVE_LENGTH &&
+          supportsOpenClawSlashCommands(session?.executionSelection?.runtimeId)) {
+        throw new AppServerRpcError(
+          AppServerErrorCode.InvalidParams,
+          `The objective must be ${SESSION_GOAL_MAX_OBJECTIVE_LENGTH} characters or fewer.`,
+          { messageKey: 'composerGoalObjectiveTooLong' },
+        );
+      }
       if (session && (router.isSessionActive(session.id) || this.activeTurns.has(session.id))) {
         throw new Error('This conversation already has a running response.');
       }
@@ -1940,6 +2261,8 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         } : undefined;
       let accepted = false;
       let nativeSendAbandoned = false;
+      const goalStart = goalObjective !== null && supportsOpenClawSlashCommands(session.executionSelection?.runtimeId);
+      let isVerifiedGoalRejection: ((error: unknown) => boolean) | undefined;
       let resolveAccepted!: () => void;
       let rejectAccepted!: (error: Error) => void;
       const acceptedPromise = new Promise<void>((resolve, reject) => {
@@ -1951,7 +2274,10 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         // The owning runtime only reports abandonment after closing this
         // sender without issuing chat.send. Preparation RPC failures do not
         // make this chat submission uncertain once that proof is available.
-        if (nativeSendAbandoned) Object.assign(failure, { requestSent: false });
+        if (nativeSendAbandoned ||
+            (this.activeTurns.get(session.id) === tracked && isVerifiedGoalRejection?.(failure))) {
+          Object.assign(failure, { requestSent: false });
+        }
         if (
           (failure as Error & { requestSent?: boolean }).requestSent === false &&
           !isGatewayRequestOutcomeUnknown(failure)
@@ -1981,6 +2307,16 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
           tracked.lifecycleRevision = binding.lifecycleRevision;
           tracked.physicalRunId = runId;
           approvals?.prepare(binding);
+          if (goalStart && binding.sessionKey === tracked.sessionKey &&
+              binding.nativeSessionId === tracked.nativeSessionId) {
+            const runtime = this.deps.getRuntime();
+            const response = runtime && runtime.getGatewayClientGeneration() === binding.clientGeneration
+              ? runtime.captureGatewayResponseContext() : null;
+            // Only an explicit pre-acceptance rejection from this transport can restore the draft.
+            if (response) isVerifiedGoalRejection = error =>
+              this.deps.getRuntime() === runtime && response.isCurrent() &&
+              response.isResponseError(error) && isGoalStartAdmissionRejection(error);
+          }
         },
         onNativeAccepted: binding => {
           if (this.activeTurns.get(session.id) === tracked) {

@@ -127,18 +127,37 @@
       </button>
     </div>
     <div id="runActivity" class="run-activity hidden"></div>
+    <p id="composerCompactionStatus" class="composer-compaction-status hidden" role="status"></p>
     <section id="questions" class="hidden"></section>
     <p id="error" class="error hidden" role="alert"></p>
-    <div id="addMenu" class="composer-add-menu hidden" role="menu" aria-label="Add" data-i18n-aria-label="addActions">
-      <button id="attachFiles" type="button" role="menuitem">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 7-7a3 3 0 0 1 4 4L9 19a5 5 0 0 1-7-7L12 2M5 14 15 4" /></svg>
-        <span data-i18n="attach">Attach files</span>
-      </button>
-      <div id="workspace" class="workspace-picker" role="none"></div>
+    <div id="addMenu" class="composer-add-menu hidden">
+      <div id="composerCatalogSearch" class="composer-catalog-search">
+        <input type="search" placeholder="Search menus" aria-label="Search menus"
+          data-i18n-placeholder="composerCatalogSearch" data-i18n-aria-label="composerCatalogSearch" />
+      </div>
+      <div id="composerAddList" class="composer-catalog-list" role="menu" aria-label="Add" data-i18n-aria-label="addActions">
+        <div id="composerAttachmentGroup" role="group" aria-labelledby="composerAttachmentLabel">
+          <div id="composerAttachmentLabel" class="composer-catalog-heading" data-i18n="composerAttachments">Attachments</div>
+          <button id="attachFiles" type="button" role="menuitem" class="composer-catalog-row">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 12 7-7a3 3 0 0 1 4 4L9 19a5 5 0 0 1-7-7L12 2M5 14 15 4" /></svg>
+            <span data-i18n="attach">Attach files</span>
+          </button>
+          <div id="workspace" class="workspace-picker" role="none"></div>
+        </div>
+        <div id="composerAddCatalog" role="none"></div>
+      </div>
+    </div>
+    <div id="composerInlineMenu" class="composer-add-menu hidden">
+      <div id="composerInlineList" class="composer-catalog-list" role="listbox"
+        aria-label="Slash command suggestions" data-i18n-aria-label="composerSlashSuggestions"></div>
     </div>
     <footer>
       <div class="composer">
         <div id="attachments" class="attachments hidden" aria-live="polite"></div>
+        <button id="composerCatalogChip" class="composer-catalog-chip hidden" type="button">
+          <span></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
         <textarea
           id="prompt"
           rows="2"
@@ -157,7 +176,7 @@
             aria-label="Add"
             aria-haspopup="menu"
             aria-expanded="false"
-            aria-controls="addMenu"
+            aria-controls="composerAddList"
             data-i18n-title="addActions"
             data-i18n-aria-label="addActions"
           >

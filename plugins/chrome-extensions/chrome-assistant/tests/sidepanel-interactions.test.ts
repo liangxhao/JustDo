@@ -78,10 +78,18 @@ const extensionUrl = (path: string) => `chrome-extension://test-extension/${path
 const question = { requestId: 'ask_one', questions: [{ id: 'target', question: 'Where?',
   options: [{ id: 'dev', label: 'Development' }, { id: 'prod', label: 'Production' }] }],
   waitPolicy: { mode: 'required' } };
+const goalCommand = { key: 'goal', name: 'goal', description: 'Set a goal', source: 'native', acceptsArgs: true };
+const compactCommand = {
+  key: 'compact', name: 'compact', description: 'Compact context', source: 'native', acceptsArgs: false, executeLocal: true,
+};
+const visualizeSkill = {
+  key: 'visualize', name: 'visualize', description: 'Create charts', source: 'skill', skillDisplayName: 'Visualize',
+};
 
-async function mount({ beforeThreadList, threadList }: {
+async function mount({ beforeThreadList, threadList, catalog }: {
   beforeThreadList?: () => Promise<void>;
   threadList?: (params: { cursor?: string; chrome?: { selectedThreadId?: string } }) => unknown;
+  catalog?: (params: { threadId?: string }) => unknown;
 } = {}) {
   document.documentElement.innerHTML = fs.readFileSync(
     'plugins/chrome-extensions/chrome-assistant/conversation-overlay/sidepanel.html', 'utf8',
@@ -99,6 +107,7 @@ async function mount({ beforeThreadList, threadList }: {
     if (method === 'chrome/composer/options') return {
       cwd: 'E:/default', recentCwds: [], modelRef: 'p/m', permissionMode: params.threadId ? 'ask' : 'full',
     };
+    if (method === 'chrome/composer/catalog') return catalog ? catalog(params) : { commands: [] };
     if (method === 'model/list') return { data: [{ id: 'p/m', displayName: 'Model' }], nextCursor: null };
     if (method === 'chrome/questions/list') return { questions: [question] };
     if (method === 'thread/start') return { thread: { id: 'created', cwd: 'E:/selected folder', name: 'Created' } };
@@ -132,6 +141,272 @@ function sendPromptWithPageContext() {
 }
 
 describe('side panel interactions', () => {
+  it.each(['plus', 'inline', 'typed'] as const)('compacts an existing thread through the %s entry point', async entry => {
+    await mount({ catalog: ({ threadId }) => ({ commands: threadId ? [compactCommand] : [] }) });
+    await selectThread('one');
+    const initial = mock.request.getMockImplementation()!;
+    mock.request.mockImplementation((method, params) => method === 'chrome/thread/compact'
+      ? Promise.resolve({ operationId: params.operationId, status: 'completed' })
+      : initial(method, params));
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    const send = element<HTMLButtonElement>('send');
+    if (entry === 'plus') {
+      element('attach').click();
+      const row = () => document.querySelector<HTMLButtonElement>('#addMenu [aria-label="/compact"]');
+      await vi.waitFor(() => expect(row()).not.toBeNull());
+      row()!.click();
+    } else {
+      prompt.value = entry === 'inline' ? '/comp' : '/compact';
+      prompt.dispatchEvent(new Event('input'));
+      if (entry === 'inline') {
+        const row = () => document.querySelector<HTMLElement>('#composerInlineList [aria-label="/compact"]');
+        await vi.waitFor(() => expect(row()).not.toBeNull());
+        row()!.click();
+        expect(document.querySelector('#composerCatalogChip:not(.hidden)')?.textContent).toContain('/compact');
+        expect(prompt.value).toBe('');
+        expect(mock.request).not.toHaveBeenCalledWith('chrome/thread/compact', expect.anything());
+      }
+      send.click();
+    }
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('chrome/thread/compact', {
+      threadId: 'one', operationId: expect.stringMatching(/^[a-f\d-]{36}$/iu),
+    }));
+    expect(mock.request.mock.calls.filter(([method]) => method === 'chrome/thread/compact')).toHaveLength(1);
+    expect(mock.request).not.toHaveBeenCalledWith('turn/start', expect.anything());
+    expect(mock.request).not.toHaveBeenCalledWith('thread/start', expect.anything());
+  });
+
+  it('preserves a nonempty draft and checks the same compaction after an uncertain start', async () => {
+    await mount({ catalog: () => ({ commands: [compactCommand] }) });
+    await selectThread('one');
+    const initial = mock.request.getMockImplementation()!;
+    const status = deferred<{ operationId: string; status: 'completed' }>();
+    mock.request.mockImplementation((method, params) => {
+      if (method === 'chrome/thread/compact')
+        return Promise.reject(Object.assign(new Error('Connection interrupted'), { requestSent: true }));
+      if (method === 'chrome/thread/compaction/status') return status.promise;
+      return initial(method, params);
+    });
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    const row = () => document.querySelector<HTMLButtonElement>('#addMenu [aria-label="/compact"]');
+    prompt.value = 'Keep this draft';
+    prompt.dispatchEvent(new Event('input'));
+    element('attach').click();
+    await vi.waitFor(() => expect(row()?.disabled).toBe(true));
+    row()!.click();
+    expect(prompt.value).toBe('Keep this draft');
+    expect(mock.request).not.toHaveBeenCalledWith('chrome/thread/compact', expect.anything());
+
+    element('attach').click();
+    prompt.value = '';
+    prompt.dispatchEvent(new Event('input'));
+    element('attach').click();
+    await vi.waitFor(() => expect(row()?.disabled).toBe(false));
+    row()!.click();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('chrome/thread/compaction/status', {
+      threadId: 'one', operationId: expect.any(String),
+    }), { timeout: 5000 });
+    const starts = mock.request.mock.calls.filter(([method]) => method === 'chrome/thread/compact');
+    expect(starts).toHaveLength(1);
+    expect(mock.request).toHaveBeenCalledWith('chrome/thread/compaction/status', starts[0]![1]);
+    status.resolve({ operationId: starts[0]![1].operationId, status: 'completed' });
+    await vi.waitFor(() => expect(element('composerCompactionStatus').dataset.status).toBe('completed'));
+    expect(mock.request).not.toHaveBeenCalledWith('turn/start', expect.anything());
+  });
+
+  it('resumes checking a retained compaction after opening a fresh panel', async () => {
+    await mount();
+    const initial = mock.request.getMockImplementation()!;
+    const operationId = crypto.randomUUID();
+    const status = deferred<{ operationId: string; status: 'completed' }>();
+    mock.request.mockImplementation(async (method, params) => {
+      if (method === 'chrome/composer/options' && params.threadId === 'one') {
+        return { ...await initial(method, params), pendingCompaction: { operationId, status: 'pending' } };
+      }
+      if (method === 'chrome/thread/compaction/status') return status.promise;
+      return initial(method, params);
+    });
+    const select = element<HTMLSelectElement>('session');
+    select.value = 'one';
+    select.dispatchEvent(new Event('change'));
+
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('chrome/thread/compaction/status', {
+      threadId: 'one', operationId,
+    }), { timeout: 4000 });
+    expect(element<HTMLButtonElement>('send').disabled).toBe(true);
+    expect(mock.request).not.toHaveBeenCalledWith('chrome/thread/compact', expect.anything());
+    status.resolve({ operationId, status: 'completed' });
+    await vi.waitFor(() => expect(element('composerCompactionStatus').dataset.status).toBe('completed'));
+  });
+
+  it('uses an updated history notification to recheck a compaction after automatic polling ends', async () => {
+    await mount();
+    await selectThread('one');
+    const initial = mock.request.getMockImplementation()!;
+    let status = 'pending';
+    mock.request.mockImplementation(async (method, params) => {
+      if (method === 'chrome/thread/compact') return { operationId: params.operationId, status: 'pending' };
+      if (method === 'chrome/thread/compaction/status') return { operationId: params.operationId, status };
+      return initial(method, params);
+    });
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    const statusChecks = () => mock.request.mock.calls.filter(([method]) => method === 'chrome/thread/compaction/status');
+    vi.useFakeTimers();
+    try {
+      prompt.value = '/compact';
+      prompt.dispatchEvent(new Event('input'));
+      element('send').click();
+      await flush();
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(statusChecks()).toHaveLength(35);
+      expect(element<HTMLButtonElement>('send').disabled).toBe(true);
+
+      status = 'completed';
+      mock.notify('chrome/thread/updated', { threadId: 'one', historyChanged: true });
+      await flush();
+      expect(statusChecks()).toHaveLength(36);
+      expect(statusChecks().at(-1)?.[1]).toEqual(statusChecks()[0]![1]);
+      expect(element('composerCompactionStatus').dataset.status).toBe('completed');
+      prompt.value = 'Continue the conversation';
+      prompt.dispatchEvent(new Event('input'));
+      expect(element('composerCompactionStatus').classList.contains('hidden')).toBe(true);
+      expect(element<HTMLButtonElement>('send').disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a typed compact command editable when an older host has no compaction method', async () => {
+    await mount();
+    await selectThread('one');
+    const initial = mock.request.getMockImplementation()!;
+    mock.request.mockImplementation((method, params) => method === 'chrome/thread/compact'
+      ? Promise.reject(Object.assign(new Error('Method not found.'), {
+        requestSent: true, responseReceived: true, rpcCode: -32601,
+      }))
+      : initial(method, params));
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    const send = element<HTMLButtonElement>('send');
+    prompt.value = '/compact';
+    prompt.dispatchEvent(new Event('input'));
+    send.click();
+    await vi.waitFor(() => expect(element('error').textContent).toContain('Context compaction is unavailable'));
+    expect(prompt.value).toBe('/compact');
+    expect(send.disabled).toBe(false);
+    expect(mock.request).not.toHaveBeenCalledWith('chrome/thread/compaction/status', expect.anything());
+    expect(mock.request).not.toHaveBeenCalledWith('turn/start', expect.anything());
+  });
+
+  it('offers commands and skills before creating a chat and sends a selected Goal as a native command', async () => {
+    await mount({ catalog: () => ({ commands: [goalCommand, visualizeSkill] }) });
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    const send = element<HTMLButtonElement>('send');
+    const command = () => document.querySelector<HTMLButtonElement>('#addMenu [aria-label="/goal"]');
+    const chip = () => document.querySelector('#composerCatalogChip:not(.hidden)');
+
+    element('attach').click();
+    await vi.waitFor(() => expect(command()).not.toBeNull());
+    expect(mock.request).toHaveBeenCalledWith('chrome/composer/catalog', {});
+    expect(mock.request).not.toHaveBeenCalledWith('thread/start', expect.anything());
+    expect(document.querySelector('#addMenu [aria-label="/visualize"]')?.textContent).toContain('Create charts');
+    command()!.click();
+    expect(chip()?.textContent).toContain('/goal');
+    expect(prompt.value).toBe('');
+    expect(send.disabled).toBe(true);
+
+    prompt.value = 'Review the backlog';
+    prompt.dispatchEvent(new Event('input'));
+    prompt.setSelectionRange(0, 0);
+    prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    expect(chip()).toBeNull();
+    expect(prompt.value).toBe('Review the backlog');
+
+    element('attach').click();
+    await vi.waitFor(() => expect(command()).not.toBeNull());
+    command()!.click();
+    send.click();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+      threadId: 'created',
+      input: [{ type: 'text', text: '/goal start Review the backlog' }],
+    })));
+    expect(chip()).toBeNull();
+  });
+
+  it.each([false, true])('keeps manual slash text editable until an inline result is selected (%s)', async select => {
+    await mount({ catalog: () => ({ commands: [goalCommand, visualizeSkill] }) });
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    prompt.value = select ? '/vis' : '/goal';
+    prompt.dispatchEvent(new Event('input'));
+    const option = () => document.querySelector<HTMLButtonElement>(
+      `#composerInlineList [aria-label="${select ? '/visualize' : '/goal'}"]`,
+    );
+    await vi.waitFor(() => expect(option()).not.toBeNull());
+    expect(document.querySelector('#composerCatalogChip:not(.hidden)')).toBeNull();
+    if (select) {
+      option()!.click();
+      expect(prompt.value).toBe('');
+      expect(document.querySelector('#composerCatalogChip:not(.hidden)')?.textContent).toContain('/visualize');
+      prompt.value = 'Show the results';
+      prompt.dispatchEvent(new Event('input'));
+    }
+    prompt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({
+      input: [{ type: 'text', text: select ? '/visualize Show the results' : '/goal' }],
+    })));
+  });
+
+  it('ignores a catalog response after switching conversations', async () => {
+    const oldCatalog = deferred<{ commands: typeof visualizeSkill[] }>();
+    await mount({ catalog: ({ threadId }) => threadId ? { commands: [goalCommand] } : oldCatalog.promise });
+    element('attach').click();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('chrome/composer/catalog', {}));
+    await selectThread('one');
+    const menu = element('addMenu');
+    if (menu.classList.contains('hidden')) element('attach').click();
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('chrome/composer/catalog', { threadId: 'one' }));
+    oldCatalog.resolve({ commands: [visualizeSkill] });
+    await flush();
+    expect(menu.querySelector('[aria-label="/visualize"]')).toBeNull();
+    expect(menu.querySelector('[aria-label="/goal"]')).not.toBeNull();
+  });
+
+  it.each([['unsent', true], ['edited', false], ['unknown', false]] as const)(
+    'restores the selected command only for an unchanged draft after an unsent attempt (%s)',
+    async (outcome, restored) => {
+      await mount({ catalog: () => ({ commands: [goalCommand] }) });
+      const turn = deferred<unknown>();
+      const request = mock.request.getMockImplementation()!;
+      mock.request.mockImplementation((method, params) => method === 'turn/start' ? turn.promise : request(method, params));
+      const prompt = element<HTMLTextAreaElement>('prompt');
+      const chip = () => document.querySelector('#composerCatalogChip:not(.hidden)');
+      const draft = 'Finish the report';
+
+      element('attach').click();
+      const option = () => document.querySelector<HTMLButtonElement>('#addMenu [aria-label="/goal"]');
+      await vi.waitFor(() => expect(option()).not.toBeNull());
+      option()!.click();
+      prompt.value = draft;
+      prompt.dispatchEvent(new Event('input'));
+      element('send').click();
+      await vi.waitFor(() => expect(mock.request).toHaveBeenCalledWith('turn/start', expect.anything()));
+
+      if (outcome === 'edited') {
+        prompt.value = 'A different draft';
+        prompt.dispatchEvent(new Event('input'));
+        prompt.value = '';
+        prompt.dispatchEvent(new Event('input'));
+      }
+      turn.reject(Object.assign(new Error('Send failed'), {
+        requestSent: outcome === 'unknown',
+        ...(restored ? { messageKey: 'composerGoalObjectiveTooLong' } : {}),
+      }));
+      await vi.waitFor(() => expect(element('error').classList.contains('hidden')).toBe(false));
+      expect(prompt.value).toBe(restored ? draft : '');
+      expect(Boolean(chip())).toBe(restored);
+      if (restored) expect(element('error').textContent).toBe('The objective must be 16,000 characters or fewer.');
+    },
+  );
+
   it.each([
     ['openDelivery', { source: './reports/file.pdf' }],
     ['openMessageFile', { link: { sourceKind: 'markdown-uri', target: './reports/file.pdf' } }],
@@ -499,7 +774,7 @@ describe('side panel interactions', () => {
           threadId,
           activeTurn: { id, status: 'completed', executionSettled: true },
         });
-        prompt.value = '/compact';
+        prompt.value = '/tools';
         prompt.dispatchEvent(new Event('input'));
         await vi.waitFor(() => expect(send.disabled).toBe(false));
         send.click();
@@ -827,7 +1102,7 @@ describe('side panel interactions', () => {
     expect(mock.request).not.toHaveBeenCalled();
   });
 
-  it('opens the active tab panel from the mode click and preserves an unfinished draft', async () => {
+  it.each(['response', 'compaction'] as const)('switches to the active tab panel with another conversation’s %s pending', async previousWork => {
     const completed = deferred<{ ok: boolean }>();
     const browserRequest = vi.fn(async ({ type }: { type: string }) => {
       if (type === 'side-panel:switch-scope') return { ok: true, followSwitchId: 'follow' };
@@ -845,10 +1120,23 @@ describe('side panel interactions', () => {
     });
     await mount();
     await selectThread('one');
-    mock.notify('turn/started', { threadId: 'one', turn: { id: 'previous-run', status: 'inProgress' } });
+    const prompt = element<HTMLTextAreaElement>('prompt');
+    if (previousWork === 'response') {
+      mock.notify('turn/started', { threadId: 'one', turn: { id: 'previous-run', status: 'inProgress' } });
+    } else {
+      const initial = mock.request.getMockImplementation()!;
+      mock.request.mockImplementation((method, params) =>
+        method === 'chrome/thread/compact' || method === 'chrome/thread/compaction/status'
+          ? Promise.resolve({ operationId: params.operationId, status: 'pending' })
+          : initial(method, params),
+      );
+      prompt.value = '/compact';
+      prompt.dispatchEvent(new Event('input'));
+      element('send').click();
+      await vi.waitFor(() => expect(prompt.value).toBe(''));
+    }
     await selectThread('two');
     const toggle = element<HTMLButtonElement>('panelScope');
-    const prompt = element<HTMLTextAreaElement>('prompt');
 
     prompt.value = 'Unsent draft';
     toggle.click();

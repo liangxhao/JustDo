@@ -5,7 +5,7 @@ import type {
   AppServerBinding,
   AppServerConnectionContext,
 } from '../clients/appServer/protocol/appServerProtocol';
-import { AppServerNotificationMethod } from '../clients/appServer/protocol/appServerProtocol';
+import { AppServerErrorCode, AppServerNotificationMethod } from '../clients/appServer/protocol/appServerProtocol';
 import { ChromeAppServerHub } from './chromeAppServerBinding';
 import { ChromeAppServerMethod, ChromeAppServerNotificationMethod } from './chromeAppServerProtocol';
 import type { ChromeExtensionChatApi, ChromeExtensionTurnState } from './chromeAppServerTypes';
@@ -49,6 +49,9 @@ function fixture() {
     subscribeThreadEvents: vi.fn(async () => vi.fn()),
     getMessages: vi.fn(async () => [{ role: 'user', text: 'Input' }]),
     getComposerOptions: vi.fn(async () => ({ models: [], permissionMode: 'ask' })),
+    getComposerCatalog: vi.fn(async () => [{ key: 'help', name: 'help', description: 'List commands.' }]),
+    compactThread: vi.fn(async (_threadId, operationId) => ({ operationId, status: 'pending' })),
+    readThreadCompaction: vi.fn(async (_threadId, operationId) => ({ operationId, status: 'completed' })),
     getModels: vi.fn(async () => [{ id: 'provider/default', name: 'Default', isDefault: true }]),
     getThreadRuntimeStatus: vi.fn(async () => ({ known: true, running: true })),
     consumeTurnError: vi.fn(),
@@ -80,6 +83,101 @@ function fixture() {
   const createDailyTarget = vi.fn(() => ({ execute: vi.fn() }));
   return { api, hub, thread, turn, connect, createDailyTarget };
 }
+
+describe('Chrome composer catalog', () => {
+  it('reads a new draft or an existing Chrome thread without starting a conversation', async () => {
+    const { api, connect, thread } = fixture();
+    const { binding } = connect();
+    const readCatalog = binding.extensions![ChromeAppServerMethod.ComposerCatalog];
+
+    await expect(readCatalog({})).resolves.toMatchObject({ commands: [{ name: 'help' }] });
+    await expect(readCatalog({ threadId: thread.id })).rejects.toThrow('Subscribe to the conversation');
+    await binding.threads.resume!({ threadId: thread.id, excludeTurns: true });
+    await expect(readCatalog({ threadId: thread.id })).resolves.toMatchObject({ commands: [{ name: 'help' }] });
+
+    expect(api.getComposerCatalog).toHaveBeenNthCalledWith(1, undefined, expect.any(Function));
+    expect(api.getComposerCatalog).toHaveBeenNthCalledWith(2, thread.id, expect.any(Function));
+    expect(api.startThread).not.toHaveBeenCalled();
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([{ threadId: null }, { threadId: ' ' }, { threadId: 8 }, { sessionKey: 'agent:main:session' }])(
+    'rejects unexpected or invalid catalog scope %j',
+    async input => {
+      const { api, connect } = fixture();
+      const readCatalog = connect().binding.extensions![ChromeAppServerMethod.ComposerCatalog];
+
+      await expect(readCatalog(input)).rejects.toMatchObject({ code: AppServerErrorCode.InvalidParams });
+      expect(api.getComposerCatalog).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops a late catalog reply after the conversation subscription leaves', async () => {
+    const { api, connect, thread } = fixture();
+    const { binding } = connect();
+    await binding.threads.resume!({ threadId: thread.id, excludeTurns: true });
+    const reply = deferred<[]>();
+    vi.mocked(api.getComposerCatalog!).mockReturnValueOnce(reply.promise);
+    const pending = binding.extensions![ChromeAppServerMethod.ComposerCatalog]({ threadId: thread.id });
+    await binding.threads.unsubscribe!({ threadId: thread.id });
+    reply.resolve([]);
+
+    await expect(pending).rejects.toThrow('Subscribe to the conversation');
+  });
+
+  it('drops a late new-draft catalog reply after disconnect', async () => {
+    const { api, connect } = fixture();
+    const original = connect();
+    const reply = deferred<[]>();
+    vi.mocked(api.getComposerCatalog!).mockReturnValueOnce(reply.promise);
+    const pending = original.binding.extensions![ChromeAppServerMethod.ComposerCatalog]({});
+    await original.detach();
+    const replacement = connect();
+    reply.resolve([]);
+
+    await expect(pending).rejects.toThrow('Connection closed.');
+    await expect(replacement.binding.extensions![ChromeAppServerMethod.ComposerCatalog]({}))
+      .resolves.toMatchObject({ commands: [{ name: 'help' }] });
+  });
+});
+
+describe('Chrome thread compaction', () => {
+  const operationId = '11111111-1111-4111-8111-111111111111';
+
+  it('requires a subscription and only admits a thread plus operation UUID', async () => {
+    const { api, connect, thread } = fixture();
+    const { binding } = connect();
+    const start = binding.extensions![ChromeAppServerMethod.ThreadCompact];
+    const read = binding.extensions![ChromeAppServerMethod.ThreadCompactionStatus];
+    const target = { threadId: thread.id, operationId };
+    await expect(start(target)).rejects.toMatchObject({ data: { requestSent: false } });
+    await binding.threads.resume!({ threadId: thread.id, excludeTurns: true });
+    await expect(start({ ...target, maxLines: 1 })).rejects.toMatchObject({ data: { requestSent: false } });
+    expect(api.compactThread).not.toHaveBeenCalled();
+
+    await expect(start(target)).resolves.toEqual({ operationId, status: 'pending' });
+    await expect(read(target)).resolves.toEqual({ operationId, status: 'completed' });
+    expect(api.compactThread).toHaveBeenCalledWith(thread.id, operationId, expect.any(Function));
+    expect(api.readThreadCompaction).toHaveBeenCalledWith(thread.id, operationId, expect.any(Function));
+  });
+
+  it('preserves ambiguous start errors and only offers recovery to a subscribed peer', async () => {
+    const { api, connect, thread } = fixture();
+    const { binding } = connect();
+    const options = binding.extensions![ChromeAppServerMethod.ComposerOptions];
+    const target = { threadId: thread.id, operationId };
+    const pendingCompaction = { operationId, status: 'unknown' as const };
+    vi.mocked(api.getComposerOptions).mockResolvedValue({ models: [], permissionMode: 'ask', pendingCompaction });
+
+    await expect(options(target)).resolves.not.toHaveProperty('pendingCompaction');
+    await binding.threads.resume!({ threadId: thread.id, excludeTurns: true });
+    await expect(options(target)).resolves.toMatchObject({ pendingCompaction });
+
+    const ambiguous = new Error('Connection lost');
+    vi.mocked(api.compactThread!).mockRejectedValueOnce(ambiguous);
+    await expect(binding.extensions![ChromeAppServerMethod.ThreadCompact](target)).rejects.toBe(ambiguous);
+  });
+});
 
 const pendingOperation = async (
   f: ReturnType<typeof fixture>,

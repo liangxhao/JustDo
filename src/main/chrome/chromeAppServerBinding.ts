@@ -283,6 +283,9 @@ export class ChromeAppServerHub {
         [ChromeAppServerMethod.QuestionsList]: operation(params => this.listQuestions(peer, params)),
         [ChromeAppServerMethod.QuestionsRespond]: operation(params => this.respondQuestion(peer, params)),
         [ChromeAppServerMethod.ComposerOptions]: operation(params => this.composerOptions(peer, params)),
+        [ChromeAppServerMethod.ComposerCatalog]: operation(params => this.composerCatalog(peer, params)),
+        [ChromeAppServerMethod.ThreadCompact]: operation(params => this.startCompaction(peer, params)),
+        [ChromeAppServerMethod.ThreadCompactionStatus]: operation(params => this.readCompaction(peer, params)),
         [ChromeAppServerMethod.ThreadImage]: operation(params => this.readImage(peer, params)),
         [ChromeAppServerMethod.ThreadOpenDelivery]: operation(params => this.openDelivery(peer, params)),
         [ChromeAppServerMethod.ThreadOpenMessageFile]: operation(params => this.openMessageFile(peer, params)),
@@ -934,11 +937,67 @@ export class ChromeAppServerHub {
   }
 
   private async composerOptions(
-    _peer: ChromePeer,
+    peer: ChromePeer,
     params: AppServerParams,
   ): Promise<AppServerResult> {
     const threadId = typeof params.threadId === 'string' ? params.threadId : undefined;
-    return { ...(await this.api.getComposerOptions(threadId)) };
+    const { pendingCompaction, ...options } = await this.api.getComposerOptions(threadId);
+    if (!pendingCompaction || !threadId || !peer.subscriptions.has(threadId)) return options;
+    this.assertPeerActive(peer);
+    return { ...options, pendingCompaction };
+  }
+
+  private async composerCatalog(peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {
+    const threadId = params.threadId === undefined ? undefined : this.threadId(params);
+    if (Object.keys(params).some(key => key !== 'threadId') ||
+        (threadId !== undefined && (!threadId.trim() || /[\r\n\0]/u.test(threadId)))) {
+      invalidParams('Invalid composer catalog scope.');
+    }
+    if (!this.api.getComposerCatalog) return this.unsupported(ChromeAppServerMethod.ComposerCatalog);
+    const assertCurrent = threadId
+      ? this.subscriptionScope(peer, threadId, 'Subscribe to the conversation before reading its catalog.')
+      : () => this.assertPeerActive(peer);
+    const commands = await this.api.getComposerCatalog(threadId, assertCurrent);
+    assertCurrent();
+    return { commands };
+  }
+
+  private compactionScope(peer: ChromePeer, params: AppServerParams) {
+    if (Object.keys(params).some(key => key !== 'threadId' && key !== 'operationId'))
+      invalidParams('Invalid thread compaction scope.');
+    const threadId = this.threadId(params);
+    const operationId = optionalString(params, 'operationId');
+    if (!operationId || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu.test(operationId))
+      invalidParams('Invalid compaction operationId.');
+    return {
+      threadId,
+      operationId: operationId.toLowerCase(),
+      assertCurrent: this.subscriptionScope(peer, threadId, 'Subscribe to the conversation before compacting its context.'),
+    };
+  }
+
+  private async startCompaction(peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {
+    if (!this.api.compactThread) return this.unsupported(ChromeAppServerMethod.ThreadCompact);
+    let prepared = false;
+    try {
+      const { threadId, operationId, assertCurrent } = this.compactionScope(peer, params);
+      prepared = true;
+      return { ...await this.api.compactThread(threadId, operationId, assertCurrent) };
+    } catch (error) {
+      if (prepared && (!isRecord(error) || error.requestSent !== false)) throw error;
+      const code = error instanceof AppServerRpcError ? error.code : AppServerErrorCode.Internal;
+      throw new AppServerRpcError(code, error instanceof Error ? error.message : 'Unable to start compaction.', {
+        requestSent: false,
+      });
+    }
+  }
+
+  private async readCompaction(peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {
+    if (!this.api.readThreadCompaction) return this.unsupported(ChromeAppServerMethod.ThreadCompactionStatus);
+    const { threadId, operationId, assertCurrent } = this.compactionScope(peer, params);
+    const result = await this.api.readThreadCompaction(threadId, operationId, assertCurrent);
+    assertCurrent();
+    return { ...result };
   }
 
   private subscriptionScope(peer: ChromePeer, threadId: string, errorMessage: string): () => void {

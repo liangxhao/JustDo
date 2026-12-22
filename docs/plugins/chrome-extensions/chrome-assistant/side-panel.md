@@ -100,7 +100,7 @@ helper 文件名为 `<productName>-chrome-extension-native-host.exe`，保留产
 
 浏览器服务负责鉴权和生命周期。浏览器能力 binding 负责历史投影、订阅共享和运行校准，客户端请求不能改变绑定的能力或会话范围。浏览器专属方法、通知常量及网页关联错误映射定义于 `src/main/chrome/chromeAppServerProtocol.ts`，由浏览器 binding 使用固定白名单注册到通用 `extensions`。公共 app-server 目录不引用浏览器模块。客户端依赖及执行围栏见[宿主接入要求](protocol-contract.md)。
 
-初始化、model/list、thread/start/resume/list/read/loaded/list/name/set、历史 Turn/Item 分页、退订、turn/start/interrupt 与标准 Item 通知均使用共享协议。浏览器特有输入位于 params.chrome，当前选项和授权图片分别使用 chrome/composer/options、chrome/thread/image；富历史与原生增强流另由 chrome/thread/updated、chrome/thread/stream 提供。不宣称实现官方的全部能力。
+初始化、model/list、thread/start/resume/list/read/loaded/list/name/set、历史 Turn/Item 分页、退订、turn/start/interrupt 与标准 Item 通知均使用共享协议。浏览器特有输入位于 params.chrome。当前选项和命令目录分别通过 `chrome/composer/options` 和 `chrome/composer/catalog` 读取，授权图片使用 `chrome/thread/image`。富历史与原生增强流由 chrome/thread/updated、chrome/thread/stream 提供。不宣称实现官方的全部能力。
 
 Main 复用 Cowork 身份、权限、模型和原生历史。流直接转发原生生成事件，历史轮询只用于快照校准和终态确认；扩展本身不建立另一份持久 transcript。
 侧栏订阅期间，原生助手附件写入历史或 Gateway 成功重连时，Main 通知侧栏按原有入口刷新当前会话。结算后到达的附件也会显示。
@@ -183,6 +183,14 @@ Main 将上下文放入仅限认证本地客户端的 `justdoUntrustedContext`�
 在输入框下方选择模型和权限。普通 Chrome 新对话和网页按钮发起的新对话都默认使用「完全访问」，已有会话读取各自保存的权限。手动切换到「完全访问」时需要确认。网页草稿重新打开时恢复已保存的权限，用户可以继续编辑或发送。
 
 通过「+」菜单添加附件，最多 5 个，原始总大小上限 4 MiB。可只发送图片或文档。图片需要当前模型支持视觉输入；切换会话会清除未发送附件，避免夹带到另一场对话。
+
+`+` 菜单先显示文件和文件夹，再平铺命令和技能。技能以原生 `/名称` 和说明显示。新对话首次打开菜单或键入 `/` 时使用默认助手的命令目录，无需先发送消息。已有会话的目录以 Main 核验的会话身份为准。
+
+在输入框首位键入 `/` 并继续输入，可以搜索同一个目录。点选条目或用方向键选中后按 Enter，才加入可以整体删除的标签。正文继续在原生文本框编辑。手打或粘贴的斜杠文字保留原有发送语义。点选 `/goal` 后填写目标，点击发送才创建 Goal。
+
+运行期间暂停选择命令和技能。网页发起的草稿沿用字面文本输入。Goal 管理和桌面插件模式暂未加入侧栏菜单。
+
+在已绑定原生会话的空闲对话中，草稿为空时从「+」点选 `/compact` 立即压缩上下文。通过 `/` 搜索选中时先加入标签，点发送后执行。手动输入 `/compact` 也在发送时执行。手动压缩使用独立操作回执，结束后从原生历史刷新压缩记录。若断线或超时，侧栏核对同一次操作并显示确认结果。新对话仍可查看其他可用命令和技能。
 
 `chrome/composer/options` 完成宿主准备并返回当前模型和权限，再由标准 `model/list` 分页读取可用模型。模型目录以原生实际能力为准，已保存的会话和助手引用不能补充缺失模型。加载完成只恢复草稿，用户仍需确认发送。
 

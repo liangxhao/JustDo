@@ -280,6 +280,21 @@ async function main() {
           modelRef: 'fixture/model',
           permissionMode: 'ask',
         };
+      if (request.method === 'chrome/composer/catalog')
+        result = {
+          commands: [
+            { name: 'goal', source: 'native', acceptsArgs: true },
+            { name: 'compact', source: 'native', acceptsArgs: false, executeLocal: true },
+            { name: 'visualize', source: 'skill', description: 'Create interactive charts' },
+            ...Array.from({ length: 16 }, (_, index) => ({
+              name: `sample_${index}`, source: 'skill', description: 'A fixture skill with a long single-line description',
+            })),
+          ],
+        };
+      if (request.method === 'chrome/thread/compact')
+        result = { operationId: request.params.operationId, status: 'pending' };
+      if (request.method === 'chrome/thread/compaction/status')
+        result = { operationId: request.params.operationId, status: 'completed' };
       if (request.method === 'thread/unsubscribe') result = { status: 'unsubscribed' };
       if (request.method === 'turn/start') {
         running = true;
@@ -489,6 +504,52 @@ async function main() {
         );
       }
     }
+    await page.waitForFunction(() => !document.getElementById('model').disabled);
+    await page.setViewportSize({ width: 280, height: 860 });
+    await page.locator('#attach').click();
+    const goal = page.getByRole('menuitem', { name: '/goal', exact: true });
+    await goal.waitFor();
+    await page.getByRole('menuitem', { name: '/visualize' }).getByText('Create interactive charts').waitFor();
+    const catalogLayout = await page.locator('#composerAddList').evaluate(list => {
+      const row = list.querySelector('.composer-catalog-row[aria-label="/goal"]');
+      const bounds = list.parentElement.getBoundingClientRect();
+      return {
+        withinViewport: bounds.left >= 0 && bounds.right <= innerWidth,
+        scrollable: list.scrollHeight > list.clientHeight,
+        rowHeight: row.getBoundingClientRect().height,
+        iconWidth: row.querySelector('svg').getBoundingClientRect().width,
+      };
+    });
+    assert.deepEqual(catalogLayout, { withinViewport: true, scrollable: true, rowHeight: 32, iconWidth: 16 });
+    assert.ok(requests.some(request => request.method === 'chrome/composer/catalog' && request.params.threadId === 'one'));
+    await goal.click();
+    const catalogChip = page.locator('#composerCatalogChip');
+    await catalogChip.waitFor();
+    assert.match(await catalogChip.innerText(), /\/goal/);
+    assert.equal(await page.locator('#prompt').inputValue(), '');
+    assert.equal(await page.locator('#send').isDisabled(), true);
+    await page.keyboard.press('Backspace');
+    await catalogChip.waitFor({ state: 'hidden' });
+    await page.fill('#prompt', '/vis');
+    await page.getByRole('option', { name: '/visualize' }).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await catalogChip.waitFor();
+    assert.match(await catalogChip.innerText(), /\/visualize/);
+    assert.equal(await page.locator('#prompt').inputValue(), '');
+    await catalogChip.click();
+    await page.locator('#attach').click();
+    await page.getByRole('menuitem', { name: '/compact', exact: true }).click();
+    await page.locator('#composerCompactionStatus[data-status="completed"]').waitFor();
+    const compactRequest = requests.find(request => request.method === 'chrome/thread/compact');
+    assert.equal(compactRequest?.params.threadId, 'one');
+    assert.match(compactRequest.params.operationId, /^[a-f\d-]{36}$/iu);
+    assert.ok(requests.some(request => request.method === 'chrome/thread/compaction/status' &&
+      request.params.operationId === compactRequest.params.operationId));
+    assert.equal(requests.some(request => request.method === 'turn/start'), false);
+    assert.equal(await page.locator('#prompt').inputValue(), '');
+    await page.setViewportSize({ width: 420, height: 860 });
+
     const archivedHistory = page.locator('.completed-process');
     const archivedSummary = archivedHistory.locator(':scope > summary');
     const archivedProcessLabel = archivedSummary.locator(':scope > span').first();
@@ -1054,6 +1115,8 @@ async function main() {
           processDetailsScopeReset: true,
           processDetailsPreservesRawToolsAndExecution: true,
           narrowHeader: true,
+          composerCatalog: true,
+          manualCompaction: true,
           screenshots: evidenceDirectory,
         },
         pageErrors: 0,

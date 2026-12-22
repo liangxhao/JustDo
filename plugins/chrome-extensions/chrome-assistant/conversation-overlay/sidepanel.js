@@ -56,6 +56,7 @@ const attachmentList = document.getElementById('attachments');
 const permissionSelect = document.getElementById('permission');
 const modelSelect = document.getElementById('model');
 const errorLine = document.getElementById('error');
+const compactionStatusLine = document.getElementById('composerCompactionStatus');
 const decisionDialog = document.getElementById('decisionDialog');
 const approvalRoot = document.getElementById('approvals');
 const webConnectionCard = document.getElementById('webConnectionCard');
@@ -93,6 +94,16 @@ let stoppingThreadId = '';
 const pendingSubmissions = new Map();
 const knownTurns = new Map();
 const settledTurns = new Set();
+const pendingCompactions = new Map();
+let compactionFeedback;
+let compactionConnection = 0;
+const compactionPollDelays = [1_000, 2_000, 5_000, 10_000, 30_000];
+const maxCompactionPolls = 35;
+const APP_SERVER_METHOD_NOT_FOUND = -32601;
+const compactionOutcomes = {
+  completed: 'composerCompactCompleted', skipped: 'composerCompactSkipped',
+  failed: 'composerCompactFailed', aborted: 'composerCompactAborted', unconfirmed: 'composerCompactUnconfirmed',
+};
 let activeThreadId = '';
 let activeTurnId = '';
 let pendingAttachments = [];
@@ -111,7 +122,10 @@ const streamViews = new Map();
 const pendingCompletions = new Map();
 let streamRenderTimer = null;
 let draftId = crypto.randomUUID();
+let promptRevision = 0;
 let detachedWebDraftId;
+let catalogRequest = null;
+let catalogSelection = null;
 let draftPermissionSelection = null;
 let draftWorkspaceSelection = null;
 let currentCwd = '';
@@ -156,7 +170,246 @@ const workspace = createWorkspacePicker(document.getElementById('workspace'), {
 });
 const addMenu = createComposerAddMenu(attachButton, document.getElementById('addMenu'), {
   onAttach: () => fileInput.click(),
+  prompt,
+  onOpen: loadComposerCatalog,
+  disabledReason: catalogCommandDisabledReason,
+  onSelect: selectCatalogCommand,
+  onRemove: () => {
+    setCatalogSelection(null);
+    updateComposerDisabledState();
+  },
 });
+
+function catalogScope() {
+  return JSON.stringify([draftId, sessionSelect.value, currentCwd]);
+}
+
+function canUseComposerCatalog() {
+  const threadId = sessionSelect.value;
+  return composerReady && transportReady && !sending && !preparingWebSend && !choosingWorkspace &&
+    !pendingCompactions.has(threadId) &&
+    !panelScopeLocked() && !decisionDialog.open && !approvalPending() && !questionPending() &&
+    !webLaunchPanel?.inputAssociated() && detachedWebDraftId !== draftId &&
+    !isCurrentThreadRunning(activeThreadId, threadId) && !(stoppingThreadId && stoppingThreadId === threadId) &&
+    !pendingSubmissions.get(threadId)?.uncertain && !knownTurns.get(threadId)?.uncertain;
+}
+
+async function loadComposerCatalog() {
+  if (!canUseComposerCatalog()) return;
+  const threadId = sessionSelect.value;
+  const scope = catalogScope();
+  if (catalogRequest?.scope === scope && catalogRequest.loading) return;
+  const request = { scope, loading: true, commands: [] };
+  catalogRequest = request;
+  addMenu.setCatalog([], 'loading');
+  const isCurrent = () => catalogRequest === request && scope === catalogScope() && transportReady;
+  try {
+    const result = await client.request('chrome/composer/catalog', threadId ? { threadId } : {});
+    if (!isCurrent()) return;
+    if (!Array.isArray(result?.commands)) {
+      addMenu.setCatalog([], 'error');
+      return;
+    }
+    request.commands = result.commands;
+    addMenu.setCatalog(request.commands, 'ready');
+  } catch {
+    if (isCurrent()) addMenu.setCatalog([], 'error');
+  } finally {
+    request.loading = false;
+  }
+}
+
+const slashQuery = /^\/([^/\s]*)$/u;
+
+function setCatalogSelection(command) {
+  catalogSelection = command ? { command, scope: catalogScope() } : null;
+  addMenu.setSelection(command);
+}
+
+function commandAcceptsBody(command) {
+  return command.source === 'skill' || command.name === 'goal' ||
+    (command.acceptsArgs ?? Boolean(command.args || command.argOptions?.length));
+}
+
+function isCompactCommand(command) {
+  return command?.name === 'compact' && command.source !== 'skill';
+}
+
+function compactionDisabledReason(source) {
+  const threadId = sessionSelect.value;
+  if (!threadId || subscribedThreadId !== threadId) return t('composerCompactNeedsConversation');
+  if (!canUseComposerCatalog()) return t('composerCompactUnavailable');
+  if (pendingAttachments.length || attachmentReadsInFlight ||
+      (source === 'menu' && (catalogSelection || prompt.value.trim()))) return t('composerCompactNeedsEmptyDraft');
+}
+
+function catalogCommandDisabledReason(command, source) {
+  if (isCompactCommand(command)) return compactionDisabledReason(source);
+  if (source === 'menu' && prompt.value.trim() && !commandAcceptsBody(command))
+    return t('composerCommandNeedsEmptyDraft');
+}
+
+function selectCatalogCommand(command, source) {
+  if (!canUseComposerCatalog() || catalogRequest?.scope !== catalogScope() ||
+      !catalogRequest.commands.includes(command) || catalogCommandDisabledReason(command, source)) return;
+  if (isCompactCommand(command) && source === 'menu') {
+    void startCompaction('menu');
+    return;
+  }
+  if (source === 'inline') {
+    if (!slashQuery.test(prompt.value)) return;
+    prompt.value = '';
+    resizePrompt();
+  }
+  setCatalogSelection(command);
+  addMenu.updateInline(null);
+  updateComposerDisabledState();
+}
+
+function composeCatalogMessage(body, selection) {
+  if (!selection) return body;
+  const command = selection.command;
+  if (command.source !== 'skill' && command.name === 'goal') {
+    return body ? `/goal start ${body}` : null;
+  }
+  if (body && !commandAcceptsBody(command)) return null;
+  if (!body && command.source !== 'skill' && /<[^>]+>/u.test(command.args ?? '')) return null;
+  return body ? `/${command.name} ${body}` : `/${command.name}`;
+}
+
+function renderCompactionStatus() {
+  const threadId = sessionSelect.value;
+  const pending = pendingCompactions.get(threadId);
+  const waiting = pending && (pending.status === 'unknown' || pending.polls >= maxCompactionPolls);
+  const feedback = waiting ? { status: pending.status, key: 'composerCompactChecking' }
+    : compactionFeedback?.threadId === threadId ? compactionFeedback : undefined;
+  compactionStatusLine.classList.toggle('hidden', !feedback);
+  if (feedback) compactionStatusLine.dataset.status = feedback.status;
+  else delete compactionStatusLine.dataset.status;
+  const text = feedback ? t(feedback.key) : '';
+  if (compactionStatusLine.textContent !== text) compactionStatusLine.textContent = text;
+}
+
+function canCheckCompaction(operation) {
+  return pendingCompactions.get(operation.threadId) === operation && !operation.starting &&
+    transportReady && subscribedThreadId === operation.threadId && sessionSelect.value === operation.threadId;
+}
+
+function scheduleCompactionCheck(operation) {
+  if (!canCheckCompaction(operation) || operation.timer !== undefined || operation.polls >= maxCompactionPolls) return;
+  const delay = compactionPollDelays[operation.polls] ?? 60_000;
+  operation.timer = setTimeout(() => {
+    operation.timer = undefined;
+    if (!canCheckCompaction(operation)) return;
+    operation.polls += 1;
+    void checkCompaction(operation);
+  }, delay);
+}
+
+function acceptCompactionDraft(operation) {
+  const submitted = operation.submitted;
+  operation.submitted = undefined;
+  if (!submitted || sessionSelect.value !== operation.threadId || submitted.scope !== catalogScope() ||
+      promptRevision !== submitted.revision || prompt.value !== submitted.body || catalogSelection !== submitted.selection) return;
+  prompt.value = '';
+  setCatalogSelection(null);
+  resizePrompt();
+}
+
+function applyCompactionReceipt(operation, receipt) {
+  const { threadId, operationId } = operation;
+  const status = receipt?.operationId === operationId ? receipt.status : 'unknown';
+  if (status === 'pending') {
+    acceptCompactionDraft(operation);
+    operation.status = status;
+    return;
+  }
+  if (!Object.hasOwn(compactionOutcomes, status)) {
+    operation.status = 'unknown';
+    return;
+  }
+  if (status === 'completed' || status === 'skipped' || status === 'aborted') acceptCompactionDraft(operation);
+  clearTimeout(operation.timer);
+  pendingCompactions.delete(threadId);
+  if (sessionSelect.value === threadId) {
+    compactionFeedback = { threadId, status, key: compactionOutcomes[status] };
+    if (status === 'completed' || status === 'unconfirmed') void refreshCurrentHistory(threadId);
+  }
+}
+
+async function checkCompaction(operation) {
+  if (!canCheckCompaction(operation) || operation.checking) return;
+  clearTimeout(operation.timer);
+  operation.timer = undefined;
+  operation.checking = true;
+  const connection = compactionConnection;
+  const checkedDraftId = draftId;
+  const isCurrent = () => canCheckCompaction(operation) && connection === compactionConnection && draftId === checkedDraftId;
+  try {
+    const receipt = await client.request('chrome/thread/compaction/status', {
+      threadId: operation.threadId, operationId: operation.operationId,
+    });
+    if (isCurrent()) applyCompactionReceipt(operation, receipt);
+  } catch {
+    if (isCurrent()) operation.status = 'unknown';
+  } finally {
+    operation.checking = false;
+    scheduleCompactionCheck(operation);
+    updateComposerDisabledState();
+    updateActivity();
+  }
+}
+
+async function startCompaction(source) {
+  const disabledReason = compactionDisabledReason(source);
+  if (disabledReason) {
+    showError(disabledReason);
+    return;
+  }
+  const threadId = sessionSelect.value;
+  const operationId = crypto.randomUUID();
+  const operation = {
+    threadId, operationId, starting: true, status: 'pending', startedAt: Date.now(), polls: 0,
+    submitted: source === 'menu' ? undefined : {
+      scope: catalogScope(), revision: promptRevision, body: prompt.value, selection: catalogSelection,
+    },
+  };
+  const connection = compactionConnection;
+  pendingCompactions.set(threadId, operation);
+  compactionFeedback = undefined;
+  clearError();
+  addMenu.updateInline(null);
+  updateComposerDisabledState();
+  updateActivity();
+  try {
+    const receipt = await client.request('chrome/thread/compact', { threadId, operationId });
+    if (connection === compactionConnection && pendingCompactions.get(threadId) === operation)
+      applyCompactionReceipt(operation, receipt);
+    else operation.status = 'unknown';
+  } catch (error) {
+    const unsupported = error?.responseReceived === true && error.rpcCode === APP_SERVER_METHOD_NOT_FOUND;
+    if ((unsupported || error?.requestSent === false) && pendingCompactions.get(threadId) === operation) {
+      pendingCompactions.delete(threadId);
+      if (sessionSelect.value === threadId) showError(unsupported ? t('composerCompactUnavailable') : error);
+    } else operation.status = 'unknown';
+  } finally {
+    operation.starting = false;
+    if (operation.status === 'unknown') void checkCompaction(operation);
+    else scheduleCompactionCheck(operation);
+    updateComposerDisabledState();
+    updateActivity();
+  }
+}
+
+function resizePrompt() {
+  prompt.style.height = 'auto';
+  prompt.style.height = `${Math.min(prompt.scrollHeight, 180)}px`;
+}
+
+function updateInlineCatalog() {
+  const match = !catalogSelection && canUseComposerCatalog() ? slashQuery.exec(prompt.value) : null;
+  addMenu.updateInline(match ? match[1] : null);
+}
 
 function clearQuestions() {
   questionGeneration += 1;
@@ -174,7 +427,11 @@ function syncQuestionVisibility() {
   const hasApproval = approvalPending();
   const hasQuestion = questionPending();
   const showConnection = !webConnectionCard.classList.contains('hidden') && !hasQuestion;
-  if (hasApproval || hasQuestion || showConnection) webLaunchPanel?.closeContext?.();
+  if (hasApproval || hasQuestion || showConnection) {
+    addMenu.close();
+    addMenu.updateInline(null);
+    webLaunchPanel?.closeContext?.();
+  }
   if (!hasApproval && !showConnection) {
     if (decisionDialog.open) decisionDialog.close();
     questions.setSuspended(!questionsReady);
@@ -301,6 +558,11 @@ const client = new AppServerClient((method, params) => {
     }
   }
   if (method === 'connection/closed' || method === 'connection/failed') {
+    compactionConnection += 1;
+    for (const operation of pendingCompactions.values()) {
+      clearTimeout(operation.timer);
+      operation.timer = undefined;
+    }
     clearQuestions();
     workspace.invalidate();
     draftWorkspaceSelection = null;
@@ -342,6 +604,10 @@ const client = new AppServerClient((method, params) => {
       renderDisplayHistory(params.display);
     }
     if (settled || params.historyChanged === true) void refreshCurrentHistory(params.threadId);
+    const operation = pendingCompactions.get(params.threadId);
+    if (params.historyChanged === true && operation && operation.polls >= maxCompactionPolls) {
+      void checkCompaction(operation);
+    }
   }
   if (method === 'turn/completed') {
     if (!isSettledTurnNotification(params)) return;
@@ -421,6 +687,14 @@ function selectedWebAction() {
 
 function updateActivity() {
   const threadId = sessionSelect.value;
+  const compaction = pendingCompactions.get(threadId);
+  if (compaction) {
+    activityView.render(null, {
+      stage: !transportReady || compaction.status === 'unknown' ? 'checking' : 'compacting',
+      startedAt: compaction.startedAt,
+    });
+    return;
+  }
   if (pendingCompletions.has(threadId) && !knownTurns.has(threadId)) {
     activityView.render(null);
     return;
@@ -446,11 +720,12 @@ function updateActivity() {
 function updateComposerDisabledState() {
   const currentThreadRunning = isCurrentThreadRunning(activeThreadId, sessionSelect.value);
   const scopeLocked = panelScopeLocked();
-  const inputLocked = sending || scopeLocked;
+  const compaction = pendingCompactions.get(sessionSelect.value);
+  const inputLocked = sending || scopeLocked || Boolean(compaction);
   const pending =
     pendingSubmissions.get(sessionSelect.value)?.uncertain === true ||
     knownTurns.get(sessionSelect.value)?.uncertain === true;
-  sessionSelect.disabled = inputLocked || choosingWorkspace;
+  sessionSelect.disabled = sending || scopeLocked || choosingWorkspace || compaction?.starting === true;
   conversationPicker.syncSelection();
   prompt.readOnly = scopeLocked;
   const externalInput = webLaunchPanel?.inputAssociated() === true;
@@ -465,12 +740,21 @@ function updateComposerDisabledState() {
       currentThreadRunning || Boolean(stoppingThreadId && stoppingThreadId === sessionSelect.value),
   });
   attachButton.disabled = externalInput || inputLocked || pending || attachmentReadsInFlight > 0;
-  addMenu.update();
+  const scope = catalogScope();
+  if (catalogRequest && (catalogRequest.scope !== scope || !transportReady)) {
+    catalogRequest = null;
+    addMenu.updateInline(null);
+    addMenu.setCatalog([], 'idle');
+  }
+  if (catalogSelection && (catalogSelection.scope !== scope || externalInput)) setCatalogSelection(null);
+  const catalogEnabled = canUseComposerCatalog();
+  addMenu.update({ catalogEnabled });
   fileInput.disabled = externalInput || inputLocked || pending || attachmentReadsInFlight > 0;
   includePage.disabled = externalInput || inputLocked || pending;
   permissionSelect.disabled = !composerReady || inputLocked || pending;
   modelSelect.disabled = !composerReady || inputLocked || pending;
-  send.disabled = scopeLocked || (webAction ? webAction.disabled : (
+  const draftMessage = composeCatalogMessage(prompt.value.trim(), catalogSelection);
+  send.disabled = scopeLocked || Boolean(compaction) || (webAction ? webAction.disabled : (
     preparingWebSend ||
     choosingWorkspace ||
     sending ||
@@ -479,8 +763,10 @@ function updateComposerDisabledState() {
     (currentThreadRunning && !activeTurnId) ||
     (stoppingThreadId === sessionSelect.value && Boolean(stoppingThreadId)) ||
     attachmentReadsInFlight > 0 ||
-    (!currentThreadRunning && (!composerReady || (!prompt.value.trim() && pendingAttachments.length === 0)))
+    (!currentThreadRunning && (!composerReady || (catalogSelection && !catalogEnabled) || draftMessage === null ||
+      (!draftMessage && pendingAttachments.length === 0)))
   ));
+  renderCompactionStatus();
   void webLaunchPanel?.publishState();
 }
 
@@ -491,9 +777,13 @@ function setComposerReady(ready) {
 }
 
 function showError(error) {
-  errorLine.textContent = ['discovery', 'socket', 'initialize'].includes(error?.stage)
-    ? sidePanelConnectionError(error.code)
-    : error instanceof Error ? error.message : String(error);
+  if (error?.messageKey === 'composerGoalObjectiveTooLong') {
+    errorLine.textContent = t('composerGoalObjectiveTooLong');
+  } else {
+    errorLine.textContent = ['discovery', 'socket', 'initialize'].includes(error?.stage)
+      ? sidePanelConnectionError(error.code)
+      : error instanceof Error ? error.message : String(error);
+  }
   errorLine.classList.remove('hidden');
 }
 
@@ -689,12 +979,22 @@ async function readModelCatalog(generation) {
 async function refreshComposerOptions(threadId, generation) {
   // The browser capability completes the existing host preparation before the
   // standard catalog performs its read-only access to the connected runtime.
+  const localCompaction = pendingCompactions.get(threadId);
   const result = await client.request('chrome/composer/options', { ...(threadId ? { threadId } : {}) });
   if (generation !== refreshGeneration || sessionSelect.value !== threadId) return;
   currentCwd = (!threadId && draftWorkspaceSelection?.cwd) || result.cwd || '';
   recentCwds = result.recentCwds ?? [];
   const models = await readModelCatalog(generation);
   if (generation !== refreshGeneration || sessionSelect.value !== threadId) return;
+  const pending = result.pendingCompaction;
+  if (threadId && !localCompaction && !pendingCompactions.has(threadId) &&
+      typeof pending?.operationId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(pending.operationId) &&
+      (pending.status === 'pending' || pending.status === 'unknown')) {
+    pendingCompactions.set(threadId, {
+      threadId, operationId: pending.operationId, status: pending.status, startedAt: Date.now(), polls: 0,
+    });
+    compactionFeedback = undefined;
+  }
   permissionSelect.value = webLaunchPanel?.inputAssociated()
     ? permissionSelect.value || 'ask'
     : (selectedDraftPermission(threadId) ?? result.permissionMode ?? 'full');
@@ -882,15 +1182,21 @@ async function refreshAll(preferredSessionId) {
   try {
     if (!(await refreshSessions(preferredSessionId, generation))) return false;
     const threadId = sessionSelect.value;
-    await Promise.all([
-      refreshMessages(threadId, generation),
-      refreshComposerOptions(threadId, generation),
-    ]);
+    if (threadId && subscribedThreadId !== threadId) {
+      // Composer options can project a retained compaction only for a subscribed thread.
+      await refreshMessages(threadId, generation);
+      if (generation !== refreshGeneration || sessionSelect.value !== threadId) return false;
+      await refreshComposerOptions(threadId, generation);
+    } else {
+      await Promise.all([refreshMessages(threadId, generation), refreshComposerOptions(threadId, generation)]);
+    }
     if (generation === refreshGeneration && sessionSelect.value === threadId) {
       transportReady = true;
       setComposerReady(true);
       showUncertainTurn(threadId);
       updateActivity();
+      const operation = pendingCompactions.get(threadId);
+      if (operation) void checkCompaction(operation);
       return true;
     }
   } catch (error) {
@@ -1076,7 +1382,7 @@ async function pageContextForTurn(generation, snapshot) {
 }
 
 async function submit() {
-  if (decisionDialog.open || panelScopeLocked() || preparingWebSend) return;
+  if (decisionDialog.open || panelScopeLocked() || preparingWebSend || pendingCompactions.has(sessionSelect.value)) return;
   if (webLaunchPanel?.inputAssociated()) {
     const threadId = sessionSelect.value;
     const submittedDraftId = draftId;
@@ -1100,8 +1406,24 @@ async function submit() {
       text !== prompt.value || model !== modelSelect.value || permission !== permissionSelect.value
     ) return;
   }
-  const message = prompt.value.trim();
+  const submittedText = prompt.value;
+  const submittedRevision = promptRevision;
+  const submittedCatalog = catalogSelection;
+  if (submittedCatalog && (submittedCatalog.scope !== catalogScope() || !canUseComposerCatalog())) return;
+  const body = submittedText.trim();
+  const selectedCompact = isCompactCommand(submittedCatalog?.command);
+  const typedCompact = !submittedCatalog && detachedWebDraftId !== draftId && /^\/compact(?:\s|:|$)/iu.test(body);
+  if (selectedCompact || typedCompact) {
+    if (selectedCompact ? Boolean(body) : body.toLowerCase() !== '/compact') {
+      showError(t('composerCompactNoArguments'));
+      return;
+    }
+    await startCompaction(selectedCompact ? 'selected' : 'typed');
+    return;
+  }
+  const message = composeCatalogMessage(body, submittedCatalog);
   if (
+    message === null ||
     (!message && pendingAttachments.length === 0) ||
     choosingWorkspace ||
     sending ||
@@ -1137,6 +1459,7 @@ async function submit() {
   const explicitPermissionMode = selectedDraftPermission(selectedThreadId);
   const selectedWorkspace = draftWorkspaceSelection;
   const selectedDraftId = draftId;
+  let preparedDraftId = draftId;
   const sendDetachedDraft = detachedWebDraftId === selectedDraftId;
   const includePageContext = !sendDetachedDraft && includePage.checked;
   const contextGeneration = pageContextGeneration;
@@ -1149,8 +1472,9 @@ async function submit() {
   updateComposerDisabledState();
   clearError();
   showPendingUserMessage(selectedThreadId, message, rawUserMessage, sendingStartedAt);
-  if (prompt.value.trim() === message) {
+  if (prompt.value === submittedText && catalogSelection === submittedCatalog) {
     prompt.value = '';
+    if (submittedCatalog) setCatalogSelection(null);
     if (sendDetachedDraft) detachedWebDraftId = undefined;
   }
   prompt.style.height = 'auto';
@@ -1170,6 +1494,7 @@ async function submit() {
       currentCwd = started.thread.cwd || currentCwd;
       draftWorkspaceSelection = null;
       draftId = crypto.randomUUID();
+      preparedDraftId = draftId;
       if (explicitPermissionMode)
         draftPermissionSelection = { threadId, draftId, mode: explicitPermissionMode };
       const option = document.createElement('option');
@@ -1251,13 +1576,17 @@ async function submit() {
       clearPendingUserMessage();
       if (threadId && threadId === sessionSelect.value)
         renderThreadMessages(projectThreadMessages(streamView(threadId).project()), threadId);
-      if (!prompt.value) {
-        prompt.value = message;
+      if (createdThreadId) await refreshAll(createdThreadId);
+      const canRestoreCatalog = promptRevision === submittedRevision &&
+        draftId === preparedDraftId && sessionSelect.value === threadId &&
+        !webLaunchPanel?.inputAssociated();
+      if (!prompt.value && !catalogSelection && (!submittedCatalog || canRestoreCatalog)) {
+        prompt.value = submittedCatalog ? submittedText : message;
+        if (submittedCatalog) setCatalogSelection(submittedCatalog.command);
         if (sendDetachedDraft && selectedDraftId === draftId && threadId === sessionSelect.value)
           detachedWebDraftId = selectedDraftId;
         prompt.dispatchEvent(new Event('input'));
       }
-      if (createdThreadId) await refreshAll(createdThreadId);
       showError(error);
     }
   } finally {
@@ -1312,6 +1641,7 @@ sessionSelect.addEventListener('change', () => {
   workspace.invalidate();
   draftWorkspaceSelection = null;
   draftId = crypto.randomUUID();
+  setCatalogSelection(null);
   draftPermissionSelection = null;
   const nextThread = sessionSelect.value;
   webLaunchPanel.updateSelection();
@@ -1365,7 +1695,7 @@ send.addEventListener('click', () => {
   else void submit();
 });
 prompt.addEventListener('keydown', event => {
-  if (event.isComposing) return;
+  if (event.isComposing || event.keyCode === 229 || addMenu.onPromptKeydown(event)) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     if (selectedWebAction()?.type === 'stop' || isCurrentThreadRunning(activeThreadId, sessionSelect.value)) return;
@@ -1373,12 +1703,17 @@ prompt.addEventListener('keydown', event => {
   }
 });
 prompt.addEventListener('input', event => {
+  promptRevision += 1;
+  if (compactionFeedback?.threadId === sessionSelect.value) compactionFeedback = undefined;
   if (!prompt.value && detachedWebDraftId === draftId) detachedWebDraftId = undefined;
   webLaunchPanel?.edit(event.isComposing ? undefined : 'prompt');
-  prompt.style.height = 'auto';
-  prompt.style.height = `${Math.min(prompt.scrollHeight, 180)}px`;
+  resizePrompt();
   updateComposerDisabledState();
+  if (event.isComposing) addMenu.updateInline(null);
+  else updateInlineCatalog();
 });
+prompt.addEventListener('compositionstart', () => addMenu.updateInline(null));
+prompt.addEventListener('compositionend', updateInlineCatalog);
 includePage.addEventListener('change', () => { pageContextChoiceChanged = true; });
 refreshButton.addEventListener('click', () => void refreshAll());
 settingsButton.addEventListener('click', () => chrome.runtime.openOptionsPage());
@@ -1411,6 +1746,7 @@ function onPanelTabDetached(tabId) {
 
 function composerWorkPending() {
   return sending || preparingWebSend || Boolean(stoppingThreadId) || pendingSubmissions.size > 0 || choosingWorkspace ||
+    pendingCompactions.has(sessionSelect.value) ||
     [...knownTurns.values()].some(turn => turn.uncertain);
 }
 
@@ -1421,7 +1757,8 @@ function hasDraftSettings() {
 function hasPanelWorkToKeep() {
   return composerWorkPending() || Boolean(activeThreadId) ||
     approvalPending() || questionPending() || decisionDialog.open || webLaunchPanel?.inputAssociated() ||
-    Boolean(prompt.value) || pendingAttachments.length > 0 || attachmentReadsInFlight > 0 || hasDraftSettings();
+    Boolean(prompt.value) || Boolean(catalogSelection) || pendingAttachments.length > 0 ||
+    attachmentReadsInFlight > 0 || hasDraftSettings();
 }
 
 function showPanelScopeError(code) {
@@ -1607,6 +1944,9 @@ window.addEventListener('unload', () => {
   globalThis.chrome?.storage?.onChanged?.removeListener(onPanelScopePreferenceChanged);
   if (globalPanel) globalThis.chrome?.runtime?.onMessage?.removeListener(handleCachedPanelRelease);
   if (cachedPanelRelease) clearTimeout(cachedPanelRelease.timer);
+  for (const operation of pendingCompactions.values()) clearTimeout(operation.timer);
+  pendingCompactions.clear();
+  compactionConnection += 1;
   if (boundTabId !== null || globalPanel) {
     pageContextGeneration += 1;
     contextTabs?.onUpdated?.removeListener(onPageTabUpdated);
@@ -1641,10 +1981,17 @@ webLaunchPanel = createWebLaunchPanel({
     attachments: pendingAttachments.length,
     attachmentReads: attachmentReadsInFlight,
     ready: composerReady && transportReady,
-    busy: sending || approvalPending() || questionPending(),
-    scopeBusy: composerWorkPending() || hasDraftSettings(),
+    busy: sending || approvalPending() || questionPending() || Boolean(catalogSelection) ||
+      pendingCompactions.has(sessionSelect.value),
+    scopeBusy: composerWorkPending() || hasDraftSettings() || Boolean(catalogSelection),
   }),
   installComposer: input => {
+    if ((input.threadId !== undefined && input.threadId !== sessionSelect.value) ||
+        input.clearPrompt || typeof input.prompt === 'string') {
+      promptRevision += 1;
+      setCatalogSelection(null);
+      addMenu.updateInline(null);
+    }
     if (input.threadId !== undefined && input.threadId !== sessionSelect.value) {
       clearQuestions();
       workspace.invalidate();
@@ -1678,8 +2025,7 @@ webLaunchPanel = createWebLaunchPanel({
       conversationPicker.syncSelection();
       webLaunchPanel?.updateSelection();
     }
-    prompt.style.height = 'auto';
-    prompt.style.height = `${Math.min(prompt.scrollHeight, 180)}px`;
+    resizePrompt();
   },
   refreshThread: threadId => refreshAll(threadId),
   onSubmitInput: ({ launchId, threadId, prompt: submittedPrompt }) => {
