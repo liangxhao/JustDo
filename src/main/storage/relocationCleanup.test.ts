@@ -269,6 +269,26 @@ test('rejects reserved paths and leaves mismatched receipts untouched without bl
   expect(fs.existsSync(invalid)).toBe(true);
 });
 
+test('retains a replacement OpenClaw folder and saves the warning before retiring its receipt', async () => {
+  const f = fixture();
+  const relative = 'openclaw/state/state/openclaw.sqlite';
+  f.write(relative);
+  const receipt = f.save([f.entry('openclaw', 'directory')], 'openclaw');
+  fs.renameSync(path.join(f.sourceRoot, 'openclaw'), path.join(f.sourceRoot, 'previous'));
+  const replacement = f.write(relative, 'replacement');
+  const failure = new Error('Could not record the retained copy yet.');
+  const onOpenClawRetained = vi.fn().mockImplementationOnce(() => { throw failure; });
+  const options = { ...f.options, onOpenClawRetained };
+
+  await expect(cleanRelocationSource(options)).resolves.toMatchObject({ pending: true, failure });
+  expect(fs.existsSync(receipt)).toBe(true);
+
+  await expect(cleanRelocationSource(options)).resolves.toEqual({ removed: 0, preserved: 1, pending: false, retainedOpenClaw: true });
+
+  expect(fs.readFileSync(replacement, 'utf8')).toBe('replacement');
+  expect(fs.existsSync(receipt)).toBe(false);
+});
+
 test('preserves upgrade backups from legacy receipts while finishing unrelated cleanup', async () => {
   const f = fixture();
   const copied = f.write('justdo.sqlite');

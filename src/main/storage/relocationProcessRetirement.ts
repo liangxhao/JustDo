@@ -7,6 +7,17 @@ import { SHUTDOWN_BUDGET_MS } from '../../shared/app/shutdownPolicy';
 type ProcessIdentity = { pid: number; creationTime: number };
 type RunningStorageProcess = { pid: number; name?: string };
 
+const processCreationTimeProbe = `
+  function Get-StorageProcessCreationTime($storageProcess) {
+    try { ([DateTimeOffset]$storageProcess.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() }
+    catch {
+      # A process can exit between GetProcessById and reading StartTime.
+      if ($storageProcess.HasExited -eq $true) { return $null }
+      throw
+    }
+  }
+`;
+
 export class StorageProcessesStillRunningError extends Error {
   constructor(readonly processes: readonly RunningStorageProcess[]) {
     super('An application process is still retiring.');
@@ -25,9 +36,12 @@ export function findStorageProcessIdentity(pid: number): ProcessIdentity | null 
   );
   const script = `
     $ErrorActionPreference='Stop'
+    ${processCreationTimeProbe}
     try { $p=[System.Diagnostics.Process]::GetProcessById(${pid}) }
     catch [System.ArgumentException] { 'null'; exit }
-    ConvertTo-Json -Compress @{pid=$p.Id;creationTime=([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()}
+    $created=Get-StorageProcessCreationTime $p
+    if ($null -eq $created) { 'null'; exit }
+    ConvertTo-Json -Compress @{pid=$p.Id;creationTime=$created}
   `;
   const identity = JSON.parse(
     execFileSync(executable, ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -182,12 +196,15 @@ function retirementProbe(processes: readonly ProcessIdentity[], timeout: number)
   const script = `
     $ErrorActionPreference='Stop'
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    ${processCreationTimeProbe}
     $result=@()
     foreach($idValue in @(${pids.join(',')})){
       try{$p=[System.Diagnostics.Process]::GetProcessById($idValue)}catch [System.ArgumentException]{continue}
+      $created=Get-StorageProcessCreationTime $p
+      if ($null -eq $created) { continue }
       $name=$null
       try{$name=$p.ProcessName}catch{}
-      $result+=@{pid=$idValue;name=$name;creationTime=([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()}
+      $result+=@{pid=$idValue;name=$name;creationTime=$created}
     }
     ConvertTo-Json -Compress -InputObject @($result)
   `;

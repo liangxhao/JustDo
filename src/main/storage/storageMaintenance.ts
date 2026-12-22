@@ -13,19 +13,21 @@ import {
 import { findFileSystemErrorDetails } from '../core/filesystem/managedDirectoryOperations';
 import { findWindowsLockingProcesses } from '../core/filesystem/windowsFileLockDiagnostics';
 import { startApplicationRendererHost } from '../core/window/renderer/applicationRendererHost';
+import { StorageRelocationFileFailure } from './relocationFiles';
 import { isRelocationLockCode } from './relocationNativeFailure';
 import { assertStorageProcessesRetired, StorageProcessesStillRunningError, waitForForcedStorageRetirement } from './relocationProcessRetirement';
 import { projectRelocatedProfilePaths, readRelocatedProfilePaths } from './relocationProfilePaths';
 import {
   assertCanonicalParentDirectory,
+  cancelRelocation,
   isCurrentRelocationSource,
+  isCurrentRelocationTarget,
   readRelocationJournal,
   readStorageLocator,
-  removeRelocationJournal,
-  writeRelocationJournal,
 } from './relocationState';
 import { executeStorageRelocation } from './relocationTransaction';
-import { describeStorageStartupFailure, describeStorageSystemReason, StorageStartupFailure } from './storageStartupFailure';
+import { describeStorageRelocationFailure } from './storageRelocationFailure';
+import { describeStorageStartupFailure, StorageStartupFailure } from './storageStartupFailure';
 
 const MAX_SHOWN_PROCESSES = 12;
 const displayProcessName = (name?: string) => name?.replace(/[\u0000-\u001f\u007f]/gu, ' ').trim().slice(0, 120) ?? '';
@@ -40,31 +42,36 @@ function retirementBlockers(error: unknown): StorageRelocationBlockers | undefin
   };
 }
 
-function getLockPaths(error: ReturnType<typeof findFileSystemErrorDetails>, roots: string[]): string[] {
-  if (!isRelocationLockCode(error.code) || error.syscall === 'symlink') return [];
+function scopedErrorPaths(paths: Array<string | undefined>, roots: string[]): string[] {
   const candidates = new Set<string>();
-  for (const candidate of [error.sourcePath, error.destinationPath]) {
-    if (!candidate || !path.isAbsolute(candidate) || /[\u0000-\u001f]/u.test(candidate)) continue;
+  for (const candidate of paths) {
+    if (!candidate || candidate.length > 32_767 || !path.isAbsolute(candidate) || /[\u0000-\u001f]/u.test(candidate)) continue;
     const filename = path.resolve(candidate);
     if (!roots.some(root => {
       const relative = path.relative(root, filename);
       return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
     })) continue;
-    try {
-      assertCanonicalParentDirectory(path.dirname(filename));
-    } catch {
-      continue;
-    }
-    try {
-      const entry = fs.lstatSync(filename, { throwIfNoEntry: false });
-      if (!entry || entry.isSymbolicLink()) continue;
-    } catch (error) {
-      // Windows can deny metadata access for the exact locked item too.
-      if (!isRelocationLockCode((error as NodeJS.ErrnoException).code)) continue;
-    }
     candidates.add(filename);
   }
   return [...candidates];
+}
+
+function getLockPaths(error: ReturnType<typeof findFileSystemErrorDetails>, candidates: string[]): string[] {
+  if (!isRelocationLockCode(error.code) || error.syscall === 'symlink') return [];
+  return candidates.filter(filename => {
+    try {
+      assertCanonicalParentDirectory(path.dirname(filename));
+    } catch {
+      return false;
+    }
+    try {
+      const entry = fs.lstatSync(filename, { throwIfNoEntry: false });
+      return !!entry && !entry.isSymbolicLink();
+    } catch (error) {
+      // Windows can deny metadata access for the exact locked item too.
+      return isRelocationLockCode((error as NodeJS.ErrnoException).code);
+    }
+  });
 }
 
 export async function runStorageMaintenance(options: {
@@ -118,7 +125,7 @@ export async function runStorageMaintenance(options: {
     };
   }
   let running: Promise<void> | undefined;
-  let abort: AbortController | undefined;
+  let abort = new AbortController();
   let exiting = false;
   let processRetirementConfirmed = false;
   const publish = (patch: Partial<StorageMaintenanceStatus>) => {
@@ -130,95 +137,108 @@ export async function runStorageMaintenance(options: {
       // A reloading or closed renderer can read the latest status on reconnect.
     }
   };
-  const reportFailure = async (
+  const reportFailure = (
     error: unknown,
-    recovery: Pick<StorageMaintenanceStatus, 'error' | 'dataPath' | 'canRetry' | 'canCancel'>,
+    recovery: Pick<StorageMaintenanceStatus, 'error' | 'dataPath' | 'canRetry' | 'canCancel' | 'destinationActive'>,
     roots: string[],
   ) => {
     const failure = error instanceof StorageStartupFailure
       ? describeStorageStartupFailure(error, status.language)
       : undefined;
+    const fileFailure = error instanceof StorageRelocationFileFailure ? error : undefined;
     const details = findFileSystemErrorDetails(error);
     const blocking = retirementBlockers(error);
-    const reason = failure?.detail ?? describeStorageSystemReason(details.code, status.language);
-    const cancelled = recovery.error === 'cancelled';
-    const retirementUnknown = details.code === 'retirement-unconfirmed';
     const dataPath = recovery.dataPath ?? failure?.dataPath;
-    const permissions = details.code === 'EACCES' || details.code === 'EPERM';
-    const lockPaths = cancelled || blocking || retirementUnknown
-      ? []
-      : getLockPaths(details, dataPath ? [...roots, dataPath] : roots);
+    const scopedRoots = dataPath ? [...roots, dataPath] : roots;
+    const systemPaths = scopedErrorPaths([details.sourcePath, details.destinationPath], scopedRoots);
+    const typedPaths = scopedErrorPaths([fileFailure?.path], scopedRoots);
+    const code = details.code;
+    const reason = failure?.detail
+      ?? describeStorageRelocationFailure(code, undefined, status.language)
+      ?? describeStorageRelocationFailure(fileFailure?.reason, status.phase, status.language);
+    const cancelled = recovery.error === 'cancelled';
+    const retirementUnknown = code === 'retirement-unconfirmed';
+    const permissions = code === 'EACCES' || code === 'EPERM';
+    const errorPaths = [...new Set([...systemPaths, ...typedPaths])];
+    const lockPaths = cancelled || blocking || retirementUnknown ? [] : getLockPaths(details, errorPaths);
     const fileInUse = !cancelled && !blocking && !retirementUnknown &&
-      (lockPaths.length > 0 || (isRelocationLockCode(details.code) && !permissions));
+      (lockPaths.length > 0 || (isRelocationLockCode(code) && !permissions));
     publish({
       ...recovery,
       dataPath,
-      errorDetail: fileInUse ? undefined : reason,
-      errorPath: lockPaths[0] ?? failure?.path,
+      errorDetail: reason,
+      errorPath: lockPaths[0] ?? failure?.path ?? errorPaths[0],
       blocking: blocking ?? (fileInUse
         ? { kind: 'file', checking: lockPaths.length > 0, processes: [] }
         : undefined),
-      canRetry: !retirementUnknown && !lockPaths.length && recovery.canRetry,
-      canCancel: !retirementUnknown && !lockPaths.length && recovery.canCancel,
+      canRetry: !retirementUnknown && recovery.canRetry,
+      canCancel: !retirementUnknown && recovery.canCancel,
     });
     if (!lockPaths.length) return;
 
     // Diagnostics run after the transaction has joined its workers. Only
     // inspect the reported items, never an entire profile for an unknown error.
-    const results = await Promise.allSettled(lockPaths.map(filename =>
-      findWindowsLockingProcesses(filename, { exact: true, signal: abort?.signal }),
-    ));
-    const matched = results.findIndex(result =>
-      result.status === 'fulfilled' && result.value.processes.length > 0,
-    );
-    const result = results[matched];
-    const appPids = new Set([process.pid]);
-    try {
-      for (const { pid } of app.getAppMetrics()) appPids.add(pid);
-    } catch {
-      /* Process names remain usable if Electron metrics are unavailable. */
-    }
-    publish({
-      errorPath: lockPaths[matched] ?? lockPaths[0],
-      errorDetail: matched < 0 && permissions ? reason : undefined,
-      blocking: {
-        kind: 'file',
-        processes: result?.status === 'fulfilled'
-          ? result.value.processes.slice(0, MAX_SHOWN_PROCESSES).map(({ name, pid }) => ({
-            name: displayProcessName(name), pid, appOwned: appPids.has(pid),
-          }))
-          : [],
-      },
-      canRetry: recovery.canRetry,
-      canCancel: recovery.canCancel,
+    const reportedStatus = status;
+    void Promise.allSettled(lockPaths.map(async filename =>
+      findWindowsLockingProcesses(filename, { exact: true, signal: abort.signal }),
+    )).then(results => {
+      if (status !== reportedStatus || exiting) return;
+      const matched = results.findIndex(result =>
+        result.status === 'fulfilled' && result.value.processes.length > 0,
+      );
+      const result = results[matched];
+      const appPids = new Set([process.pid]);
+      try {
+        for (const { pid } of app.getAppMetrics()) appPids.add(pid);
+      } catch {
+        /* Process names remain usable if Electron metrics are unavailable. */
+      }
+      publish({
+        errorPath: lockPaths[matched] ?? lockPaths[0],
+        blocking: matched < 0 && permissions ? undefined : {
+          kind: 'file',
+          processes: result?.status === 'fulfilled'
+            ? result.value.processes.slice(0, MAX_SHOWN_PROCESSES).map(({ name, pid }) => ({
+              name: displayProcessName(name), pid, appOwned: appPids.has(pid),
+            }))
+            : [],
+        },
+      });
     });
   };
-  const relaunch = () => {
+  const relaunch = (keepLanguage = false) => {
     exiting = true;
-    app.relaunch({ execPath: app.getPath('exe'), args: [] });
+    abort.abort();
+    app.relaunch({
+      execPath: app.getPath('exe'),
+      args: keepLanguage ? [`--storage-language=${status.language}`] : [],
+    });
     app.exit(0);
   };
   const execute = async () => {
     if (running) return;
+    processRetirementConfirmed = false;
+    abort.abort();
     abort = new AbortController();
     const temporaryDirectories: string[] = [];
     let attempted = false;
     publish({
       phase: StorageMaintenancePhase.RetiringProcesses,
       canRetry: false, canCancel: false, error: undefined, errorPath: undefined, errorDetail: undefined, blocking: undefined,
+      copyProgress: undefined,
     });
     running = (async () => {
-      processRetirementConfirmed = false;
       const journal = readRelocationJournal(options.bootstrapRoot);
       if (!journal) throw new Error('No migration is available.');
       publish({ sourcePath: journal.sourceRoot, targetPath: journal.targetRoot });
       const locator = readStorageLocator(options.bootstrapRoot);
-      if (locator) publish({ dataPath: locator.activeRoot });
+      if (locator) publish({ dataPath: locator.activeRoot, destinationActive: isCurrentRelocationTarget(locator, journal) });
       const shutdown = journal.cleanShutdown ?? journal.forcedShutdown;
       if (!shutdown) {
         const sourceProcesses = journal.sourceProcesses;
         const canCheck = isCurrentRelocationSource(locator, journal) && !!sourceProcesses?.length;
         let blocking: StorageRelocationBlockers | undefined;
+        let errorDetail: string | undefined;
         if (canCheck) {
           try {
             await assertStorageProcessesRetired(sourceProcesses);
@@ -227,10 +247,12 @@ export async function runStorageMaintenance(options: {
             processRetirementConfirmed = true;
           } catch (error) {
             blocking = retirementBlockers(error);
+            if (!blocking) errorDetail = describeStorageRelocationFailure(
+              undefined, StorageMaintenancePhase.RetiringProcesses, status.language);
           }
         }
         publish({
-          error: 'shutdown-incomplete', blocking, canCancel: processRetirementConfirmed,
+          error: 'shutdown-incomplete', errorDetail, blocking, canCancel: processRetirementConfirmed,
           canRetry: canCheck && !processRetirementConfirmed,
         });
         return;
@@ -243,25 +265,23 @@ export async function runStorageMaintenance(options: {
       const priorMaintenance = journal.maintenanceProcesses;
       if (priorMaintenance?.length) await assertStorageProcessesRetired(priorMaintenance);
       processRetirementConfirmed = true;
-      publish({ canCancel: locator?.activeRoot === journal.sourceRoot });
-      if (priorMaintenance?.length) {
-        writeRelocationJournal(options.bootstrapRoot, {
-          ...journal,
-          maintenanceProcesses: [],
-          updatedAt: Date.now(),
-        });
-      }
+      publish({ canCancel: isCurrentRelocationSource(locator, journal) });
       const runtimeRoot = path.join(process.resourcesPath, 'cfmind');
       attempted = true;
       await executeStorageRelocation({
         bootstrapRoot: options.bootstrapRoot,
         runtimeRoot,
-        signal: abort!.signal,
+        signal: abort.signal,
         getProtectedPaths: readRelocatedProfilePaths,
         projectProfilePaths: projectRelocatedProfilePaths,
         onPhase: phase => {
-          publish(phase === StorageMaintenancePhase.SwitchingLocation ? { phase, canCancel: false } : { phase });
+          if (phase === StorageMaintenancePhase.CleaningSource) {
+            publish({ phase, canCancel: false, destinationActive: true, dataPath: journal.targetRoot });
+          } else {
+            publish(phase === StorageMaintenancePhase.SwitchingLocation ? { phase, canCancel: false } : { phase });
+          }
         },
+        onCopyProgress: copyProgress => publish({ copyProgress }),
         onTemporaryDirectory: directory => { temporaryDirectories.push(directory); },
       });
       relaunch();
@@ -269,6 +289,7 @@ export async function runStorageMaintenance(options: {
       .catch(error => {
         let canRetry = false;
         let canCancel = false;
+        let destinationActive = status.destinationActive;
         let dataPath = status.dataPath;
         const roots = [options.bootstrapRoot, ...temporaryDirectories];
         try {
@@ -277,17 +298,19 @@ export async function runStorageMaintenance(options: {
           const journal = readRelocationJournal(options.bootstrapRoot);
           if (journal) {
             roots.push(journal.sourceRoot, journal.targetRoot);
+            destinationActive = isCurrentRelocationTarget(locator, journal);
+            canRetry = !!(journal.cleanShutdown ?? journal.forcedShutdown) && (!attempted || destinationActive);
+            canCancel = processRetirementConfirmed && isCurrentRelocationSource(locator, journal);
           }
-          canRetry = !!journal && !!(journal.cleanShutdown ?? journal.forcedShutdown) && (!attempted || locator?.activeRoot === journal.targetRoot);
-          canCancel = processRetirementConfirmed && !!journal && locator?.activeRoot === journal.sourceRoot;
         } catch {
           canRetry = true;
         }
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
         return reportFailure(error, {
-          error: abort?.signal.aborted ? 'cancelled'
+          error: abort.signal.aborted ? 'cancelled'
             : code === 'target-not-empty' ? code : 'failed',
           dataPath,
+          destinationActive,
           canRetry,
           canCancel,
         }, roots);
@@ -306,7 +329,7 @@ export async function runStorageMaintenance(options: {
     await running;
     if (!status.canRetry || exiting) return;
     if (options.initialError) {
-      relaunch();
+      relaunch(true);
       return;
     }
     await execute();
@@ -316,12 +339,12 @@ export async function runStorageMaintenance(options: {
     try {
       const journal = readRelocationJournal(options.bootstrapRoot);
       if (!journal || readStorageLocator(options.bootstrapRoot)?.activeRoot !== journal.sourceRoot) return;
-      abort?.abort();
+      abort.abort();
       await running;
       if (!status.canCancel || exiting) return;
-      removeRelocationJournal(options.bootstrapRoot, journal.transactionId);
+      cancelRelocation(options.bootstrapRoot, journal.transactionId);
     } catch (error) {
-      await reportFailure(error, {
+      reportFailure(error, {
         error: 'failed', dataPath: status.dataPath, canRetry: false, canCancel: true,
       }, [options.bootstrapRoot]);
       return;
@@ -339,17 +362,17 @@ export async function runStorageMaintenance(options: {
       return;
     }
     exiting = true;
+    abort.abort();
     void host.close().finally(() => app.exit(0));
   });
   await window.loadURL(host.url);
   if (options.initialError) {
-    running = reportFailure(options.initialError, {
+    reportFailure(options.initialError, {
       error: 'unavailable',
       dataPath: status.dataPath,
       canRetry: true,
       canCancel: false,
-    }, [options.bootstrapRoot]).finally(() => { running = undefined; });
-    await running;
+    }, [options.bootstrapRoot]);
     return;
   }
   void execute();

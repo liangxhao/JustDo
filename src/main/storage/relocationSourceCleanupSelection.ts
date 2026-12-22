@@ -137,14 +137,15 @@ function fromMetadata(relativePath: string, stat: BigIntStats): SourceCleanupEnt
   };
 }
 
-/** A separate metadata inventory for the regenerated top-level caches omitted by the copy. */
+/** Inventory only the regenerated caches omitted by the copy for optional old-data cleanup. */
 export async function captureExcludedBrowserCaches(
-  sourceRoot: string,
+  manifest: RelocationManifest,
   protectedPaths: readonly string[],
   signal: AbortSignal,
 ): Promise<SourceCleanupEntry[]> {
+  const { sourceRoot } = manifest;
   const entries: SourceCleanupEntry[] = [];
-  const pending = [...RELOCATION_ROOT_SCOPE.cleanSkippedCaches];
+  const pending = [...manifest.skippedBrowserCaches];
   while (pending.length) {
     signal.throwIfAborted();
     const relative = pending.pop()!;

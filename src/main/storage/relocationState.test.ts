@@ -5,12 +5,14 @@ import path from 'node:path';
 
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { restrictCredentialFile } from '../openclaw/config/models/providerSecretFile';
+import { restrictCredentialDirectory, restrictCredentialFile } from '../openclaw/config/models/providerSecretFile';
 import {
   assertCanonicalDirectory,
   assertCanonicalParentDirectory,
   bindInitialStorageRoot,
+  cancelRelocation,
   isRelocationRootPath,
+  pathsOverlap,
   readRelocationJournal,
   readStorageLocator,
   readStorageLocatorMetadata,
@@ -18,7 +20,6 @@ import {
   recoverInitialStorageBinding,
   type RelocationJournal,
   RelocationStage,
-  removeRelocationJournal,
   StorageRelocationFile,
   writeRelocationJournal,
   writeStorageLocator,
@@ -141,6 +142,23 @@ test('saves restricted atomically flushed control files and reads exact root own
   expect(fs.readdirSync(bootstrap).some(name => name.startsWith('.storage-control-'))).toBe(false);
 });
 
+test('lets the destination marker inherit the selected directory ACL', () => {
+  const { journal } = fixture();
+  fs.mkdirSync(journal.targetRoot);
+  fixtures.push(journal.targetRoot);
+  const marker = { version: 1 as const, profileId: journal.profileId, rootId: journal.targetRootId };
+
+  writeStorageRootIdentity(journal.targetRoot, marker, 'inherit');
+
+  expect(readStorageRootIdentity(journal.targetRoot)).toEqual(marker);
+  expect(vi.mocked(restrictCredentialFile).mock.calls.some(([file]) =>
+    path.dirname(file) === journal.targetRoot,
+  )).toBe(false);
+  expect(vi.mocked(restrictCredentialDirectory).mock.calls.some(([directory]) =>
+    directory === journal.targetRoot,
+  )).toBe(false);
+});
+
 test('does not treat corrupt state, unknown fields or linked control files as an absent locator', () => {
   const { bootstrap, locator } = fixture();
   const filename = path.join(bootstrap, 'storage-location.json');
@@ -193,11 +211,16 @@ test('guards revisions, profile ownership and request identity', () => {
   ).toThrow();
   writeRelocationJournal(bootstrap, journal);
   expect(() =>
+    writeRelocationJournal(bootstrap, { ...journal, stage: RelocationStage.Activated }),
+  ).toThrow();
+  expect(() =>
     writeRelocationJournal(bootstrap, { ...journal, transactionId: randomUUID() }),
   ).toThrow();
-  expect(() => removeRelocationJournal(bootstrap, randomUUID())).toThrow();
-  removeRelocationJournal(bootstrap, journal.transactionId);
-  expect(readRelocationJournal(bootstrap)).toBeNull();
+  expect(() => cancelRelocation(bootstrap, randomUUID())).toThrow();
+  cancelRelocation(bootstrap, journal.transactionId);
+  expect(readRelocationJournal(bootstrap)).toMatchObject({
+    transactionId: journal.transactionId, stage: RelocationStage.Cancelled,
+  });
 });
 
 test('rejects directory aliases, traversal and incorrect clean receipts', () => {
@@ -218,6 +241,20 @@ test('rejects directory aliases, traversal and incorrect clean receipts', () => 
       },
     }),
   ).toThrow();
+});
+
+test.skipIf(process.platform !== 'win32')('uses the actual Windows folders for a case-folded overlap', () => {
+  const { bootstrap } = fixture(false);
+  const left = path.join(bootstrap, 'K');
+  const right = path.join(bootstrap, 'k');
+  fs.mkdirSync(left);
+  fs.mkdirSync(right);
+  const child = path.join(right, 'Child');
+  fs.mkdirSync(child);
+
+  expect(pathsOverlap(left, right)).toBe(false);
+  expect(pathsOverlap(left, child)).toBe(false);
+  expect(pathsOverlap(right.toUpperCase(), child)).toBe(true);
 });
 
 test('allows a Windows volume root only as a parent, never as a data or control root', () => {
@@ -325,7 +362,7 @@ function committedFixture() {
 test('cannot discard a request after the locator switched', () => {
   const f = committedFixture();
 
-  expect(() => removeRelocationJournal(f.bootstrap, f.journal.transactionId)).toThrow();
+  expect(() => cancelRelocation(f.bootstrap, f.journal.transactionId)).toThrow();
 
   expect(readRelocationJournal(f.bootstrap)?.stage).toBe(RelocationStage.Committed);
   expect(readStorageLocator(f.bootstrap)?.activeRoot).toBe(f.target);

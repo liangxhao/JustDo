@@ -2829,6 +2829,7 @@ if (agentBridgeArgv) {
       storageRelocation ??= new StorageRelocationController({
         bootstrapRoot: getStorageBootstrapContext()?.bootstrapRoot ?? app.getPath('userData'),
         getSourceRoot: () => app.getPath('userData'),
+        getLanguage,
         available: () => app.isPackaged && isWindows,
         selectTargetDirectory: async () => {
           const owner = mainWindow;

@@ -1,5 +1,8 @@
 import path from 'node:path';
 
+import { StartupCompatibilityErrorCode } from '../../shared/app/startup/versionPolicy';
+import { STORAGE_SYSTEM_ERROR_CODES } from './storageStartupFailure';
+
 const lockCodes = [
   'EBUSY', 'EAGAIN', 'ETXTBSY', 'EACCES', 'EPERM',
   'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_TIMEOUT',
@@ -8,14 +11,29 @@ const lockCodes = [
 
 type RelocationLockCode = (typeof lockCodes)[number];
 
+const fileCodes = new Set([
+  ...lockCodes, ...STORAGE_SYSTEM_ERROR_CODES, 'SQLITE_FULL', 'SQLITE_READONLY', 'SQLITE_CANTOPEN',
+]);
+export const nativeRelocationSourceCodes = [
+  'native-source-config', 'native-source-inventory', 'native-source-external',
+  'native-source-changed',
+  StartupCompatibilityErrorCode.NativeSchemaUnsupported,
+];
+
 export function isRelocationLockCode(code: unknown): code is RelocationLockCode {
   return typeof code === 'string' && lockCodes.includes(code as RelocationLockCode);
 }
 
 /** A worker can report an exact failing path, but cannot name a locking process. */
 export const NATIVE_RELOCATION_FAILURE_DETAILS = String.raw`
-const relocationLockCodes = new Set(${JSON.stringify(lockCodes)});
-function relocationNativeFailureDetails(error, roots, fallbackCode) {
+const relocationFileCodes = new Set(${JSON.stringify([...fileCodes])});
+function relocationNativeFailureDetails(error, roots, fallbackCode, fallbackPath) {
+  const scoped = filename => typeof filename === 'string' && path.isAbsolute(filename) &&
+    !/[\r\n\0]/u.test(filename) && roots.some(root => {
+      const relative = path.relative(root, filename);
+      return relative && !path.isAbsolute(relative) && relative !== '..' &&
+        !relative.startsWith('..' + path.sep);
+    });
   const pending = [error];
   const seen = new Set();
   let code = fallbackCode;
@@ -23,24 +41,19 @@ function relocationNativeFailureDetails(error, roots, fallbackCode) {
     const cause = pending.shift();
     if (!cause || typeof cause !== 'object' || seen.has(cause)) continue;
     seen.add(cause);
-    const lockCode = relocationLockCodes.has(cause.code) ? cause.code
+    const fileCode = relocationFileCodes.has(cause.code) ? cause.code
       : cause.code === 'ERR_SQLITE_ERROR' && Number.isSafeInteger(cause.errcode) &&
         cause.errcode > 0 && cause.errcode < 2 ** 31
-        ? { 5: 'SQLITE_BUSY', 6: 'SQLITE_LOCKED' }[cause.errcode & 255] : undefined;
-    if (lockCode) {
-      code ??= lockCode;
+        ? { 5: 'SQLITE_BUSY', 6: 'SQLITE_LOCKED', 8: 'SQLITE_READONLY', 13: 'SQLITE_FULL', 14: 'SQLITE_CANTOPEN' }[cause.errcode & 255] : undefined;
+    if (fileCode) {
+      code ??= fileCode;
       const filename = cause.path;
-      if (typeof filename === 'string' && path.isAbsolute(filename) && !/[\r\n\0]/u.test(filename) &&
-          roots.some(root => {
-            const relative = path.relative(root, filename);
-            return relative && !path.isAbsolute(relative) &&
-              relative !== '..' && !relative.startsWith('..' + path.sep);
-          })) return { code: lockCode, path: filename };
+      if (scoped(filename)) return { code: fileCode, path: filename };
     }
     pending.push(cause.cause);
     if (Array.isArray(cause.errors)) pending.push(...cause.errors.slice(0, 16));
   }
-  return code ? { code } : {};
+  return code ? { code, ...(code === fallbackCode && scoped(fallbackPath) ? { path: fallbackPath } : {}) } : {};
 }
 `;
 
@@ -53,11 +66,11 @@ export function decodeRelocationNativeFailure(
 ): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(message);
   if (typeof receipt.code !== 'string') return error;
-  const isLockCode = isRelocationLockCode(receipt.code);
-  if (!isLockCode && !extraCodes.includes(receipt.code)) return error;
+  const isFileCode = fileCodes.has(receipt.code);
+  if (!isFileCode && !extraCodes.includes(receipt.code)) return error;
   error.code = receipt.code;
   const filename = receipt.path;
-  if (isLockCode && typeof filename === 'string' && path.isAbsolute(filename) && !/[\r\n\0]/u.test(filename) &&
+  if (typeof filename === 'string' && path.isAbsolute(filename) && !/[\r\n\0]/u.test(filename) &&
       roots.some(root => {
         const relative = path.relative(root, filename);
         return relative && !path.isAbsolute(relative) &&

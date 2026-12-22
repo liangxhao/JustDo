@@ -9,12 +9,12 @@ import {
   type RelocationCleanupKind,
   relocationCleanupPathKey,
   retireRelocationCleanupReceipt,
-  sameCleanupPhysical,
 } from './relocationCleanupReceipt';
-import { relocationPhysicalIdentity } from './relocationFiles';
+import { relocationPhysicalIdentity, sameRelocationPhysical } from './relocationFiles';
 import { sourceCleanupSqliteFamily } from './relocationSourceCleanupSelection';
 import {
   assertCanonicalDirectory,
+  isCurrentRelocationTarget,
   isTerminalRelocationStage,
   readRelocationJournal,
   readStorageLocator,
@@ -32,9 +32,10 @@ type CleanupOptions = {
   activeRoot: string;
   signal: AbortSignal;
   getProtectedPaths: (activeRoot: string) => RelocationCleanupProtectedPaths;
+  onOpenClawRetained?: () => void;
 };
 
-type CleanupResult = { removed: number; preserved: number; pending: boolean; failure?: unknown };
+type CleanupResult = { removed: number; preserved: number; pending: boolean; retainedOpenClaw?: true; failure?: unknown };
 const kinds: readonly RelocationCleanupKind[] = ['openclaw', 'copied'];
 const hasCode = (error: unknown, code: string): boolean =>
   error instanceof Error && 'code' in error && error.code === code;
@@ -88,7 +89,7 @@ function inspectSourceEntry(filename: string, entry?: RelocationCleanupEntry) {
   if (!entry) return 'changed';
   const file = entry.kind === 'file';
   if (stat.isSymbolicLink() || (file ? !stat.isFile() : !stat.isDirectory()) ||
-    !sameCleanupPhysical(entry.physical, relocationPhysicalIdentity(stat), file) ||
+    !sameRelocationPhysical(entry.physical, relocationPhysicalIdentity(stat), file) ||
     relocationCleanupPathKey(fs.realpathSync.native(filename)) !== relocationCleanupPathKey(filename))
     return 'changed';
   return 'owned';
@@ -131,14 +132,16 @@ function hasChangedSqliteMember(
   sourceRoot: string,
   base: string,
   entries: readonly RelocationCleanupEntry[],
+  current: RelocationCleanupEntry,
   isProtected: ReturnType<typeof protectionFor>,
 ): boolean {
   const expected = new Map(entries.map(entry => [relocationCleanupPathKey(entry.relativePath), entry]));
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const relative = `${base}${suffix}`;
+    const entry = expected.get(relocationCleanupPathKey(relative));
+    if (entry === current) continue;
     const filename = path.join(sourceRoot, ...relative.split('/'));
-    if (isProtected(filename, false) ||
-      inspectSourceEntry(filename, expected.get(relocationCleanupPathKey(relative))) === 'changed') return true;
+    if (isProtected(filename, false) || inspectSourceEntry(filename, entry) === 'changed') return true;
   }
   return false;
 }
@@ -146,13 +149,17 @@ function hasChangedSqliteMember(
 /** Called offline after the locator switches and all source writers have exited. */
 export async function cleanRelocationSource(options: CleanupOptions): Promise<CleanupResult> {
   const result: CleanupResult = { removed: 0, preserved: 0, pending: false };
+  const retainOpenClaw = () => {
+    if (result.retainedOpenClaw) return;
+    options.onOpenClawRetained?.();
+    result.retainedOpenClaw = true;
+  };
   const { bootstrapRoot, activeRoot, signal } = options;
   const journal = readRelocationJournal(bootstrapRoot);
   if (!journal || isTerminalRelocationStage(journal.stage)) return result;
   const locator = readStorageLocator(bootstrapRoot);
-  if (!locator || locator.activeRoot !== activeRoot || locator.activeRoot !== journal.targetRoot ||
-    locator.activeRootId !== journal.targetRootId || locator.profileId !== journal.profileId ||
-    locator.revision !== journal.sourceRevision + 1) return { ...result, pending: true };
+  if (activeRoot !== journal.targetRoot || !isCurrentRelocationTarget(locator, journal))
+    return { ...result, pending: true };
 
   const receipts: NonNullable<ReturnType<typeof readRelocationCleanupReceipt>>[] = [];
   for (const kind of kinds) {
@@ -166,25 +173,33 @@ export async function cleanRelocationSource(options: CleanupOptions): Promise<Cl
   }
   if (!receipts.length) return result;
   if (signal.aborted) return { ...result, pending: true };
+  const hasOpenClawReceipt = receipts.some(receipt => receipt.kind === 'openclaw');
 
   let sourceRoot: string;
-  let sourcePhysical: ReturnType<typeof relocationPhysicalIdentity>;
+  let sourcePhysical: ReturnType<typeof relocationPhysicalIdentity> | undefined;
   let isProtected: ReturnType<typeof protectionFor> | undefined;
   try {
     sourceRoot = assertCanonicalDirectory(journal.sourceRoot);
     const identity = readStorageRootIdentity(sourceRoot);
-    if (identity?.profileId !== journal.profileId || identity.rootId !== journal.sourceRootId)
-      return result;
-    sourcePhysical = relocationPhysicalIdentity(fs.lstatSync(sourceRoot, { bigint: true }));
+    if (identity?.profileId === journal.profileId && identity.rootId === journal.sourceRootId)
+      sourcePhysical = relocationPhysicalIdentity(fs.lstatSync(sourceRoot, { bigint: true }));
   } catch (error) {
-    if (hasCode(error, 'ENOENT') || (error instanceof StorageStartupFailure &&
-      (error.location === 'folderAlias' || error.location === 'notFolder'))) return result;
+    if (hasCode(error, 'ENOENT')) return result;
+    if (error instanceof StorageStartupFailure && (error.location === 'folderAlias' || error.location === 'notFolder')) {
+      if (hasOpenClawReceipt) retainOpenClaw();
+      return result;
+    }
     return { ...result, pending: true, failure: result.failure ?? error };
+  }
+  if (!sourcePhysical) {
+    if (hasOpenClawReceipt) retainOpenClaw();
+    return result;
   }
 
   for (const receipt of receipts) {
-    if (!sameCleanupPhysical(receipt.sourcePhysical, sourcePhysical, false)) {
+    if (!sameRelocationPhysical(receipt.sourcePhysical, sourcePhysical, false)) {
       result.preserved += receipt.entries.length;
+      if (receipt.kind === 'openclaw') retainOpenClaw();
       continue;
     }
     if (signal.aborted) return { ...result, pending: true };
@@ -194,18 +209,18 @@ export async function cleanRelocationSource(options: CleanupOptions): Promise<Cl
       const directory = path.join(sourceRoot, `.storage-retired-${journal.transactionId}`);
       try {
         let ownership = inspectSourceEntry(directory, entry);
-        if (ownership === 'missing') {
-          ownership = inspectSourceEntry(original, entry);
-          if (ownership === 'owned') {
-            await fsp.rename(original, directory);
-            ownership = inspectSourceEntry(directory, entry);
-          }
+        const candidate = ownership === 'missing' ? original : directory;
+        if (candidate === original) ownership = inspectSourceEntry(original, entry);
+        if (ownership === 'owned' && candidate === original) {
+          await fsp.rename(original, directory);
+          ownership = inspectSourceEntry(directory, entry);
         }
         if (ownership === 'owned') {
           await fsp.rm(directory, { recursive: true, force: true });
           result.removed += 1;
         } else if (ownership === 'changed') {
           result.preserved += 1;
+          retainOpenClaw();
         }
         retireRelocationCleanupReceipt(receipt);
       } catch (error) {
@@ -230,12 +245,12 @@ export async function cleanRelocationSource(options: CleanupOptions): Promise<Cl
         try {
           // An old writer may have created a sidecar without touching the main file.
           // Recheck exact family members before any unlink and leave the primary last.
-          if (sqliteBase && hasChangedSqliteMember(sourceRoot, sqliteBase, entries, isProtected)) {
+          if (sqliteBase && hasChangedSqliteMember(sourceRoot, sqliteBase, entries, entry, isProtected)) {
             result.preserved += entries.length - index;
             break;
           }
           if (isProtected(filename, directory)) {
-            result.preserved += 1;
+            result.preserved += entries.length - index;
             break;
           }
           const ownership = inspectSourceEntry(filename, entry);

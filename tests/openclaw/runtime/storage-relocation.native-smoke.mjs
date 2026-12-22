@@ -219,7 +219,7 @@ async function runProbe(buildRoot, createFixtureRoot) {
     stdin: {
       contents: `export { NativeRelocationSource } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationNativeRuntime.ts'))};
 export { admitNativeDatabaseRuntime } from ${JSON.stringify(path.join(repository, 'src/main/startup/upgrade/nativeDatabaseIdentity.ts'))};
-export { copyRelocationFiles, verifySourceManifest } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationFiles.ts'))};
+export { copyRelocationFiles } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationFiles.ts'))};
 export { readStorageLocator, writeStorageLocator, writeStorageRootIdentity, readRelocationJournal, writeRelocationJournal } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationState.ts'))};
 export { executeStorageRelocation } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationTransaction.ts'))};
 export { readStorageProcessIdentity, assertStorageProcessesRetired } from ${JSON.stringify(path.join(repository, 'src/main/storage/relocationProcessRetirement.ts'))};
@@ -238,7 +238,6 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
     NativeDatabaseUpgradeRuntime,
     admitNativeDatabaseRuntime,
     copyRelocationFiles,
-    verifySourceManifest,
     readStorageLocator,
     writeStorageLocator,
     writeStorageRootIdentity,
@@ -315,7 +314,7 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
         await fs.writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: id, version: '1.0.0',
           type: 'module', peerDependencies: { openclaw: '*' }, openclaw: { extensions: ['./index.js'] } }));
         await fs.writeFile(path.join(directory, 'openclaw.plugin.json'), JSON.stringify({ id,
-          skills: ['./skills'], configSchema: { type: 'object', properties: {} } }));
+          skills: ['./skills'], configSchema: { type: 'object', properties: { limit: {} } } }));
         await fs.writeFile(path.join(directory, 'index.js'), "throw new Error('Metadata discovery must not execute plugin code');\n");
         const link = path.join(links, id);
         await fs.symlink(skill, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -324,7 +323,11 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
       const absent = path.join(output, 'absent-skill');
       await fs.symlink(absent, dangling, process.platform === 'win32' ? 'junction' : 'dir');
       await pluginIndexFixture('install-fixture-index', stateDir);
-      await fs.appendFile(path.join(stateDir, 'openclaw.json'), '\n// Native JSON5 configuration fixture.\n');
+      const configPath = path.join(stateDir, 'openclaw.json');
+      const cfg = JSON.parse(await fs.readFile(configPath, 'utf8'));
+      cfg.plugins.entries[installedSkillId] = { enabled: true, config: { limit: Infinity } };
+      const JSON5 = createRequire(path.join(runtimeRoot, 'package.json'))('json5');
+      await fs.writeFile(configPath, JSON5.stringify(cfg));
     }
   }
   const profileId = randomUUID();
@@ -344,7 +347,7 @@ export { NativeDatabaseUpgradeRuntime } from ${JSON.stringify(path.join(reposito
     'Cross-volume synthetic file fixture.',
   );
   await fs.mkdir(targetRoot);
-  writeStorageRootIdentity(targetRoot, { version: 1, profileId, rootId: targetRootId });
+  writeStorageRootIdentity(targetRoot, { version: 1, profileId, rootId: targetRootId }, 'inherit');
   const sourceVolume = (await fs.stat(sourceRoot, { bigint: true })).dev.toString();
   const targetVolume = (await fs.stat(targetRoot, { bigint: true })).dev.toString();
   const crossVolume = sourceVolume !== targetVolume;
@@ -447,7 +450,7 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
       }),
       createSource: settings => {
         transferDirectories.push(settings.snapshotDir);
-        assert.equal(path.dirname(settings.snapshotDir), path.dirname(targetRoot));
+        assert.equal(path.dirname(path.dirname(settings.snapshotDir)), targetRoot);
         const source = new NativeRelocationSource({
           ...settings,
           admit,
@@ -501,7 +504,7 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
         targetVolume,
         'All private native inspection images must stay on the destination volume.',
       );
-      assert.equal(path.dirname(diagnostic.cacheRoot), path.dirname(targetRoot));
+      assert.equal(path.dirname(diagnostic.cacheRoot), path.dirname(transferDirectories[0]));
       const relative = path.relative(diagnostic.cacheRoot, diagnostic.stagingRoot);
       assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
     }
@@ -532,7 +535,9 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
         child.once('error', reject);
         child.once('close', code => code === 0 ? resolve() : reject(new Error('Native skill republication failed.')));
       });
-      const targetConfig = JSON.parse(await fs.readFile(path.join(targetState, 'openclaw.json'), 'utf8'));
+      const JSON5 = createRequire(path.join(runtimeRoot, 'package.json'))('json5');
+      const targetConfig = JSON5.parse(await fs.readFile(path.join(targetState, 'openclaw.json'), 'utf8'));
+      assert.equal(targetConfig.plugins.entries[installedSkillId].config.limit, Infinity);
       assert.deepEqual(targetConfig.plugins.load.paths, [path.join(targetState, 'extensions', installedSkillId), bundledSkillFixture]);
       assert.equal(targetConfig.agents.defaults.cwd, path.join(sourceRoot, 'project'));
       assert.equal(targetConfig.agents.defaults.workspace, path.join(targetState, 'agent-workspaces'));
@@ -644,7 +649,6 @@ volume:String(__probeFs.statSync(__probeStaging,{bigint:true}).dev)});\n`;
       assert.equal((await target.inspect()).needsUpgrade, false);
       await target.prepareCanonical();
       await target.stop();
-      await verifySourceManifest(manifest);
       await custodian.assertHeld();
       assert.equal(readStorageLocator(sourceRoot).activeRoot, sourceRoot);
       writeStorageLocator(

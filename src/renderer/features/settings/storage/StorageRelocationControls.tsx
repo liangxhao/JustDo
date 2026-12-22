@@ -1,5 +1,6 @@
 import {
   StorageRelocationError,
+  type StorageRelocationFailure,
   type StorageRelocationPlan,
   StorageRelocationPlanState,
   type StorageRelocationStatus,
@@ -14,7 +15,8 @@ export default function StorageRelocationControls() {
   const [status, setStatus] = useState<StorageRelocationStatus>();
   const [plan, setPlan] = useState<StorageRelocationPlan>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<StorageRelocationError>();
+  const [error, setError] = useState<StorageRelocationFailure>();
+  const operationError = error && [errorText(error.code), error.detail].filter(Boolean).join(' ');
   const [notice, setNotice] = useState<string>();
   const [planToCheck, setPlanToCheck] = useState<string>();
   const alive = useRef(false);
@@ -28,10 +30,10 @@ export default function StorageRelocationControls() {
         .then(result => {
           if (cancelled) return;
           if (result.success) setStatus(result.value);
-          else setError(result.code);
+          else setError(result);
         })
         .catch(() => {
-          if (!cancelled) setError(StorageRelocationError.Unavailable);
+          if (!cancelled) setError({ success: false, code: StorageRelocationError.Unavailable });
         });
     return () => {
       cancelled = true;
@@ -49,9 +51,9 @@ export default function StorageRelocationControls() {
       const result = await window.electron.storageRelocation.prepare();
       if (!alive.current) return;
       if (result.success) setPlan(result.value);
-      else if (result.code !== StorageRelocationError.Cancelled) setError(result.code);
+      else if (result.code !== StorageRelocationError.Cancelled) setError(result);
     } catch {
-      if (alive.current) setError(StorageRelocationError.Unavailable);
+      if (alive.current) setError({ success: false, code: StorageRelocationError.Unavailable });
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -63,9 +65,9 @@ export default function StorageRelocationControls() {
       const result = await window.electron.storageRelocation.discard(plan.planId);
       if (!alive.current) return;
       if (result.success || result.code === StorageRelocationError.PlanExpired) setPlan(undefined);
-      if (!result.success) setError(result.code);
+      if (!result.success) setError(result);
     } catch {
-      if (alive.current) setError(StorageRelocationError.Unavailable);
+      if (alive.current) setError({ success: false, code: StorageRelocationError.Unavailable });
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -93,7 +95,7 @@ export default function StorageRelocationControls() {
             setNotice('storageRelocationCancelled');
             break;
           case StorageRelocationPlanState.Expired:
-            setError(StorageRelocationError.PlanExpired);
+            setError({ success: false, code: StorageRelocationError.PlanExpired });
             break;
         }
       }
@@ -115,7 +117,7 @@ export default function StorageRelocationControls() {
         setStatus(current => current && {
           ...current, pending: true, restartRequired: !result.success,
         });
-      } else setError(result.code);
+      } else setError(result);
     } catch {
       if (alive.current) await checkPlan(plan.planId);
     } finally {
@@ -123,8 +125,11 @@ export default function StorageRelocationControls() {
     }
   };
   if (!status?.available) return error ? (
-    <p role="alert" className="col-span-3 text-xs leading-6 text-secondary">{errorText(error)}</p>
+    <p role="alert" className="col-span-3 text-xs leading-6 text-secondary">{operationError}</p>
   ) : null;
+  const lastOutcome = !busy && !plan && !planToCheck && !status.pending && !error && !notice
+    ? status.lastOutcome : undefined;
+  const lastMoveCompleted = lastOutcome?.state === StorageRelocationPlanState.Completed;
   return (
     <>
       <button
@@ -154,15 +159,25 @@ export default function StorageRelocationControls() {
       {notice && (
         <p role="status" className="col-span-3 text-xs leading-6 text-secondary">{t(notice)}</p>
       )}
+      {lastOutcome && (
+        <div role="status" className="col-span-3 text-xs leading-6 text-secondary break-all">
+          <p>{t(lastMoveCompleted ? 'storageRelocationLastCompleted' : 'storageRelocationLastCancelled')
+            .replace('{path}', () => lastMoveCompleted ? lastOutcome.targetPath : lastOutcome.sourcePath)}</p>
+          {lastOutcome.sourceCopyRetained && (
+            <p>{t('storageRelocationSourceCopyRetained').replace('{path}', () => lastOutcome.sourcePath)}</p>
+          )}
+        </div>
+      )}
       {error && !plan && (
         <p role="alert" className="col-span-3 text-xs leading-6 text-secondary">
-          {errorText(error)}
+          {operationError}
         </p>
       )}
       {plan && (
         <dialog
           ref={dialog}
           aria-labelledby="storage-relocation-title"
+          aria-describedby="storage-relocation-help"
           className="w-[min(560px,calc(100vw-32px))] space-y-5 rounded-xl border border-border bg-surface p-6 text-foreground backdrop:bg-black/40"
           onCancel={event => {
             event.preventDefault();
@@ -172,7 +187,9 @@ export default function StorageRelocationControls() {
           <h3 id="storage-relocation-title" className="text-base font-semibold">
             {t('storageRelocationConfirm')}
           </h3>
-          <p className="text-sm leading-6 text-secondary">{t('storageRelocationConfirmHelp')}</p>
+          <p id="storage-relocation-help" className="text-sm leading-6 text-secondary">
+            {t('storageRelocationConfirmHelp')}
+          </p>
           <dl className="space-y-3 rounded-lg bg-surface-raised p-4 text-xs">
             <div>
               <dt className="text-secondary">{t('storageRelocationSource')}</dt>
@@ -185,7 +202,7 @@ export default function StorageRelocationControls() {
           </dl>
           {error && (
             <p role="alert" className="text-sm text-secondary">
-              {errorText(error)}
+              {operationError}
             </p>
           )}
           <div className="flex flex-wrap justify-end gap-2">

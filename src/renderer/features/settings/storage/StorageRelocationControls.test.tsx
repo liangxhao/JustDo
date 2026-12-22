@@ -9,7 +9,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import StorageRelocationControls from './StorageRelocationControls';
 
-vi.mock('@/services/i18n', () => ({ i18nService: { t: (key: string) => key } }));
+vi.mock('@/services/i18n', () => ({ i18nService: { t: (key: string) => (
+  key === 'storageRelocationLastCompleted' || key === 'storageRelocationLastCancelled' ||
+  key === 'storageRelocationSourceCopyRetained' ? `${key} {path}` : key
+) } }));
 const api = { status: vi.fn(), prepare: vi.fn(), commit: vi.fn(), discard: vi.fn() };
 const plan: StorageRelocationPlan = {
   planId: 'd81ef858-ff79-44f1-9214-bf9a274d3e62',
@@ -139,6 +142,30 @@ describe('storage relocation confirmation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect((change as HTMLButtonElement).disabled).toBe(false);
     expect(api.commit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [StorageRelocationPlanState.Completed, 'storageRelocationLastCompleted', plan.targetPath],
+    [StorageRelocationPlanState.Cancelled, 'storageRelocationLastCancelled', plan.sourcePath],
+  ])('shows the active path after reopening Settings following a %s move', async (state, message, activePath) => {
+    api.status.mockResolvedValueOnce({ success: true, value: {
+      available: true,
+      pending: false,
+      lastOutcome: {
+        state,
+        sourcePath: plan.sourcePath,
+        targetPath: plan.targetPath,
+        ...(state === StorageRelocationPlanState.Completed ? { sourceCopyRetained: true } : {}),
+      },
+    } });
+    render(<StorageRelocationControls />);
+
+    expect(await screen.findByText(`${message} ${activePath}`)).toBeTruthy();
+    const retainedCopy = screen.queryByText(`storageRelocationSourceCopyRetained ${plan.sourcePath}`);
+    expect(Boolean(retainedCopy)).toBe(state === StorageRelocationPlanState.Completed);
+    await prepareDialog();
+
+    expect(screen.queryByText(`${message} ${activePath}`)).toBeNull();
   });
 
   it('retains the confirmation when discard fails so the user can see the failure', async () => {

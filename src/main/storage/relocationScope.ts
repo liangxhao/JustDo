@@ -19,7 +19,6 @@ export const RELOCATION_ROOT_SCOPE = {
     ...fixedDirectories,
     UPGRADE_BACKUP_DIRECTORY,
     ...generatedDirectories,
-    ...cachesToRebuild,
     ...controlEntries,
   ],
   protectFromCleanup: [
@@ -28,7 +27,6 @@ export const RELOCATION_ROOT_SCOPE = {
     StorageRelocationFile.Journal,
     'SingletonCookie', 'SingletonLock', 'SingletonSocket',
   ],
-  cleanSkippedCaches: cachesToRebuild,
   cleanableDirectories: [
     UPGRADE_BACKUP_DIRECTORY, // Older receipts can contain this entry. The executor preserves it.
     'logs', 'local-speech-models',

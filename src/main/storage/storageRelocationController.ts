@@ -4,14 +4,18 @@ import path from 'node:path';
 
 import {
   StorageRelocationError,
+  type StorageRelocationFailure,
   type StorageRelocationPlan,
   StorageRelocationPlanState,
   type StorageRelocationResult,
   type StorageRelocationStatus,
 } from '../../shared/storage/storageRelocation';
+import { findFileSystemErrorDetails } from '../core/filesystem/managedDirectoryOperations';
 import {
   assertCanonicalDirectory,
   bindInitialStorageRoot,
+  isCurrentRelocationSource,
+  isCurrentRelocationTarget,
   isRelocationRootPath,
   isTerminalRelocationStage,
   pathsOverlap,
@@ -21,13 +25,14 @@ import {
   readStorageLocatorMetadata,
   readStorageRootIdentity,
   recoverInitialStorageBinding,
+  RELOCATION_SOURCE_CLEANUP_RETAINED,
   RelocationStage,
   type StorageLocator,
   StorageRelocationFile,
   writeRelocationJournal,
   writeStorageRootIdentity,
 } from './relocationState';
-import { StorageStartupFailure } from './storageStartupFailure';
+import { describeStorageSystemReason, StorageStartupFailure } from './storageStartupFailure';
 
 type StorageProcessIdentity = { pid: number; creationTime: number };
 type PreparedPlan = StorageRelocationPlan & {
@@ -47,6 +52,7 @@ export class StorageRelocationController {
     private readonly deps: {
       bootstrapRoot: string;
       getSourceRoot: () => string;
+      getLanguage: () => 'zh' | 'en';
       available: () => boolean;
       selectTargetDirectory: () => Promise<string | undefined>;
       isQuitting: () => boolean;
@@ -69,20 +75,22 @@ export class StorageRelocationController {
         available: true, pending,
         ...(pending && !this.deps.isQuitting() ? { restartRequired: true } : {}),
       };
+      if (journal && !pending) {
+        const locator = readStorageLocator(this.deps.bootstrapRoot);
+        const activated = journal.stage === RelocationStage.Activated;
+        if (!(activated ? isCurrentRelocationTarget(locator, journal) : isCurrentRelocationSource(locator, journal))) {
+          return { success: false, code: StorageRelocationError.Unavailable };
+        }
+        value.lastOutcome = {
+          state: activated ? StorageRelocationPlanState.Completed : StorageRelocationPlanState.Cancelled,
+          sourcePath: journal.sourceRoot,
+          targetPath: journal.targetRoot,
+          ...(activated && journal.errorCode === RELOCATION_SOURCE_CLEANUP_RETAINED ? { sourceCopyRetained: true } : {}),
+        };
+      }
       if (planId) {
         if (journal?.transactionId === planId) {
-          if (pending) value.planState = StorageRelocationPlanState.Accepted;
-          else {
-            const locator = readStorageLocator(this.deps.bootstrapRoot);
-            const activated = journal.stage === RelocationStage.Activated;
-            if (!locator || locator.profileId !== journal.profileId ||
-                locator.activeRoot !== (activated ? journal.targetRoot : journal.sourceRoot) ||
-                locator.activeRootId !== (activated ? journal.targetRootId : journal.sourceRootId) ||
-                locator.revision !== journal.sourceRevision + (activated ? 1 : 0)) {
-              return { success: false, code: StorageRelocationError.Unavailable };
-            }
-            value.planState = activated ? StorageRelocationPlanState.Completed : StorageRelocationPlanState.Cancelled;
-          }
+          value.planState = pending ? StorageRelocationPlanState.Accepted : value.lastOutcome?.state;
         } else {
           value.planState = this.plan?.planId === planId
             ? StorageRelocationPlanState.Prepared : StorageRelocationPlanState.Expired;
@@ -168,7 +176,7 @@ export class StorageRelocationController {
         version: 1,
         profileId: plan.locator.profileId,
         rootId: plan.targetRootId,
-      });
+      }, 'inherit');
       plan.markedTarget = targetPath;
       failureCode = StorageRelocationError.RequestWriteFailed;
       if (!locator) bindInitialStorageRoot(this.deps.bootstrapRoot, plan.locator, plan.initialDirectoryIdentity);
@@ -257,11 +265,13 @@ export class StorageRelocationController {
     }
   }
 
-  private failure(code: StorageRelocationError, error: unknown): { success: false; code: StorageRelocationError } {
+  private failure(code: StorageRelocationError, error: unknown): StorageRelocationFailure {
+    const systemCode = findFileSystemErrorDetails(error).code;
     console.warn('[StorageRelocation] ' + JSON.stringify({
-      code, detail: error instanceof Error ? error.message.slice(0, 400) : undefined,
+      code, systemCode,
     }));
-    return { success: false, code };
+    const detail = describeStorageSystemReason(systemCode, this.deps.getLanguage());
+    return { success: false, code, ...(detail ? { detail } : {}) };
   }
 
   private removeUnusedTargetMarker(plan: PreparedPlan): void {

@@ -11,6 +11,7 @@ import {
   type RelocationManifestEntry,
   type RelocationPhysicalIdentity,
   relocationPhysicalIdentity,
+  sameRelocationPhysical,
 } from './relocationFiles';
 import { RELOCATION_ROOT_SCOPE } from './relocationScope';
 import { isCopiedSourceCleanupCandidate } from './relocationSourceCleanupSelection';
@@ -61,16 +62,6 @@ function normalizeRelative(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-export function sameCleanupPhysical(
-  left: RelocationPhysicalIdentity,
-  right: RelocationPhysicalIdentity,
-  file: boolean,
-): boolean {
-  // Windows may update ctime when the fixed bootstrap ACL changes.
-  return left.dev === right.dev && left.ino === right.ino && left.birthtimeNs === right.birthtimeNs &&
-    (!file || (left.size === right.size && left.mtimeNs === right.mtimeNs));
 }
 
 function isPhysical(value: unknown): value is RelocationPhysicalIdentity {
@@ -144,7 +135,9 @@ export function writeRelocationCleanupReceipt(
     relativePath: normalizeRelative(relativePath), kind, physical,
   }));
   if (!isPhysical(sourcePhysical) || !validEntries(normalized, kind)) throw invalid();
-  const receipt: CleanupReceipt = { ...receiptBinding(journal, kind), sourcePhysical, entries: normalized };
+  const receipt: CleanupReceipt = {
+    ...receiptBinding(journal, kind), sourcePhysical, entries: normalized,
+  };
   const serialized = `${JSON.stringify(receipt)}\n`;
   if (Buffer.byteLength(serialized) > MAX_RECEIPT_BYTES) throw invalid();
   const directory = path.join(journal.targetRoot, StorageRelocationFile.ControlDirectory);
@@ -192,7 +185,7 @@ export function readRelocationCleanupReceipt(
   try {
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.nlink !== 1n ||
-      !sameCleanupPhysical(physical, relocationPhysicalIdentity(before), true)) throw invalid();
+      !sameRelocationPhysical(physical, relocationPhysicalIdentity(before), true)) throw invalid();
     const bytes = Buffer.allocUnsafe(physical.size + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -200,15 +193,19 @@ export function readRelocationCleanupReceipt(
       if (!count) break;
       length += count;
     }
-    if (length !== physical.size || !sameCleanupPhysical(
+    if (length !== physical.size || !sameRelocationPhysical(
       physical, relocationPhysicalIdentity(fs.fstatSync(fd, { bigint: true })), true,
     )) throw invalid();
     const value: unknown = JSON.parse(bytes.subarray(0, length).toString('utf8'));
     const expected = Object.entries(receiptBinding(journal, kind));
-    if (!record(value) || !exactKeys(value, [...expected.map(([key]) => key), 'sourcePhysical', 'entries']) ||
+    const keys = [...expected.map(([key]) => key), 'sourcePhysical', 'entries'];
+    if (!record(value)) throw invalid();
+    if (!exactKeys(value, keys) ||
       !expected.every(([key, field]) => value[key] === field) ||
       !isPhysical(value.sourcePhysical) || !validEntries(value.entries, kind)) throw invalid();
-    return { filename, physical, kind, sourcePhysical: value.sourcePhysical, entries: value.entries };
+    return {
+      filename, physical, kind, sourcePhysical: value.sourcePhysical, entries: value.entries,
+    };
   } finally {
     fs.closeSync(fd);
   }
@@ -218,6 +215,6 @@ export function retireRelocationCleanupReceipt(receipt: LoadedCleanupReceipt): v
   assertCanonicalDirectory(path.dirname(receipt.filename));
   const stat = readReceiptStat(receipt.filename);
   if (!stat) return;
-  if (!sameCleanupPhysical(receipt.physical, relocationPhysicalIdentity(stat), true)) throw invalid();
+  if (!sameRelocationPhysical(receipt.physical, relocationPhysicalIdentity(stat), true)) throw invalid();
   fs.unlinkSync(receipt.filename);
 }

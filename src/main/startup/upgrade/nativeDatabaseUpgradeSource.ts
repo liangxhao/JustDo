@@ -3,6 +3,7 @@ export const NATIVE_DATABASE_UPGRADE_SOURCE = String.raw`
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const { runtimeRoot, stateDir, configPath, operation, identity, contract, expectedInventory } =
@@ -222,8 +223,12 @@ let result;
 let failure;
 try {
   configBytes = fs.existsSync(configPath) ? fs.readFileSync(configPath) : undefined;
-  // Application-managed configuration is JSON. This owner never rewrites it.
-  cfg = configBytes ? JSON.parse(configBytes.toString('utf8')) : {};
+  cfg = {};
+  if (configBytes) {
+    const text = configBytes.toString('utf8');
+    try { cfg = JSON.parse(text); }
+    catch { cfg = createRequire(path.join(runtimeRoot, 'package.json'))('json5').parse(text); }
+  }
   if (operation === 'prepare' && input.relocationPlan) {
     const plan = input.relocationPlan;
     if (plan.sourceSharedFile) await rebindRelocatedCredentials(plan);

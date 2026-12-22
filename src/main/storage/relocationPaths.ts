@@ -24,6 +24,7 @@ export function prepareRelocatedOpenClawConfig(
   config: Record<string, unknown>,
   sourceRoot: string,
   targetRoot: string,
+  onRelocatedCredentialFile?: (filename: string) => void,
 ): Record<string, unknown> {
   const next = structuredClone(config);
   const project = (value: unknown) =>
@@ -41,6 +42,13 @@ export function prepareRelocatedOpenClawConfig(
     if (!record(owner)) return;
     fields(owner, 'cwd', 'workspace', 'agentDir');
     fields(owner.sandbox, 'workspaceRoot');
+  };
+  const credentialFile = (provider: Record<string, unknown>, field: string) => {
+    const previous = provider[field];
+    if (typeof previous !== 'string') return;
+    const moved = relocateOpenClawPath(previous, sourceRoot, targetRoot);
+    if (moved !== previous) onRelocatedCredentialFile?.(moved);
+    provider[field] = moved;
   };
 
   fields(next, 'worktreeRoot');
@@ -60,9 +68,9 @@ export function prepareRelocatedOpenClawConfig(
   if (record(next.secrets) && record(next.secrets.providers)) {
     for (const provider of Object.values(next.secrets.providers)) {
       if (!record(provider)) continue;
-      if (provider.source === 'file') fields(provider, 'path');
+      if (provider.source === 'file') credentialFile(provider, 'path');
       if (provider.source === 'exec') {
-        fields(provider, 'command');
+        credentialFile(provider, 'command');
         list(provider, 'args');
       }
     }

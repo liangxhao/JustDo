@@ -44,6 +44,7 @@ describe('offline relocation path projection', () => {
             args: [state('credentials', 'read-builtin.cjs')],
             env: { MODEL_AUTH_SESSION_ID: 'opaque-session' },
           },
+          outside: { source: 'file', path: path.resolve('outside-credentials.json'), mode: 'json' },
         },
       },
       models: {
@@ -57,7 +58,8 @@ describe('offline relocation path projection', () => {
     };
     const original = structuredClone(input);
 
-    const result = prepareRelocatedOpenClawConfig(input, source, target);
+    const credentialFiles: string[] = [];
+    const result = prepareRelocatedOpenClawConfig(input, source, target, filename => credentialFiles.push(filename));
 
     expect(result.agents).toMatchObject({
       defaults: { workspace: moved('agent-workspaces'), cwd: moved('workspace') },
@@ -75,6 +77,11 @@ describe('offline relocation path projection', () => {
       },
     });
     expect(result.skills).toEqual({ load: { extraDirs: [moved('skills'), path.resolve('outside-skills')] } });
+    expect(credentialFiles).toEqual([
+      moved('model-provider-secrets.json'),
+      moved('extension-secrets.json'),
+      moved('credentials', 'runtime', sha, 'node.exe'),
+    ]);
     expect(result.models).toEqual(input.models);
     expect(input).toEqual(original);
   });

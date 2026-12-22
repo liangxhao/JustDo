@@ -26,8 +26,9 @@ export const StorageRelocationError = {
   RestartRequired: 'restart-required',
 } as const;
 export type StorageRelocationError = typeof StorageRelocationError[keyof typeof StorageRelocationError];
+export type StorageRelocationFailure = { success: false; code: StorageRelocationError; detail?: string };
 export type StorageRelocationResult<T> =
-  { success: true; value: T } | { success: false; code: StorageRelocationError };
+  { success: true; value: T } | StorageRelocationFailure;
 export const StorageRelocationPlanState = {
   Prepared: 'prepared',
   Accepted: 'accepted',
@@ -41,6 +42,12 @@ export type StorageRelocationStatus = {
   pending: boolean;
   restartRequired?: boolean;
   planState?: StorageRelocationPlanState;
+  lastOutcome?: {
+    state: typeof StorageRelocationPlanState.Completed | typeof StorageRelocationPlanState.Cancelled;
+    sourcePath: string;
+    targetPath: string;
+    sourceCopyRetained?: true;
+  };
 };
 export type StorageRelocationPlan = { planId: string; sourcePath: string; targetPath: string };
 export type StorageRelocationBlockers = {
@@ -54,8 +61,15 @@ export const StorageMaintenancePhase = {
   CopyingData: 'copying-data',
   PreparingDestination: 'preparing-destination',
   SwitchingLocation: 'switching-location',
+  CleaningSource: 'cleaning-source',
 } as const;
 export type StorageMaintenancePhase = typeof StorageMaintenancePhase[keyof typeof StorageMaintenancePhase];
+export type StorageRelocationCopyProgress = {
+  copiedBytes: number;
+  totalBytes: number;
+  copiedFiles: number;
+  totalFiles: number;
+};
 export type StorageMaintenanceStatus = {
   dataPath?: string;
   sourcePath?: string;
@@ -65,6 +79,8 @@ export type StorageMaintenanceStatus = {
   errorPath?: string;
   blocking?: StorageRelocationBlockers;
   phase?: StorageMaintenancePhase;
+  copyProgress?: StorageRelocationCopyProgress;
+  destinationActive?: boolean;
   canRetry: boolean;
   canCancel: boolean;
   language: 'zh' | 'en';

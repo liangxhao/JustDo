@@ -6,7 +6,7 @@ import baseContract from '../startup/upgrade/nativeDatabaseContract.json';
 import { nativeDatabaseEnvironment } from '../startup/upgrade/nativeDatabaseEnvironment';
 import { admitNativeDatabaseRuntime } from '../startup/upgrade/nativeDatabaseIdentity';
 import relocationContract from './relocationNativeContract.json';
-import { decodeRelocationNativeFailure } from './relocationNativeFailure';
+import { decodeRelocationNativeFailure, nativeRelocationSourceCodes } from './relocationNativeFailure';
 import { NATIVE_RELOCATION_SOURCE } from './relocationNativeSource';
 
 export type ManagedPluginPathBinding = {
@@ -259,7 +259,8 @@ export class NativeRelocationSource {
         }
       } else if (value.type === 'released' && this.releasing) releasedReceipt = true;
       else if (value.type === 'failure') {
-        const error = decodeRelocationNativeFailure('Native relocation custody failed.', value, [profileRoot, snapshotDir]);
+        const error = decodeRelocationNativeFailure('Native relocation custody failed.', value,
+          [profileRoot, snapshotDir], nativeRelocationSourceCodes);
         this.fail(error);
         rejectReady(error);
       }

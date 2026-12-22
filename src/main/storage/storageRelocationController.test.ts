@@ -6,9 +6,10 @@ import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { StorageRelocationError, StorageRelocationPlanState } from '../../shared/storage/storageRelocation';
-import { restrictCredentialDirectory } from '../openclaw/config/models/providerSecretFile';
+import { restrictCredentialDirectory, restrictCredentialFile } from '../openclaw/config/models/providerSecretFile';
 import {
   bindInitialStorageRoot,
+  cancelRelocation,
   readRelocationJournal,
   readStorageLocator,
   readStorageRootIdentity,
@@ -53,6 +54,7 @@ function fixture(established = false) {
   const deps: ConstructorParameters<typeof StorageRelocationController>[0] = {
     bootstrapRoot: source,
     getSourceRoot: () => source,
+    getLanguage: () => 'zh',
     available: () => true,
     selectTargetDirectory: vi.fn(async () => target),
     isQuitting: vi.fn(() => false),
@@ -117,6 +119,24 @@ test('refuses a nonempty folder without selecting a different path', async () =>
   expect(fs.readFileSync(existing, 'utf8')).toBe('keep');
   expect(fs.readdirSync(f.root)).toEqual(folders);
   expect(readStorageRootIdentity(f.target)).toBeNull();
+});
+
+test('reports the exact system reason if the target marker cannot be written', async () => {
+  const f = fixture();
+  const prepared = await f.controller.prepare();
+  if (!prepared.success) throw new Error('Expected a plan.');
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('Private filesystem text'), { code: 'ENOSPC' });
+  });
+
+  expect(await f.controller.commit(prepared.value.planId)).toEqual({
+    success: false,
+    code: StorageRelocationError.TargetWriteFailed,
+    detail: expect.stringContaining('磁盘空间不足'),
+  });
+  expect(readRelocationJournal(f.source)).toBeNull();
+  expect(f.deps.beginShutdown).not.toHaveBeenCalled();
 });
 
 test('rejects an empty child of the active data directory before confirmation, including after reopening', async () => {
@@ -322,6 +342,41 @@ test('captures process identities created during cleanup in the final clean rece
   expect(readRelocationJournal(f.source)?.cleanShutdown?.processes).toEqual([...f.processes, f.gateway, lateProcess]);
 });
 
+test('reports the verified destination and cancellation when settings reopen after each move', async () => {
+  const f = fixture();
+  const plan = await f.controller.prepare();
+  if (!plan.success) throw new Error('Expected a plan.');
+  await f.controller.commit(plan.value.planId);
+  f.cleanupSucceeded();
+  const journal = readRelocationJournal(f.source)!;
+  const locator = readStorageLocator(f.source)!;
+  writeStorageLocator(f.source, {
+    ...locator, activeRoot: journal.targetRoot, activeRootId: journal.targetRootId, revision: locator.revision + 1,
+  }, locator.revision);
+  writeRelocationJournal(f.source, { ...journal, stage: RelocationStage.Activated });
+  const reopened = new StorageRelocationController({ ...f.deps, getSourceRoot: () => journal.targetRoot });
+  expect(reopened.status()).toMatchObject({ success: true, value: {
+    pending: false, lastOutcome: {
+      state: StorageRelocationPlanState.Completed, sourcePath: f.source, targetPath: f.target,
+    },
+  } });
+
+  const nextTarget = path.join(f.root, 'next');
+  fs.mkdirSync(nextTarget);
+  vi.mocked(f.deps.selectTargetDirectory).mockResolvedValue(nextTarget);
+  const next = await reopened.prepare();
+  if (!next.success) throw new Error('Expected a second plan.');
+  await reopened.commit(next.value.planId);
+  cancelRelocation(f.source, next.value.planId);
+
+  expect(new StorageRelocationController(f.deps).status()).toMatchObject({ success: true, value: {
+    pending: false, lastOutcome: {
+      state: StorageRelocationPlanState.Cancelled, sourcePath: f.target, targetPath: nextTarget,
+    },
+  } });
+  expect(readStorageLocator(f.source)?.activeRoot).toBe(journal.targetRoot);
+});
+
 test('rejects a plan when the active locator revision changed after confirmation', async () => {
   const f = fixture(true);
   const prepared = await f.controller.prepare();
@@ -375,13 +430,9 @@ test.skipIf(process.platform !== 'win32')('moves again from a saved Windows path
   if (!prepared.success) throw new Error('Expected a second relocation plan.');
   const targetPath = fs.realpathSync.native(selectedFolder);
   expect(prepared.value).toMatchObject({ sourcePath: savedPath, targetPath: selectedFolder.toLowerCase() });
-  vi.mocked(restrictCredentialDirectory).mockImplementationOnce(() => {
-    throw new Error('Cannot write the selected folder.');
+  vi.mocked(restrictCredentialFile).mockImplementation(filename => {
+    if (path.dirname(filename) === targetPath) throw new Error('Destination does not permit changing ACLs.');
   });
-  await expect(controller.commit(prepared.value.planId)).resolves.toEqual({
-    success: false, code: StorageRelocationError.TargetWriteFailed,
-  });
-  expect(readRelocationJournal(f.source)?.stage).toBe(RelocationStage.Activated);
 
   await expect(controller.commit(prepared.value.planId)).resolves.toEqual({ success: true, value: null });
   expect(readRelocationJournal(f.source)).toMatchObject({

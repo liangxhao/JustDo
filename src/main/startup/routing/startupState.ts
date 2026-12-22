@@ -57,11 +57,15 @@ export type StartupJournal = {
 
 /** Atomic, durable phase boundary; no credentials, configuration or transcript body. */
 export function writeStartupJson(file: string, value: unknown): void {
+  writeStartupText(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+export function writeStartupText(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   const fd = fs.openSync(temporary, 'wx', 0o600);
   try {
-    fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(fd, content, 'utf8');
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);

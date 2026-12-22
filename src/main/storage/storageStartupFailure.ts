@@ -1,7 +1,7 @@
 const locations = {
   configuration: ['无法准备配置目录。', 'Could not prepare the configuration folder.'],
   locator: ['数据位置记录无法读取或校验失败。', 'Could not read or validate the saved data location.'],
-  missingLocator: ['找不到数据位置记录。请保留数据目录并联系维护人员恢复记录。', 'The saved data location is missing. Keep the data folder and contact support to recover the record.'],
+  missingLocator: ['找不到数据位置记录。请保留原数据目录。', 'The saved data location is missing. Keep the original data folder.'],
   data: ['无法打开已保存的数据目录。', 'Could not open the saved data folder.'],
   folderAlias: ['此路径经过目录联接或别名。请使用实际文件夹的路径。', 'This path uses a directory junction or alias. Use the path to the actual folder.'],
   notFolder: ['此位置不是文件夹。请核对目录路径。', 'This location is not a folder. Check the folder path.'],
@@ -19,10 +19,15 @@ const systemReasons: Record<string, readonly [string, string]> = {
   EPERM: ['系统拒绝执行此操作。请检查当前账户的权限。', 'The system denied this operation. Check the current account’s permissions.'],
   EBUSY: ['该位置正在被占用。请关闭使用它的程序后重试。', 'This location is in use. Close the application using it and retry.'],
   ENOSPC: ['磁盘空间不足。请释放空间后重试。', 'The drive is full. Free some space and retry.'],
+  EDQUOT: ['此账户的磁盘配额已用完。请释放空间或选择其他磁盘。', 'This account has reached its disk quota. Free some space or choose another drive.'],
   EROFS: ['磁盘为只读状态。请恢复写入权限后重试。', 'The drive is read-only. Restore write access and retry.'],
   EIO: ['磁盘读写失败。请检查磁盘连接及状态。', 'A disk read or write failed. Check the drive connection and condition.'],
-  ETIMEDOUT: ['系统处理此位置时超时。请检查磁盘连接及当前账户的权限，必要时联系技术支持。', 'Windows timed out while handling this location. Check the drive connection and your permissions, or contact support.'],
+  ETIMEDOUT: ['系统处理此位置时超时。请检查磁盘连接及当前账户的权限。', 'Windows timed out while handling this location. Check the drive connection and your permissions.'],
+  ENAMETOOLONG: ['文件路径太长。请选择路径更短的目标文件夹。', 'The file path is too long. Choose a destination with a shorter path.'],
+  EFBIG: ['文件超过目标磁盘支持的大小。请选择支持此文件大小的磁盘。', 'A file exceeds the size supported by the destination drive. Choose a drive that supports this file size.'],
 };
+
+export const STORAGE_SYSTEM_ERROR_CODES = Object.keys(systemReasons);
 
 export class StorageStartupFailure extends Error {
   constructor(
@@ -67,7 +72,7 @@ export function describeStorageStartupFailure(error: unknown, language: 'zh' | '
     reason = describeStorageSystemReason((current as NodeJS.ErrnoException).code, language);
     if (reason) break;
     if (current instanceof SyntaxError && (location === 'locator' || location === 'journal' || location === 'data')) {
-      reason = language === 'zh' ? '记录格式无效。请保留此文件并联系维护人员。' : 'The record format is invalid. Keep the file and contact support.';
+      reason = language === 'zh' ? '记录格式无效。请保留此文件。' : 'The record format is invalid. Keep this file.';
       break;
     }
   }

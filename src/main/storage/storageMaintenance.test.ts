@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   findLockers: vi.fn(),
   journal: vi.fn(),
   locator: vi.fn(),
-  removeJournal: vi.fn(),
+  cancelRelocation: vi.fn(),
   relaunch: vi.fn(),
   exit: vi.fn(),
   removeMenu: vi.fn(),
@@ -70,7 +70,7 @@ vi.mock('./relocationState', async importOriginal => ({
   ...await importOriginal<typeof import('./relocationState')>(),
   readRelocationJournal: mocks.journal,
   readStorageLocator: mocks.locator,
-  removeRelocationJournal: mocks.removeJournal,
+  cancelRelocation: mocks.cancelRelocation,
 }));
 vi.mock('./relocationTransaction', () => ({ executeStorageRelocation: mocks.execute }));
 
@@ -88,12 +88,18 @@ beforeEach(() => {
   Object.defineProperty(process, 'resourcesPath', { configurable: true, value: root });
   mocks.journal.mockReturnValue({
     transactionId: 'request-id',
+    profileId: 'profile-id',
     sourceRoot,
     targetRoot,
+    sourceRootId: 'source-id',
+    targetRootId: 'target-id',
+    sourceRevision: 1,
     sourceProcesses: [{ pid: 45, creationTime: 1 }],
     cleanShutdown: { processes: [{ pid: 45, creationTime: 1 }] },
   });
-  mocks.locator.mockReturnValue({ activeRoot: sourceRoot });
+  mocks.locator.mockReturnValue({
+    activeRoot: sourceRoot, profileId: 'profile-id', activeRootId: 'source-id', revision: 1,
+  });
 });
 afterEach(() => {
   if (resourcesPath) Object.defineProperty(process, 'resourcesPath', resourcesPath);
@@ -119,6 +125,7 @@ test('identifies exact file users and marks the maintenance app separately', asy
     errorPath: filename,
     blocking: { kind: 'file', checking: true, processes: [] },
     canRetry: false,
+    canCancel: true,
   }));
   expect(mocks.findLockers).toHaveBeenCalledExactlyOnceWith(filename, {
     exact: true, signal: expect.any(AbortSignal),
@@ -149,7 +156,9 @@ test('starts offline copy after the forced handoff only once the old processes h
   const retired = Promise.withResolvers<void>();
   const copying = Promise.withResolvers<void>();
   const cleaned = Promise.withResolvers<void>();
-  mocks.journal.mockReturnValue({ sourceRoot, targetRoot, forcedShutdown: { processes } });
+  mocks.journal.mockReturnValue({
+    ...mocks.journal(), cleanShutdown: undefined, forcedShutdown: { processes },
+  });
   mocks.forcedRetire.mockReturnValue(retired.promise);
   mocks.execute.mockImplementation(async ({ onPhase }) => {
     onPhase(StorageMaintenancePhase.CopyingData);
@@ -205,7 +214,7 @@ test('checks interrupted shutdown again and restores the original folder only af
   expect(lastStatus()).toMatchObject({ error: 'shutdown-incomplete', canRetry: false, canCancel: true });
   expect(mocks.execute).not.toHaveBeenCalled();
   await handler(StorageRelocationIpc.MaintenanceCancel)(event);
-  expect(mocks.removeJournal).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
+  expect(mocks.cancelRelocation).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
   expect(mocks.relaunch).toHaveBeenCalledOnce();
 });
 
@@ -237,10 +246,31 @@ test('also identifies an exact locked item when opening the saved data path fail
   });
 
   expect(mocks.execute).not.toHaveBeenCalled();
-  expect(lastStatus()).toMatchObject({
+  await vi.waitFor(() => expect(lastStatus()).toMatchObject({
     error: 'unavailable', dataPath: sourceRoot, errorPath: filename, canRetry: true,
     blocking: { kind: 'file', processes: [{ name: 'Sync App', pid: 3210, appOwned: false }] },
-  });
+  }));
+});
+
+test('returns to the original location without waiting for optional lock diagnostics', async () => {
+  const filename = path.join(sourceRoot, 'locked.sqlite');
+  fs.writeFileSync(filename, '');
+  const diagnostic = Promise.withResolvers<unknown>();
+  mocks.execute.mockRejectedValue(Object.assign(new Error('File is busy'), { code: 'EBUSY', path: filename }));
+  mocks.findLockers.mockReturnValue(diagnostic.promise);
+
+  await runStorageMaintenance({ bootstrapRoot: sourceRoot });
+  await vi.waitFor(() => expect(lastStatus()).toMatchObject({
+    canCancel: true, blocking: { kind: 'file', checking: true },
+  }));
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === StorageRelocationIpc.MaintenanceCancel)?.[1];
+  await handler({ sender: contents, senderFrame: mocks.frame });
+  expect(mocks.cancelRelocation).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
+  expect(mocks.relaunch).toHaveBeenCalledOnce();
+
+  diagnostic.resolve({ available: true, processes: [{ name: 'Sync App', pid: 3210 }] });
+  await diagnostic.promise;
+  expect(lastStatus()?.blocking?.processes).toEqual([]);
 });
 
 test('preserves the permission reason when no file user can be identified', async () => {
@@ -254,7 +284,7 @@ test('preserves the permission reason when no file user can be identified', asyn
   await vi.waitFor(() => expect(lastStatus()).toMatchObject({
     errorPath: filename,
     errorDetail: expect.stringContaining('(EPERM)'),
-    blocking: { kind: 'file', processes: [] },
+    blocking: undefined,
     canRetry: false,
     canCancel: true,
   }));
@@ -280,13 +310,22 @@ test('admits an exact item in temporary storage created by this attempt', async 
 });
 
 test('shows disk space failure and returns to the unchanged source without retrying the partial target', async () => {
-  mocks.execute.mockRejectedValue(Object.assign(new Error('Disk full.'), { code: 'ENOSPC' }));
+  const filename = path.join(targetRoot, 'large-data.bin');
+  const copyProgress = { copiedBytes: 1, totalBytes: 2, copiedFiles: 0, totalFiles: 1 };
+  mocks.execute.mockImplementationOnce(async ({ onPhase, onCopyProgress }) => {
+    onPhase(StorageMaintenancePhase.CopyingData);
+    onCopyProgress(copyProgress);
+    throw Object.assign(new Error('Private native text'), { code: 'ENOSPC', path: filename });
+  });
   const event = { sender: contents, senderFrame: mocks.frame };
 
   await runStorageMaintenance({ bootstrapRoot: sourceRoot });
   await vi.waitFor(() => expect(lastStatus()).toMatchObject({
     dataPath: sourceRoot,
     targetPath: targetRoot,
+    phase: StorageMaintenancePhase.CopyingData,
+    copyProgress,
+    errorPath: filename,
     errorDetail: expect.stringContaining('(ENOSPC)'),
     canRetry: false,
     canCancel: true,
@@ -297,7 +336,50 @@ test('shows disk space failure and returns to the unchanged source without retry
   await handler(StorageRelocationIpc.MaintenanceCancel)(event);
 
   expect(mocks.execute).toHaveBeenCalledOnce();
-  expect(mocks.removeJournal).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
+  expect(mocks.cancelRelocation).toHaveBeenCalledExactlyOnceWith(sourceRoot, 'request-id');
   expect(mocks.relaunch).toHaveBeenCalledOnce();
   expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(0);
+});
+
+test('reports a failed completion record while keeping the destination active', async () => {
+  mocks.execute.mockImplementationOnce(async ({ onPhase }) => {
+    onPhase(StorageMaintenancePhase.SwitchingLocation);
+    mocks.locator.mockReturnValue({
+      activeRoot: targetRoot, profileId: 'profile-id', activeRootId: 'target-id', revision: 2,
+    });
+    onPhase(StorageMaintenancePhase.CleaningSource);
+    throw new Error('Private completion details');
+  });
+
+  await runStorageMaintenance({ bootstrapRoot: sourceRoot });
+
+  await vi.waitFor(() => expect(lastStatus()).toMatchObject({
+    phase: StorageMaintenancePhase.CleaningSource,
+    dataPath: targetRoot,
+    destinationActive: true,
+    canRetry: true,
+    canCancel: false,
+    errorDetail: expect.stringContaining('迁移完成记录'),
+  }));
+  expect(JSON.stringify(lastStatus())).not.toContain('Private completion details');
+  expect(mocks.relaunch).not.toHaveBeenCalled();
+});
+
+test('fences returning to the original folder while a new migration worker might still be running', async () => {
+  mocks.execute.mockRejectedValue(Object.assign(new Error('Unconfirmed worker'), {
+    code: 'retirement-unconfirmed',
+  }));
+
+  await runStorageMaintenance({ bootstrapRoot: sourceRoot });
+
+  await vi.waitFor(() => expect(lastStatus()).toMatchObject({
+    errorDetail: expect.stringContaining('无法确认迁移进程已退出'),
+    canRetry: false,
+    canCancel: false,
+  }));
+  const handler = mocks.handle.mock.calls.find(([channel]) => channel === StorageRelocationIpc.MaintenanceCancel)?.[1];
+  await handler({ sender: contents, senderFrame: mocks.frame });
+
+  expect(mocks.cancelRelocation).not.toHaveBeenCalled();
+  expect(mocks.relaunch).not.toHaveBeenCalled();
 });

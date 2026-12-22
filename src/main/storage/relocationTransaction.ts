@@ -1,18 +1,24 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import JSON5 from 'json5';
 
-import { StorageMaintenancePhase } from '../../shared/storage/storageRelocation';
-import { restrictCredentialDirectory } from '../openclaw/config/models/providerSecretFile';
-import { writeStartupJson } from '../startup/routing/startupState';
+import { StorageMaintenancePhase, type StorageRelocationCopyProgress } from '../../shared/storage/storageRelocation';
+import { writeStartupText } from '../startup/routing/startupState';
 import { NativeDatabaseUpgradeRuntime } from '../startup/upgrade/nativeDatabaseUpgradeRuntime';
 import { cleanRelocationSource, type RelocationCleanupProtectedPaths } from './relocationCleanup';
 import { writeRelocationCleanupReceipt } from './relocationCleanupReceipt';
-import { checkRelocationTargetContents, copyRelocationFiles, verifySourceManifest } from './relocationFiles';
+import {
+  checkRelocationTargetContents,
+  copyRelocationFiles,
+  type RelocationManifest,
+  relocationPhysicalIdentity,
+  sameRelocationPhysical,
+  StorageRelocationFileFailure,
+  StorageRelocationFileFailureReason,
+} from './relocationFiles';
 import { NativeRelocationSource, type NativeRelocationTargetPlan } from './relocationNativeRuntime';
 import { prepareRelocatedOpenClawConfig } from './relocationPaths';
 import { readStorageProcessIdentity } from './relocationProcessRetirement';
@@ -24,18 +30,59 @@ import {
 } from './relocationSourceCleanupSelection';
 import {
   assertCanonicalDirectory,
-  assertCanonicalParentDirectory,
+  isTerminalRelocationStage,
   readRelocationJournal,
+  readStorageDirectoryIdentity,
   readStorageLocator,
+  RELOCATION_SOURCE_CLEANUP_RETAINED,
   type RelocationJournal,
   RelocationStage,
-  STORAGE_RELOCATION_ACCESS_OPTIONS,
+  StorageRelocationFile,
   writeRelocationJournal,
   writeStorageLocator,
 } from './relocationState';
 
 const configFor = (root: string) => path.join(root, 'openclaw', 'state', 'openclaw.json');
 const generatedSkillDirectory = 'openclaw/state/plugin-skills';
+
+type OwnedDirectory = { path: string; identity: string };
+
+function assertOwnedDirectory(directory: OwnedDirectory): void {
+  if (readStorageDirectoryIdentity(directory.path) !== directory.identity)
+    throw new StorageRelocationFileFailure(StorageRelocationFileFailureReason.TargetChanged, directory.path);
+}
+
+function createTransferDirectory(parent: OwnedDirectory, name: string): OwnedDirectory {
+  assertOwnedDirectory(parent);
+  const directory = path.join(parent.path, name);
+  fs.mkdirSync(directory, { mode: 0o700 });
+  return { path: directory, identity: readStorageDirectoryIdentity(directory) };
+}
+
+function removeVerifiedSnapshots(manifest: RelocationManifest, snapshots: OwnedDirectory): void {
+  for (const { provenance, physical } of manifest.entries) {
+    const filename = provenance?.snapshotPath;
+    if (!filename || path.dirname(filename) !== snapshots.path) continue;
+    try {
+      assertOwnedDirectory(snapshots);
+      const entry = fs.lstatSync(filename, { bigint: true });
+      if (entry.isFile() && entry.nlink === 1n && sameRelocationPhysical(physical, relocationPhysicalIdentity(entry), true))
+        fs.unlinkSync(filename);
+    } catch {
+      // A locked or changed transfer file is left in the protected scratch directory.
+    }
+  }
+  removeEmptyOwnedDirectory(snapshots);
+}
+
+function removeEmptyOwnedDirectory(directory: OwnedDirectory): void {
+  try {
+    assertOwnedDirectory(directory);
+    fs.rmdirSync(directory.path);
+  } catch {
+    // Preserve changed directories and any remaining entries.
+  }
+}
 
 function generatedSkillLinks(root: string): string[] {
   const directory = path.join(root, generatedSkillDirectory);
@@ -120,6 +167,7 @@ export async function executeStorageRelocation(options: {
   getProtectedPaths: (targetRoot: string) => RelocationCleanupProtectedPaths;
   projectProfilePaths?: (sourceRoot: string, targetRoot: string) => void;
   onPhase?: (phase: StorageMaintenancePhase) => void;
+  onCopyProgress?: (progress: StorageRelocationCopyProgress) => void;
   onTemporaryDirectory?: (directory: string) => void;
   createSource?: (
     options: ConstructorParameters<typeof NativeRelocationSource>[0],
@@ -129,22 +177,44 @@ export async function executeStorageRelocation(options: {
   options.signal.throwIfAborted();
   let journal = readRelocationJournal(options.bootstrapRoot);
   const locator = readStorageLocator(options.bootstrapRoot);
-  if (!journal || !locator || journal.profileId !== locator.profileId)
+  if (!journal || !locator || isTerminalRelocationStage(journal.stage) || journal.profileId !== locator.profileId)
     throw new Error('No migration is available.');
-  const finish = async () => {
-    const activeRoot = journal!.targetRoot;
-    const cleanup = await cleanRelocationSource({
-      bootstrapRoot: options.bootstrapRoot,
-      activeRoot,
-      signal: options.signal,
-      getProtectedPaths: options.getProtectedPaths,
-    });
-    if (cleanup.pending) throw cleanup.failure ?? new Error('Old data cleanup could not finish.');
+  let cleanupInventoryIncomplete = false;
+  const retainOldCopy = () => {
+    if (journal!.errorCode === RELOCATION_SOURCE_CLEANUP_RETAINED) return;
+    const updated = {
+      ...journal!,
+      updatedAt: Math.max(Date.now(), journal!.updatedAt),
+      errorCode: RELOCATION_SOURCE_CLEANUP_RETAINED,
+    };
+    writeRelocationJournal(options.bootstrapRoot, updated);
+    journal = updated;
+  };
+  const finish = async (cleanSource = true) => {
+    let oldCopyRetained = !cleanSource;
+    if (cleanSource) {
+      options.onPhase?.(StorageMaintenancePhase.CleaningSource);
+      try {
+        const cleanup = await cleanRelocationSource({
+          bootstrapRoot: options.bootstrapRoot,
+          activeRoot: journal!.targetRoot,
+          signal: options.signal,
+          getProtectedPaths: options.getProtectedPaths,
+          onOpenClawRetained: retainOldCopy,
+        });
+        oldCopyRetained = cleanup.pending;
+      } catch {
+        oldCopyRetained = true;
+        console.warn('[StorageRelocation] Old data cleanup could not finish.');
+      }
+    }
     writeRelocationJournal(options.bootstrapRoot, {
       ...journal!,
       stage: RelocationStage.Activated,
       updatedAt: Math.max(Date.now(), journal!.updatedAt),
-      errorCode: undefined,
+      errorCode: oldCopyRetained || cleanupInventoryIncomplete || journal!.errorCode === RELOCATION_SOURCE_CLEANUP_RETAINED
+        ? RELOCATION_SOURCE_CLEANUP_RETAINED
+        : undefined,
     });
   };
   // The locator only switches after the target is prepared. Maintenance has
@@ -154,7 +224,6 @@ export async function executeStorageRelocation(options: {
     locator.activeRootId === journal.targetRootId &&
     locator.revision === journal.sourceRevision + 1
   ) {
-    options.onPhase?.(StorageMaintenancePhase.SwitchingLocation);
     await finish();
     return;
   }
@@ -167,10 +236,16 @@ export async function executeStorageRelocation(options: {
   )
     throw new Error('Source retirement handoff is not confirmed.');
 
-  // A partial destination cannot be reused. Avoid building snapshots in that case.
-  checkRelocationTargetContents(journal.targetRoot);
+  options.onPhase?.(StorageMaintenancePhase.PreparingData);
+  // A partial destination cannot be reused. Only this invocation can admit its own new scratch directory.
+  const targetRoot = assertCanonicalDirectory(journal.targetRoot);
+  const targetIdentity = { profileId: journal.profileId, rootId: journal.targetRootId };
+  checkRelocationTargetContents(targetRoot, targetIdentity);
+  const target = { path: targetRoot, identity: readStorageDirectoryIdentity(targetRoot) };
 
-  let nativeScratch: string | undefined;
+  let nativeScratch: OwnedDirectory | undefined;
+  // Maintenance has already joined prior workers. Only carry forward this invocation's live owners.
+  const maintenanceProcesses: NonNullable<RelocationJournal['maintenanceProcesses']> = [];
   const trackedSpawn = ((...args: Parameters<typeof spawn>) => {
     const [command, parameters, settings] = args;
     if (!Array.isArray(parameters) || parameters[0] !== '--input-type=module')
@@ -215,20 +290,12 @@ export async function executeStorageRelocation(options: {
         throw new Error('Storage owner was interrupted before admission.');
       ${runAdmitted}
     `;
-    if (!nativeScratch) {
-      assertCanonicalParentDirectory(path.dirname(journal!.targetRoot));
-      nativeScratch = path.join(
-        path.dirname(journal!.targetRoot),
-        `storage-native-${randomUUID()}`,
-      );
-      fs.mkdirSync(nativeScratch, { mode: 0o700 });
-      options.onTemporaryDirectory?.(nativeScratch);
-      restrictCredentialDirectory(nativeScratch, STORAGE_RELOCATION_ACCESS_OPTIONS);
-    }
+    if (nativeScratch) assertOwnedDirectory(nativeScratch);
+    else nativeScratch = createTransferDirectory(transfer, 'cache');
     const child = spawn(
       command,
       ['--input-type=module', '-e', waitForAdmission],
-      { ...settings, env: { ...(settings?.env ?? process.env), XDG_CACHE_HOME: nativeScratch } },
+      { ...settings, env: { ...(settings?.env ?? process.env), XDG_CACHE_HOME: nativeScratch.path } },
     );
     try {
       if (!child.pid) throw new Error('Native process identity is unavailable.');
@@ -236,12 +303,15 @@ export async function executeStorageRelocation(options: {
       journal = {
         ...journal!,
         updatedAt: Date.now(),
-        maintenanceProcesses: [...(journal!.maintenanceProcesses ?? []), identity],
+        maintenanceProcesses: [...maintenanceProcesses, identity],
       };
       writeRelocationJournal(options.bootstrapRoot, journal);
+      maintenanceProcesses.push(identity);
       const admission = fromStdin ? { type: 'storage-owner-start' } :
         { type: 'storage-owner-start', source: parameters[2], input: parameters[3] };
-      child.send(admission, () => {});
+      child.send(admission, error => {
+        if (error && child.connected) child.disconnect();
+      });
     } catch {
       // Do not throw and lose custody: the native owner must observe this child's real close.
       if (child.connected) child.disconnect();
@@ -256,23 +326,19 @@ export async function executeStorageRelocation(options: {
   const sourceConfig = configFor(journal.sourceRoot);
   const configStat = fs.lstatSync(sourceConfig, { throwIfNoEntry: false });
   if (configStat && !configStat.isFile())
-    throw new Error('The source configuration must be an ordinary file.');
+    throw new StorageRelocationFileFailure(StorageRelocationFileFailureReason.UnsupportedEntry, sourceConfig);
   options.signal.throwIfAborted();
-  // Large temporary snapshots use the destination drive, leaving only small control records on C:.
-  const snapshotDir = path.join(
-    path.dirname(journal.targetRoot),
-    `storage-snapshot-${randomUUID()}`,
-  );
-  assertCanonicalParentDirectory(path.dirname(snapshotDir));
-  fs.mkdirSync(snapshotDir, { mode: 0o700 });
-  options.onTemporaryDirectory?.(snapshotDir);
-  restrictCredentialDirectory(snapshotDir, STORAGE_RELOCATION_ACCESS_OPTIONS);
+  // The same reserved name is excluded if this destination later becomes a relocation source.
+  const transfer = createTransferDirectory(target, StorageRelocationFile.ControlDirectory);
+  const snapshots = createTransferDirectory(transfer, 'snapshots');
+  options.onTemporaryDirectory?.(transfer.path);
+  assertOwnedDirectory(transfer);
   const source = (options.createSource ?? (settings => new NativeRelocationSource(settings)))({
     runtimeRoot: options.runtimeRoot,
     profileRoot: journal.sourceRoot,
     stateDir: sourceState,
     configPath: sourceConfig,
-    snapshotDir,
+    snapshotDir: snapshots.path,
     spawn: trackedSpawn,
   });
   let released = false;
@@ -283,22 +349,34 @@ export async function executeStorageRelocation(options: {
   await withResourceRetirement(
     async () => {
       options.signal.throwIfAborted();
-      options.onPhase?.(StorageMaintenancePhase.PreparingData);
       const native = await source.acquire();
       options.signal.throwIfAborted();
       const managedPlugins = native.managedPlugins;
+      const credentialFiles: string[] = [];
+      let config: Record<string, unknown> | undefined;
+      if (fs.existsSync(sourceConfig)) {
+        const originalConfig = JSON5.parse(await fsp.readFile(sourceConfig, 'utf8'));
+        config = prepareRelocatedOpenClawConfig(
+          originalConfig, journal.sourceRoot, journal.targetRoot,
+          filename => credentialFiles.push(filename),
+        );
+      }
+      options.signal.throwIfAborted();
       options.onPhase?.(StorageMaintenancePhase.CopyingData);
       const manifest = await copyRelocationFiles({
         sourceRoot: journal.sourceRoot,
         targetRoot: journal.targetRoot,
-        targetIdentity: { profileId: journal.profileId, rootId: journal.targetRootId },
+        targetIdentity,
+        targetScratch: transfer,
         excludeRelativePaths: [
           ...native.excludeRelativePaths,
           ...(managedPlugins?.peers ?? []).map(relative => path.join('openclaw', 'state', relative)),
           ...generatedSkillLinks(journal.sourceRoot),
         ],
         replaceFiles: new Map(Object.entries(native.replaceFiles)),
+        credentialFiles,
         signal: options.signal,
+        onProgress: options.onCopyProgress,
       });
       options.signal.throwIfAborted();
       options.onPhase?.(StorageMaintenancePhase.PreparingDestination);
@@ -306,19 +384,13 @@ export async function executeStorageRelocation(options: {
       options.projectProfilePaths?.(journal.sourceRoot, journal.targetRoot);
       const targetConfig = configFor(journal.targetRoot);
       let protectedPaths: string[] = [];
-      if (fs.existsSync(targetConfig)) {
-        const configBytes = await fsp.readFile(targetConfig, 'utf8');
-        options.signal.throwIfAborted();
-        const config = prepareRelocatedOpenClawConfig(
-          JSON5.parse(configBytes, (_key, value: unknown) => {
-            if (typeof value === 'number' && !Number.isFinite(value))
-              throw new Error('The configuration contains a number that cannot be preserved as JSON.');
-            return value;
-          }),
-          journal.sourceRoot,
-          journal.targetRoot,
-        );
-        writeStartupJson(targetConfig, config);
+      if (config) {
+        let needsJson5 = false;
+        const json = JSON.stringify(config, (_key, value: unknown) => {
+          if (typeof value === 'number' && !Number.isFinite(value)) needsJson5 = true;
+          return value;
+        }, 2);
+        writeStartupText(targetConfig, `${needsJson5 ? JSON5.stringify(config, null, 2) : json}\n`);
         protectedPaths = retainedSourceConfigPaths(config, journal.sourceRoot);
       }
       options.signal.throwIfAborted();
@@ -332,12 +404,13 @@ export async function executeStorageRelocation(options: {
           : undefined,
       );
       options.signal.throwIfAborted();
-      await verifySourceManifest(manifest, options.signal);
-      options.signal.throwIfAborted();
+      assertOwnedDirectory(transfer);
       let excludedCaches: SourceCleanupEntry[] = [];
       try {
-        excludedCaches = await captureExcludedBrowserCaches(journal.sourceRoot, protectedPaths, options.signal);
+        excludedCaches = await captureExcludedBrowserCaches(manifest, protectedPaths, options.signal);
       } catch {
+        options.signal.throwIfAborted();
+        cleanupInventoryIncomplete = true;
         console.warn('[StorageRelocation] Old browser cache cleanup inventory is unavailable.');
       }
       options.signal.throwIfAborted();
@@ -345,16 +418,24 @@ export async function executeStorageRelocation(options: {
         const copied = selectCopiedSourceCleanupEntries(manifest, protectedPaths);
         writeRelocationCleanupReceipt(journal, manifest.sourcePhysical, [...copied, ...excludedCaches], 'copied');
       } catch {
+        cleanupInventoryIncomplete = true;
         console.warn('[StorageRelocation] Old copied data cleanup receipt is unavailable.');
       }
       const openclaw = manifest.entries.find(entry =>
         entry.kind === 'directory' && entry.relativePath.toLowerCase() === 'openclaw',
       );
-      if (openclaw)
-        writeRelocationCleanupReceipt(journal, manifest.sourcePhysical, [openclaw], 'openclaw');
+      if (openclaw) {
+        try {
+          writeRelocationCleanupReceipt(journal, manifest.sourcePhysical, [openclaw], 'openclaw');
+        } catch {
+          cleanupInventoryIncomplete = true;
+          console.warn('[StorageRelocation] Old OpenClaw data cleanup receipt is unavailable.');
+        }
+      }
       options.signal.throwIfAborted();
       await source.assertHeld();
       options.signal.throwIfAborted();
+      assertOwnedDirectory(target);
       options.onPhase?.(StorageMaintenancePhase.SwitchingLocation);
       // Synchronous revision-checked replacement is the only activation commit point.
       writeStorageLocator(
@@ -367,18 +448,21 @@ export async function executeStorageRelocation(options: {
         },
         locator.revision,
       );
-      await source.release();
+      let cleanSource = true;
+      try {
+        await source.release();
+      } catch (error) {
+        if (!source.retirementConfirmed) throw error;
+        // The process exited without a clean release receipt. The target was
+        // already verified and committed, while the old tree should be kept.
+        cleanSource = false;
+      }
       released = true;
-      // These are transfer intermediates, not the retained source or user backups.
-      for (const filename of new Set(Object.values(native.replaceFiles))) {
-        if (path.dirname(filename) === snapshotDir) await fsp.unlink(filename).catch(() => {});
-      }
-      await fsp.rmdir(snapshotDir).catch(() => {});
-      if (nativeScratch) {
-        await fsp.rmdir(path.join(nativeScratch, 'openclaw')).catch(() => {});
-        await fsp.rmdir(nativeScratch).catch(() => {});
-      }
-      await finish();
+      removeVerifiedSnapshots(manifest, snapshots);
+      if (nativeScratch) removeEmptyOwnedDirectory(nativeScratch);
+      await finish(cleanSource);
+      // Source cleanup receipts share this reserved directory until finish retires them.
+      removeEmptyOwnedDirectory(transfer);
     },
     async () => {
       options.signal.removeEventListener('abort', abort);

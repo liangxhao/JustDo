@@ -5,18 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import JSON5 from 'json5';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { StorageMaintenancePhase } from '../../shared/storage/storageRelocation';
+import { restrictCredentialDirectory, restrictCredentialFile } from '../openclaw/config/models/providerSecretFile';
 import { NativeDatabaseUpgradeRuntime } from '../startup/upgrade/nativeDatabaseUpgradeRuntime';
 import { readRelocationCleanupReceipt } from './relocationCleanupReceipt';
 import type { NativeRelocationSource } from './relocationNativeRuntime';
 import {
+  cancelRelocation,
   readRelocationJournal,
   readStorageLocator,
+  RELOCATION_SOURCE_CLEANUP_RETAINED,
   type RelocationJournal,
   RelocationStage,
-  removeRelocationJournal,
   StorageRelocationFile,
   writeRelocationJournal,
   writeStorageLocator,
@@ -264,23 +267,65 @@ test('refuses a replacement target folder before copying into it', async () => {
     });
   };
 
-  await expect(executeStorageRelocation({ ...f.options, onTemporaryDirectory: replaceTarget }))
-    .rejects.toThrow('Target ownership changed.');
+  await expect(executeStorageRelocation({ ...f.options, onTemporaryDirectory: replaceTarget })).rejects.toThrow();
 
   expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.bootstrapRoot);
+  expect(f.createSource).not.toHaveBeenCalled();
   expect(f.prepareTarget).not.toHaveBeenCalled();
 });
 
-test('keeps the source authoritative when its configuration cannot be serialized without losing values', async () => {
+test('admits only the current transfer directory and never reuses interrupted scratch', async () => {
   const f = fixture();
-  const input = '{ custom: Infinity }';
-  const config = file(f.bootstrapRoot, 'openclaw/state/openclaw.json', input);
+  const addUnexpectedFile = (transfer: string) => {
+    expect(path.dirname(transfer)).toBe(f.targetRoot);
+    file(f.targetRoot, 'unexpected.txt', 'foreign data');
+  };
 
-  await expect(executeStorageRelocation(f.options)).rejects.toThrow('cannot be preserved as JSON');
+  await expect(executeStorageRelocation({ ...f.options, onTemporaryDirectory: addUnexpectedFile }))
+    .rejects.toMatchObject({ code: 'target-not-empty' });
+  await expect(executeStorageRelocation(f.options)).rejects.toMatchObject({ code: 'target-not-empty' });
 
-  expect(f.prepareTarget).not.toHaveBeenCalled();
   expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.bootstrapRoot);
-  expect(fs.readFileSync(config, 'utf8')).toBe(input);
+  expect(f.createSource).toHaveBeenCalledOnce();
+  expect(f.prepareTarget).not.toHaveBeenCalled();
+  expect(fs.readFileSync(path.join(f.targetRoot, 'unexpected.txt'), 'utf8')).toBe('foreign data');
+});
+
+test('preserves locked snapshots and unknown scratch files without preventing activation', async () => {
+  const f = fixture();
+  let transfer = '';
+  const unlink = fs.unlinkSync;
+  vi.spyOn(fs, 'unlinkSync').mockImplementation(filename => {
+    if (filename === path.join(transfer, 'snapshots', 'fresh.sqlite'))
+      throw Object.assign(new Error('Snapshot in use.'), { code: 'EBUSY' });
+    return unlink(filename);
+  });
+  const prepare = f.prepareTarget.getMockImplementation()!;
+  f.prepareTarget.mockImplementationOnce(async () => {
+    await prepare();
+    file(transfer, 'unknown.txt', 'foreign data');
+  });
+
+  await executeStorageRelocation({ ...f.options, onTemporaryDirectory: directory => { transfer = directory; } });
+
+  expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.targetRoot);
+  expect(fs.readFileSync(path.join(transfer, 'snapshots', 'fresh.sqlite'), 'utf8')).toBe('fresh native sanitized snapshot');
+  expect(fs.readFileSync(path.join(transfer, 'unknown.txt'), 'utf8')).toBe('foreign data');
+});
+
+test('moves JSON5 runtime configuration without changing values outside the projected paths', async () => {
+  const f = fixture();
+  const relative = 'openclaw/state/openclaw.json';
+  const worktree = path.join('openclaw', 'workspace');
+  file(f.bootstrapRoot, relative,
+    `{ worktreeRoot: ${JSON.stringify(path.join(f.bootstrapRoot, worktree))}, custom: [Infinity, NaN] }`);
+
+  await executeStorageRelocation(f.options);
+
+  expect(JSON5.parse(fs.readFileSync(path.join(f.targetRoot, relative), 'utf8'))).toEqual({
+    worktreeRoot: path.join(f.targetRoot, worktree), custom: [Infinity, NaN],
+  });
+  expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.targetRoot);
 });
 
 test('copies opaque host records and cold plugin SQLite without interpreting or changing source data', async () => {
@@ -342,15 +387,19 @@ test.each(['cleanShutdown', 'forcedShutdown'] as const)(
     expect(f.release).toHaveBeenCalledOnce();
     expect(f.abort).not.toHaveBeenCalled();
     const snapshots = f.createSource.mock.calls[0][0].snapshotDir;
-    expect(path.dirname(snapshots)).toBe(path.dirname(f.targetRoot));
-    expect(fs.existsSync(snapshots)).toBe(false);
+    const transfer = path.dirname(snapshots);
+    expect(path.dirname(transfer)).toBe(f.targetRoot);
+    expect(fs.existsSync(transfer)).toBe(false);
 });
 
 test('removes verified copies before marking the offline migration complete', async () => {
   const f = fixture();
   const cache = file(f.bootstrapRoot, 'Cache/cache-fixture', 'regenerable cache bytes');
-  const partitionCache = 'Partitions/justdo-browser/Cache/cache-fixture';
+  const partition = process.platform === 'win32' ? 'partitions/JUSTDO-BROWSER' : 'Partitions/justdo-browser';
+  const partitionCache = `${partition}/${process.platform === 'win32' ? 'cache' : 'Cache'}/cache-fixture`;
   file(f.bootstrapRoot, partitionCache, 'partition cache bytes');
+  const partitionCookies = `${partition}/Network/Cookies`;
+  file(f.bootstrapRoot, partitionCookies, 'persistent browser cookies');
   const compileCachePath = 'openclaw/state/.compile-cache/runtime-cache';
   file(f.bootstrapRoot, compileCachePath, 'compiled bytes');
   const skipped = [
@@ -370,8 +419,12 @@ test('removes verified copies before marking the offline migration complete', as
   const skills = path.join(f.bootstrapRoot, 'openclaw/state/plugin-skills');
   fs.mkdirSync(skills);
   fs.symlinkSync(path.dirname(outside), path.join(skills, 'example'), process.platform === 'win32' ? 'junction' : 'dir');
+  const credential = process.platform === 'win32' ? 'openclaw/state/K.json' : 'openclaw/state/model-provider-secrets.json';
+  if (process.platform === 'win32') file(f.bootstrapRoot, 'openclaw/state/k.json', 'ordinary file');
+  const credentialFile = file(f.bootstrapRoot, credential, '{"fixture":"local-test-only"}');
   file(f.bootstrapRoot, 'openclaw/state/openclaw.json', JSON.stringify({
     agents: { defaults: { cwd: path.dirname(protectedProject) } },
+    secrets: { providers: { fixture: { source: 'file', path: credentialFile, mode: 'json' } } },
   }));
   const wal = `${f.nativeFile}-wal`;
   f.assertHeld.mockImplementationOnce(async () => {
@@ -383,6 +436,7 @@ test('removes verified copies before marking the offline migration complete', as
     const copied = readRelocationCleanupReceipt(f.journal, 'copied');
     const paths = copied?.entries.map(entry => entry.relativePath);
     expect(paths).toContain('Cache/cache-fixture');
+    expect(paths).toContain(partitionCache);
     expect(paths).not.toContain('local-speech-models/project/output.md');
     expect(paths).not.toContain('openclaw/state/media/outgoing/originals/image.png');
   });
@@ -397,6 +451,11 @@ test('removes verified copies before marking the offline migration complete', as
   const onPhase = vi.fn((phase: StorageMaintenancePhase) => {
     if (phase === StorageMaintenancePhase.SwitchingLocation)
       expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.bootstrapRoot);
+    if (phase === StorageMaintenancePhase.CleaningSource) {
+      expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.targetRoot);
+      expect(f.release).toHaveBeenCalledOnce();
+      expect(fs.existsSync(f.nativeFile)).toBe(true);
+    }
   });
   await executeStorageRelocation({ ...f.options, onPhase });
 
@@ -405,16 +464,25 @@ test('removes verified copies before marking the offline migration complete', as
     StorageMaintenancePhase.CopyingData,
     StorageMaintenancePhase.PreparingDestination,
     StorageMaintenancePhase.SwitchingLocation,
+    StorageMaintenancePhase.CleaningSource,
   ]);
   for (const relative of skipped)
     expect(fs.existsSync(path.join(f.targetRoot, relative))).toBe(false);
   expect(fs.existsSync(path.join(f.targetRoot, 'Cache'))).toBe(false);
-  expect(fs.readFileSync(path.join(f.targetRoot, partitionCache), 'utf8')).toBe('partition cache bytes');
+  expect(fs.existsSync(path.join(f.targetRoot, partitionCache))).toBe(false);
+  expect(fs.readFileSync(path.join(f.targetRoot, partitionCookies), 'utf8')).toBe('persistent browser cookies');
   expect(fs.readFileSync(path.join(f.targetRoot, connection), 'utf8')).toBe('persistent connection settings');
   expect(fs.readFileSync(path.join(f.targetRoot, compileCachePath), 'utf8')).toBe('compiled bytes');
   expect(readRelocationJournal(f.bootstrapRoot)?.stage).toBe(RelocationStage.Activated);
   expect(f.options.getProtectedPaths).toHaveBeenCalledExactlyOnceWith(f.targetRoot);
+  expect(restrictCredentialDirectory).not.toHaveBeenCalledWith(f.targetRoot, expect.anything());
+  const targetCredential = path.join(f.targetRoot, credential);
+  expect(vi.mocked(restrictCredentialFile).mock.calls
+    .filter(([file]) => file.startsWith(path.join(f.targetRoot, 'openclaw') + path.sep))
+    .map(([file]) => file)).toEqual([targetCredential]);
+  expect(fs.readFileSync(targetCredential, 'utf8')).toBe('{"fixture":"local-test-only"}');
   expect(fs.existsSync(cache)).toBe(false);
+  expect(fs.existsSync(path.join(f.bootstrapRoot, partitionCache))).toBe(false);
   expect(fs.existsSync(path.join(f.bootstrapRoot, 'openclaw'))).toBe(false);
   expect(fs.existsSync(protectedProject)).toBe(true);
   expect(fs.readFileSync(downloaded, 'utf8')).toBe('saved download');
@@ -425,30 +493,66 @@ test('removes verified copies before marking the offline migration complete', as
   );
 });
 
-test('retries a locked old directory without copying again or changing the target revision', async () => {
+test('completes the move and retains the old directory when Windows denies deleting it', async () => {
   const f = fixture();
   const oldOpenClaw = path.join(f.bootstrapRoot, 'openclaw');
   const retired = path.join(f.bootstrapRoot, `.storage-retired-${f.journal.transactionId}`);
   const failure = Object.assign(new Error('Old directory is busy.'), { code: 'EBUSY', path: retired });
   const remove = fsp.rm;
-  const blocked = vi.spyOn(fsp, 'rm').mockImplementation((file, options) =>
+  vi.spyOn(fsp, 'rm').mockImplementation((file, options) =>
     file === retired ? Promise.reject(failure) : remove(file, options));
-  await expect(executeStorageRelocation(f.options)).rejects.toBe(failure);
-  expect(readRelocationJournal(f.bootstrapRoot)?.stage).toBe(RelocationStage.SourceRetired);
-  expect(fs.existsSync(oldOpenClaw)).toBe(false);
-  expect(fs.existsSync(retired)).toBe(true);
-  blocked.mockRestore();
-  const prepareTarget = vi.fn(async () => {});
-  await executeStorageRelocation({ ...f.options, prepareTarget });
+
+  await executeStorageRelocation(f.options);
+
   expect(readStorageLocator(f.bootstrapRoot)).toMatchObject({
     activeRoot: f.targetRoot,
     revision: 2,
   });
-  expect(readRelocationJournal(f.bootstrapRoot)?.stage).toBe(RelocationStage.Activated);
+  expect(readRelocationJournal(f.bootstrapRoot)).toMatchObject({
+    stage: RelocationStage.Activated, errorCode: RELOCATION_SOURCE_CLEANUP_RETAINED,
+  });
   expect(fs.existsSync(oldOpenClaw)).toBe(false);
-  expect(fs.existsSync(retired)).toBe(false);
+  expect(fs.readFileSync(path.join(retired, 'state/openclaw.json'), 'utf8')).toBe('{}');
+  expect(fs.readFileSync(path.join(f.targetRoot, f.nativeRelative), 'utf8')).toBe('fresh native sanitized snapshot');
   expect(f.createSource).toHaveBeenCalledOnce();
-  expect(prepareTarget).not.toHaveBeenCalled();
+});
+
+test('activates the target and automatically removes the original runtime folder without rescanning its files', async () => {
+  const f = fixture();
+  const relative = 'openclaw/state/agent-workspaces/main/note.md';
+  file(f.bootstrapRoot, relative, 'copied note');
+  const prepareTarget = f.prepareTarget.getMockImplementation()!;
+  f.prepareTarget.mockImplementationOnce(async () => {
+    await prepareTarget();
+    file(f.bootstrapRoot, relative, 'late edit in original folder');
+  });
+
+  await executeStorageRelocation(f.options);
+
+  expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.targetRoot);
+  expect(readRelocationJournal(f.bootstrapRoot)).toMatchObject({
+    stage: RelocationStage.Activated,
+  });
+  expect(fs.existsSync(path.join(f.bootstrapRoot, 'openclaw'))).toBe(false);
+  expect(fs.readFileSync(path.join(f.targetRoot, relative), 'utf8')).toBe('copied note');
+});
+
+test('preserves the old data and completes startup handoff when the source worker exited without a clean receipt', async () => {
+  const f = fixture();
+  const release = f.release.getMockImplementation()!;
+  f.release.mockImplementationOnce(async () => {
+    await release();
+    throw new Error('The release receipt was lost.');
+  });
+
+  await executeStorageRelocation(f.options);
+
+  expect(readStorageLocator(f.bootstrapRoot)?.activeRoot).toBe(f.targetRoot);
+  expect(readRelocationJournal(f.bootstrapRoot)).toMatchObject({
+    stage: RelocationStage.Activated, errorCode: RELOCATION_SOURCE_CLEANUP_RETAINED,
+  });
+  expect(fs.existsSync(f.nativeFile)).toBe(true);
+  expect(f.abort).not.toHaveBeenCalled();
 });
 
 test('keeps the committed target authoritative when source release fails after the locator replacement', async () => {
@@ -562,14 +666,16 @@ test('leaves the original location active after a failed copy and copies afresh 
   await expect(executeStorageRelocation(f.options)).rejects.toMatchObject({ code: 'target-not-empty' });
   expect(f.createSource).toHaveBeenCalledOnce();
 
-  removeRelocationJournal(f.bootstrapRoot, f.journal.transactionId);
+  cancelRelocation(f.bootstrapRoot, f.journal.transactionId);
   const targetRoot = path.join(f.root, 'new-target');
   const targetRootId = randomUUID();
   const transactionId = randomUUID();
   fs.mkdirSync(targetRoot);
   writeStorageRootIdentity(targetRoot, { version: 1, profileId: f.journal.profileId, rootId: targetRootId });
+  const next = { ...f.journal, targetRoot, targetRootId, transactionId };
+  writeRelocationJournal(f.bootstrapRoot, { ...next, stage: RelocationStage.Requested, cleanShutdown: undefined });
   writeRelocationJournal(f.bootstrapRoot, {
-    ...f.journal, targetRoot, targetRootId, transactionId,
+    ...next,
     cleanShutdown: { ...f.journal.cleanShutdown!, transactionId },
   });
   fs.writeFileSync(original, 'second attempt');

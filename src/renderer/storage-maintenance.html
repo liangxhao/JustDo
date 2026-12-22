@@ -33,6 +33,13 @@
           <dt id="failure-label"></dt><dd id="failure-path"></dd>
         </div>
       </dl>
+      <div class="maintenance-transfer" id="transfer-section" hidden>
+        <ol class="maintenance-steps" id="transfer"></ol>
+        <div class="maintenance-copy" id="copy-details" hidden>
+          <progress id="copy-progress" aria-describedby="copy-counts"></progress>
+          <p id="copy-counts"></p>
+        </div>
+      </div>
       <section class="maintenance-error" id="error-card" hidden>
         <h2 id="error-label"></h2>
         <p id="error" role="alert"></p>
@@ -42,7 +49,7 @@
           <p id="blocking-guidance" role="status"></p>
         </section>
       </section>
-      <ol class="maintenance-steps" id="transfer" hidden></ol>
+      <p class="maintenance-error" id="action-error" role="alert" hidden></p>
       <footer class="maintenance-actions" id="actions" hidden>
         <button id="cancel" type="button" hidden></button>
         <button id="retry" type="button" hidden></button>

@@ -1,4 +1,5 @@
-import { NATIVE_RELOCATION_FAILURE_DETAILS } from './relocationNativeFailure';
+import { StartupCompatibilityErrorCode } from '../../shared/app/startup/versionPolicy';
+import { NATIVE_RELOCATION_FAILURE_DETAILS, nativeRelocationSourceCodes } from './relocationNativeFailure';
 import { NATIVE_RELOCATION_PLUGINS } from './relocationNativePlugins';
 
 /** Runs only in the admitted bundled Node; native owners retain all SQL and lease authority. */
@@ -47,24 +48,37 @@ const native = async (role, symbol) => {
 };
 ${NATIVE_RELOCATION_PLUGINS}
 ${NATIVE_RELOCATION_FAILURE_DETAILS}
+const sourceFailureCodes = new Set(${JSON.stringify(nativeRelocationSourceCodes)});
+const requireSource = (condition, code, cause, path) => {
+  if (!condition) throw Object.assign(new Error('Source migration check failed.', { cause }), { code, path });
+};
+const emptyNativeList = value => value == null || (Array.isArray(value) && value.length === 0);
 const relativeOwned = filename => {
   const relative = path.relative(profileRoot, path.resolve(filename));
-  assert.ok(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative),
-    'Relocation refuses databases outside the profile.');
+  requireSource(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative),
+    'native-source-external');
   return relative;
 };
 let closeAgents;
 let closeState;
 let failure;
+const readConfig = () => {
+  try { return fs.readFileSync(configPath); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  }
+};
 try {
-  const configBytes = fs.existsSync(configPath) ? fs.readFileSync(configPath) : undefined;
-  const cfg = configBytes
-    ? createRequire(path.join(identity.runtimeRoot, 'package.json'))('json5').parse(configBytes.toString('utf8'))
-    : {};
+  const configBytes = readConfig();
+  let cfg = {};
+  if (configBytes) {
+    try { cfg = createRequire(path.join(identity.runtimeRoot, 'package.json'))('json5').parse(configBytes.toString('utf8')); }
+    catch (error) { requireSource(false, 'native-source-config', error); }
+  }
   const assertConfig = () => {
-    current();
-    assert.equal(fs.existsSync(configPath), configBytes !== undefined, 'Native configuration changed.');
-    if (configBytes) assert.ok(fs.readFileSync(configPath).equals(configBytes), 'Native configuration changed.');
+    const actual = readConfig();
+    requireSource(configBytes ? actual?.equals(configBytes) : actual === undefined, 'native-source-changed');
   };
   closeAgents = await native('agentLifecycle', 'closeOpenClawAgentDatabasesAsync');
   closeState = await native('stateLifecycle', 'closeOpenClawStateDatabaseAsync');
@@ -73,15 +87,16 @@ try {
   await readScope(async () => lock({ env: process.env, operation: 'data directory relocation', run: async authority => {
     const preflight = await native('preflight', 'prepareDoctorDatabasePreflight');
     const report = await preflight({ cfg, preserveSourceArtifacts: true });
-    for (const field of ['incompatible', 'indeterminate', 'agentRefusals', 'deferredSchemaPublications', 'pendingMigrations'])
-      assert.deepEqual(report[field] ?? [], [], 'Source native schemas must already be ready.');
     const discovery = report.agentDatabaseMigrationDiscovery?.discovery;
-    assert.deepEqual(discovery?.failures ?? [], [], 'Source native inventory is incomplete.');
-    assert.deepEqual(discovery?.unverifiedTargets ?? [], [], 'Source native inventory has an unknown owner.');
+    // Use the native report to identify owned sources. Target preparation decides readiness.
+    requireSource([
+      report.indeterminate, report.agentRefusals, discovery?.failures, discovery?.unverifiedTargets,
+    ].every(emptyNativeList), 'native-source-inventory', undefined,
+      report.indeterminate?.[0]?.path ?? report.agentRefusals?.[0]?.paths?.[0] ?? discovery?.unverifiedTargets?.[0]?.path);
     const statePath = (await native('paths', 'resolveOpenClawStateSqlitePath'))(process.env);
     const credentialsPath = (await native('clientCredentialPaths', 'resolveClientCredentialStorePath'))(process.env);
     const quarantinePath = (await native('storagePaths', 'resolveQuarantineStorePath'))(process.env);
-    assert.ok(fs.existsSync(statePath) || !(discovery?.targets ?? []).length, 'Agent history exists without native shared state.');
+    requireSource(fs.existsSync(statePath) || !discovery?.targets?.length, 'native-source-inventory');
     const readIdentity = await native('clientCredentialIdentity', 'readClientCredentialFileIdentity');
     const credentialFile = readIdentity(credentialsPath);
     const sourceSharedFile = credentialFile ? readIdentity(statePath) : null;
@@ -97,17 +112,18 @@ try {
       const real = fs.realpathSync.native(file);
       relativeOwned(real);
       const stat = fs.lstatSync(file, { bigint: true });
-      assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n, 'Native database must be an owned regular file.');
+      requireSource(stat.isFile() && stat.nlink === 1n, 'native-source-inventory', undefined, file);
       return { file, real, dev: stat.dev, ino: stat.ino };
     });
     const assertSources = () => {
       current(); authority.assertCurrent(); assertConfig();
-      assert.deepEqual(credentialGeneration(), capturedCredentialGeneration,
-        'Native client credentials changed during relocation.');
+      const generation = credentialGeneration();
+      requireSource(generation?.[0] === capturedCredentialGeneration?.[0] &&
+        generation?.[1] === capturedCredentialGeneration?.[1], 'native-source-changed');
       for (const row of identities) {
         const stat = fs.lstatSync(row.file, { bigint: true });
-        assert.ok(stat.isFile() && stat.nlink === 1n && stat.dev === row.dev && stat.ino === row.ino &&
-          fs.realpathSync.native(row.file) === row.real, 'Native source identity changed.');
+        requireSource(stat.isFile() && stat.nlink === 1n && stat.dev === row.dev && stat.ino === row.ino &&
+          fs.realpathSync.native(row.file) === row.real, 'native-source-changed', undefined, row.file);
       }
     };
     const protect = async maintenance => {
@@ -117,8 +133,8 @@ try {
       const sanitizer = await native('sanitizer', 'sanitizeOpenClawStateLeaseRows');
       const replacements = {};
       const excluded = [];
+      assertHeld();
       for (const [index, file] of files.entries()) {
-        assertHeld();
         const target = path.join(snapshotDir, String(index) + '.sqlite');
         const saved = await snapshot({ sourcePath: file, targetPath: target, preserveRowIds: true,
           ...(file === credentialsPath ? {} : { transform: sanitizer }), beforePublish: assertHeld });
@@ -159,7 +175,6 @@ try {
       const lease = await native('lease', 'withAgentDatabaseMaintenanceLease');
       await lease({ env: process.env, schemaPolicy: 'existing', processBound: true }, protect);
     } else await protect();
-    assertSources();
   }}), { signal: cancelled.signal, deadlineOwnedByCaller: true });
 } catch (error) { failure = error; }
 finally {
@@ -169,7 +184,12 @@ finally {
   }
 }
 if (failure || !releasing || cancelled.signal.aborted) {
-  send({ type: 'failure', ...relocationNativeFailureDetails(failure, [profileRoot, snapshotDir]) });
+  const unsupported = failure?.code === 'gateway.maintenance_required' && failure.kind === 'newer-schema';
+  const code = unsupported ? ${JSON.stringify(StartupCompatibilityErrorCode.NativeSchemaUnsupported)}
+    : sourceFailureCodes.has(failure?.code) ? failure.code : undefined;
+  const file = unsupported ? failure.incompatibleDatabases?.[0]?.path
+    : code === 'native-source-config' ? configPath : failure?.path;
+  send({ type: 'failure', ...relocationNativeFailureDetails(failure, [profileRoot, snapshotDir], code, file) });
   process.exitCode = 1;
 } else send({ type: 'released' });
 if (process.connected) process.disconnect();

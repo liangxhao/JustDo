@@ -265,9 +265,14 @@ function isJournal(value: unknown): value is RelocationJournal {
 }
 
 export function pathsOverlap(left: string, right: string): boolean {
-  const a = process.platform === 'win32' ? path.resolve(left).toLowerCase() : path.resolve(left);
-  const b = process.platform === 'win32' ? path.resolve(right).toLowerCase() : path.resolve(right);
-  return a === b || a.startsWith(`${b}${path.sep}`) || b.startsWith(`${a}${path.sep}`);
+  const overlap = (a: string, b: string) => a === b || a.startsWith(`${b}${path.sep}`) || b.startsWith(`${a}${path.sep}`);
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  if (overlap(a, b)) return true;
+  if (process.platform !== 'win32' || !overlap(a.toLowerCase(), b.toLowerCase())) return false;
+  // Distinct Windows paths can fold to the same JavaScript string.
+  try { return overlap(fs.realpathSync.native(a), fs.realpathSync.native(b)); }
+  catch { return true; }
 }
 
 function readControl<T>(
@@ -318,17 +323,22 @@ function readControl<T>(
 }
 
 /** The caller owns cross-process exclusion. Flush file bytes before atomic replacement. */
-function writeControl<T>(file: string, value: T, valid: (value: unknown) => value is T): void {
+function writeControl<T>(
+  file: string,
+  value: T,
+  valid: (value: unknown) => value is T,
+  access: 'directory' | 'file' | 'inherit' = 'directory',
+): void {
   if (!valid(value)) throw unavailable();
   const serialized = `${JSON.stringify(value)}\n`;
   if (Buffer.byteLength(serialized, 'utf8') > MAX_CONTROL_BYTES) throw unavailable();
   const directory = assertCanonicalDirectory(path.dirname(file));
-  restrictCredentialDirectory(directory, STORAGE_RELOCATION_ACCESS_OPTIONS);
+  if (access === 'directory') restrictCredentialDirectory(directory, STORAGE_RELOCATION_ACCESS_OPTIONS);
   const temporary = path.join(directory, `.storage-control-${randomUUID()}.tmp`);
   let fd: number | undefined;
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
-    restrictCredentialFile(temporary, STORAGE_RELOCATION_ACCESS_OPTIONS);
+    if (access !== 'inherit') restrictCredentialFile(temporary, STORAGE_RELOCATION_ACCESS_OPTIONS);
     fs.writeFileSync(fd, serialized, 'utf8');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
@@ -381,11 +391,14 @@ export function readStorageRootIdentity(root: string): StorageRootIdentity | nul
   return readControl(root, StorageRelocationFile.RootIdentity, isRootIdentity);
 }
 
-export function writeStorageRootIdentity(root: string, value: StorageRootIdentity): void {
+export function writeStorageRootIdentity(
+  root: string, value: StorageRootIdentity, access: 'file' | 'inherit' = 'file',
+): void {
   const current = readStorageRootIdentity(root);
   if (current && (current.rootId !== value.rootId || current.profileId !== value.profileId))
     throw unavailable();
-  writeControl(path.join(root, StorageRelocationFile.RootIdentity), value, isRootIdentity);
+  // The marker contains IDs only and relies on the protected locator for authority.
+  writeControl(path.join(root, StorageRelocationFile.RootIdentity), value, isRootIdentity, access);
 }
 
 export function readStorageDirectoryIdentity(root: string): string {
@@ -465,9 +478,18 @@ export function isCurrentRelocationSource(locator: StorageLocator | null, journa
     locator.revision === journal.sourceRevision;
 }
 
+export function isCurrentRelocationTarget(locator: StorageLocator | null, journal: RelocationJournal): boolean {
+  return locator?.profileId === journal.profileId &&
+    locator.activeRoot === journal.targetRoot &&
+    locator.activeRootId === journal.targetRootId &&
+    locator.revision === journal.sourceRevision + 1;
+}
+
 export function isTerminalRelocationStage(stage: RelocationStage): boolean {
   return stage === RelocationStage.Activated || stage === RelocationStage.Cancelled;
 }
+
+export const RELOCATION_SOURCE_CLEANUP_RETAINED = 'source-cleanup-retained';
 
 export function writeRelocationJournal(bootstrapRoot: string, value: RelocationJournal): void {
   if (pathsOverlap(value.targetRoot, bootstrapRoot)) throw unavailable();
@@ -489,22 +511,24 @@ export function writeRelocationJournal(bootstrapRoot: string, value: RelocationJ
     throw unavailable();
   const locator = readStorageLocator(bootstrapRoot);
   if (!locator || locator.profileId !== value.profileId) throw unavailable();
-  const targetIsCurrent =
-    locator.activeRoot === value.targetRoot &&
-    locator.activeRootId === value.targetRootId &&
-    locator.revision === value.sourceRevision + 1;
-  if ((!targetIsCurrent || replacesTerminal) && !isCurrentRelocationSource(locator, value))
+  const targetIsCurrent = isCurrentRelocationTarget(locator, value);
+  if (value.stage === RelocationStage.Activated
+    ? !targetIsCurrent
+    : (!targetIsCurrent || replacesTerminal) && !isCurrentRelocationSource(locator, value))
     throw unavailable();
   const directory = journalDirectory(bootstrapRoot);
   if (!fs.lstatSync(directory, { throwIfNoEntry: false })) fs.mkdirSync(directory, { mode: 0o700 });
   writeControl(path.join(directory, StorageRelocationFile.Journal), value, isJournal);
 }
 
-export function removeRelocationJournal(bootstrapRoot: string, transactionId: string): void {
+export function cancelRelocation(bootstrapRoot: string, transactionId: string): void {
   const current = readRelocationJournal(bootstrapRoot);
   if (!current || current.transactionId !== transactionId ||
       !isCurrentRelocationSource(readStorageLocator(bootstrapRoot), current))
     throw unavailable();
-  const directory = assertCanonicalDirectory(journalDirectory(bootstrapRoot));
-  fs.unlinkSync(path.join(directory, StorageRelocationFile.Journal));
+  writeRelocationJournal(bootstrapRoot, {
+    ...current,
+    stage: RelocationStage.Cancelled,
+    updatedAt: Math.max(Date.now(), current.updatedAt),
+  });
 }
