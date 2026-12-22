@@ -1,5 +1,5 @@
 import { WebLaunchSendMode } from '../../contracts/webLaunch.ts';
-import { t } from './options-i18n.js';
+import { setOptionsText, t } from './options-i18n.js';
 
 export const WebLaunchOptionsMessage = {
   List: 'web-launch:sites:list',
@@ -35,32 +35,45 @@ export function createWebLaunchOptions({
   let loaded = false;
   const make = (tag, text, parent = root) => {
     const node = document.createElement(tag);
-    if (text) node.textContent = t(text);
+    if (text) setOptionsText(node, text);
     parent.append(node);
     return node;
   };
-  make('h2', 'webLaunchSitesTitle');
+  const heading = make('div');
+  heading.className = 'panel-heading';
+  make('h2', 'webLaunchTitle', heading).id = 'websiteTitle';
   make('p', 'webLaunchSitesHint').className = 'muted';
   const modeRow = make('div');
-  modeRow.className = 'web-launch-send-mode';
-  const modeLabel = make('label', 'webLaunchSendMode', modeRow);
+  modeRow.className = 'settings-row';
+  const modeDescription = make('div', null, modeRow);
+  modeDescription.className = 'row-label';
+  const modeLabel = make('label', 'webLaunchSendMode', modeDescription);
   modeLabel.htmlFor = 'webLaunchSendMode';
   const modeSelect = make('select', null, modeRow);
   modeSelect.id = modeLabel.htmlFor;
   for (const [value, label] of Object.entries(SEND_MODE_LABELS)) {
     make('option', label, modeSelect).value = value;
   }
-  const refreshButton = make('button', 'webLaunchRefresh');
+  const list = make('div');
+  list.className = 'web-launch-list';
+  const listHeading = make('div', null, list);
+  listHeading.className = 'panel-heading';
+  make('h3', 'webLaunchSitesTitle', listHeading);
+  const refreshButton = make('button', 'webLaunchRefresh', listHeading);
   refreshButton.type = 'button';
   refreshButton.addEventListener('click', () => {
     if (!busy) void refresh();
   });
-  const feedback = make('p');
+  const sites = make('div', null, list);
+  sites.className = 'web-launch-sites';
+  sites.hidden = true;
+  const observations = make('div', null, list);
+  observations.className = 'web-launch-observations';
+  const feedback = make('p', null, list);
+  feedback.className = 'feedback';
   feedback.setAttribute('role', 'status');
-  const sites = make('div');
-  const observations = make('div');
   const setFeedback = (key, error = false) => {
-    feedback.textContent = t(key);
+    setOptionsText(feedback, key);
     feedback.dataset.error = String(error);
   };
   const request = async (type, params = {}) => {
@@ -146,8 +159,8 @@ export function createWebLaunchOptions({
       if (!policy.allowSend || !policy.allowResult)
         make('p', 'webLaunchReconnect', row).className = 'muted';
     }
-    if (!policies.some(policy => policy.enabled))
-      make('p', 'webLaunchNoSites', sites).className = 'muted';
+    if (!sites.childElementCount) make('p', 'webLaunchNoSites', sites).className = 'web-launch-empty muted';
+    sites.hidden = false;
   }
   function renderObservations(items) {
     observations.replaceChildren();
@@ -159,8 +172,11 @@ export function createWebLaunchOptions({
       const row = make('div', null, observations);
       row.className = 'web-launch-site';
       const source = make('p', null, row);
-      source.textContent = item.origin || t('webLaunchUnknownSource');
-      const abandon = make('button', 'webLaunchAbandon', row);
+      if (item.origin) source.textContent = item.origin;
+      else setOptionsText(source, 'webLaunchUnknownSource');
+      const actions = make('div', null, row);
+      actions.className = 'actions';
+      const abandon = make('button', 'webLaunchAbandon', actions);
       abandon.type = 'button';
       abandon.addEventListener('click', () => {
         if (confirm(t('webLaunchAbandonConfirm')))

@@ -23,10 +23,10 @@ export const chromeTranslations = {
     chromeExtensionRevealFailed: '无法找到或打开随应用提供的 Chrome 扩展',
     chromeExtensionStepPairTitle: '自动配对',
     chromeExtensionStepPairDescription:
-      '保持桌面应用与 Chrome 运行，扩展会自动配对。\n在扩展 Tab Access 中选择共享范围。',
+      '保持桌面应用与 Chrome 运行，扩展会自动配对。\n在扩展的「连接与权限」中选择标签页访问范围。',
     chromeExtensionManualPairTitle: '手动配对（备用）',
     chromeExtensionManualPairDescription:
-      '自动配对不可用时，点击“复制配对信息”。\n在扩展 Settings → Manual connection 中粘贴，再点击 Pair manually。',
+      '自动配对不可用时，点击「复制配对信息」。\n在扩展设置 → 连接与权限 → 手动配对中粘贴，再点击「连接」。',
     chromeExtensionToolbarExtensions: '“扩展程序”',
     chromeExtensionCopyPairing: '复制配对信息',
     chromeExtensionPairingCopied: '已复制，请粘贴到扩展中',
@@ -62,10 +62,10 @@ export const chromeTranslations = {
     chromeExtensionRevealFailed: 'Unable to find or open the bundled Chrome extension',
     chromeExtensionStepPairTitle: 'Automatic pairing',
     chromeExtensionStepPairDescription:
-      'Keep the desktop app and Chrome running for automatic pairing.\nChoose which tabs to share under Tab Access in extension settings.',
+      'Keep the desktop app and Chrome running for automatic pairing.\nIn extension settings, choose Tab access under Connection & access.',
     chromeExtensionManualPairTitle: 'Manual pairing (fallback)',
     chromeExtensionManualPairDescription:
-      'If automatic pairing is unavailable, select Copy pairing information.\nPaste it under Settings → Manual connection in the extension, then select Pair manually.',
+      'If automatic pairing is unavailable, select Copy pairing information.\nIn extension settings, open Connection & access → Manual pairing, paste it, and select Pair manually.',
     chromeExtensionToolbarExtensions: '“Extensions”',
     chromeExtensionCopyPairing: 'Copy pairing information',
     chromeExtensionPairingCopied: 'Copied; paste it into the extension',

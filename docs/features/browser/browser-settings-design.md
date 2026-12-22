@@ -568,7 +568,7 @@ Chrome 专属桌面操作通过 `window.electron.chrome` 调用，使用独立�
 与 relay 的 Tab 授权分别管理。具体用户行为见[侧栏模型、权限与附件](../../plugins/chrome-extensions/chrome-assistant/side-panel.md#5-模型权限与附件)，
 字段和输入限制以[通用规范](../../app-server-api/external-clients.md#turnstart)为准。
 
-Automatic connection 点击后立即显示连接进度，失败提示允许重试。扩展设置页轮询原生控制器状态，自动配对重试由原生 watchdog 负责。Main 合并进行中的配对请求，完成或失败即释放，并按当前运行时配置检查是否允许 relay。
+在扩展设置的「连接与权限」点击「连接本机」后立即显示连接进度，失败提示允许重试。扩展设置页轮询原生控制器状态，自动配对重试由原生 watchdog 负责。Main 合并进行中的配对请求，完成或失败即释放，并按当前运行时配置检查是否允许 relay。
 
 单次 app-server 配对等待上限为 30 秒。开发时首次冷启动准备可能更长，此时扩展显示失败并由 watchdog 重试，后续请求复用 Main 尚未完成的准备任务；不承诺首次冷连接在 30 秒内完成。
 
@@ -582,11 +582,11 @@ OpenClaw 运行时准备阶段从锁定包生成 `dist/chrome/relay/pair.mjs`，
 
 ### 扩展设置页
 
-扩展设置页由应用自己的 conversation-overlay/options.html、options.css、options.js 和文案字典维护，组装时覆盖上游设置页，不修改 pristine 基线。页面按用户要求固定使用英文，不随浏览器语言切换；四块标题为 Automatic connection、Manual connection、Tab Access、Background color，操作尽量沿用 Use local、Pair manually、Disconnect 等原有用词。自动和手动操作使用同一原生连接，两处 Disconnect 均调用原生 unpair，断开并停用自动重连。
+扩展设置页由应用自己的 conversation-overlay/options.html、options.css、options.js 和文案字典维护，组装时覆盖上游设置页，不修改 pristine 基线。页面分为「连接与权限」「网站授权」「外观」，默认简体中文。页首可切换 English，选项由扩展本地保存。切换语言立即更新界面，配对输入和进行中的操作继续保留。自动和手动配对共用同一原生连接，「断开连接」调用原生 unpair 并停用自动重连。
 
 保留原生旧任务保护、连接状态轮询和标签授权语义；配对内容仅在成功后清空，失败时保留输入，界面不显示原始诊断命令或凭据。
 
-桌面“设置 → 浏览器”的扩展配对说明优先引导保持桌面应用与 Chrome 运行，等待扩展自动发现并完成配对，再选择 Tab Access。原生后台在安装、Chrome 启动及 worker 加载时尝试自动配对，watchdog 负责后续重试；Use local 仅用于自动连接已停用时重新启用或主动重试。展开「Chrome 扩展连接」可查看自动配对说明，复制配对信息与 Manual connection → Pair manually 放在默认收起的备用说明中。只有扩展连接测试成功才显示「扩展已连接」，复制配对信息不会改变测试结果。
+桌面「设置 → 浏览器」的扩展配对说明优先引导保持桌面应用与 Chrome 运行，等待扩展自动发现并完成配对，再在扩展中选择「标签页访问范围」。原生后台在安装、Chrome 启动及 worker 加载时尝试自动配对，watchdog 负责后续重试。「连接本机」用于重新启用自动连接或主动重试。自动配对不可用时，在桌面复制配对信息，再到扩展「连接与权限 → 手动配对」粘贴并连接。只有扩展连接测试成功才显示「扩展已连接」，复制配对信息不会改变测试结果。
 
 构建从 resources/icons/png 的应用图标复制 16、32、48、128 像素版本，覆盖生成产物中的上游图标；品牌文字继续由 package.json.productName 注入。背景颜色使用已有持久化偏好，同时应用到设置页和已打开的对话侧栏。源布局、基线校验和、生成文件一致性与回归测试共同防止升级丢失界面定制。
 

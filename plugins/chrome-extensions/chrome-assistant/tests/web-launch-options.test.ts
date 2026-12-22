@@ -61,17 +61,17 @@ async function mount(initial: (typeof site)[] = [], initialMode?: string) {
 describe('website launch options', () => {
   it('offers one global selector and saves with no connected websites', async () => {
     const { permission, sendMessage } = await mount();
-    expect(document.body.textContent).toContain('Click the conversation button on a website');
-    expect(document.body.textContent).toContain('No connected websites.');
+    expect(document.body.textContent).toContain('管理从业务网页发起对话时授予的访问权限');
+    expect(document.body.textContent).toContain('暂无已连接的网站');
     expect(document.querySelector('input[type="url"]')).toBeNull();
     expect(document.querySelectorAll('input')).toHaveLength(0);
     expect(permission).not.toHaveBeenCalled();
     const mode = document.querySelector<HTMLSelectElement>('#webLaunchSendMode')!;
-    expect(mode.labels?.[0].textContent).toBe('Website message sending mode');
+    expect(mode.labels?.[0].textContent).toBe('网页消息发送方式');
     expect([...mode.options].map(option => option.textContent)).toEqual([
-      'Follow website (default)',
-      'Send directly',
-      'Open as draft',
+      '跟随网页（默认）',
+      '直接发送',
+      '先填入草稿',
     ]);
     expect(mode.value).toBe('website');
     expect(mode.disabled).toBe(false);
@@ -109,12 +109,12 @@ describe('website launch options', () => {
     ]);
     expect(rows[0].querySelector('p')).toBeNull();
     expect(rows[1].textContent).toContain(
-      'Click the website’s conversation button to confirm access again.',
+      '再次点击该网站的对话按钮时，扩展会请你确认新的访问权限。',
     );
     for (const row of rows) {
       expect(row.querySelector('input, select')).toBeNull();
       expect([...row.querySelectorAll('button')].map(button => button.textContent)).toEqual([
-        'Revoke website access',
+        '撤销授权',
       ]);
     }
     expect(sendMessage.mock.calls.some(([value]) => value.type === Message.Save)).toBe(false);
@@ -125,7 +125,7 @@ describe('website launch options', () => {
     const { sendMessage, removePermission } = await mount([
       { ...site, allowSend: true, allowResult: true },
     ]);
-    button('Revoke website access').click();
+    button('撤销授权').click();
     await vi.waitFor(() =>
       expect(sendMessage).toHaveBeenCalledWith({
         type: Message.Save,
@@ -155,7 +155,7 @@ describe('website launch options', () => {
         : { ok: true, sitesRevision: 7, policies: [] },
     );
     await view.refresh();
-    button('Unlink and stop observing').click();
+    button('解除关联并放弃观察').click();
     await vi.waitFor(() =>
       expect(sendMessage).toHaveBeenCalledWith({
         type: Message.Abandon,
@@ -174,21 +174,21 @@ describe('website launch options', () => {
         ? { ok: false, code: 'POLICY_CONFLICT', error: 'secret=private' }
         : { ok: true, sitesRevision: 8, policies: [site] },
     );
-    button('Revoke website access').click();
+    button('撤销授权').click();
     await vi.waitFor(() =>
-      expect(document.body.textContent).toContain('Settings changed while you were editing'),
+      expect(document.body.textContent).toContain('编辑期间设置已改变'),
     );
     expect(sendMessage.mock.calls.filter(([value]) => value.type === Message.Save)).toHaveLength(1);
     expect(document.body.textContent).not.toContain('private');
-    expect(document.body.textContent).not.toContain('Website permissions saved.');
+    expect(document.body.textContent).not.toContain('网站权限已保存。');
   });
 
   it('disables stale site controls while the desktop application is unavailable', async () => {
     const { view, sendMessage } = await mount([site]);
     sendMessage.mockResolvedValue({ ok: false, code: 'APP_NOT_RUNNING' });
     await view.refresh();
-    expect(button('Revoke website access').disabled).toBe(true);
+    expect(button('撤销授权').disabled).toBe(true);
     expect(document.querySelector<HTMLSelectElement>('#webLaunchSendMode')?.disabled).toBe(true);
-    expect(document.body.textContent).toContain('Check that the desktop application is running');
+    expect(document.body.textContent).toContain('请检查桌面应用是否已启动');
   });
 });

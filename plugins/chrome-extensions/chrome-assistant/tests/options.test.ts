@@ -17,9 +17,12 @@ type Status = {
 };
 let status: Status;
 let sendMessage: ReturnType<typeof vi.fn>;
+let getPreference: ReturnType<typeof vi.fn>;
+let setPreference: ReturnType<typeof vi.fn>;
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
 const textarea = () => document.getElementById('pairingString') as HTMLTextAreaElement;
 const accessMode = () => document.getElementById('accessMode') as HTMLSelectElement;
+const language = () => document.getElementById('settingsLanguage') as HTMLSelectElement;
 
 async function load() {
   await import('../conversation-overlay/options.js');
@@ -49,7 +52,12 @@ describe('product browser settings', () => {
       }
       return { ok: true };
     });
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    getPreference = vi.fn(async () => ({}));
+    setPreference = vi.fn(async () => {});
+    vi.stubGlobal('chrome', {
+      runtime: { sendMessage },
+      storage: { local: { get: getPreference, set: setPreference } },
+    });
   });
   afterEach(() => {
     window.dispatchEvent(new Event('pagehide'));
@@ -58,18 +66,74 @@ describe('product browser settings', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps the original English vocabulary even when Chrome uses Chinese', async () => {
-    vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
+  it('defaults to Chinese even when Chrome is set to English', async () => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-US');
 
     await load();
 
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(language().value).toBe('zh');
+    expect(document.getElementById('connectionTitle')?.textContent).toBe('浏览器自动化');
+    expect(document.getElementById('connectionStatus')?.textContent).toBe('已连接');
+    expect(document.getElementById('manualTitle')?.textContent).toBe('手动配对');
+    expect((document.getElementById('manualConnection') as HTMLDetailsElement).open).toBe(false);
+    expect(textarea().placeholder).toBe('粘贴配对信息');
+  });
+
+  it('switches every category in place and saves the selected language', async () => {
+    await load();
+    await import('../conversation-overlay/modules/appearance-settings.js');
+    (document.getElementById('manualConnection') as HTMLDetailsElement).open = true;
+    textarea().value = 'unsubmitted-pairing';
+    const requestCount = sendMessage.mock.calls.length;
+    language().value = 'en';
+    language().dispatchEvent(new Event('change'));
+
     expect(document.documentElement.lang).toBe('en');
-    expect(document.getElementById('automaticTitle')?.textContent).toBe('Automatic connection');
-    expect(document.getElementById('manualTitle')?.textContent).toBe('Manual connection');
-    expect(button('useLocal').textContent).toBe('Use local __PRODUCT_NAME__');
-    expect(button('pair').textContent).toBe('Pair manually');
+    expect(document.getElementById('connectionStatus')?.textContent).toBe('Connected');
+    expect(textarea().value).toBe('unsubmitted-pairing');
     expect(textarea().placeholder).toBe('Paste the pairing string');
-    expect(document.body.textContent).not.toMatch(/[\u3400-\u9fff]/);
+    expect((document.getElementById('manualConnection') as HTMLDetailsElement).open).toBe(true);
+    expect(sendMessage.mock.calls).toHaveLength(requestCount);
+    await vi.waitFor(() => expect(setPreference).toHaveBeenCalledWith({ optionsLanguage: 'en' }));
+
+    const website = document.querySelector<HTMLButtonElement>('button[aria-controls="webLaunchSites"]')!;
+    website.click();
+    expect(website.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('connectionSettings')?.hidden).toBe(true);
+    expect(document.getElementById('webLaunchSites')?.hidden).toBe(false);
+    expect(document.getElementById('webLaunchSites')?.textContent).toContain('Website message sending mode');
+    expect(document.getElementById('webLaunchSites')?.textContent).toContain('No connected websites.');
+
+    document.querySelector<HTMLButtonElement>('button[aria-controls="appearance"]')!.click();
+    expect(document.getElementById('webLaunchSites')?.hidden).toBe(true);
+    expect(document.getElementById('appearance')?.hidden).toBe(false);
+    expect(document.querySelector('#chatTheme option')?.textContent).toBe('Dark');
+    language().value = 'zh';
+    language().dispatchEvent(new Event('change'));
+    expect(document.querySelector('#chatTheme option')?.textContent).toBe('深色');
+    await vi.waitFor(() => expect(setPreference).toHaveBeenLastCalledWith({ optionsLanguage: 'zh' }));
+  });
+
+  it('restores the saved English preference when the settings page opens', async () => {
+    getPreference.mockResolvedValue({ optionsLanguage: 'en' });
+    await load();
+    expect(document.documentElement.lang).toBe('en');
+    expect(language().value).toBe('en');
+    expect(document.getElementById('manualTitle')?.textContent).toBe('Manual pairing');
+    expect(setPreference).not.toHaveBeenCalled();
+  });
+
+  it('keeps a language change made while the saved preference is still loading', async () => {
+    let finish!: (value: Record<string, string>) => void;
+    getPreference.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await load();
+    language().value = 'en';
+    language().dispatchEvent(new Event('change'));
+    finish({ optionsLanguage: 'zh' });
+    await vi.waitFor(() => expect(setPreference).toHaveBeenCalledWith({ optionsLanguage: 'en' }));
+    expect(language().value).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
   });
 
   it('shows the extension and bundled desktop versions even when status cannot be read', async () => {
@@ -82,9 +146,9 @@ describe('product browser settings', () => {
 
     await import('../conversation-overlay/options.js');
 
-    await vi.waitFor(() => expect(document.getElementById('connectionStatus')?.textContent).toContain('Could not read'));
+    await vi.waitFor(() => expect(document.getElementById('connectionStatus')?.textContent).toContain('无法读取连接状态'));
     expect(document.getElementById('connectionVersions')?.textContent).toBe(
-      'Chrome extension 2.4.1 · Bundled with desktop version v2026.11.23',
+      '扩展 2.4.1 · 配套桌面端 v2026.11.23',
     );
   });
 
@@ -105,9 +169,9 @@ describe('product browser settings', () => {
   });
 
   it.each([
-    ['paired', 'Pairing saved.'],
-    ['manual_required', 'Manual setup required'],
-    ['retrying', 'Unable to connect. Check that the desktop app is running and try again.'],
+    ['paired', '配对信息已保存。'],
+    ['manual_required', '自动连接暂不可用，请使用手动配对。'],
+    ['retrying', '无法连接本机应用。请确认桌面应用正在运行，然后重试。'],
   ])('reports the actual automatic bootstrap result: %s', async (state, expected) => {
     await load();
     sendMessage.mockImplementation(async (request: { type: string }) =>
@@ -123,7 +187,7 @@ describe('product browser settings', () => {
     status.nativeBootstrap.state = 'waiting';
     await load();
     expect(document.getElementById('bootstrapStatus')?.textContent).toBe(
-      'Waiting for the local native host',
+      '正在等待本机应用',
     );
     let resolvePairing!: (value: unknown) => void;
     sendMessage.mockImplementation((request: { type: string }) =>
@@ -137,38 +201,34 @@ describe('product browser settings', () => {
     button('useLocal').click();
 
     expect(document.getElementById('message')?.textContent).toBe(
-      'Looking for local __PRODUCT_NAME__…',
+      '正在连接本机 __PRODUCT_NAME__…',
     );
     expect(button('useLocal').disabled).toBe(true);
     resolvePairing({ ok: true, result: { status: 'retrying' } });
     await vi.waitFor(() => expect(button('useLocal').disabled).toBe(false));
     expect(document.getElementById('message')?.textContent).toBe(
-      'Unable to connect. Check that the desktop app is running and try again.',
+      '无法连接本机应用。请确认桌面应用正在运行，然后重试。',
     );
   });
 
-  it.each(['disconnectAutomatic', 'disconnectManual'])(
-    'disconnects and stops automatic reconnection from %s',
-    async id => {
-      await load();
+  it('disconnects and stops automatic reconnection', async () => {
+    await load();
 
-      button(id).click();
+    button('disconnect').click();
 
-      await vi.waitFor(() => expect(button('useLocal').disabled).toBe(false));
-      expect(sendMessage).toHaveBeenCalledWith({ type: 'unpair' });
-      expect(button('disconnectManual').disabled).toBe(true);
-      expect(button('useLocal').disabled).toBe(false);
-      expect(accessMode().disabled).toBe(true);
-    },
-  );
+    await vi.waitFor(() => expect(button('useLocal').disabled).toBe(false));
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'unpair' });
+    expect(button('disconnect').disabled).toBe(true);
+    expect(accessMode().disabled).toBe(true);
+  });
 
   it('allows cancelling automatic discovery before pairing exists', async () => {
     status.paired = false;
     status.nativeBootstrap.state = 'retrying';
     await load();
 
-    expect(button('disconnectAutomatic').disabled).toBe(false);
-    button('disconnectAutomatic').click();
+    expect(button('disconnect').disabled).toBe(false);
+    button('disconnect').click();
 
     await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ type: 'unpair' }));
   });
@@ -215,15 +275,14 @@ describe('product browser settings', () => {
     status.retiredCopilotCustodyBlocked = true;
     await import('../conversation-overlay/options.js');
     await vi.waitFor(() =>
-      expect(document.getElementById('retiredCustody')?.classList.contains('hidden')).toBe(false),
+      expect(document.getElementById('retiredCustody')?.hidden).toBe(false),
     );
 
     expect(button('useLocal').disabled).toBe(true);
     expect(button('pair').disabled).toBe(true);
     expect(textarea().disabled).toBe(true);
     expect(accessMode().disabled).toBe(true);
-    expect(button('disconnectAutomatic').disabled).toBe(false);
-    expect(button('disconnectManual').disabled).toBe(false);
+    expect(button('disconnect').disabled).toBe(false);
   });
 
   it('uses native tab access mutation and restores the authoritative choice on failure', async () => {
@@ -249,12 +308,12 @@ describe('product browser settings', () => {
         }),
     );
     document.dispatchEvent(new Event('visibilitychange'));
-    button('disconnectAutomatic').click();
+    button('disconnect').click();
     await vi.waitFor(() => expect(button('useLocal').disabled).toBe(false));
 
     resolveStatus({ ...status, paired: true });
     await Promise.resolve();
 
-    expect(button('disconnectManual').disabled).toBe(true);
+    expect(button('disconnect').disabled).toBe(true);
   });
 });

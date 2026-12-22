@@ -26,7 +26,7 @@ node docs/plugins/chrome-extensions/chrome-assistant/examples/website-sdk/serve.
 
 在 Chrome 加载本次组装的 `build/chrome-extension/chrome-extension/` 目录，启动与这份扩展匹配的桌面应用，再用 Chrome 打开[本地示例](http://127.0.0.1:4178)。Chrome 的开发者模式与加载步骤见[扩展概览](overview.md#安装或更新扩展)。
 
-在扩展设置的 **Website message sending mode** 保留 **Follow website (default)**，按下面的顺序验证连续发起任务。
+在扩展设置的「网站授权」中，将「网页消息发送方式」保留为「跟随网页（默认）」，按下面的顺序验证连续发起任务。
 
 1. 点击 **A · 打开草稿**（`draft + final`）。首次使用时在侧栏允许连接。修改草稿后点击发送，核对示例网页显示的正文与实际提交一致。
 2. A 发送后保持侧栏打开，连续点击两次 **B · 自动发送**（`send + final`）。每次点击都会获得新的任务编号，侧栏依次切到对应的新对话。A 仍在执行时也可以发起 B。

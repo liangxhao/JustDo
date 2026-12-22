@@ -1,71 +1,46 @@
 import { initializeAppearance, THEMES } from './appearance.js';
-import { language } from './options-i18n.js';
+import { setOptionsText } from './options-i18n.js';
 
-const translations = {
-  zh: {
-    title: '背景颜色',
-    label: '背景主题',
-    hint: '自动保存，并立即应用到设置页和已打开的对话侧栏。',
-    dark: '深色',
-    light: '浅色',
-    warm: '暖纸色',
-    blue: '雾蓝',
-    system: '跟随系统',
-    preview: '对话预览',
-    reply: '正文、卡片和输入区会一起调整，保持清晰易读。',
-    prompt: '输入消息…',
-    saved: '已保存',
-    failed: '保存失败，请重试。',
-  },
-  en: {
-    title: 'Background color',
-    label: 'Background theme',
-    hint: 'Saved automatically and applied to settings and open chat side panels.',
-    dark: 'Dark',
-    light: 'Light',
-    warm: 'Warm paper',
-    blue: 'Mist blue',
-    system: 'System',
-    preview: 'Chat preview',
-    reply: 'Text, cards, and the composer adapt together to stay readable.',
-    prompt: 'Type a message…',
-    saved: 'Saved',
-    failed: 'Could not save. Please try again.',
-  },
+const THEME_LABELS = {
+  dark: 'themeDark',
+  light: 'themeLight',
+  warm: 'themeWarm',
+  blue: 'themeBlue',
+  system: 'themeSystem',
 };
-const t = translations[language];
+
 const section = document.getElementById('appearance');
-const heading = document.createElement('h2');
-heading.id = 'appearanceTitle';
-heading.textContent = t.title;
-const label = document.createElement('label');
+const make = (tag, key, parent) => {
+  const node = document.createElement(tag);
+  if (key) setOptionsText(node, key);
+  parent.append(node);
+  return node;
+};
+const heading = make('div', null, section);
+heading.className = 'panel-heading';
+make('h2', 'appearanceTitle', heading).id = 'appearanceTitle';
+const row = make('div', null, section);
+row.className = 'settings-row';
+const description = make('div', null, row);
+description.className = 'row-label';
+const label = make('label', 'appearanceTheme', description);
 label.htmlFor = 'chatTheme';
-label.textContent = t.label;
-const select = document.createElement('select');
-select.id = 'chatTheme';
+make('p', 'appearanceHint', description).className = 'appearance-hint';
+const select = make('select', null, row);
+select.id = label.htmlFor;
 select.disabled = true;
-for (const value of THEMES) {
-  const option = document.createElement('option');
-  option.value = value;
-  option.textContent = t[value];
-  select.append(option);
-}
-const hint = document.createElement('p');
-hint.className = 'appearance-hint';
-hint.textContent = t.hint;
-const preview = document.createElement('div');
+for (const value of THEMES) make('option', THEME_LABELS[value], select).value = value;
+
+const preview = make('div', null, section);
 preview.className = 'appearance-preview';
-const title = document.createElement('strong');
-title.textContent = t.preview;
-const reply = document.createElement('p');
-reply.textContent = t.reply;
-const composer = document.createElement('div');
-composer.className = 'appearance-composer';
-composer.textContent = t.prompt;
-preview.append(title, reply, composer);
-const status = document.createElement('p');
+make('strong', 'appearancePreview', preview);
+make('p', 'appearanceQuestion', preview).className = 'preview-question';
+make('p', 'appearanceReply', preview);
+make('div', 'appearancePrompt', preview).className = 'appearance-composer';
+const status = make('p', null, section);
+status.className = 'feedback';
 status.setAttribute('role', 'status');
-section.append(heading, label, select, hint, preview, status);
+
 let saved = 'light';
 const appearance = await initializeAppearance({
   onChange: value => {
@@ -73,16 +48,19 @@ const appearance = await initializeAppearance({
     select.value = value;
   },
 });
+window.addEventListener('pagehide', appearance.dispose, { once: true });
 select.disabled = false;
 select.addEventListener('change', async () => {
   select.disabled = true;
-  status.textContent = '';
+  setOptionsText(status, '');
   try {
     await appearance.select(select.value);
-    status.textContent = t.saved;
+    setOptionsText(status, 'appearanceSaved');
+    status.dataset.error = 'false';
   } catch {
     select.value = saved;
-    status.textContent = t.failed;
+    setOptionsText(status, 'appearanceSaveFailed');
+    status.dataset.error = 'true';
   } finally {
     select.disabled = false;
   }

@@ -121,8 +121,8 @@ describe('extension appearance preferences', () => {
     vi.stubGlobal('matchMedia', () => env.media);
     await import('../conversation-overlay/modules/appearance-settings.js');
     const select = document.getElementById('chatTheme') as HTMLSelectElement;
-    expect(document.getElementById('appearanceTitle')?.textContent).toBe('Background color');
-    expect(select.options[0].textContent).toBe('Dark');
+    expect(document.getElementById('appearanceTitle')?.textContent).toBe('外观');
+    expect(select.options[0].textContent).toBe('深色');
     expect(select.options).toHaveLength(5);
     expect(select.value).toBe('warm');
     select.value = 'blue';
@@ -135,7 +135,7 @@ describe('extension appearance preferences', () => {
     await vi.waitFor(() => expect(select.disabled).toBe(false));
     expect(select.value).toBe('blue');
     expect(document.querySelector('[role="status"]')?.textContent).toBe(
-      'Could not save. Please try again.',
+      '保存背景失败，请重试。',
     );
     vi.unstubAllGlobals();
   });

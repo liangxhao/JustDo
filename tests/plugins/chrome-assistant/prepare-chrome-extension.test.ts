@@ -286,7 +286,11 @@ describe('Chrome extension preparation', () => {
       expect(optionsHtml).toContain('id="tabAccess"');
       expect(optionsHtml).toContain('id="appearance"');
       expect(optionsHtml).toContain('id="webLaunchSites"');
-      expect(optionsHtml.match(/<section\b/g)).toHaveLength(5);
+      expect(optionsHtml).toContain('lang="zh-CN"');
+      expect(optionsHtml).toContain('id="settingsLanguage"');
+      expect(optionsHtml).toContain('aria-controls="connectionSettings"');
+      expect(optionsHtml).toContain('aria-controls="webLaunchSites"');
+      expect(optionsHtml).toContain('aria-controls="appearance"');
       expect(optionsHtml).not.toMatch(/openclaw|Diagnostics/i);
       expect(optionsHtml).toContain('icons/icon128.png');
       for (const size of [16, 32, 48, 128]) {
@@ -643,7 +647,8 @@ describe('Chrome extension preparation', () => {
       expect(manifest.description).toContain('Acme');
       const optionsI18n = fs.readFileSync(path.join(outputDir, 'modules/options-i18n.js'), 'utf8');
       expect(optionsI18n).toContain('In Acme, open Settings');
-      expect(optionsHtml).toContain('Acme Chrome Settings');
+      expect(optionsHtml).toContain('Acme 扩展设置');
+      expect(optionsI18n).toContain('Acme Extension Settings');
       expect(optionsHtml).toContain('automaticConnection');
       expect(optionsHtml + optionsI18n).not.toMatch(/openclaw/i);
       expect(popupHtml).toContain('Acme Browser');
