@@ -8,6 +8,11 @@ const net = require('node:net');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
+const {
+  prepareHistoryDocumentPlugins,
+  readHistoryDocumentArchives,
+  verifyHistoryDocuments,
+} = require('./history-documents-smoke.cjs');
 
 async function verifyModelSelection({
   client,
@@ -333,6 +338,8 @@ async function verifyModelSelection({
         ? fs.realpathSync(selectedRuntime)
         : path.join(root, 'vendor/openclaw-runtime/current');
   const historyRecovery = process.argv.includes('--history-recovery');
+  const historyDocumentArchives = readHistoryDocumentArchives(process.argv);
+  const historyProbe = Boolean(historyRecovery || historyDocumentArchives);
   const evidence = path.join(root, '.agent-tasks/mcp-apps');
   fs.mkdirSync(evidence, { recursive: true });
   const state = fs.mkdtempSync(path.join(evidence, 'gateway-'));
@@ -344,9 +351,11 @@ async function verifyModelSelection({
   const workspaceStartup = process.argv.includes('--workspace-startup');
   assert.ok(!firstSend || drawio, '--first-send requires --drawio');
   assert.ok(
-    !modelSelection || !(drawio || workspaceStartup || historyRecovery),
+    !modelSelection || !(drawio || workspaceStartup || historyProbe),
     '--model-selection uses the generic fixture',
   );
+  assert.ok(!historyDocumentArchives || !(historyRecovery || drawio || workspaceStartup),
+    '--history-documents uses the supplied plugin archives');
   const modelInputs = [];
   const modelIds = modelSelection ? ['alpha', 'beta'] : ['fixture'];
   const model =
@@ -401,13 +410,13 @@ async function verifyModelSelection({
       },
     },
     plugins: {
-      enabled: historyRecovery || drawio,
+      enabled: historyProbe || drawio,
       allow: drawio ? ['drawio'] : [],
       ...(drawio ? { entries: { drawio: { enabled: true } } } : {}),
     },
     mcp: {
       apps: { enabled: true, sandboxPort },
-      servers: drawio
+      servers: drawio || historyDocumentArchives
         ? {}
         : {
             fixture: {
@@ -450,7 +459,7 @@ async function verifyModelSelection({
       },
     };
   }
-  if (historyRecovery) {
+  if (historyProbe) {
     const fixture = path.join(state, 'history-probe');
     fs.mkdirSync(fixture);
     require('esbuild').buildSync({
@@ -482,8 +491,12 @@ async function verifyModelSelection({
     config.plugins.allow = ['runtime-services'];
     config.plugins.load = { paths: [fixture] };
   }
+  const historyDocumentPlugins = historyDocumentArchives
+    ? await prepareHistoryDocumentPlugins(config, state, historyDocumentArchives)
+    : undefined;
   fs.writeFileSync(configPath, JSON.stringify(config));
-  const env = modelSelection
+  const isolateEnvironment = modelSelection || historyDocumentPlugins;
+  const env = isolateEnvironment
     ? Object.fromEntries(
         Object.entries(process.env).filter(([key]) =>
           /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|PROCESSOR_ARCHITECTURE|PROGRAMFILES|PROGRAMDATA)$/i.test(
@@ -499,7 +512,7 @@ async function verifyModelSelection({
     OPENCLAW_NO_RESPAWN: '1',
     NODE_DISABLE_COMPILE_CACHE: '1',
   });
-  if (modelSelection)
+  if (isolateEnvironment)
     Object.assign(env, {
       USERPROFILE: state,
       HOME: state,
@@ -660,6 +673,10 @@ async function verifyModelSelection({
     console.log('Isolated native session prepared');
     const catalog = await client.request('mcp.app.discover', scope);
     console.log('Native MCP App discovery returned');
+    if (historyDocumentPlugins) {
+      await verifyHistoryDocuments({ client, hello, scope, configured: historyDocumentPlugins, catalog });
+      return;
+    }
     if (workspaceStartup) {
       assert.ok(catalog.servers.some(server =>
         server.serverName === 'fixture' &&

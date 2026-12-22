@@ -10,9 +10,12 @@ import {
   type McpAppResourcePreviewStageInput,
 } from '@shared/plugins/mcpAppResourcePreview';
 import {
+  MCP_APP_HISTORY_DOCUMENT_CHUNK_BYTES,
+  MCP_APP_HISTORY_DOCUMENT_MAX_BYTES,
   MCP_APP_OPEN_MANAGED_FILE,
   MCP_APP_OPENED_FILE_CHUNK_BYTES,
   MCP_APP_PREPARE_CONTEXT_META,
+  MCP_APP_READ_HISTORY_DOCUMENT,
   MCP_APP_READ_OPENED_FILE,
   MCP_APP_SHARED_HEADER,
   McpAppEvent,
@@ -20,6 +23,7 @@ import {
   type McpAppModelContext,
   mcpAppRecord,
   type McpAppViewPayload,
+  readMcpAppHistoryDocumentRequest,
 } from '@shared/plugins/mcpApps';
 import { z } from 'zod';
 
@@ -27,6 +31,24 @@ import { McpAppOpenedFileReopenRequired, type McpAppSessionView } from '../../ga
 import { readMcpAppResourcePreview } from './resource-preview';
 
 const recordSchema = z.record(z.string(), z.unknown());
+const historyDocumentSchema = z.union([
+  z.object({
+    status: z.literal('available'),
+    document: z.object({
+      id: z.string().min(1).max(256),
+      kind: z.string().min(1).max(128),
+      title: z.string().min(1).max(200),
+      revision: z.number().int().positive(),
+      updatedAt: z.string().min(1).max(64),
+      dataBytes: z.number().int().positive().max(MCP_APP_HISTORY_DOCUMENT_MAX_BYTES),
+    }),
+  }),
+  z.object({ status: z.enum(['changed', 'unavailable']) }),
+]);
+const historyDocumentChunkSchema = z.object({
+  offset: z.number().int().nonnegative(),
+  blob: z.base64().min(4).max((MCP_APP_HISTORY_DOCUMENT_CHUNK_BYTES / 3) * 4),
+});
 type AppRequestContext = Parameters<NonNullable<AppBridge['oncalltool']>>[1];
 function result<T>(schema: StandardSchemaV1Sync<unknown, T>, value: unknown): T {
   const parsed = schema['~standard'].validate(value);
@@ -59,6 +81,7 @@ export class McpAppHostBridge extends AppBridge {
       | 'resources/unsubscribe'
       | typeof MCP_APP_PREVIEW_RESOURCE
       | typeof MCP_APP_OPEN_MANAGED_FILE
+      | typeof MCP_APP_READ_HISTORY_DOCUMENT
       | typeof MCP_APP_READ_OPENED_FILE
       | 'openai/files/open',
     handler: (
@@ -75,7 +98,8 @@ export interface McpAppBridgeHost {
   payload: McpAppViewPayload;
   hostContext: () => McpUiHostContext;
   canInteract: () => boolean;
-  canRead?: () => boolean;
+  canReadHistory: () => boolean;
+  canTeardown: () => boolean;
   canPrepareContext?: () => boolean;
   confirmDraft: (content: unknown[], target: 'active' | 'new', signal: AbortSignal) => Promise<boolean>;
   confirmFile: (path: string, signal: AbortSignal) => Promise<boolean>;
@@ -109,6 +133,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   const { session, payload } = host;
   const interactive = payload.messageSupported === true;
   const openedFile = interactive ? host.openedFile : undefined;
+  const historyDocument = !interactive && session.canReadHistoryDocument;
   const initialHostContext = host.hostContext();
   const initialContext = mcpAppRecord(initialHostContext['openai/modelContext']);
   let disposed = false;
@@ -116,8 +141,12 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     typeof initialContext?.updateId === 'string' ? (initialContext as McpAppModelContext) : null;
   let revision = 0;
   let preparingContext = false;
-  const subscriptions = new Set<string>();
+  type Subscription = { uri: string; updated: boolean };
+  const subscriptions = new Map<string, Subscription>();
+  const subscribing = new Set<Subscription>();
   const pendingResourceUpdates = new Set<string>();
+  const canReadHistory = (signal: AbortSignal) =>
+    !interactive && !disposed && !signal.aborted && session.isCurrent() && host.canReadHistory();
   const request = (
     method: Parameters<McpAppSessionView['request']>[0],
     params: Record<string, unknown> = {},
@@ -142,9 +171,9 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     params: Record<string, unknown>,
     signal?: AbortSignal,
   ) => {
-    if (disposed || preparingContext || !host.canInteract())
-      throw new Error('MCP App is not interactive');
-    return session.fileResource(action, params, signal);
+    const canUseFile = () => !disposed && !preparingContext && host.canInteract();
+    if (!canUseFile()) throw new Error('MCP App is not interactive');
+    return session.fileResource(action, params, signal, canUseFile);
   };
   const bridge = new McpAppHostBridge(
     null,
@@ -182,6 +211,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
         : {}),
       experimental: {
         [MCP_APP_SHARED_HEADER]: { version: 1 },
+        ...(historyDocument ? { [MCP_APP_READ_HISTORY_DOCUMENT]: { version: 1 } } : {}),
         ...(openedFile ? {
           [MCP_APP_READ_OPENED_FILE]: {
             version: 1,
@@ -203,14 +233,28 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     { hostContext: initialHostContext },
   );
 
+  if (historyDocument) {
+    bridge.setExtension(MCP_APP_READ_HISTORY_DOCUMENT, async (params, extra) => {
+      const input = readMcpAppHistoryDocumentRequest(params);
+      const signal = extra.mcpReq.signal;
+      if (!input || !canReadHistory(signal)) throw new Error('Historical App document is unavailable');
+      const response = await session.readHistoryDocument(input, signal);
+      if (!canReadHistory(signal)) throw new Error('Historical App document is unavailable');
+      if (input.offset === undefined) return historyDocumentSchema.parse(response);
+      const chunk = historyDocumentChunkSchema.parse(response);
+      if (chunk.offset !== input.offset) throw new Error('Invalid historical App document chunk');
+      return chunk;
+    });
+  }
+
   bridge.oncalltool = async (params, extra) => {
     if (disposed) throw new Error('MCP App bridge is closed');
     if (session.canReadHistoricalTool) {
-      if (!(host.canRead?.() ?? host.canInteract())) throw new Error('MCP App is unavailable');
-      return result(
-        specTypeSchemas.CallToolResult,
-        await session.readHistoricalTool(params.name, params.arguments, extra.mcpReq.signal),
-      );
+      const signal = extra.mcpReq.signal;
+      if (!canReadHistory(signal)) throw new Error('MCP App is unavailable');
+      const response = await session.readHistoricalTool(params.name, params.arguments, signal);
+      if (!canReadHistory(signal)) throw new Error('MCP App is unavailable');
+      return result(specTypeSchemas.CallToolResult, response);
     }
     return result(
       specTypeSchemas.CallToolResult,
@@ -322,19 +366,41 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   }
   if (payload.fileResourcesSupported) {
     bridge.setExtension('resources/subscribe', async (params, extra) => {
-      const response = recordSchema.parse(
-        await request(McpAppMethod.SubscribeResource, params, extra.mcpReq.signal),
-      );
-      if (typeof params.uri === 'string') subscriptions.add(params.uri);
-      return response;
+      const signal = extra.mcpReq.signal;
+      const subscription = typeof params.uri === 'string' ? { uri: params.uri, updated: false } : undefined;
+      if (subscription) subscribing.add(subscription);
+      try {
+        const response = recordSchema.parse(await request(McpAppMethod.SubscribeResource, params, signal));
+        if (subscription && subscribing.has(subscription) && !signal.aborted && !disposed) {
+          const { uri } = subscription;
+          subscriptions.set(uri, subscription);
+          if (subscription.updated) {
+            // The SDK sends its response after the handler returns. Give the
+            // App a chance to attach its subscription listener after that ACK.
+            setTimeout(() => {
+              if (!signal.aborted && subscriptions.get(uri) === subscription) queueResourceUpdate(uri);
+            }, 0);
+          }
+        }
+        return response;
+      } finally {
+        if (subscription) subscribing.delete(subscription);
+      }
     });
     bridge.setExtension('resources/unsubscribe', async (params, extra) => {
+      const uri = params.uri;
+      const pending = [...subscribing].filter(subscription => subscription.uri === uri);
+      const active = typeof uri === 'string' ? subscriptions.get(uri) : undefined;
       const response = recordSchema.parse(
         await request(McpAppMethod.UnsubscribeResource, params, extra.mcpReq.signal),
       );
-      if (typeof params.uri === 'string') {
-        subscriptions.delete(params.uri);
-        pendingResourceUpdates.delete(params.uri);
+      for (const subscription of pending) subscribing.delete(subscription);
+      if (typeof uri === 'string') {
+        const subscription = subscriptions.get(uri);
+        if (subscription === active || (subscription && pending.includes(subscription))) {
+          subscriptions.delete(uri);
+          pendingResourceUpdates.delete(uri);
+        }
       }
       return response;
     });
@@ -432,7 +498,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       return (await host.openFile({ path, name: file.name })) ? {} : { isError: true };
     });
   bridge.onrequestteardown = () => {
-    if (!disposed && (host.canRead?.() ?? host.canInteract())) host.close();
+    if (!disposed && host.canTeardown()) host.close();
   };
   const flushResourceUpdates = () => {
     if (
@@ -451,7 +517,12 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     pendingResourceUpdates.clear();
   };
   const queueResourceUpdate = (uri: string) => {
-    if (disposed || !subscriptions.has(uri)) return;
+    if (disposed) return;
+    if (!subscriptions.has(uri)) {
+      for (const pending of subscribing)
+        if (pending.uri === uri) pending.updated = true;
+      return;
+    }
     // Subscribers commonly read immediately. Keep one invalidation per
     // subscribed URI until the exact view can accept that read again.
     pendingResourceUpdates.add(uri);
@@ -515,9 +586,10 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       if (disposed) return;
       disposed = true;
       stop();
-      for (const uri of subscriptions)
+      for (const uri of subscriptions.keys())
         void session.request(McpAppMethod.UnsubscribeResource, { uri }).catch(() => undefined);
       subscriptions.clear();
+      subscribing.clear();
       pendingResourceUpdates.clear();
       void bridge.close();
     },

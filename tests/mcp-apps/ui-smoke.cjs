@@ -2,6 +2,7 @@
 
 // Real Chromium + the locked native sandbox shell + the standard App SDK.
 // Uses an isolated profile and an in-memory Gateway facade; never starts the user's Gateway.
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -57,6 +58,15 @@ if (!process.versions.electron) {
     };
     app.ontoolresult = async () => {
       try {
+        const method = 'ui/read-history-document';
+        if (app.getHostCapabilities()?.experimental?.[method]?.version === 1) {
+          const { document: saved } = await app.request({ method, params: { mode:'latest' } },
+            z.object({ status:z.literal('available'), document:z.object({ revision:z.number() }) }));
+          const chunk = await app.request({ method, params: { mode:'latest', offset:0, revision:saved.revision } },
+            z.object({ offset:z.literal(0), blob:z.literal('YWJj') }));
+          document.body.dataset.seed = atob(chunk.blob) === 'abc' ? 'received' : 'unexpected';
+          return;
+        }
         const result = await app.callServerTool({name:'echo',arguments:{value:'initial'}});
         document.body.dataset.seed = result.content[0].text === 'echo:initial' ? 'received' : 'unexpected';
       } catch (error) {
@@ -191,11 +201,12 @@ if (!process.versions.electron) {
       win.webContents.on('console-message', event => {
         if (event.level === 'error' || event.level === 'warning') errors.push(event.message);
       });
-      await win.loadURL(
-        'http://127.0.0.1:' +
-          host.address().port +
-          (process.argv.includes('--workspace') ? '/?workspace=1' : '/'),
-      );
+      const workspace = process.argv.includes('--workspace');
+      const readOnlyHistory = process.argv.includes('--history-document');
+      const hostUrl = new URL(`http://127.0.0.1:${host.address().port}`);
+      if (workspace) hostUrl.searchParams.set('workspace', '1');
+      if (readOnlyHistory) hostUrl.searchParams.set('history-document', '1');
+      await win.loadURL(hostUrl.href);
       win.webContents.debugger.attach('1.3');
       await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
@@ -212,7 +223,6 @@ if (!process.versions.electron) {
         throw new Error('UI probe timed out: ' + state + ': ' + JSON.stringify(errors));
       };
       await until(() => win.webContents.executeJavaScript('Boolean(window.fixtureReady)'));
-      const workspace = process.argv.includes('--workspace');
       const verifyLoading = async (visible = true) => {
         await until(() =>
           win.webContents.executeJavaScript(`(() => {
@@ -254,6 +264,17 @@ if (!process.versions.electron) {
           '!window.fixtureView.shadowRoot.querySelector(".app-loading-indicator")',
         ),
       );
+      if (readOnlyHistory) {
+        const calls = await win.webContents.executeJavaScript('window.fixtureCalls');
+        const scope = { viewId: 'mcp-app-fixture', sessionKey: 'agent:a:fixture', sessionId: 'incarnation', agentId: 'a' };
+        assert.deepEqual(calls.slice(1), [
+          { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest' } },
+          { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest', offset: 0, revision: 1 } },
+        ]);
+        console.log('MCP Apps Chromium smoke passed: read-only history without composer access');
+        finish(0);
+        return;
+      }
       await until(() =>
         inner.executeJavaScript(
           'document.body.dataset.theme === "dark" && document.body.dataset.background === "#123456"',

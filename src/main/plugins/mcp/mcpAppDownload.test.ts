@@ -98,6 +98,16 @@ describe('native MCP App file save', () => {
     }));
     expect(mocks.write).toHaveBeenCalledWith('D:/chosen/report.html', Buffer.from(html));
   });
+  it('accepts valid exports larger than the Gateway frame budget on the local download path', () => {
+    const size = 26 * 1024 * 1024;
+    const { data } = decodeMcpAppDownload({
+      fileName: 'data.csv',
+      mimeType: 'text/csv',
+      dataBase64: Buffer.alloc(size, 0x41).toString('base64'),
+    });
+    expect(data.length).toBe(size);
+    expect(data[size - 1]).toBe(0x41);
+  });
   it('rejects malformed and oversized bytes before opening any dialog', () => {
     expect(() => decodeMcpAppDownload({ ...input, dataBase64: 'invalid!' })).toThrow();
     expect(() =>

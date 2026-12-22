@@ -658,21 +658,15 @@ export class McpAppView extends LitElement {
       mount.append(frame);
       resources.frame = frame;
       if (this.mode === 'fullscreen' && this.fillContainer) await this.setMode('fullscreen');
+      const canUseView = () => current() && this.presentationIsVisible() && !resources.preparingContext;
+      const canUseInteractiveView = () => canUseView() && this.context?.canDraft() === true;
       const host = createMcpAppBridge({
         session: resources.session,
         payload,
         hostContext: buildContext,
-        canInteract: () =>
-          current() &&
-          this.visible() &&
-          this.context?.canDraft() === true &&
-          !this.inactive &&
-          !resources.preparingContext,
-        canRead: () =>
-          current() &&
-          this.visible() &&
-          this.context?.canDraft() === true &&
-          !resources.preparingContext,
+        canInteract: () => canUseInteractiveView() && !this.inactive,
+        canReadHistory: canUseView,
+        canTeardown: canUseInteractiveView,
         canPrepareContext: () =>
           current() && this.context?.canDraft() === true && !this.inactive,
         confirmDraft: (content, target, signal) => this.draft(content, target, signal),

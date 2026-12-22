@@ -10,9 +10,12 @@ import {
   MCP_APP_FILE_OPEN_METHOD_PREFIX,
   MCP_APP_FILE_RESOURCE_METHOD_PREFIX,
   MCP_APP_FILE_TOO_LARGE,
+  MCP_APP_FILE_WRITE_CHUNK_BYTES,
+  MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX,
   type McpAppDescriptor,
   type McpAppDiscovery,
   McpAppEvent,
+  type McpAppHistoryDocumentRequest,
   type McpAppLaunchInput,
   McpAppMethod,
   type McpAppModelContext,
@@ -657,9 +660,11 @@ export class McpAppSessionView {
   private closing?: Promise<void>;
   private restoredViewId?: string;
   private historicalSourceViewId?: string;
+  private historyDocumentServerName?: string;
   private fileServer?: string;
   private fileUri?: string;
   private fileWritable = false;
+  private fileChunkedWrite = false;
   private releaseAdapterSource?: () => Promise<unknown>;
   private attachedAdapter?: Readonly<{ adapter: McpAppAdapter; source: Readonly<McpAppAdapterSource> }>;
   preservePresentation = false;
@@ -903,20 +908,74 @@ export class McpAppSessionView {
     );
   }
 
-  fileResource(action: 'read' | 'write', input: Record<string, unknown>, signal?: AbortSignal) {
+  fileResource(
+    action: 'read' | 'write',
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+    canContinue?: () => boolean,
+  ) {
     if (
       !this.fileServer ||
+      !this.fileUri ||
       input.uri !== this.fileUri ||
       !this.loaded ||
       (action === 'write' && !this.fileWritable)
     )
       throw new Error('App file resource is unavailable');
+    const method = `${MCP_APP_FILE_RESOURCE_METHOD_PREFIX}${this.fileServer}`;
+    if (action === 'write' && this.fileChunkedWrite && typeof input.blob === 'string' &&
+      input.blob.length > MCP_APP_FILE_WRITE_CHUNK_BYTES / 3 * 4) {
+      return this.writeFileInChunks(method, this.fileUri, input.ifMatch, input.blob, signal, canContinue);
+    }
+    const params: Record<string, unknown> = { ...input, action };
+    // Only the host's completed staging sequence can produce a write upload ID.
+    if (action === 'write') delete params.uploadId;
     return this.dispatch(
-      `${MCP_APP_FILE_RESOURCE_METHOD_PREFIX}${this.fileServer}`,
-      { ...input, action },
+      method,
+      params,
       signal,
       { includeIncarnation: true },
     );
+  }
+
+  private async writeFileInChunks(
+    method: string,
+    uri: string,
+    ifMatch: unknown,
+    blob: string,
+    signal?: AbortSignal,
+    canContinue?: () => boolean,
+  ): Promise<unknown> {
+    const binding = this.binding;
+    const revision = this.revision;
+    const canSend = () => this.isCurrent() && this.binding === binding && this.revision === revision &&
+      !signal?.aborted && (canContinue?.() ?? true);
+    const chunkBytes = MCP_APP_FILE_WRITE_CHUNK_BYTES;
+    const chunkChars = chunkBytes / 3 * 4;
+    const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
+    const size = blob.length / 4 * 3 - padding;
+    const notWritten = { outcome: 'not-written' };
+    let uploadId: string | undefined;
+    try {
+      for (let start = 0; start < blob.length; start += chunkChars) {
+        if (!canSend()) return notWritten;
+        const offset = start / 4 * 3;
+        const part = await this.dispatch<{ uploadId: string; offset: number }>(method, {
+          action: 'stage-write', uri, ifMatch, size, offset,
+          blob: blob.slice(start, start + chunkChars),
+          ...(uploadId ? { uploadId } : {}),
+        }, signal, { includeIncarnation: true, timeoutMs: VIEW_RECOVERY_TIMEOUT_MS });
+        if (typeof part?.uploadId !== 'string' || !part.uploadId ||
+          (uploadId && uploadId !== part.uploadId) || part.offset !== Math.min(size, offset + chunkBytes))
+          return notWritten;
+        uploadId = part.uploadId;
+      }
+    } catch {
+      // Staging cannot mutate the source file. Only the final request can write.
+      return notWritten;
+    }
+    if (!uploadId || !canSend()) return notWritten;
+    return this.dispatch(method, { action: 'write', uri, ifMatch, uploadId }, signal, { includeIncarnation: true });
   }
 
   get canReadHistoricalTool(): boolean {
@@ -960,6 +1019,25 @@ export class McpAppSessionView {
     } finally {
       this.operations.delete(abort);
     }
+  }
+
+  get canReadHistoryDocument(): boolean {
+    return Boolean(this.historyDocumentServerName && this.isCurrent());
+  }
+
+  async readHistoryDocument(
+    { mode, offset, revision }: McpAppHistoryDocumentRequest,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const serverName = this.historyDocumentServerName;
+    if (!serverName || !this.isCurrent() || signal?.aborted)
+      throw new Error('Historical App document is unavailable');
+    return this.dispatch(
+      `${MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX}${serverName}`,
+      offset === undefined ? { mode } : { mode, offset, revision },
+      signal,
+      { includeIncarnation: true, sourceView: true, timeoutMs: VIEW_RECOVERY_TIMEOUT_MS },
+    );
   }
 
   get nativeViewId(): string | undefined {
@@ -1109,11 +1187,17 @@ export class McpAppSessionView {
     method: string,
     input: Record<string, unknown>,
     signal?: AbortSignal,
-    options: { includeIncarnation?: boolean; retainedOperation?: boolean; timeoutMs?: number } = {},
+    options: {
+      includeIncarnation?: boolean;
+      retainedOperation?: boolean;
+      sourceView?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<T> {
     const {
       includeIncarnation,
       retainedOperation,
+      sourceView,
       timeoutMs = method === McpAppMethod.View ? 10_000 : null,
     } = options;
     const isCurrent = () => (retainedOperation ? this.isRetainedEditorCurrent() : this.isCurrent());
@@ -1125,11 +1209,12 @@ export class McpAppSessionView {
       : this.modelContextRevision;
     const params = { ...input };
     for (const field of scopedFields) delete params[field];
+    const viewId = sourceView ? this.viewId : this.nativeViewId;
     const scope = {
       sessionKey: this.binding.sessionKey,
       ...(includeIncarnation ? { sessionId: this.binding.sessionId } : {}),
       ...(this.binding.agentId ? { agentId: this.binding.agentId } : {}),
-      ...(this.nativeViewId ? { viewId: this.nativeViewId } : {}),
+      ...(viewId ? { viewId } : {}),
     };
     const controller = new AbortController();
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -1302,6 +1387,21 @@ export class McpAppSessionView {
         }
       }
     }
+    // Keep the original native result identity after a replacement read-only
+    // view is minted. An App cannot specify the server or the document itself.
+    this.historyDocumentServerName =
+      !recoveredReference &&
+      (recovered || result.messageSupported !== true) &&
+      descriptor?.viewId === this.viewId &&
+      /^mcp-app-[a-z0-9-]{1,100}$/i.test(this.viewId) &&
+      descriptor.originSessionKey === binding.sessionKey &&
+      descriptor.toolCallId?.trim() &&
+      descriptor.resultMetaState === undefined &&
+      binding.sessionId &&
+      binding.agentId &&
+      /^[a-z0-9_-]{1,128}$/i.test(descriptor.serverName)
+        ? descriptor.serverName
+        : undefined;
     if (recovered) {
       const hostContext = result.hostContext ? { ...result.hostContext } : undefined;
       if (hostContext) delete hostContext['openai/modelContext'];
@@ -1326,7 +1426,7 @@ export class McpAppSessionView {
     ) {
       const method = `${MCP_APP_FILE_RESOURCE_METHOD_PREFIX}${descriptor.serverName}`;
       try {
-        const file = await this.dispatch<{ uri: string; name: string; writable: boolean }>(
+        const file = await this.dispatch<{ uri: string; name: string; writable: boolean; writeChunkBytes?: number }>(
           method,
           { action: 'describe' },
           signal,
@@ -1342,6 +1442,7 @@ export class McpAppSessionView {
         this.fileServer = descriptor.serverName;
         this.fileUri = file.uri;
         this.fileWritable = file.writable === true;
+        this.fileChunkedWrite = file.writeChunkBytes === MCP_APP_FILE_WRITE_CHUNK_BYTES;
         result = { ...result, workspaceFile: file };
       } catch (error) {
         if (

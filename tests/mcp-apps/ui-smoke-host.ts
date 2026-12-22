@@ -1,4 +1,4 @@
-import { McpAppEvent, McpAppMethod } from '../../src/shared/plugins/mcpApps';
+import { MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX, McpAppEvent, McpAppMethod } from '../../src/shared/plugins/mcpApps';
 import { McpAppView } from '../../src/renderer/libs/openclaw-chat/components/mcp-app/view';
 import type { GatewayEventFrame } from '../../src/renderer/libs/openclaw-chat/gateway/client';
 import { McpAppSession } from '../../src/renderer/libs/openclaw-chat/gateway/mcp-app/mcp-app-session';
@@ -19,6 +19,9 @@ Object.defineProperty(window, 'electron', {
   value: { shell: { openExternal: async () => ({ success: true }) } },
 });
 fixture.fixtureCalls = [];
+const presentation = new URLSearchParams(location.search);
+const readOnlyHistory = presentation.has('history-document');
+const sessionKey = 'agent:a:fixture';
 let releaseViewRead: (() => void) | undefined;
 fixture.fixtureReleaseViewRead = () => {
   if (!releaseViewRead) return false;
@@ -33,6 +36,7 @@ const identity = {
   toolName: 'show',
   uiResourceUri: 'ui://fixture/app',
   toolCallId: 'fixture-call',
+  originSessionKey: sessionKey,
 };
 const eventListeners = new Set<(event: GatewayEventFrame) => void>();
 fixture.fixtureNotifyResourceUpdated = uri => {
@@ -58,13 +62,22 @@ const client = {
       });
       return {
         ...fixture.fixturePayload,
-        messageSupported: true,
-        updateModelContextSupported: true,
-        richModelContextSupported: true,
-        fileResourcesSupported: true,
+        messageSupported: !readOnlyHistory,
+        updateModelContextSupported: !readOnlyHistory,
+        richModelContextSupported: !readOnlyHistory,
+        fileResourcesSupported: !readOnlyHistory,
         toolInput: {},
         toolResult: { content: [{ type: 'text', text: 'initial' }] },
       };
+    }
+    if (method === `${MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX}${identity.serverName}`) {
+      const { offset } = params as { offset?: number };
+      return offset === undefined
+        ? { status: 'available', document: {
+            id: 'saved-document', kind: 'fixture', title: 'Saved document', revision: 1,
+            updatedAt: '2026-12-22T00:00:00.000Z', dataBytes: 3,
+          } }
+        : { offset, blob: 'YWJj' };
     }
     if (method === McpAppMethod.CallTool) {
       const input = params as { arguments: { value: string } };
@@ -84,7 +97,7 @@ const apps = new McpAppSession(() =>
     ? {
         client: client as never,
         generation: 1,
-        sessionKey: 'agent:a:fixture',
+        sessionKey,
         sessionId: 'incarnation',
         agentId: 'a',
         isCurrent: () => active,
@@ -105,9 +118,9 @@ const context = () => {
   const binding = apps.bind();
   return {
     apps,
-    sessionKey: 'agent:a:fixture',
+    sessionKey,
     isCurrent: () => binding.isCurrent(),
-    canDraft: () => active,
+    canDraft: () => active && !readOnlyHistory,
     addDraft: async () => {
       fixture.fixtureCalls.push({ method: 'draft', params: {} });
       return true;
@@ -122,7 +135,7 @@ fixture.fixtureSwitchSession = value => {
   apps.refreshBinding();
   if (active) view.resume();
 };
-if (new URLSearchParams(location.search).has('workspace')) {
+if (presentation.has('workspace')) {
   const workspace = document.createElement('iframe');
   workspace.style.cssText = 'width:100%;height:720px;border:0';
   workspace.src = '/workspace';

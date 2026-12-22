@@ -1,4 +1,10 @@
-import { type McpAppDiscovery, McpAppEvent, McpAppMethod } from '@shared/plugins/mcpApps';
+import {
+  MCP_APP_FILE_WRITE_CHUNK_BYTES,
+  MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX,
+  type McpAppDiscovery,
+  McpAppEvent,
+  McpAppMethod,
+} from '@shared/plugins/mcpApps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -404,6 +410,7 @@ describe('MCP App native session authority', () => {
       sessionKey: 'foreign',
       sessionId: 'foreign',
       viewId: 'foreign',
+      uploadId: 'untrusted-upload',
     });
     expect(request).toHaveBeenLastCalledWith(
       'mcp-app-files.resource.sheets',
@@ -422,6 +429,49 @@ describe('MCP App native session authority', () => {
     expect(() => view.fileResource('read', { uri: 'app-file://foreign' })).toThrow('unavailable');
     expire();
     await expect(view.fileResource('write', { uri })).rejects.toThrow('expired');
+  });
+
+  it.each([true, false])('stages a large source save and commits only while presented (%s)', async stillVisible => {
+    const { apps, request } = fixture();
+    const token = 'a'.repeat(64);
+    const uri = `app-file://${token}`;
+    const chunkBytes = MCP_APP_FILE_WRITE_CHUNK_BYTES;
+    const calls: unknown[] = [];
+    let visible = true;
+    request.mockImplementation(async (method, input) => {
+      if (method === McpAppMethod.View) return {
+        messageSupported: true,
+        hostContext: { 'openai/deepLink': { url: `/workspace-file/${token}` } },
+      };
+      const { action, offset, size, uploadId, blob, viewId } = input as Record<string, unknown>;
+      if (action === 'describe') return { uri, name: 'budget.xlsx', writable: true, writeChunkBytes: chunkBytes };
+      calls.push({ action, offset, size, uploadId, blobLength: typeof blob === 'string' ? blob.length : undefined, viewId });
+      if (action === 'stage-write') {
+        if (offset === chunkBytes) visible = stillVisible;
+        return { uploadId: 'pending-save', offset: Math.min(Number(size), Number(offset) + chunkBytes) };
+      }
+      return { outcome: 'saved' };
+    });
+    const view = apps.bind('mcp-app-file');
+    await view.view(undefined, {
+      viewId: 'mcp-app-file', serverName: 'sheets', toolName: 'open_editor',
+      uiResourceUri: 'ui://sheets/app.html', toolCallId: 'open', originSessionKey: 'agent:a:conversation',
+    });
+    const chunkChars = chunkBytes / 3 * 4;
+    try {
+      await expect(view.fileResource('write', { uri, ifMatch: 'hash', blob: 'A'.repeat(chunkChars) + 'AA==' },
+        undefined, () => visible)).resolves.toEqual({ outcome: stillVisible ? 'saved' : 'not-written' });
+      expect(calls).toEqual([
+        { action: 'stage-write', offset: 0, size: chunkBytes + 1, uploadId: undefined,
+          blobLength: chunkChars, viewId: 'mcp-app-file' },
+        { action: 'stage-write', offset: chunkBytes, size: chunkBytes + 1, uploadId: 'pending-save',
+          blobLength: 4, viewId: 'mcp-app-file' },
+        ...(stillVisible ? [{ action: 'write', offset: undefined, size: undefined, uploadId: 'pending-save',
+          blobLength: undefined, viewId: 'mcp-app-file' }] : []),
+      ]);
+    } finally {
+      await view.close();
+    }
   });
 
   it('keeps older file plugins readable when their resource adapter is absent', async () => {
@@ -903,6 +953,66 @@ describe('MCP App native session authority', () => {
     });
     await view.close();
     await expect(view.readHistoricalTool('get-budget-data')).rejects.toThrow('expired');
+  });
+
+  it.each(['native', 'nested'])(
+    'reads the saved document of a %s historical view using the original scope',
+    async source => {
+      const { apps, request } = fixture();
+      const descriptor = {
+        ...original,
+        serverName: 'fixture-documents',
+        toolName: 'show',
+        uiResourceUri: 'ui://fixture/app',
+      };
+      const payload = { html: 'history', messageSupported: false };
+      if (source === 'nested') {
+        request.mockRejectedValueOnce(expired()).mockResolvedValueOnce({
+          viewId: 'mcp-app-restored', payload,
+        });
+      } else {
+        request.mockResolvedValueOnce(payload);
+      }
+      const view = apps.bind(descriptor.viewId);
+      await view.view(undefined, descriptor);
+      expect(view.canReadHistoryDocument).toBe(true);
+      const pending = Promise.withResolvers<unknown>();
+      request.mockReturnValueOnce(pending.promise);
+      const read = view.readHistoryDocument({ mode: 'latest', offset: 0, revision: 2 });
+      const requestSignal = request.mock.lastCall?.[2]?.signal;
+      expect(request).toHaveBeenLastCalledWith(
+        `${MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX}${descriptor.serverName}`,
+        {
+          sessionKey: 'agent:a:conversation',
+          sessionId: 'native-incarnation',
+          agentId: 'a',
+          viewId: descriptor.viewId,
+          mode: 'latest',
+          offset: 0,
+          revision: 2,
+        },
+        expect.objectContaining({ signal: expect.any(AbortSignal), timeoutMs: 30_000 }),
+      );
+      view.detach();
+      expect(requestSignal?.aborted).toBe(true);
+      pending.resolve({ offset: 0, blob: 'YWJj' });
+      await expect(read).rejects.toThrow('superseded');
+    },
+  );
+
+  it('does not expose a saved history document for a live view or a foreign descriptor', async () => {
+    const { apps, request } = fixture();
+    const descriptor = { ...original, serverName: 'fixture-documents' };
+    const view = apps.bind(descriptor.viewId);
+    request.mockResolvedValueOnce({ html: 'live', messageSupported: true });
+    await view.view(undefined, descriptor);
+    expect(view.canReadHistoryDocument).toBe(false);
+    request.mockResolvedValueOnce({ html: 'history', messageSupported: false });
+    await view.view(undefined, { ...descriptor, originSessionKey: 'agent:a:foreign' });
+    expect(view.canReadHistoryDocument).toBe(false);
+    await expect(view.readHistoryDocument({ mode: 'original' })).rejects.toThrow('unavailable');
+    expect(request.mock.calls.map(([method]) => method)).toEqual([McpAppMethod.View, McpAppMethod.View]);
+    view.detach();
   });
 
   it('aborts recovery and rejects its late result after the presentation closes', async () => {

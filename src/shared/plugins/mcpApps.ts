@@ -246,6 +246,17 @@ export const MCP_APP_SHARED_HEADER = 'ui/shared-header';
 /** Display hint for views whose live App operations are disabled. */
 export const MCP_APP_VIEW_READ_ONLY = 'ui/view-read-only';
 
+/** Read the saved document bound to one authenticated history result. */
+export const MCP_APP_READ_HISTORY_DOCUMENT = 'ui/read-history-document';
+export const MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX = 'mcp-app-history.read.';
+export const MCP_APP_HISTORY_DOCUMENT_MAX_BYTES = 64 * 1024 * 1024;
+export const MCP_APP_HISTORY_DOCUMENT_CHUNK_BYTES = 3 * 1024 * 1024;
+
+type McpAppHistoryDocumentMode = 'original' | 'latest';
+export type McpAppHistoryDocumentRequest =
+  | { mode: McpAppHistoryDocumentMode; offset?: never; revision?: never }
+  | { mode: McpAppHistoryDocumentMode; offset: number; revision: number };
+
 export interface McpAppResourceLink {
   type: 'resource_link';
   uri: string;
@@ -274,6 +285,7 @@ export interface McpAppViewPayload extends McpAppAdapterPayload {
 /** Plugins that open workspace files use this RPC to enforce their own file budget. */
 export const MCP_APP_FILE_OPEN_METHOD_PREFIX = 'mcp-app-files.open.';
 export const MCP_APP_FILE_RESOURCE_METHOD_PREFIX = 'mcp-app-files.resource.';
+export const MCP_APP_FILE_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
 export const MCP_APP_FILE_TOO_LARGE = 'mcp_app_file_too_large';
 
 export interface McpAppLaunchInput {
@@ -289,6 +301,22 @@ export function mcpAppRecord(value: unknown): Record<string, unknown> | undefine
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+export function readMcpAppHistoryDocumentRequest(value: unknown): McpAppHistoryDocumentRequest | undefined {
+  const params = mcpAppRecord(value);
+  if (!params || Object.keys(params).some(key => key !== 'mode' && key !== 'offset' && key !== 'revision'))
+    return;
+  const { mode, offset, revision } = params;
+  if (mode !== 'original' && mode !== 'latest') return;
+  if (offset === undefined && revision === undefined) return { mode };
+  if (
+    typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
+    offset >= MCP_APP_HISTORY_DOCUMENT_MAX_BYTES || offset % MCP_APP_HISTORY_DOCUMENT_CHUNK_BYTES !== 0 ||
+    typeof revision !== 'number' ||
+    !Number.isSafeInteger(revision) || revision < 1
+  ) return;
+  return { mode, offset, revision };
 }
 
 export function readMcpAppDescriptor(value: unknown): McpAppDescriptor | undefined {

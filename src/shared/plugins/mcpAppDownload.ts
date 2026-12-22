@@ -1,4 +1,4 @@
-export const MCP_APP_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+export const MCP_APP_DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024;
 export const MCP_APP_DOWNLOAD_TYPES: Readonly<Record<string, readonly string[]>> = {
   'application/vnd.jgraph.mxfile': ['drawio'],
   'application/xml': ['xml', 'drawio'],

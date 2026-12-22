@@ -3,8 +3,10 @@ import { App } from '@modelcontextprotocol/ext-apps';
 import { MCP_APP_PREVIEW_RESOURCE } from '@shared/plugins/mcpAppResourcePreview';
 import {
   MCP_APP_OPENED_FILE_CHUNK_BYTES,
+  MCP_APP_READ_HISTORY_DOCUMENT,
   MCP_APP_READ_OPENED_FILE,
   McpAppEvent,
+  type McpAppHistoryDocumentRequest,
   McpAppMethod,
 } from '@shared/plugins/mcpApps';
 import { describe, expect, it, vi } from 'vitest';
@@ -39,8 +41,10 @@ async function fixture(
   configure?: (app: App) => void,
   previewResource?: Parameters<typeof createMcpAppBridge>[0]['previewResource'],
   openedFile?: Parameters<typeof createMcpAppBridge>[0]['openedFile'],
+  readHistoryDocument?: (params: McpAppHistoryDocumentRequest, signal?: AbortSignal) => Promise<unknown>,
 ) {
-  let interactive = true;
+  let visible = true;
+  let canDraft = true;
   let current = true;
   let eventListener: ((event: GatewayEventFrame) => void) | undefined;
   let suspendedResourceListener: ((uri: string) => void) | undefined;
@@ -71,7 +75,12 @@ async function fixture(
   const openFile = vi.fn(async () => false);
   const contextChanged = vi.fn();
   const close = vi.fn();
-  const fileResource = vi.fn(async (action: string, params: Record<string, unknown>) =>
+  const fileResource = vi.fn(async (
+    action: string,
+    params: Record<string, unknown>,
+    _signal?: AbortSignal,
+    _canContinue?: () => boolean,
+  ) =>
     action === 'read'
       ? {
           contents: [
@@ -103,12 +112,14 @@ async function fixture(
       noteModelContextCleared: () => undefined,
       canReadHistoricalTool: Boolean(historyTool),
       readHistoricalTool: historyTool,
+      canReadHistoryDocument: Boolean(readHistoryDocument),
+      readHistoryDocument,
     } as unknown as McpAppSessionView,
     payload: {
       html: '',
       sandboxPort: 1,
       sandboxUrl: '/mcp-app-sandbox',
-      messageSupported: !historyTool,
+      messageSupported: !historyTool && !readHistoryDocument,
       updateModelContextSupported: true,
       richModelContextSupported: true,
       fileResourcesSupported: true,
@@ -116,7 +127,9 @@ async function fixture(
       workspaceFile,
     },
     hostContext: () => ({ theme: 'dark', displayMode: 'inline' }),
-    canInteract: () => interactive,
+    canInteract: () => visible && canDraft,
+    canReadHistory: () => visible,
+    canTeardown: () => visible && canDraft,
     canPrepareContext: () => true,
     confirmDraft,
     confirmFile,
@@ -144,10 +157,13 @@ async function fixture(
     emit: (event: string, payload: unknown) => eventListener?.({ type: 'event', event, payload }),
     emitSuspendedResourceUpdate: (uri: string) => suspendedResourceListener?.(uri),
     hide: () => {
-      interactive = false;
+      visible = false;
     },
     show: () => {
-      interactive = true;
+      visible = true;
+    },
+    disableDraft: () => {
+      canDraft = false;
     },
     setSessionCurrent: (value: boolean) => {
       current = value;
@@ -156,6 +172,43 @@ async function fixture(
 }
 
 describe('MCP Apps SDK round trip', () => {
+  it('negotiates exact saved document reads for a historical App', async () => {
+    const metadata = {
+      status: 'available',
+      document: {
+        id: 'saved-one', kind: 'univer', title: 'Budget', revision: 1,
+        updatedAt: '2026-12-22T00:00:00.000Z', dataBytes: 3,
+      },
+    };
+    const read = vi.fn().mockResolvedValueOnce(metadata).mockResolvedValueOnce({ offset: 0, blob: 'YWJj' });
+    const { app, host, request, hide, disableDraft } = await fixture(undefined, undefined, undefined, undefined, undefined, read);
+    const readDocument = (params: Record<string, unknown>) =>
+      app.request({ method: MCP_APP_READ_HISTORY_DOCUMENT, params }, z.record(z.string(), z.unknown()));
+    try {
+      expect(app.getHostCapabilities()?.experimental?.[MCP_APP_READ_HISTORY_DOCUMENT]).toEqual({ version: 1 });
+      expect(app.getHostCapabilities()?.serverTools).toBeUndefined();
+      expect(app.getHostCapabilities()?.serverResources).toBeUndefined();
+      disableDraft();
+      await expect(readDocument({ mode: 'original' })).resolves.toEqual(metadata);
+      await expect(readDocument({ mode: 'original', offset: 0, revision: 1 })).resolves.toEqual({
+        offset: 0, blob: 'YWJj',
+      });
+      await expect(readDocument({ mode: 'latest', documentId: 'other' })).rejects.toThrow('unavailable');
+      await expect(readDocument({ mode: 'original', offset: 0 })).rejects.toThrow('unavailable');
+      await expect(readDocument({ mode: 'original', offset: 1, revision: 1 })).rejects.toThrow('unavailable');
+      hide();
+      await expect(readDocument({ mode: 'latest' })).rejects.toThrow('unavailable');
+      expect(read.mock.calls).toEqual([
+        [{ mode: 'original' }, expect.any(AbortSignal)],
+        [{ mode: 'original', offset: 0, revision: 1 }, expect.any(AbortSignal)],
+      ]);
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
   it('reads a local opened file as bytes without using the Gateway resource path', async () => {
     const bytes = new Uint8Array([0, 128, 255]);
     const read = vi.fn(async () => bytes);
@@ -334,6 +387,56 @@ describe('MCP Apps SDK round trip', () => {
     }
   });
 
+  it('delivers an update received during subscription setup after the App gets its acknowledgement', async () => {
+    const { app, host, request, emit } = await fixture();
+    const uri = 'openclaw-file://model';
+    const notified = vi.fn();
+    let acknowledge!: (result: Record<string, unknown>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => {
+      acknowledge = resolve;
+    }));
+    try {
+      const subscribing = app.request({ method: 'resources/subscribe', params: { uri } }, z.object({}));
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+      emit(McpAppEvent.ResourceUpdated, { uri });
+      acknowledge({});
+      await subscribing;
+      app.setNotificationHandler(
+        'notifications/resources/updated',
+        { params: z.object({ uri: z.string() }) },
+        notified,
+      );
+      await vi.waitFor(() => expect(notified).toHaveBeenCalledWith({ uri }, expect.anything()));
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
+  it('discards pending setup notifications when the App unsubscribes', async () => {
+    const { app, host, request, emit } = await fixture();
+    const uri = 'openclaw-file://model';
+    const notified = vi.fn();
+    app.setNotificationHandler('notifications/resources/updated', { params: z.object({ uri: z.string() }) }, notified);
+    let acknowledge!: (result: Record<string, unknown>) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => {
+      acknowledge = resolve;
+    }));
+    try {
+      const subscribing = app.request({ method: 'resources/subscribe', params: { uri } }, z.object({}));
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+      emit(McpAppEvent.ResourceUpdated, { uri });
+      await app.request({ method: 'resources/unsubscribe', params: { uri } }, z.object({}));
+      acknowledge({});
+      await subscribing;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(notified).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
   it('routes only the bound plugin file through its adapter and denies background writes', async () => {
     const file = { uri: `app-file://${'a'.repeat(64)}`, name: 'file.xlsx', writable: true };
     const { app, host, request, fileResource, hide } = await fixture(undefined, file);
@@ -354,9 +457,13 @@ describe('MCP Apps SDK round trip', () => {
         'write',
         expect.objectContaining({ uri: file.uri, ifMatch: 'hash' }),
         expect.any(AbortSignal),
+        expect.any(Function),
       );
+      const canContinue = fileResource.mock.calls[1][3];
+      expect(canContinue?.()).toBe(true);
       expect(request).not.toHaveBeenCalled();
       hide();
+      expect(canContinue?.()).toBe(false);
       await expect(
         app.request(
           { method: 'openai/resources/write', params: { uri: file.uri } },
@@ -374,8 +481,9 @@ describe('MCP Apps SDK round trip', () => {
       if (name !== 'get-cohort-data') throw new Error('No matching historical result');
       return { content: [], structuredContent: { cohorts: [{ cohortId: '2026-01' }] } };
     });
-    const { app, host, request } = await fixture(read);
+    const { app, host, request, disableDraft } = await fixture(read);
     try {
+      disableDraft();
       expect(app.getHostCapabilities()?.serverTools).toEqual({});
       expect(
         await app.callServerTool({ name: 'get-cohort-data', arguments: { metric: 'retention' } }),

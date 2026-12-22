@@ -220,8 +220,13 @@ Draw.io 是此协议的接入示例，浏览器接口见 [SDK 说明](../../plug
 成功返回的 `app-file://` URI 精确绑定当前视图和服务，标准 AppBridge 的资源读取与
 `openai/resources/write` 分别转发 `read`/`write`，不接收 App 指定的服务、会话或本机路径。
 
+文件插件可以在 `describe` 中声明 `writeChunkBytes` 为 3 MiB。宿主使用 `stage-write` 按偏移发送
+超过单段的写回内容，并用同一暂存 ID 提交一次 `write`。只有提交操作会进入既有审批和源文件写入流程。
+暂存期间关闭界面或切换绑定时，本次内容未写入源文件。
+
 历史视图、失效绑定和后台界面不能写入；插件仍须逐次核验原生视图、会话身份、工作区、
 生命周期及自身 MCP 归属，并通过原生 MCP 写工具审批准入这一次保存。
+源文件描述绑定原生可交互视图，进入写入队列后再次核对原生授权。
 冲突、ETag 和保存结果原样返回；未知结果不自动重试。没有实现该约定的插件不获得写权限。
 Univer 的源文件保存、备份和格式兼容范围由独立插件说明维护，不增加 Main 文件权限或 OpenClaw patch。
 
@@ -410,6 +415,28 @@ Gateway 保持 MCP transport、catalog、会话、工具许可、原生历史、
 
 ToolSearch 的实际目标在实时流中提供独立 MCP 工具事件，历史中保存为原生 `openclaw.nested-tool.v1` 活动。只从该精确容器中匹配调用 ID、工具名称、run 和父调用的工具角色结果恢复 App；外层 `dispatch_action` 的模型可见文本和 assistant 内嵌工具块不能替代这份原生证据。
 
+#### 恢复历史卡片的已保存结果
+
+历史视图继续从认证 Gateway 读取 HTML 和原工具结果，并在 host context 中收到 `ui/view-read-only`。
+如结果携带完整快照，App 可以直接显示。只有保存引用时，声明支持的 App 自动读取当前保存版，
+聊天历史只需要保留原结果中的文档元数据。
+
+1. 宿主仅对具有原始工具调用来源的只读视图声明 `experimental['ui/read-history-document'] = { version: 1 }`。
+   顶层原生历史与 ToolSearch 恢复的视图均绑定原始 `viewId`，即使 Gateway 为展示签发了新的只读 `viewId`。
+2. App 用 `ui/read-history-document` 查询 `latest` 的元数据，再按返回的版本分段读取。
+   服务名来自认证视图，宿主向 `mcp-app-history.read.<serverName>` 提交原始视图、当前会话和助手身份。
+   App 参数只包含版本模式以及成对的偏移与版本号。既有客户端仍可使用 `original` 请求原版本。
+3. 插件逐次核验原生记录、当前权限和文档归属，从原工具结果取得文档引用。读取最多 64 MiB，按 3 MiB 的
+   UTF-8 字节偏移传输，分段返回 Base64。各段必须属于同一版本。分段失败后若确认同一文档已保存了
+   不同版本，App 会丢弃旧片段，从新版本的起点重新读一次。
+4. 当前保存版和历史引用的版本不同时，App 直接显示并标记当前保存版。插件确认数据库文件或对应记录缺失时，
+   卡片提示找不到已保存的数据。插件入口、源文件、缺失引用和读取错误分别显示对应提示。
+
+请求前后沿用历史视图的可见性和会话绑定检查。当前可见的只读历史可以在输入框不可编辑时读取。
+切换、关闭及取消会使本地未完成读取失效。
+宿主保持通用转发，插件负责只读存储、版本和失效提示。此流程不执行原创建工具，也不恢复写入、源文件、
+消息或模型上下文授权。没有实现该读取约定的 App 继续使用自己的历史结果或打开流程。
+
 App 运行在 Gateway 的专属 HTTP(S) sandbox listener，继续使用原生双层 iframe、CSP 和导航约束。宿主消息同时检查发送窗口、精确 origin、当前文档和 SDK 消息 schema；没有 `postMessage('*')` 宿主通道。当前桌面实现接受配置的 Gateway 主机上的专属 listener；其他自定义 sandbox origin 保留配置但拒绝加载，不放宽共享 widget 导航规则。
 
 Chromium 将已运行 iframe 跨 Document 移动会重载。消息 App 因此在首次 iframe / bridge
@@ -422,7 +449,9 @@ Chromium 将已运行 iframe 跨 Document 移动会重载。消息 App 因此在
 
 标准工具、资源和资源模板分页、工具调用、资源读取、模型上下文，以及 OpenAI 文件写入、订阅、打开和富消息扩展映射到原生 `mcp.app.*`。文件写入的 ETag、冲突和更新通知保持原生结果，宿主不自行覆盖或重试。文件打开先经 Gateway 核验用户确认的绝对路径，再交给现有桌面预览；原生响应中的工作区相对展示路径不能被当作桌面绝对路径。
 
-同一视图收到订阅更新时，如果暂时不可交互，宿主按已订阅 URI 合并待交付通知。暂停的工作区视图仅在原生 owner、连接代次和视图身份仍一致时接收更新提示。绑定及权限仍有效、视图恢复交互后才通知 App，由 App 按需发起当前读取。取消订阅或销毁视图时丢弃相应的待交付通知。
+同一视图收到订阅更新时，宿主合并同一 URI 的待交付通知。订阅确认前已到达的更新在订阅成功回复后交付。
+界面暂不可交互时，等恢复可用后再通知 App。暂停的工作区视图仅在原生 owner、连接代次和视图身份仍一致时
+接收更新提示，由 App 按需发起当前读取。取消订阅或销毁视图时丢弃相应的待交付通知。
 
 原生 Gateway 确认模型上下文更新后，宿主先记录当前视图的精确 `updateId` 供清理，再返回操作结果。界面选择以认证读取和清除通知为准。读取失败时保留已初始化的 App，后续原生通知或恢复时仍可同步。确认的富内容草稿沿用这条规则。App 取消请求时，宿主同时撤下尚未处理的草稿或文件确认提示。
 
@@ -430,7 +459,7 @@ Chromium 将已运行 iframe 跨 Document 移动会重载。消息 App 因此在
 
 侧栏同时支持预览 App 已归档的只读资源。可交互的桌面视图公布 `experimental['ui/preview-resource'] = { version: 1 }`。App 请求同名方法，提供 `{name, mimeType, sha256, resources: [{uri, byteLength}]}`，最多四个按原文件顺序排列的 MCP 二进制资源，每段最多 8 MiB。宿主通过当前视图和原生连接逐段读取原件，核对 URI、MIME、长度和完整文件 SHA-256。预览字节保存在有界内存中，PDF、图片和音视频经受限的回环流交给现有查看器，文本直接只读展示。文件页签关闭、回收或所属窗口退出后释放资源。工作区切换期间拒绝迟到的打开请求。
 
-标准 `ui/download-file` 仅接收一个内嵌 text/blob 资源，不按资源链接下载网络内容。当前可见视图通过专用 preload 请求 Main；Main 再次校验 MIME、文件名、Base64 和 25 MiB 上限，并使用所属窗口的原生保存对话框选择路径。
+标准 `ui/download-file` 仅接收一个内嵌 text/blob 资源，不按资源链接下载网络内容。当前可见视图通过专用 preload 请求 Main。Main 再次校验 MIME、文件名、Base64 和 64 MiB 上限，并使用所属窗口的原生保存对话框选择路径。
 
 数据导出接受 TSV（`text/tab-separated-values`）、NDJSON（`application/x-ndjson`）和 Arrow（`application/vnd.apache.arrow.file`）与各自后缀的固定配对。
 
@@ -584,6 +613,7 @@ MCP Apps 不保留精确取消/展示回收的生命周期补丁；当前编号 
 
 `node tests/mcp-apps/ui-smoke.cjs` 和加 `--workspace` 的版本使用隔离 Electron profile、锁定原生 sandbox shell、真实 App SDK 与内存 Gateway facade。探针覆盖 iframe 握手、插件收到初始结果后立即调用工具、伪造来源拒绝、展开保留输入、主题同步、标准 teardown 和关闭后的本地失效，以及会话往返保留同一 iframe 和未保存输入且不重复读取原生视图。消息和工作区探针均验证延迟展示时继续加载、展示就绪后才启动 iframe。消息探针还验证等待中关闭会取消启动，工作区探针验证解除遮挡后才投递合并的资源通知。
 
+`--history-document` 验证聊天输入暂不可用时仍能通过真实 SDK 按原始视图读取历史文档，可与 `--workspace` 组合。
 真实 draw.io 的离线 UI 验证也检查切换后保留已修改文字并将其导出到源文件。输出在 `.agent-tasks/mcp-apps/ui-smoke/` 与 `.agent-tasks/drawio/ui/`。
 
 `node tests/mcp-apps/product-ui-smoke.cjs` 在 `npm run build` 后使用实际产品样式和 React 控件，验证侧边栏首页应用区与插件图标、输入框菜单分离、目录、设置、提问、主题过渡完成后的颜色及窄窗口无横向溢出，截图在 `.agent-tasks/mcp-apps/product-ui/`。探针仅使用合成数据，不读取用户配置、历史或凭据。
@@ -602,6 +632,10 @@ MCP Apps 不保留精确取消/展示回收的生命周期补丁；当前编号 
 嵌套历史恢复、挂载取数的原始结果读取、默认参数匹配、身份拒绝及业务调用计数不增加。
 文件入口、即时标签、去重和本地等待取消由宿主的相关组件测试覆盖；真实表格引擎
 的解析与保存验收由外部插件自身维护。
+
+`node tests/mcp-apps/gateway-smoke.cjs --history-documents <Univer.tgz> <Perspective.tgz>` 使用隔离原生
+Gateway 与两个真实发布包。探针生成大于一个分块的结果，覆盖顶层和 ToolSearch 原生历史、原版本分段读取、
+文档更新后同一视图读取当前版本、已保存记录缺失、精确归属拒绝，以及恢复不增加业务工具调用。
 
 `node tests/mcp-apps/gateway-smoke.cjs` 使用完整重建的原生 launcher、独立配置/状态/工作区/端口与合成 stdio MCP 服务，不发起模型请求。已验证发现与手动启动、视图内授权与拒绝、本地取消后后台仍可完成、原生 elicitation、设置读写、资源搜索、上下文移除、文件读写与 ETag 冲突、订阅通知、文件越界拒绝和跨会话拒绝。
 
