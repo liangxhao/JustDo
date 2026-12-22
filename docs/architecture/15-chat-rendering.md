@@ -1181,6 +1181,7 @@ session key / 物理 session ID 传给聊天 wrapper 的 `revealMessage`。wrapp
 ### 斜杠输入
 
 桌面的补全、提交和排队编辑与 Main 的发送入口共用斜杠路由。已有会话按固定运行时选择命令入口。
+消息输入框的斜杠菜单和补全隐藏 `/fork`、`/followup`，手动输入仍按原生命令路由。
 内置 OpenClaw 会话执行支持的斜杠命令。桌面已有会话的 `/compact` 使用手动压缩入口，
 `/goal` 使用原生 Goal 能力，其余符合命令语法的输入交给 Gateway 判断，发送不等待补全目录。
 `/config` 等未开放的命令以及 `/workspace/file` 等路径作为普通消息发送。

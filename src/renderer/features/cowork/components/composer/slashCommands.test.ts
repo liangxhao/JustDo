@@ -18,15 +18,15 @@ describe('composer slash commands', () => {
     expect(SLASH_COMMANDS.map(command => command.name)).not.toContain('plan');
   });
 
-  test('hides the retired Plan command even when the Gateway advertises it', () => {
-    const gatewayPlan = {
-      key: 'plan',
-      name: 'plan',
-      description: 'Gateway Plan command.',
+  test.each(['plan', 'fork', 'followup'])('hides /%s even when the Gateway advertises it', name => {
+    const gatewayCommand = {
+      key: name,
+      name,
+      description: 'Gateway command.',
       category: 'session' as const,
     };
 
-    expect(mergeAppSlashCommands([gatewayPlan])).toEqual([]);
+    expect(mergeAppSlashCommands([gatewayCommand])).toEqual([]);
   });
 
   test('removes the retired Plan alias from a Gateway command', () => {
