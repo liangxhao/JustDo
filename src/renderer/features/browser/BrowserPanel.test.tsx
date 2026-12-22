@@ -927,6 +927,46 @@ describe('BrowserPanel embedded webview', () => {
     },
   );
 
+  it('dismisses the Back tooltip when the pointer moves from the toolbar into the tooltip', async () => {
+    render(<BrowserPanelHarness draftKey="tooltip-hover" embedded initialTabs={[pageTab]} />);
+    const back = screen.getByRole('button', { name: 'Back' });
+    const trigger = back.parentElement!;
+
+    fireEvent.mouseEnter(trigger);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip.textContent).toBe('Back');
+
+    fireEvent.mouseOut(trigger, { relatedTarget: tooltip });
+
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('dismisses the Back tooltip on leaving after a navigation click and another hover', async () => {
+    defineWebviewMethod('canGoBack', () => true);
+    const navigate = vi.fn();
+    defineWebviewMethod('goBack', navigate);
+    const { container } = render(
+      <BrowserPanelHarness draftKey="tooltip-navigation" embedded initialTabs={[pageTab]} />,
+    );
+    const guest = container.querySelector('webview')!;
+    fireEvent(guest, new Event('dom-ready'));
+    const back = screen.getByRole('button', { name: 'Back' });
+    const trigger = back.parentElement!;
+
+    fireEvent.mouseEnter(trigger);
+    act(() => back.focus());
+    fireEvent.click(back);
+    fireEvent.mouseLeave(trigger, { relatedTarget: guest });
+    expect(navigate).toHaveBeenCalledOnce();
+
+    fireEvent.mouseEnter(trigger);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Back');
+
+    fireEvent.mouseLeave(trigger, { relatedTarget: guest });
+
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
   it('registers a delayed webview with the promoted session instead of a stale draft key', async () => {
     let guestReady = false;
     defineWebviewMethod('getWebContentsId', () => {

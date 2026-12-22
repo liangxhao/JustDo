@@ -44,8 +44,7 @@ const Tooltip: React.FC<TooltipProps> = ({
     }, delay);
   }, [delay, disabled, isVisible]);
 
-  const hideTooltipIfInactive = useCallback(() => {
-    if (isHoveredRef.current || isFocusedWithinRef.current) return;
+  const hideTooltip = useCallback(() => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
@@ -53,24 +52,33 @@ const Tooltip: React.FC<TooltipProps> = ({
     setIsVisible(false);
   }, []);
 
+  const hideTooltipIfInactive = useCallback(() => {
+    if (isHoveredRef.current || isFocusedWithinRef.current) return;
+    hideTooltip();
+  }, [hideTooltip]);
+
   const handleMouseEnter = useCallback(() => {
     isHoveredRef.current = true;
     showTooltip();
   }, [showTooltip]);
 
-  const handleMouseLeave = useCallback(() => {
-    isHoveredRef.current = false;
-    hideTooltipIfInactive();
-  }, [hideTooltipIfInactive]);
+  const handleMouseOut = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      // A tooltip rendered in a portal is outside the trigger's DOM subtree.
+      if (isDomNode(event.relatedTarget) && event.currentTarget.contains(event.relatedTarget)) {
+        return;
+      }
+      isHoveredRef.current = false;
+      hideTooltipIfInactive();
+    },
+    [hideTooltipIfInactive],
+  );
 
   const handleClickCapture = useCallback(() => {
     if (!dismissOnClick) return;
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    setIsVisible(false);
-  }, [dismissOnClick]);
+    isFocusedWithinRef.current = false;
+    hideTooltip();
+  }, [dismissOnClick, hideTooltip]);
 
   const handleFocusCapture = useCallback(() => {
     isFocusedWithinRef.current = true;
@@ -194,7 +202,7 @@ const Tooltip: React.FC<TooltipProps> = ({
       ref={wrapperRef}
       className={`relative inline-block ${className}`}
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onMouseOut={handleMouseOut}
       onFocusCapture={handleFocusCapture}
       onBlurCapture={handleBlurCapture}
       onClickCapture={handleClickCapture}
