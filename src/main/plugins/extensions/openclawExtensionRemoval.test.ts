@@ -65,6 +65,7 @@ describe('extension removal receipts and package lifecycle', () => {
       packagePluginIds?: string[];
       pluginData?: ConstructorParameters<typeof OpenClawExtensionImportService>[0]['pluginData'];
       managedMcp?: ManagedMcpPreparation;
+      subscribeNativePluginChanges?: (listener: () => void) => (() => void) | undefined;
     } = {},
   ) {
     const stateDir = path.join(fixtureRoot, 'state');
@@ -151,6 +152,7 @@ describe('extension removal receipts and package lifecycle', () => {
         <T>(method: string) => Promise<T>,
       ...(options.connectedOnly ? { getConnectedGatewayClient: () => state.connected ? client : null } : {}),
       runConfigMutationExclusive,
+      subscribeNativePluginChanges: options.subscribeNativePluginChanges,
       restartGatewayAfterMutation,
       outboundHeaderPolicy: policy ?? { inspectExtension: vi.fn(), reconcile },
       directoryOperations: options.directoryOperations,
@@ -778,6 +780,34 @@ describe('extension removal receipts and package lifecycle', () => {
       'plugins.uninstall', 'plugins.list', 'plugins.list',
     ]);
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+  });
+
+  it('confirms a late uninstall after a native event without polling or replaying', async () => {
+    let notify!: () => void;
+    const unsubscribe = vi.fn();
+    const f = fixture({
+      connectedOnly: true,
+      subscribeNativePluginChanges: listener => { notify = listener; return unsubscribe; },
+    });
+    f.requestGateway
+      .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code: 'CLIENT_TIMEOUT' }))
+      .mockResolvedValue({ plugins: [] });
+    const onRemovalUnconfirmed = vi.fn();
+    await expect(f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed }))
+      .resolves.toMatchObject({ success: false, operationUnconfirmed: true });
+    const confirm = onRemovalUnconfirmed.mock.calls[0][0] as () => Promise<boolean>;
+    const confirmation = confirm();
+
+    notify();
+    expect(f.requestGateway).toHaveBeenCalledTimes(2);
+    fs.rmSync(f.installedDir, { recursive: true });
+    notify();
+
+    await expect(confirmation).resolves.toBe(true);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+      'plugins.uninstall', 'plugins.list', 'plugins.list',
+    ]);
   });
 
   it('cancels the retained observation when a newer extension mutation reuses its target', async () => {

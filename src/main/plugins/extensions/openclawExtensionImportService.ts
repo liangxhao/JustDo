@@ -78,6 +78,7 @@ import {
   readExtensionArtifactPluginIds,
   readExtensionPackageOwnership,
 } from './extensionPackageOwnership';
+import { observeExtensionRemoval } from './extensionRemovalObservation';
 import { isExtensionSecretReferenceField, saveExtensionSecrets } from './extensionSecretFile';
 import {
   assertNativeExtensionDirectory,
@@ -208,6 +209,7 @@ type OpenClawExtensionImportServiceDeps = {
   getNativeSkillIds?: (extensionId: string) => string[];
   requiresHotToggle?: (extensionId: string) => boolean;
   getConnectedGatewayClient?: () => Pick<GatewayClientLike, 'request'> | null;
+  subscribeNativePluginChanges?: (listener: () => void) => (() => void) | undefined;
   requestGateway?: <T>(
     method: string,
     params?: unknown,
@@ -2000,7 +2002,12 @@ export class OpenClawExtensionImportService {
         let confirmation: Promise<boolean> | undefined;
         try {
           onRemovalUnconfirmed(
-            () => confirmation ??= confirmRemoval().then(removed => {
+            () => confirmation ??= observeExtensionRemoval(
+              this.deps.subscribeNativePluginChanges,
+              ownsGateway,
+              () => !fs.existsSync(installedBeforeGateway.installPath),
+              confirmRemoval,
+            ).then(removed => {
               if (removed && ownsGateway()) this.catalogRead = undefined;
               return removed;
             }),

@@ -866,6 +866,15 @@ const getOpenClawExtensionImportService = (): OpenClawExtensionImportService => 
     getManagedPluginIds: getApplicationManagedPluginIds,
     requiresHotToggle: id => getAppPlugins().isAppCompanion(id),
     getConnectedGatewayClient: () => getOpenClawRuntimeAdapter()?.getGatewayClient() ?? null,
+    subscribeNativePluginChanges: notify => {
+      const runtime = getOpenClawRuntimeAdapter();
+      if (!runtime) return;
+      const listener = ({ event }: { event: string }) => {
+        if (event === 'plugins.changed' || event === 'config.changed') notify();
+      };
+      runtime.on('gatewayEvent', listener);
+      return () => runtime.off('gatewayEvent', listener);
+    },
     requestGateway: <T>(method: string, params?: unknown, options?: GatewayRequestOptions) =>
       getCoworkEngineService().requestGateway<T>(method, params, options),
     runConfigMutationExclusive: operation =>
