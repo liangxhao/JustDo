@@ -2,8 +2,10 @@ import { EventEmitter } from 'node:events';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { messagesFromThread } from '../../../plugins/chrome-extensions/chrome-assistant/conversation-overlay/modules/sidepanel-state.js';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import type { NativeRunTerminalReceipt } from '../engine/gateway/types';
+import { toChromeDisplay } from './chromeAppServerProjection';
 import {
   buildChromeExtensionContext,
   ChromeExtensionChatController,
@@ -1392,7 +1394,11 @@ describe('ChromeExtensionChatController', () => {
     );
   });
 
-  it('preserves thinking and tool activity from authoritative history', async () => {
+  it('folds screenshot tool observations with surrounding thinking from authoritative history', async () => {
+    const screenshotInput = {
+      id: 'openclaw:browser-control:browser',
+      args: { action: 'screenshot', deliver: true },
+    };
     const controller = new ChromeExtensionChatController({
       ensureEngineRunning: vi.fn(),
       getRouter: vi.fn(),
@@ -1404,21 +1410,26 @@ describe('ChromeExtensionChatController', () => {
             messages: [
               {
                 role: 'assistant',
-                content: [{ type: 'thinking', thinking: 'Inspect the file.' }],
+                content: [{ type: 'thinking', thinking: 'Inspect the page.' }],
               },
               {
                 role: 'tool_use',
-                name: 'read',
-                input: { path: 'notes.txt' },
+                name: 'dispatch_action',
+                input: screenshotInput,
                 toolCallId: 'tool-1',
               },
               {
                 role: 'toolResult',
-                toolName: 'read',
+                toolName: 'dispatch_action',
                 toolCallId: 'tool-1',
-                content: [{ type: 'text', text: 'hello' }],
+                content: [
+                  { type: 'image', mimeType: 'image/jpeg', data: 'AA==' },
+                  { type: 'text', text: 'Screenshot queued.' },
+                ],
                 isError: false,
               },
+              { role: 'assistant', content: [{ type: 'thinking', thinking: 'Report the result.' }] },
+              { role: 'assistant', content: [{ type: 'text', text: 'Screenshot attached.' }] },
             ],
             sessionKey: 'agent:main:justdo:session-1',
           })),
@@ -1430,23 +1441,37 @@ describe('ChromeExtensionChatController', () => {
         }) as never,
     });
 
-    await expect(controller.getMessages('session-1')).resolves.toEqual([
-      { role: 'assistant', text: '', thinking: 'Inspect the file.' },
+    const messages = await controller.getMessages('session-1');
+    expect(messages).toEqual([
+      { role: 'assistant', text: '', thinking: 'Inspect the page.' },
       {
         role: 'tool_use',
-        text: '{"path":"notes.txt"}',
-        toolInput: { path: 'notes.txt' },
-        toolName: 'read',
+        text: JSON.stringify(screenshotInput),
+        toolInput: screenshotInput,
+        toolName: 'dispatch_action',
         toolUseId: 'tool-1',
       },
       {
         role: 'tool_result',
-        text: 'hello',
+        text: 'Screenshot queued.',
         isError: false,
         toolInput: {},
-        toolName: 'read',
+        toolName: 'dispatch_action',
         toolUseId: 'tool-1',
       },
+      { role: 'assistant', text: '', thinking: 'Report the result.' },
+      { role: 'assistant', text: 'Screenshot attached.' },
+    ]);
+    expect(messagesFromThread(toChromeDisplay('session-1', messages))).toMatchObject([
+      {
+        role: 'completed-process',
+        items: [{ role: 'process', thinkingCount: 2, toolCount: 1, items: [
+          { type: 'thinking' },
+          { type: 'tool', name: 'dispatch_action', status: 'completed', output: 'Screenshot queued.' },
+          { type: 'thinking' },
+        ] }],
+      },
+      { role: 'assistant', text: 'Screenshot attached.' },
     ]);
   });
 

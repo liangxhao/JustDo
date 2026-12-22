@@ -265,6 +265,60 @@ describe('side panel process presentation matches the desktop', () => {
     expect(openDelivery).toHaveBeenCalledExactlyOnceWith('thread-files', local);
   });
 
+  it.each(['managed', 'local'])('keeps the screenshot card only until its preview is available (%s)', async shape => {
+    const filename = 'browser-control-screenshot---11111111-1111-4111-8111-111111111111.jpg';
+    const local = `C:/runtime/media/outbound/${filename}`;
+    const managed = '/api/chat/media/outgoing/agent%3Amain/22222222-2222-4222-8222-222222222222/full';
+    const source = shape === 'managed' ? managed : local;
+    const content = shape === 'managed'
+      ? [{ type: 'image', url: managed, alt: filename, mimeType: 'image/jpeg' }]
+      : [{ type: 'text', text: `MEDIA: ${local}` }];
+    renderer.render([
+      { ...answer('shot', ''), rawMessage: { role: 'assistant', content } },
+      answer('report', 'MEDIA: ./report.pdf'),
+    ], 'thread-files');
+
+    const image = messages.querySelector<HTMLImageElement>('.chat-bubble__image')!;
+    const cards = [...messages.querySelectorAll<HTMLButtonElement>('button.chrome-delivery-card')];
+    const screenshot = cards.find(card => card.title === filename)!;
+    const report = cards.find(card => card.title === 'report.pdf')!;
+    const fallback = screenshot.parentElement!;
+    expect(fallback.hidden).toBe(false);
+    await vi.waitFor(() => expect(image.hasAttribute('src')).toBe(true));
+    expect(readImage).toHaveBeenCalledWith('thread-files', source);
+
+    screenshot.focus();
+    image.dispatchEvent(new Event('load'));
+    expect(image.hidden).toBe(false);
+    expect(fallback.hidden).toBe(true);
+    expect(document.activeElement).toBe(image);
+    expect(report.parentElement?.hidden).toBe(false);
+
+    const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      value() { this.open = true; }, configurable: true,
+    });
+    try {
+      image.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      const preview = document.querySelector<HTMLDialogElement>('dialog.image-preview')!;
+      const action = preview.querySelector<HTMLButtonElement>('.image-preview-delivery button')!;
+      expect(action.getAttribute('aria-label')).toContain(filename);
+      expect(action.querySelector('.chrome-delivery-card__name')).toBeNull();
+      action.click();
+      expect(openDelivery).toHaveBeenCalledExactlyOnceWith('thread-files', source);
+      preview.remove();
+    } finally {
+      if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal);
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+    }
+
+    image.dispatchEvent(new Event('error'));
+    expect(image.hidden).toBe(true);
+    expect(fallback.hidden).toBe(false);
+    screenshot.click();
+    expect(openDelivery.mock.calls).toEqual([['thread-files', source], ['thread-files', source]]);
+  });
+
   it('hides an invalid managed delivery and keeps the explicit local attachment', async () => {
     const local = './out/report.pdf';
     const invalid = '/api/chat/media/outgoing/agent%3Amain/missing/full';

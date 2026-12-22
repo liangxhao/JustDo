@@ -1417,6 +1417,29 @@ button.chrome-delivery-card[aria-busy='true'] {
   right: auto;
   font-size: 12px;
 }
+.image-preview-delivery {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 5px;
+  inset-inline-end: 44px;
+  max-inline-size: calc(100% - 100px);
+}
+.image-preview .image-preview-delivery button {
+  position: static;
+  justify-content: center;
+  min-inline-size: 30px;
+  margin: 0 0 0 auto;
+  padding: 5px;
+  background: var(--chat-surface);
+  color: var(--chat-text);
+  font-size: 13px;
+}
+.image-preview-delivery .chrome-delivery-card__action { margin: 0; }
+.image-preview-delivery .chrome-delivery-card__status:not(:empty) {
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--chat-bg);
+}
 
 .message.markdown-content > div + div {
   margin-top: 8px;

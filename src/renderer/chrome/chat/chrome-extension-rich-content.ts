@@ -8,7 +8,7 @@ import {
   isLocalAssistantDeliverableSource,
   unwrapAssistantDeliverableSource,
 } from '@shared/openclaw/assistantDeliverables';
-import { parseManagedOutgoingMediaSource } from '@shared/openclaw/assistantMedia';
+import { parseManagedOutgoingMediaSource, parseStagedBrowserScreenshotSource } from '@shared/openclaw/assistantMedia';
 import type { MessageFileLinkTarget } from '@shared/preview/messageFileLink';
 import { html, render } from 'lit';
 
@@ -51,6 +51,15 @@ const incompleteMessageStatuses = new Set([
   'streaming', 'inProgress', 'running', 'unknown', 'interrupted',
 ]);
 const deliveryReference = (source: string) => unwrapAssistantDeliverableSource(source.trim());
+
+function isBrowserScreenshotDelivery(delivery: AssistantDeliverable): boolean {
+  const source = deliveryReference(delivery.source);
+  // Managed images carry the original screenshot filename but lack a local path.
+  return Boolean(parseStagedBrowserScreenshotSource(source) || (
+    parseManagedOutgoingMediaSource(source) &&
+    parseStagedBrowserScreenshotSource(`/media/outbound/${delivery.name}`)
+  ));
+}
 
 export function processDetailLabels() {
   return {
@@ -297,16 +306,35 @@ export function renderRichContent(
       img.alt = delivery?.name ?? item.attachment.label;
       images.append(img);
       images.style.setProperty('--image-columns', String(images.childElementCount));
+      const renderPreviewAction = delivery && openDelivery && isBrowserScreenshotDelivery(delivery)
+        ? (dialog: HTMLDialogElement) => {
+            const action = document.createElement('div');
+            action.className = 'image-preview-delivery';
+            renderDelivery(action, delivery, openDelivery, true);
+            dialog.append(action);
+          }
+        : undefined;
       hydrateImage(
         img,
         delivery?.previewSource ?? (delivery ? unwrapAssistantDeliverableSource(delivery.source) : item.attachment.url),
         loadImage,
         Boolean(delivery && openDelivery),
+        renderPreviewAction,
       );
       if (delivery && openDelivery) {
         const actions = document.createElement('div');
         renderDelivery(actions, delivery, openDelivery);
         host.append(actions);
+        if (renderPreviewAction) {
+          img.addEventListener('load', () => {
+            const focused = actions.contains(document.activeElement);
+            actions.hidden = true;
+            if (focused) img.focus({ preventScroll: true });
+          });
+          img.addEventListener('error', () => {
+            actions.hidden = false;
+          });
+        }
       }
       continue;
     }
@@ -437,6 +465,7 @@ function hydrateImage(
   source: string,
   loadImage: (source: string) => Promise<string>,
   hideUntilLoaded = false,
+  renderPreviewAction?: (dialog: HTMLDialogElement) => void,
 ) {
   let pending = false;
   let loaded = false;
@@ -532,6 +561,7 @@ function hydrateImage(
       if (event.target === dialog) dialog.close();
     });
     dialog.append(close, reset, full);
+    renderPreviewAction?.(dialog);
     document.body.append(dialog);
     dialog.showModal();
   };

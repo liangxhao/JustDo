@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { ChromeExtensionStream } from '../../renderer/chrome/chat/chrome-extension-stream';
 import type { ChromeExtensionStreamEvent } from '../../shared/chrome/chromeExtensionStream';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
+import { OPENCLAW_NESTED_TOOL_CUSTOM_TYPE } from '../../shared/openclaw/constants';
 import { MessageFileLinkSourceKind } from '../../shared/preview/messageFileLink';
 import { ChromeExtensionChatController } from './chromeExtensionChatController';
 import {
@@ -251,7 +252,7 @@ describe('ChromeExtensionChatServer', () => {
     }
   });
 
-  it('keeps a native media tool result visible through the controller, wire and display projection', async () => {
+  it('folds completed native tools independently of their names, call formats and result blocks', async () => {
     const controller = new ChromeExtensionChatController({
       ensureEngineRunning: vi.fn(),
       getRouter: vi.fn(),
@@ -280,7 +281,37 @@ describe('ChromeExtensionChatServer', () => {
                   },
                 ],
               },
+              {
+                role: 'assistant',
+                content: [{ type: 'function_call', id: 'audio-1', name: 'transcribe_clip', arguments: {} }],
+              },
+              {
+                role: 'tool_result',
+                toolName: 'transcribe_clip',
+                toolCallId: 'audio-1',
+                content: [{ type: 'audio', mimeType: 'audio/wav' }, { type: 'text', text: 'Transcription ready' }],
+              },
+              {
+                role: 'custom',
+                customType: OPENCLAW_NESTED_TOOL_CUSTOM_TYPE,
+                content: [
+                  { type: 'toolCall', id: 'resource-1', name: 'future_resource_tool', input: {} },
+                  { type: 'future_tool_metadata' },
+                  {
+                    type: 'toolResult',
+                    toolName: 'future_resource_tool',
+                    toolCallId: 'resource-1',
+                    content: [
+                      { type: 'resource_link', uri: 'fixture://resource' },
+                      { type: 'future_result_block' },
+                      { type: 'text', text: 'Resource ready' },
+                    ],
+                  },
+                ],
+              },
               { role: 'assistant', content: 'Final reply' },
+              { role: 'assistant', content: [{ type: 'image', url: 'data:image/png;base64,AA==' }] },
+              { role: 'tool_use', name: 'next_operation', toolCallId: 'waiting-1', input: {} },
             ],
           })),
         }) as never,
@@ -310,25 +341,28 @@ describe('ChromeExtensionChatServer', () => {
         type: 'userMessage',
         inputRunId: 'original-input',
       });
-      const tool = thread.chrome.display.turns[0].items.find(item => item.type === 'toolCall');
-      expect(tool).toMatchObject({
-        toolUseId: 'inspect-1',
-        status: 'completed',
-        display: { keepVisible: true },
-      });
-      expect(tool?.display).not.toHaveProperty('nativeFailure');
+      const tools = thread.chrome.display.turns[0].items.filter(item => item.type === 'toolCall');
+      expect(tools.map(item => [item.toolUseId, item.status, item.output])).toEqual([
+        ['inspect-1', 'completed', 'Chart delivered'],
+        ['audio-1', 'completed', 'Transcription ready'],
+        ['resource-1', 'completed', 'Resource ready'],
+        ['waiting-1', 'inProgress', null],
+      ]);
+      for (const tool of tools) expect(tool).not.toHaveProperty('display');
       const { chromeDisplayThread, messagesFromThread } =
         await import('../../../plugins/chrome-extensions/chrome-assistant/conversation-overlay/modules/sidepanel-state.js');
       const projected = messagesFromThread(chromeDisplayThread(thread));
-      expect(
-        projected.some(
-          (entry: { role: string; item?: { id: string } }) =>
-            entry.role === 'live-process' && entry.item?.id === 'inspect-1',
-        ),
-      ).toBe(true);
-      expect(projected.some((entry: { role: string }) => entry.role === 'completed-process')).toBe(
-        false,
-      );
+      expect(projected).toMatchObject([
+        { role: 'user' },
+        { role: 'completed-process', items: [{ role: 'process', toolCount: 3, items: [
+          { name: 'inspect', output: 'Chart delivered' },
+          { name: 'transcribe_clip', output: 'Transcription ready' },
+          { name: 'future_resource_tool', output: 'Resource ready' },
+        ] }] },
+        { role: 'assistant', text: 'Final reply' },
+        { role: 'assistant', display: { keepVisible: true } },
+        { role: 'live-process', item: { id: 'waiting-1', status: 'inProgress' } },
+      ]);
     } finally {
       socket.close();
     }

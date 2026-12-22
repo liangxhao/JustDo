@@ -250,14 +250,13 @@ const projectRichHistory = (
     const questionResult = entry.role === 'tool_result'
       ? readChromeQuestionResult(message, entry.metadata?.toolName, entry.metadata?.toolUseId)
       : null;
+    // Native tool payloads become Tool results. Only visible message rows
+    // inherit the raw message's media or unsupported-content boundary.
     return {
       ...entry,
       ...(questionResult ? { questionResult } : {}),
-    ...(presentation.display && (entry.role === 'assistant' || entry.role === 'system')
-      ? { display: presentation.display }
-      : presentation.display?.keepVisible &&
-          (entry.role === 'tool_use' || entry.role === 'tool_result')
-        ? { display: { keepVisible: true as const } }
+      ...(presentation.display && (entry.role === 'assistant' || entry.role === 'system')
+        ? { display: presentation.display }
         : {}),
     };
   });
