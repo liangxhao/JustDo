@@ -56,6 +56,7 @@ it.each([false, true])('selects and deletes only currently displayed rows, colla
     activeView={SidebarView.Home}
     onShowSettings={vi.fn()}
     onShowCowork={vi.fn()}
+    onShowExternalSessions={vi.fn()}
     onShowScheduledTasks={vi.fn()}
     onShowWorkboard={vi.fn()}
     showWorkboard

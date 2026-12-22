@@ -86,7 +86,7 @@ describe('session date grouping', () => {
 });
 
 describe('sidebar source grouping', () => {
-  it('groups CLI sessions by source without classifying by title or user group', () => {
+  it('groups the known App-Server sources and keeps an unmarked client session in CLI/ACP', () => {
     const local = { ...summary('local', 1), title: 'CLI' };
     const olderExternal: CoworkSessionSummary = {
       ...summary('external-old', 2),
@@ -104,14 +104,29 @@ describe('sidebar source grouping', () => {
       title: 'A useful title',
       external: {
         origin: 'cli',
+        clientKind: 'cli',
         readOnly: true,
         status: 'running',
         sessionKey: 'agent:main:cli:new',
       },
     };
+    const appServer: CoworkSessionSummary = {
+      ...summary('app-server', 4),
+      external: { ...olderExternal.external!, clientKind: 'app-server' },
+    };
+    const historical: CoworkSessionSummary = {
+      ...summary('historical-app-server', 1),
+      external: {
+        origin: 'multica',
+        readOnly: true,
+        status: 'completed',
+        sessionKey: 'agent:main:historical',
+      },
+    };
 
-    expect(partitionSidebarSessions([olderExternal, local, newerExternal])).toEqual({
+    expect(partitionSidebarSessions([olderExternal, local, historical, appServer, newerExternal])).toEqual({
       cli: [newerExternal, olderExternal],
+      appServer: [appServer, historical],
       chromeExtension: [],
       regular: [local],
     });
@@ -132,6 +147,7 @@ describe('sidebar source grouping', () => {
 
     expect(partitionSidebarSessions(input)).toEqual({
       cli: [],
+      appServer: [],
       chromeExtension: [newer, sameActivity, older],
       regular: [local],
     });

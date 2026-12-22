@@ -172,6 +172,7 @@ export class SqliteStore {
         status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'error', 'cancelled')),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
+        client_kind TEXT,
         PRIMARY KEY (source, external_session_key),
         FOREIGN KEY (cowork_session_id) REFERENCES cowork_sessions(id) ON DELETE CASCADE
       );
@@ -198,6 +199,10 @@ export class SqliteStore {
         WHERE cowork_session_id = OLD.id;
       END;
     `);
+    const externalSessionColumns = this.db.pragma('table_info(cowork_external_sessions)') as { name: string }[];
+    if (!externalSessionColumns.some(column => column.name === 'client_kind')) {
+      this.db.exec('ALTER TABLE cowork_external_sessions ADD COLUMN client_kind TEXT');
+    }
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS cowork_config (

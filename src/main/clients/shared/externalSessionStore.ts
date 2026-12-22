@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 
 import {
+  type ExternalSessionClientKind,
   ExternalSessionSource,
   type ExternalSessionStatus,
 } from '../../../shared/integrations/externalSession';
@@ -93,19 +94,21 @@ export class ExternalSessionStore {
     );
   }
 
-  create(input: {
+  create({ clientKind, ...input }: {
     externalSessionKey: string;
     coworkSessionId: string;
     agentId: string;
     openclawSessionKey: string;
+    clientKind?: ExternalSessionClientKind;
     cwd: string;
   }): ExternalSession {
     const now = Date.now();
     this.db
       .prepare(
         `INSERT INTO cowork_external_sessions
-        (source, external_session_key, cowork_session_id, agent_id, openclaw_session_key, cwd, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        (source, external_session_key, cowork_session_id, agent_id, openclaw_session_key, cwd,
+         client_kind, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         this.source,
@@ -114,6 +117,7 @@ export class ExternalSessionStore {
         input.agentId,
         input.openclawSessionKey,
         input.cwd,
+        clientKind ?? null,
         now,
         now,
       );

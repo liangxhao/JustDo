@@ -62,6 +62,7 @@ import {
   validateExternalAgentSettings,
 } from '../../shared/integrations/externalAgents';
 import {
+  type ExternalSessionClientKind,
   type ExternalSessionMetadata,
   ExternalSessionSource,
   type ExternalSessionStatus,
@@ -1042,20 +1043,16 @@ export class CoworkStore {
   }
 
   private getExternalSessionMetadata(sessionId: string): ExternalSessionMetadata | undefined {
-    let row:
-      | {
-          source: ExternalSessionMetadata['origin'];
-          status: ExternalSessionStatus;
-          openclaw_session_key: string | null;
-        }
-      | undefined;
+    type ExternalMetadataRow = {
+      source: ExternalSessionMetadata['origin'];
+      client_kind: ExternalSessionClientKind | null;
+      status: ExternalSessionStatus;
+      openclaw_session_key: string | null;
+    };
+    let row: ExternalMetadataRow | undefined;
     try {
-      row = this.getOne<{
-        source: ExternalSessionMetadata['origin'];
-        status: ExternalSessionStatus;
-        openclaw_session_key: string | null;
-      }>(
-        `SELECT source, status, openclaw_session_key
+      row = this.getOne<ExternalMetadataRow>(
+        `SELECT source, client_kind, status, openclaw_session_key
          FROM cowork_external_sessions
          WHERE source IN (?, ?) AND cowork_session_id = ?`,
         [ExternalSessionSource.HistoricalAppServer, ExternalSessionSource.Cli, sessionId],
@@ -1067,6 +1064,7 @@ export class CoworkStore {
     return row
       ? {
           origin: row.source,
+          ...(row.client_kind ? { clientKind: row.client_kind } : {}),
           readOnly: true,
           status: row.status,
           sessionKey: row.openclaw_session_key ?? '',

@@ -170,8 +170,8 @@ chat final、idle、历史正文和 Stop ACK 都不能结算执行。未知提�
 Bearer token；令牌首次生成后持久保存，正常重启保持有效。该入口允许不带 `Origin` 的原生客户端；
 浏览器使用自己的扩展入口。客户端名称或扩展凭据不能改变能力绑定。
 
-每连接通过 `AgentCommandService.connectAppServer` 使用与 stdio 相同的
-`ExternalAppServerBinding`、外部会话命名空间、预留和 `External` 来源分组。WebSocket 不读取客户端
+WebSocket 和 stdio 均通过 `AppServerSessionManager.connect` 使用同一套
+`ExternalAppServerBinding`、外部会话命名空间和预留。通过这两个入口创建的会话在桌面「外部会话」的 `App-Server` 分组中展示。WebSocket 不读取客户端
 `CODEX_HOME` 或环境变量。认证时捕获应用配置的默认工作目录；`thread/start.cwd` 可以明确覆盖，
 resume 未传 cwd 时保留已存目录。
 

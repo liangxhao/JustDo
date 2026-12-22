@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { EXTERNAL_SESSION_GOAL_METHOD } from '../../../../plugins/extensions/runtime-services/contracts/session-goal';
 import { AutomaticErrorRetryDisposition as Disposition } from '../../../shared/cowork/automaticErrorRetry';
-import { ExternalSessionSource, ExternalSessionStatus } from '../../../shared/integrations/externalSession';
+import { ExternalSessionClientKind, ExternalSessionSource, ExternalSessionStatus } from '../../../shared/integrations/externalSession';
 import { OpenClawProviderId } from '../../../shared/providers/constants';
 import { getLanguage, setLanguage, t } from '../../core/i18n';
 import { CoworkStore } from '../../data/coworkStore';
@@ -79,7 +79,8 @@ it('uses the application session ID across clients without client credentials or
   fs.mkdirSync(other);
   const onCreated = vi.fn();
   const first = await f.backend.start({ cwd: f.cwd, onCreated });
-  const second = await f.backend.start({ cwd: other, model: 'other/selected' });
+  const appServer = f.factory.connect(ExternalSessionClientKind.AppServer);
+  const second = await appServer.start({ cwd: other, model: 'other/selected' });
   expect(first.id).not.toBe(second.id);
   expect(f.store.getSession(first.id)?.id).toBe(first.id);
   expect(f.external.get(first.id)?.coworkSessionId).toBe(first.id);
@@ -87,7 +88,20 @@ it('uses the application session ID across clients without client credentials or
   expect(second.cwd).toBe(fs.realpathSync(other));
   expect(f.store.listSessions().every(session => session.external?.origin === 'cli')).toBe(true);
   expect(fs.existsSync(path.join(f.cwd, 'sessions'))).toBe(false);
-  await expect(f.factory.connect().resume(first.id, {})).resolves.toEqual(first);
+  await expect(appServer.resume(first.id, {})).resolves.toEqual(first);
+  await expect(f.backend.resume(second.id, {})).resolves.toEqual(second);
+  expect(f.store.getSession(first.id)?.external?.clientKind).toBe(ExternalSessionClientKind.Cli);
+  for (const row of [
+    f.store.getSession(second.id),
+    f.store.listSessionDirectory().find(session => session.id === second.id),
+    f.store.readSessionSummaries([second.id])[0],
+  ]) {
+    expect(row?.external).toMatchObject({
+      origin: ExternalSessionSource.Cli,
+      clientKind: ExternalSessionClientKind.AppServer,
+      readOnly: true,
+    });
+  }
   await expect(f.backend.resume(first.id, { cwd: other })).rejects.toThrow('directory');
   await expect(f.backend.resume('agent:main:native-key', {})).rejects.toThrow('identity');
   expect(second.modelRef).toBe('other/selected');

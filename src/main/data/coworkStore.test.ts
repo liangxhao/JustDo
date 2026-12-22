@@ -162,7 +162,8 @@ test('reads a lightweight complete directory and only requested summaries withou
 
 test('projects external origins and historical identities and hides holding sessions from every navigation read', () => {
   db.exec(`CREATE TABLE cowork_external_sessions (
-    cowork_session_id TEXT PRIMARY KEY, source TEXT, status TEXT, openclaw_session_key TEXT
+    cowork_session_id TEXT PRIMARY KEY, source TEXT, status TEXT, openclaw_session_key TEXT,
+    client_kind TEXT
   );
   CREATE TABLE history_session_bindings (
     session_id TEXT PRIMARY KEY, session_key TEXT, native_session_id TEXT, availability TEXT
@@ -180,7 +181,8 @@ test('projects external origins and historical identities and hides holding sess
     'specialist',
     'other-agent',
   );
-  db.prepare('INSERT INTO cowork_external_sessions VALUES (?, ?, ?, ?)').run(
+  db.prepare(`INSERT INTO cowork_external_sessions
+    (cowork_session_id, source, status, openclaw_session_key) VALUES (?, ?, ?, ?)`).run(
     'cli',
     'cli',
     'completed',

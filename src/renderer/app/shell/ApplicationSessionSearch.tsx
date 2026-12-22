@@ -9,15 +9,17 @@ import {
   selectSessionDirectory,
 } from '@/features/cowork/coworkSelectors';
 
-import { isShellSessionVisible } from './shellSessions';
+import { isShellSessionInScope, isShellSessionVisible } from './shellSessions';
 
 interface ApplicationSessionSearchProps {
+  externalOnly: boolean;
   onClose: () => void;
   suspended: boolean;
   onSelectSession: (sessionId: string, match?: CoworkSessionMessageSearchMatch) => Promise<boolean>;
 }
 
 export default function ApplicationSessionSearch({
+  externalOnly,
   onClose,
   onSelectSession,
   suspended,
@@ -26,7 +28,9 @@ export default function ApplicationSessionSearch({
   const directory = useSelector(selectSessionDirectory);
   const groups = useSelector(selectGroups);
   const currentSessionId = useSelector(selectCurrentSessionId);
-  const scopeSessionIds = directory.filter(isShellSessionVisible).map(session => session.id);
+  const scopeSessionIds = directory
+    .filter(session => isShellSessionInScope(session, externalOnly) && isShellSessionVisible(session))
+    .map(session => session.id);
   const scope = new Set(scopeSessionIds);
 
   return (
@@ -36,7 +40,7 @@ export default function ApplicationSessionSearch({
       onClose={onClose}
       sessions={sessions.filter(session => scope.has(session.id))}
       scopeSessionIds={scopeSessionIds}
-      groups={groups}
+      groups={externalOnly ? [] : groups}
       currentSessionId={currentSessionId}
       onSelectSession={onSelectSession}
     />

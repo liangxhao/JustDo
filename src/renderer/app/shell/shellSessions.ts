@@ -1,4 +1,5 @@
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
+import { isSourceGroupedSession } from '@shared/cowork/sessionSource';
 
 import { coworkService } from '@/features/cowork/coworkService';
 import { appBrowserRegistry } from '@/features/plugins/app/runtime';
@@ -8,6 +9,10 @@ export function isShellSessionVisible(session: SessionDirectoryEntry): boolean {
   if (session.hiddenFromSessionList) return false;
   const anchor = appBrowserRegistry.sessionPresentation(session.id).anchorSessionId;
   return !anchor || anchor === session.id;
+}
+
+export function isShellSessionInScope(session: SessionDirectoryEntry, externalOnly: boolean): boolean {
+  return isSourceGroupedSession(session) === externalOnly;
 }
 
 export async function loadShellSession(

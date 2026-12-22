@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { expect, test, vi } from 'vitest';
 
+import { ExternalSessionClientKind } from '../../../../shared/integrations/externalSession';
 import { AgentCommandService } from '../../cli/agentCommandService';
 import { type ExternalAgentBackend, type ExternalAgentBackendFactory, ExternalAgentCancelledError } from '../../shared/externalAgentBackend';
 import { AppServerSessionManager } from './appServerSessionManager';
@@ -92,6 +93,8 @@ test('stdio and native peers share loaded threads and retire only their own conn
   const observer = await connect();
   await first.peer.receive({ id: 2, method: 'thread/start', params: {} });
   await second.peer.receive({ id: 2, method: 'thread/start', params: {} });
+  const source = ExternalSessionClientKind.AppServer;
+  expect(h.connect.mock.calls).toEqual([[source], [source], [source]]);
   const id = (entry: typeof first) => (entry.output.at(-1)!.result as { thread: { id: string } }).thread.id;
   const firstId = id(first);
   const secondId = id(second);

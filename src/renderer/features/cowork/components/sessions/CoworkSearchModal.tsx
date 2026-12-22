@@ -592,7 +592,7 @@ const CoworkSearchModal: React.FC<CoworkSearchModalProps> = ({
               id="cowork-search-results"
               ref={resultListRef}
               className="space-y-0.5"
-              aria-label={i18nService.t('search')}
+              aria-label={i18nService.t('searchDialogTitle')}
             >
               {searchResults.map(({ session, messageMatch }, index) => (
                 <li key={session.id}>

@@ -4,6 +4,7 @@ import type { HistorySessionBinding } from '../../shared/app/startup/history';
 import type { SessionDirectoryEntry } from '../../shared/cowork/sessionDirectory';
 import { CoworkSessionSource, isSupportedSessionSource } from '../../shared/cowork/sessionSource';
 import {
+  type ExternalSessionClientKind,
   type ExternalSessionMetadata,
   ExternalSessionSource,
   type ExternalSessionStatus,
@@ -24,6 +25,7 @@ interface SessionProjectionRow {
   created_at: number;
   updated_at: number;
   external_source: ExternalSessionMetadata['origin'] | null;
+  external_client_kind: ExternalSessionClientKind | null;
   external_status: ExternalSessionStatus | null;
   external_session_key: string | null;
   history_session_key: string | null;
@@ -101,6 +103,7 @@ const readProjection = (
       session.group_id, session.cwd, session.source, session.native_session_key,
       session.created_at, session.updated_at,
       ${external ? 'external.source' : 'NULL'} AS external_source,
+      ${external ? 'external.client_kind' : 'NULL'} AS external_client_kind,
       ${external ? 'external.status' : 'NULL'} AS external_status,
       ${external ? 'external.openclaw_session_key' : 'NULL'} AS external_session_key,
       ${history ? 'history.session_key' : 'NULL'} AS history_session_key,
@@ -155,6 +158,7 @@ const mapDirectoryEntry = (row: SessionProjectionRow): SessionDirectoryEntry => 
       ? {
           external: {
             origin: row.external_source,
+            ...(row.external_client_kind ? { clientKind: row.external_client_kind } : {}),
             readOnly: true as const,
             status: row.external_status,
             sessionKey: row.external_session_key ?? '',

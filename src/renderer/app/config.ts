@@ -132,6 +132,8 @@ export interface AppConfig {
   controlUiEnabled: boolean;
   // 用户固定到功能侧边栏的可选入口，按固定顺序排列
   sidebarPinnedItems?: string[];
+  // 区分旧版固定列表与已经确认的外部会话固定偏好
+  sidebarExternalSessionsPinConfigured?: boolean;
   // 本地语音输入与朗读配置
   voice: LocalSpeechSettings;
   localSpeechExtensions: LocalSpeechExtensionSettings;

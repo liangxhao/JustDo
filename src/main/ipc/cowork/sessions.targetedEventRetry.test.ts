@@ -354,8 +354,11 @@ describe('late native publication through actual Main admission layers', () => {
       f.changed();
       if (reason === 'source') f.native.prepare('UPDATE cowork_sessions SET cwd=? WHERE id=?').run(path.resolve('different-fixture'), f.product.id);
       if (reason === 'external-owner') {
-        f.native.exec('CREATE TABLE cowork_external_sessions(source TEXT,status TEXT,openclaw_session_key TEXT,cowork_session_id TEXT)');
-        f.native.prepare('INSERT INTO cowork_external_sessions VALUES(?,?,?,?)').run('cli', 'completed', f.key, f.product.id);
+        f.native.exec(`CREATE TABLE cowork_external_sessions(
+          source TEXT, status TEXT, openclaw_session_key TEXT, cowork_session_id TEXT, client_kind TEXT)`);
+        f.native.prepare(`INSERT INTO cowork_external_sessions
+          (source, status, openclaw_session_key, cowork_session_id) VALUES (?, ?, ?, ?)`)
+          .run('cli', 'completed', f.key, f.product.id);
         expect(f.store.getSession(f.product.id)?.external).toMatchObject({ readOnly: true });
       }
       if (reason === 'connection') f.seam.gatewayClientGeneration += 1;

@@ -1,3 +1,4 @@
+import { ExternalSessionClientKind } from '../../../../shared/integrations/externalSession';
 import type { ExternalAgentBackendFactory } from '../../shared/externalAgentBackend';
 import type { ExternalClientResources } from '../../shared/externalClientResources';
 import { createCodexAppServerBackend } from './codexAppServerBackend';
@@ -33,8 +34,9 @@ export class AppServerSessionManager {
     env: Record<string, string>,
     send: (message: unknown) => void,
   ): AppServerSessionConnection {
+    const backend = this.options.backend.connect(ExternalSessionClientKind.AppServer);
     const session = new CodexAppServerSession(
-      createCodexAppServerBackend(this.options.backend.connect(), { cwd, codexHome: env.CODEX_HOME }),
+      createCodexAppServerBackend(backend, { cwd, codexHome: env.CODEX_HOME }),
       send,
       {
         home: this.options.getHome?.() ?? cwd,

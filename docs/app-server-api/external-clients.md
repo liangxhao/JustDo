@@ -182,8 +182,7 @@ session key 或执行回执。当前各外部入口共用 `source: 'cli'` 命名
 
 同一连接最多绑定 32 个线程（含正在打开的线程），不同线程可并发执行。
 同一线程仍受全局执行预留保护，多个客户端不能重复执行或接管彼此的 turn。
-产品会话列表中统一归入 `External` 分组，中英文界面均使用
-该英文名称，不按调用方应用名称细分。
+通过此协议创建的会话在桌面「外部会话 → App-Server」中显示。续接已有会话时保留其创建入口与列表归组。见[导航与会话列表](../features/app/navigation-and-session-list.md#自动来源组与手动组)。
 
 桌面应用管理执行配置。以下非 `null` 覆盖项会被拒绝：
 `serviceTier`、`approvalPolicy`、`sandbox`、`modelProvider`、`profile`、

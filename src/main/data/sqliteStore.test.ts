@@ -16,6 +16,30 @@ import { SqliteStore } from './sqliteStore';
 
 const tempDirs: string[] = [];
 
+test('opens an existing external session without inventing a creation entry point', () => {
+  const directory = createTempDir();
+  const initial = SqliteStore.create(directory);
+  const session = new CoworkStore(initial.getDatabase()).createSession('Older client task', '/tmp');
+  initial.getDatabase().exec('ALTER TABLE cowork_external_sessions DROP COLUMN client_kind');
+  initial.getDatabase().prepare(`INSERT INTO cowork_external_sessions
+    (source, external_session_key, cowork_session_id, agent_id, openclaw_session_key, cwd, status, created_at, updated_at)
+    VALUES ('cli', 'old-client-id', ?, 'main', 'agent:main:external-old', '/tmp', 'completed', 1, 1)`)
+    .run(session.id);
+  initial.close();
+
+  const upgraded = SqliteStore.create(directory);
+  try {
+    const cowork = new CoworkStore(upgraded.getDatabase());
+    const external = {
+      origin: 'cli', readOnly: true, status: 'completed', sessionKey: 'agent:main:external-old',
+    };
+    expect(cowork.getSession(session.id)?.external).toEqual(external);
+    expect(cowork.listSessionDirectory()[0]?.external).toEqual(external);
+  } finally {
+    upgraded.close();
+  }
+});
+
 test('upgrades existing run receipts and retains content-free retry associations after reopen', () => {
   const directory = createTempDir();
   const initial = SqliteStore.create(directory);
@@ -215,7 +239,7 @@ test('creates complete current metadata and retains product sessions and receipt
   expect(forkForeignKey).toMatchObject({ table: 'cowork_sessions', on_delete: 'SET NULL' });
   const externalColumns = db.pragma('table_info(cowork_external_sessions)') as Array<{ name: string }>;
   expect(externalColumns.map(column => column.name)).toEqual(expect.arrayContaining([
-    'agent_id', 'openclaw_session_key', 'execution_run_id', 'native_session_id', 'lifecycle_revision', 'execution_state',
+    'agent_id', 'openclaw_session_key', 'execution_run_id', 'native_session_id', 'lifecycle_revision', 'execution_state', 'client_kind',
   ]));
   expect(messageCacheTable).toBeUndefined();
   const schema = db.prepare('SELECT type, name, sql FROM sqlite_master ORDER BY name').all();

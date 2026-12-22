@@ -495,7 +495,6 @@ export const settingsTranslations = {
     toolIntegrationInboundDescription:
       '通过命令行或本机 WebSocket 调用助手，按客户端支持的协议选择接入方式。',
     agentCliTitle: '命令行入口（CLI）',
-    agentCliSessionGroup: 'External',
     agentCliSessionReadOnly:
       '此会话由外部客户端创建，仅供查看。请在发起会话的命令行或客户端中继续或停止任务。',
     agentCliDescription: '用于命令行任务和通过命令行连接的客户端。',
@@ -1722,7 +1721,6 @@ export const settingsTranslations = {
     toolIntegrationInboundDescription:
       'Invoke the assistant through the command line or a local WebSocket. Choose the protocol supported by your client.',
     agentCliTitle: 'Command-line entry (CLI)',
-    agentCliSessionGroup: 'External',
     agentCliSessionReadOnly:
       'This session was started by an external client and is read-only here. Continue or stop the task in the originating terminal or client.',
     agentCliDescription: 'For command-line tasks and clients launched through this command.',

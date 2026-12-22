@@ -3,6 +3,7 @@ import {
   Cog6ToothIcon,
   EllipsisHorizontalIcon,
   HomeIcon,
+  InboxStackIcon,
   Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import React, { useEffect, useId, useRef, useState } from 'react';
@@ -18,11 +19,12 @@ import { normalizeSidebarPins, type SidebarFeatureId, SidebarView } from './side
 
 interface NavigationRailProps {
   activeView: SidebarView;
-  homePanelId: string;
-  isHomePanelExpanded: boolean;
+  sessionListId: string;
+  isSessionListExpanded: boolean;
   showWorkboard: boolean;
   unreadScheduledTaskResults: number;
   onShowHome: () => void;
+  onShowExternalSessions: () => void;
   onShowScheduledTasks: () => void;
   onShowPlugins: () => void;
   onShowMemory: () => void;
@@ -36,6 +38,11 @@ const railButtonClass = (active: boolean) =>
       ? 'bg-surface text-foreground shadow-sm'
       : 'text-secondary hover:bg-surface hover:text-foreground'
   }`;
+
+const readSidebarPins = () => {
+  const { sidebarPinnedItems, sidebarExternalSessionsPinConfigured } = configService.getConfig();
+  return normalizeSidebarPins(sidebarPinnedItems, sidebarExternalSessionsPinConfigured);
+};
 
 const PinIcon: React.FC<{ pinned: boolean }> = ({ pinned }) => (
   <svg
@@ -55,20 +62,19 @@ const PinIcon: React.FC<{ pinned: boolean }> = ({ pinned }) => (
 
 const NavigationRail: React.FC<NavigationRailProps> = ({
   activeView,
-  homePanelId,
-  isHomePanelExpanded,
+  sessionListId,
+  isSessionListExpanded,
   showWorkboard,
   unreadScheduledTaskResults,
   onShowHome,
+  onShowExternalSessions,
   onShowScheduledTasks,
   onShowPlugins,
   onShowMemory,
   onShowWorkboard,
   onShowSettings,
 }) => {
-  const [pinnedItems, setPinnedItems] = useState(() =>
-    normalizeSidebarPins(configService.getConfig().sidebarPinnedItems),
-  );
+  const [pinnedItems, setPinnedItems] = useState(readSidebarPins);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [isSavingPins, setIsSavingPins] = useState(false);
   const [menuPosition, setMenuPosition] = useState({ left: 0, top: 0 });
@@ -80,7 +86,7 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
 
   useEffect(() => {
     const syncPins = () => {
-      setPinnedItems(normalizeSidebarPins(configService.getConfig().sidebarPinnedItems));
+      setPinnedItems(readSidebarPins());
     };
     window.addEventListener('config-updated', syncPins);
     return () => window.removeEventListener('config-updated', syncPins);
@@ -134,6 +140,12 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
     onSelect: () => void;
   }[] = [
     {
+      id: SidebarView.ExternalSessions,
+      label: i18nService.t('sidebarExternalSessions'),
+      icon: InboxStackIcon,
+      onSelect: onShowExternalSessions,
+    },
+    {
       id: SidebarView.Memory,
       label: i18nService.t('memoryTitle'),
       icon: BookOpenIcon,
@@ -173,8 +185,11 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
       ? pinnedItems.filter(item => item !== id)
       : [...pinnedItems, id];
     try {
-      await configService.updateConfig({ sidebarPinnedItems: nextPins });
-      setPinnedItems(normalizeSidebarPins(configService.getConfig().sidebarPinnedItems));
+      await configService.updateConfig({
+        sidebarPinnedItems: nextPins,
+        sidebarExternalSessionsPinConfigured: true,
+      });
+      setPinnedItems(readSidebarPins());
     } catch {
       window.dispatchEvent(
         new CustomEvent('app:showToast', {
@@ -199,8 +214,8 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
           onClick={() => navigate(onShowHome)}
           aria-label={i18nService.t('sidebarHome')}
           title={i18nService.t('sidebarHome')}
-          aria-controls={homePanelId}
-          aria-expanded={isHomePanelExpanded}
+          aria-controls={sessionListId}
+          aria-expanded={activeView === SidebarView.Home && isSessionListExpanded}
           aria-current={activeView === SidebarView.Home ? 'page' : undefined}
         >
           <HomeIcon className="h-5 w-5" />
@@ -243,6 +258,7 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
           aria-expanded={isMoreOpen}
           aria-haspopup="dialog"
           aria-controls={isMoreOpen ? menuId : undefined}
+          aria-current={isMoreActive ? 'page' : undefined}
         >
           <EllipsisHorizontalIcon className="h-5 w-5" />
         </button>
@@ -255,8 +271,12 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
             aria-label={feature.label}
             title={feature.label}
             aria-current={activeView === feature.id ? 'page' : undefined}
+            aria-controls={feature.id === SidebarView.ExternalSessions ? sessionListId : undefined}
+            aria-expanded={feature.id === SidebarView.ExternalSessions
+              ? activeView === feature.id && isSessionListExpanded
+              : undefined}
           >
-            <feature.icon className="h-5 w-5" />
+            <feature.icon className="h-5 w-5" aria-hidden="true" />
           </button>
         ))}
       </div>
@@ -308,6 +328,10 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
                     type="button"
                     className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${activeView === feature.id ? 'text-primary' : 'text-foreground'}`}
                     aria-current={activeView === feature.id ? 'page' : undefined}
+                    aria-controls={feature.id === SidebarView.ExternalSessions ? sessionListId : undefined}
+                    aria-expanded={feature.id === SidebarView.ExternalSessions
+                      ? activeView === feature.id && isSessionListExpanded
+                      : undefined}
                     onClick={() => navigate(feature.onSelect)}
                   >
                     <feature.icon className="h-4 w-4 shrink-0" />

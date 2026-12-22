@@ -62,6 +62,7 @@ it.each([
   'newChat',
   'settings',
   'sidebarHome',
+  'sidebarExternalSessions',
   'unmount',
 ])('does not reopen delayed collaboration details after navigating to %s', async destination => {
   let finish!: () => void;
@@ -78,6 +79,7 @@ it.each([
       activeView="cowork"
       onShowSettings={vi.fn()}
       onShowCowork={vi.fn()}
+      onShowExternalSessions={vi.fn()}
       onShowScheduledTasks={vi.fn()}
       onShowWorkboard={vi.fn()}
       showWorkboard
@@ -114,6 +116,7 @@ it('keeps normal collaboration navigation valid when selecting its anchor', asyn
   const props = {
     onShowSettings: vi.fn(),
     onShowCowork: vi.fn(),
+    onShowExternalSessions: vi.fn(),
     onShowScheduledTasks: vi.fn(),
     onShowWorkboard: vi.fn(),
     showWorkboard: true,

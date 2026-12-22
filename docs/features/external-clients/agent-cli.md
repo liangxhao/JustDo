@@ -86,9 +86,8 @@ flowchart LR
 
 CLI、ACP、app-server 共用 `ExternalAgentBackendFactory`、`createExternalAgentExecution`
 和 `ExternalSessionStore`，新会话 `source='cli'`。`cowork_external_sessions` 只保留
-外部/原生身份与执行回执，不保存消息；新会话显示在 `External` 来源分组。
-该分组与浏览器扩展的 `Chrome` 分组在中英文界面均使用上述英文名称；内部来源标识保持不变。
-来源通过分组展示，会话标题旁不再重复显示外部来源徽标。
+外部/原生身份、创建入口与执行回执。普通 CLI 和 ACP 会话在桌面「外部会话」的 `CLI/ACP` 分组中展示，
+通过 app-server 子命令创建的会话归入 `App-Server`。详情见[会话列表](../app/navigation-and-session-list.md#自动来源组与手动组)。
 
 新建外部会话直接使用应用会话 ID 作为对外 ID，app-server 的 `threadId`、ACP 的 `sessionId`
 与该应用记录使用同一个值，不再额外生成外部 UUID。已有外部会话保留原 ID 和映射，恢复不新增别名，

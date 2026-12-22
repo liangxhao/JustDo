@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { appBrowserRegistry } from '@/features/plugins/app/runtime';
 import { translations } from '@/services/i18n/translations';
 
+import ApplicationSessionSearch from './ApplicationSessionSearch';
 import Sidebar from './Sidebar';
 import { SidebarView } from './sidebarNavigation';
 
@@ -24,6 +25,18 @@ const assistantSession = vi.hoisted(() => ({
 const teamPeer = vi.hoisted(() => ({
   ...assistantSession, id: 'team-peer', title: 'Team peer', hiddenFromSessionList: true,
 }));
+const chromeSession = vi.hoisted(() => ({
+  ...assistantSession, id: 'chrome-chat', title: 'Chrome chat', source: 'chrome-extension',
+}));
+const clientSessions = vi.hoisted(() => [
+  ['cli', 'CLI chat'],
+  ['multica', 'Historical App-Server chat'],
+].map(([origin, title]) => ({
+  ...assistantSession,
+  id: origin,
+  title,
+  external: { origin, readOnly: true, status: 'completed', sessionKey: `agent:main:${origin}` },
+})));
 
 vi.mock('react-redux', () => ({
   useSelector: (selector: (value: typeof state) => unknown) => selector(state),
@@ -31,7 +44,7 @@ vi.mock('react-redux', () => ({
 vi.mock('@/store', () => ({ store: { getState: () => state } }));
 vi.mock('@/features/cowork/coworkSelectors', () => ({
   selectCoworkSessions: () => [exportSource],
-  selectSessionDirectory: () => [exportSource, assistantSession, teamPeer],
+  selectSessionDirectory: () => [exportSource, assistantSession, teamPeer, chromeSession, ...clientSessions],
   selectGroups: () => [],
   selectCurrentSessionId: () => 'existing-chat',
   selectIsOpenClawEngine: () => true,
@@ -52,7 +65,7 @@ vi.mock('@/services/config', () => ({
   configService: { getConfig: () => config },
 }));
 vi.mock('@/services/i18n', () => ({
-  i18nService: { t: (key: string) => translations.zh[key] ?? key },
+  i18nService: { t: (key: string) => translations.zh[key] ?? key, getLanguage: () => 'zh' },
 }));
 
 beforeEach(() => {
@@ -75,6 +88,7 @@ const createProps = () => ({
   onShowSettings: vi.fn(),
   activeView: SidebarView.Home,
   onShowCowork: vi.fn(),
+  onShowExternalSessions: vi.fn(),
   onShowScheduledTasks: vi.fn(),
   onShowWorkboard: vi.fn(),
   showWorkboard: true,
@@ -95,6 +109,81 @@ describe('Sidebar', () => {
     expect(screen.getByText('Target chat')).toBeTruthy();
     expect(screen.getByText('Assistant chat')).toBeTruthy();
     expect(screen.queryByText('Team peer')).toBeNull();
+  });
+
+  it('switches between desktop and external conversations through the navigation rail', () => {
+    const props = createProps();
+    const Shell = () => {
+      const [activeView, setActiveView] = useState<SidebarView>(SidebarView.Home);
+      const [isCollapsed, setIsCollapsed] = useState(true);
+      return (
+        <Sidebar
+          {...props}
+          activeView={activeView}
+          isCollapsed={isCollapsed}
+          onShowCowork={() => setActiveView(SidebarView.Home)}
+          onShowExternalSessions={() => setActiveView(SidebarView.ExternalSessions)}
+          onToggleCollapse={() => setIsCollapsed(value => !value)}
+        />
+      );
+    };
+    render(<Shell />);
+
+    const external = screen.getByRole('button', { name: '外部会话' });
+    fireEvent.click(external);
+    const externalList = within(screen.getByRole('complementary', { name: '外部会话' }));
+    expect(external.getAttribute('aria-current')).toBe('page');
+    expect(external.getAttribute('aria-expanded')).toBe('true');
+    expect(externalList.getByText('Chrome chat')).toBeTruthy();
+    expect(externalList.getByText('CLI chat')).toBeTruthy();
+    expect(externalList.getByText('Historical App-Server chat')).toBeTruthy();
+    expect(externalList.queryByText('Target chat')).toBeNull();
+    const externalSearch = externalList.getByRole('button', { name: translations.zh.searchDialogTitle });
+    fireEvent.click(externalSearch);
+    const scrollContainer = externalList.getByText('Chrome chat').parentElement!;
+    fireEvent.scroll(scrollContainer, { target: { scrollTop: 80 } });
+
+    fireEvent.click(screen.getByRole('button', { name: '主页' }));
+    const homeList = within(screen.getByRole('complementary', { name: '主页' }));
+    expect(homeList.getByText('Target chat')).toBeTruthy();
+    expect(homeList.queryByText('Chrome chat')).toBeNull();
+    expect(homeList.queryByText('CLI chat')).toBeNull();
+    expect(homeList.queryByText('Historical App-Server chat')).toBeNull();
+    const homeSearch = homeList.getByRole('button', { name: translations.zh.searchDialogTitle });
+    expect(homeSearch.className).toBe(externalSearch.className);
+    fireEvent.click(homeSearch);
+    expect(props.onSearch).toHaveBeenCalledTimes(2);
+    expect(scrollContainer.scrollTop).toBe(0);
+    fireEvent.click(external);
+    expect(scrollContainer.scrollTop).toBe(80);
+  });
+
+  it('searches titles and native messages within the selected list scope', async () => {
+    const summaries = [exportSource, assistantSession, teamPeer, chromeSession, ...clientSessions]
+      .map(session => ({ ...session, pinned: false, createdAt: 1, updatedAt: 1 }));
+    const searchSessionMessages = vi.fn().mockResolvedValue({ success: true, matches: [] });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      value: { cowork: {
+        listSessionSearchSummaries: async () => ({ success: true, sessions: summaries }),
+        searchSessionMessages,
+      } },
+    });
+    const props = { onClose: vi.fn(), onSelectSession: vi.fn(), suspended: false };
+    const { rerender } = render(<ApplicationSessionSearch {...props} externalOnly />);
+
+    await screen.findByText('Chrome chat');
+    expect(screen.queryByText('Target chat')).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'chat' } });
+    await waitFor(() => expect(searchSessionMessages).toHaveBeenLastCalledWith('chat', {
+      sessionIds: ['chrome-chat', 'cli', 'multica'],
+    }));
+
+    rerender(<ApplicationSessionSearch {...props} externalOnly={false} />);
+    await waitFor(() => expect(searchSessionMessages).toHaveBeenLastCalledWith('chat', {
+      sessionIds: ['assistant-chat', 'target-chat'],
+    }));
+    expect(screen.queryByText('Chrome chat')).toBeNull();
   });
 
   it('exports the selected row without opening its conversation and passes the raw data choice', async () => {
@@ -296,7 +385,7 @@ describe('Sidebar', () => {
   it('opens the application search from the home list', () => {
     const props = createProps();
     render(<Sidebar {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: translations.zh.search }));
+    fireEvent.click(screen.getByRole('button', { name: translations.zh.searchDialogTitle }));
     expect(props.onSearch).toHaveBeenCalledOnce();
   });
 

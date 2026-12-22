@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  ExternalSessionClientKind,
   ExternalSessionSource,
   ExternalSessionStatus,
 } from '../../../shared/integrations/externalSession';
@@ -80,7 +81,7 @@ export class ExternalAgentBackendFactory {
     return this.options.getModels();
   }
 
-  connect(): ExternalAgentBackend {
+  connect(clientKind: ExternalSessionClientKind = ExternalSessionClientKind.Cli): ExternalAgentBackend {
     const store = () => this.options.getCoworkStore();
     const externalStore = () => {
       const result = this.options.getExternalSessionStore();
@@ -332,6 +333,7 @@ export class ExternalAgentBackendFactory {
             agentId,
             cwd,
             openclawSessionKey: '',
+            clientKind,
           });
           externalStore().setStatus(id, ExternalSessionStatus.Completed);
           params.onCreated?.(created);

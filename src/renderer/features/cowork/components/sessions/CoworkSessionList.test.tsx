@@ -263,7 +263,7 @@ describe('session list pages', () => {
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
   });
 
-  it('pages manual and source groups separately while keeping the full header totals', () => {
+  it('pages manual and source groups separately', () => {
     const store = createStore();
     store.dispatch(
       setGroups([{ id: 'work', name: 'Work', color: '#359daf', sortOrder: 0, createdAt: 1 }]),
@@ -282,7 +282,7 @@ describe('session list pages', () => {
       </Provider>,
     );
     const manualHeader = screen.getByText('Work').closest('.session-group-header')!;
-    const browserHeader = screen.getByRole('button', { name: /^Chrome\s*25$/ });
+    const browserHeader = screen.getByRole('button', { name: 'Chrome' });
     fireEvent.click(manualHeader);
     expect(screen.getByText('Manual 20')).toBeTruthy();
     expect(screen.queryByText('Manual 21')).toBeNull();
@@ -687,7 +687,7 @@ it('keeps retry waits visible for background rows and reconciles live changes wi
 });
 
 describe('sidebar browser extension group', () => {
-  it('shows Chrome and External source groups and keeps browser sessions out of manual groups', () => {
+  it('shows Chrome and external client source groups and keeps browser sessions out of manual groups', () => {
     const store = createStore();
     store.dispatch(
       setGroups([{ id: 'work', name: 'Work', color: '#359daf', sortOrder: 0, createdAt: 1 }]),
@@ -712,27 +712,22 @@ describe('sidebar browser extension group', () => {
       </Provider>,
     );
 
-    const browserGroup = screen.getByRole('button', { name: /^Chrome\s*2$/ });
+    const chrome = screen.getByRole('region', { name: 'Chrome' });
+    const browserGroup = within(chrome).getByRole('button', { name: 'Chrome' });
     expect(browserGroup.getAttribute('aria-expanded')).toBe('false');
-    expect(within(browserGroup).getByText('2')).toBeTruthy();
     expect(screen.queryByText('Browser newer')).toBeNull();
     expect(screen.queryByText('Browser older')).toBeNull();
     expect(screen.getByText('Desktop chat')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /^External\s*1$/ }).getAttribute('aria-expanded')).toBe(
+    expect(screen.getByRole('button', { name: 'CLI/ACP' }).getAttribute('aria-expanded')).toBe(
       'false',
     );
-    expect(screen.queryByRole('button', { name: /^CLI\s*1$/ })).toBeNull();
     expect(
-      screen
-        .getAllByRole('button')
-        .filter(button => button.classList.contains('session-group-header'))
-        .map(button => button.textContent),
-    ).toEqual(['External1', 'Chrome2', 'Work0']);
+      screen.getAllByRole('region').map(section => section.getAttribute('aria-label')),
+    ).toEqual(['Chrome', 'CLI/ACP']);
 
     fireEvent.click(browserGroup);
-    const panel = browserGroup.nextElementSibling as HTMLElement;
-    expect(within(panel).getByText('Browser newer')).toBeTruthy();
-    expect(within(panel).getByText('Browser older')).toBeTruthy();
+    expect(within(chrome).getByText('Browser newer')).toBeTruthy();
+    expect(within(chrome).getByText('Browser older')).toBeTruthy();
     expect(screen.getAllByText('Browser newer')).toHaveLength(1);
     expect(screen.queryByText('CLI chat')).toBeNull();
     fireEvent.click(screen.getByText('Browser newer'));
@@ -741,9 +736,12 @@ describe('sidebar browser extension group', () => {
     expect(screen.queryByText('Browser newer')).toBeNull();
   });
 
-  it('opens the External group when a CLI conversation is selected', () => {
+  it('switches each source from its own header without mixing grouping or pages', async () => {
+    rendererPreferences.setItem(SESSION_HISTORY_GROUPING_PREFERENCE_KEY, 'workspace');
+    const cwd = 'E:\\work\\project';
     const cli: CoworkSessionSummary = {
-      ...summary('CLI chat', 1),
+      ...summary('CLI chat', Date.now()),
+      cwd,
       external: {
         origin: 'cli',
         readOnly: true,
@@ -751,25 +749,62 @@ describe('sidebar browser extension group', () => {
         sessionKey: 'agent:main:cli:original',
       },
     };
+    const appServer: CoworkSessionSummary = {
+      ...summary('App-Server chat', Date.now()),
+      external: { ...cli.external!, clientKind: 'app-server' },
+    };
     const store = createStore();
-    const props = { ...createProps([cli]), currentSessionId: cli.id };
+    store.dispatch(setGroups([{ id: 'work', name: 'Work', color: '#359daf', sortOrder: 0, createdAt: 1 }]));
+    const browser = { ...browserSessions[0], cwd };
+    const props = createProps([browser, browserSessions[1], cli, appServer]);
+    const onVisibleSessionIdsChange = vi.fn();
     render(
       <Provider store={store}>
-        <CoworkSessionList {...props} />
+        <CoworkSessionList {...props} externalOnly groupRecentSessionsByDate onVisibleSessionIdsChange={onVisibleSessionIdsChange} />
       </Provider>,
     );
 
-    const group = screen.getByRole('button', { name: /^External\s*1$/ });
-    expect(group.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.queryByRole('button', { name: /^CLI\s*1$/ })).toBeNull();
-    fireEvent.click(screen.getByText(cli.title));
+    const chromePanel = within(screen.getByRole('region', { name: 'Chrome' }));
+    const cliPanel = within(screen.getByRole('region', { name: 'CLI/ACP' }));
+    const appServerPanel = within(screen.getByRole('region', { name: 'App-Server' }));
+    const chromeToggle = chromePanel.getByRole('button', { name: 'Chrome' });
+    const chromeTime = chromePanel.getByRole('button', { name: 'Group by time' });
+    const cliTime = cliPanel.getByRole('button', { name: 'Group by time' });
+    const cliWorkspace = cliPanel.getByRole('button', { name: 'Group by workspace' });
+    expect(chromeToggle.firstElementChild?.textContent).toBe('Chrome');
+    expect(chromeToggle.querySelectorAll('svg')).toHaveLength(1);
+    expect(chromeTime.parentElement?.parentElement).toBe(chromeToggle.parentElement);
+    expect(chromeTime.getAttribute('aria-pressed')).toBe('true');
+    expect(cliPanel.getByRole('button', { name: /^Today · 1/ })).toBeTruthy();
+    expect(appServerPanel.getByRole('button', { name: /^Today · 1/ })).toBeTruthy();
+    expect(screen.queryByText('Recent Chats')).toBeNull();
+    expect(screen.queryByText('Work')).toBeNull();
+
+    fireEvent.click(cliWorkspace);
+    expect(cliWorkspace.getAttribute('aria-pressed')).toBe('true');
+    await cliPanel.findByText(cli.title);
+    expect(chromeTime.getAttribute('aria-pressed')).toBe('true');
+    expect(chromePanel.queryByRole('button', { name: /^project · 1/ })).toBeNull();
+    expect(appServerPanel.getByRole('button', { name: /^Today · 1/ })).toBeTruthy();
+    expect(appServerPanel.getByText(appServer.title)).toBeTruthy();
+    expect(coworkService.readSessionSummaryPage).toHaveBeenCalledExactlyOnceWith([cli.id], expect.any(Function));
+
+    fireEvent.click(chromePanel.getByRole('button', { name: 'Group by workspace' }));
+    await chromePanel.findByText(browser.title);
+    expect(coworkService.readSessionSummaryPage).toHaveBeenCalledWith([browser.id], expect.any(Function));
+    fireEvent.click(cliPanel.getByRole('button', { name: /^project · 1/ }));
+    expect(cliPanel.queryByText(cli.title)).toBeNull();
+    expect(chromePanel.getByText(browser.title)).toBeTruthy();
+    expect(onVisibleSessionIdsChange.mock.lastCall?.[0]).not.toContain(cli.id);
+
+    fireEvent.click(cliTime);
+    expect(rendererPreferences.getItem(SESSION_HISTORY_GROUPING_PREFERENCE_KEY)).toBe('workspace');
+    fireEvent.click(cliPanel.getByText(cli.title));
     expect(props.onSelectSession).toHaveBeenCalledExactlyOnceWith(cli.id);
-    expect(cli.external).toEqual({
-      origin: 'cli',
-      readOnly: true,
-      status: 'completed',
-      sessionKey: 'agent:main:cli:original',
-    });
+    fireEvent.click(cliWorkspace);
+    expect(cliPanel.queryByText(cli.title)).toBeNull();
+    expect(chromePanel.getByText(browser.title)).toBeTruthy();
+    expect(coworkService.readSessionSummaryPage).toHaveBeenCalledTimes(2);
   });
 
   it('opens the active browser group and respects manual collapse through list refreshes', () => {
@@ -780,7 +815,7 @@ describe('sidebar browser extension group', () => {
         <CoworkSessionList {...props} />
       </Provider>,
     );
-    const browserGroup = screen.getByRole('button', { name: /^Chrome\s*2$/ });
+    const browserGroup = screen.getByRole('button', { name: 'Chrome' });
     expect(browserGroup.getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryByText('Recent Chats')).toBeNull();
 
@@ -811,7 +846,7 @@ describe('sidebar browser extension group', () => {
         <CoworkSessionList {...createProps([summary('Desktop chat', 1)])} />
       </Provider>,
     );
-    expect(screen.queryByRole('button', { name: /^Chrome\s*\d+$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Chrome' })).toBeNull();
     expect(screen.getByText('Desktop chat')).toBeTruthy();
   });
 });

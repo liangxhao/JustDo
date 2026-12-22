@@ -24,7 +24,7 @@ import ApplicationSessionSearch from '@/app/shell/ApplicationSessionSearch';
 import BottomRightStatusStack from '@/app/shell/BottomRightStatusStack';
 import { loadShellSession } from '@/app/shell/shellSessions';
 import Sidebar from '@/app/shell/Sidebar';
-import { SidebarView } from '@/app/shell/sidebarNavigation';
+import { isSessionListView, SidebarView } from '@/app/shell/sidebarNavigation';
 import ApplicationLoading, {
   useInitializationFailure,
   useStartupActivity,
@@ -117,6 +117,7 @@ const InitializedApp: React.FC = () => {
   } | null>(null);
   const [settingsOptions, setSettingsOptions] = useState<SettingsOpenOptions>({});
   const [mainView, setMainView] = useState<SidebarView>(SidebarView.Home);
+  const isChatView = isSessionListView(mainView);
   const [appPageVisible, setAppPageVisible] = useState(false);
   const pageNavigation = useRef({ mainView, showSettings, revision: 0 });
   if (
@@ -436,7 +437,16 @@ const InitializedApp: React.FC = () => {
 
   const handleShowCowork = useCallback(() => {
     appBrowserRegistry.dismissPages();
-    setMainView('cowork');
+    setMainView(SidebarView.Home);
+  }, []);
+
+  const handleShowExternalSessions = useCallback(() => {
+    appBrowserRegistry.dismissPages();
+    setMainView(SidebarView.ExternalSessions);
+  }, []);
+
+  const showCurrentChatView = useCallback(() => {
+    setMainView(view => isSessionListView(view) ? view : SidebarView.Home);
   }, []);
 
   const requestCoworkNavigation = useCallback(
@@ -687,7 +697,7 @@ const InitializedApp: React.FC = () => {
         appBrowserRegistry.dismissPages();
         if (match?.sessionId === selected) coworkViewRef.current?.revealSearchMatch(match);
         setShowSettings(false);
-        setMainView(SidebarView.Home);
+        showCurrentChatView();
         closeSessionSearch();
       });
       return selectedId !== null;
@@ -697,7 +707,7 @@ const InitializedApp: React.FC = () => {
         else closeSessionSearch();
       }
     }
-  }, [closeSessionSearch, requestCoworkNavigation, requestSettingsLeave]);
+  }, [closeSessionSearch, requestCoworkNavigation, requestSettingsLeave, showCurrentChatView]);
 
   useEffect(() => {
     return () => {
@@ -742,7 +752,7 @@ const InitializedApp: React.FC = () => {
 
   const questionQueue = visibleQuestionQueue(pendingInteractions, {
     currentSessionId,
-    visible: !showSettings && mainView === 'cowork',
+    visible: !showSettings && isChatView,
     sourceViewVisible: !appPageVisible,
     presentation: key => appBrowserRegistry.interactionPresentation(key),
     isPluginCurrent: (id, epoch) => appBrowserRegistry.isBusinessCurrent(id, epoch),
@@ -757,7 +767,7 @@ const InitializedApp: React.FC = () => {
 
   useEffect(() => {
     if (!pendingWorkspaceAction) return;
-    const workspaceAvailable = !showSettings && mainView === SidebarView.Home && !shortcutBlocked;
+    const workspaceAvailable = !showSettings && isChatView && !shortcutBlocked;
     if (workspaceAvailable && appPageVisible) return;
     setPendingWorkspaceAction(null);
     if (!workspaceAvailable) return;
@@ -766,7 +776,7 @@ const InitializedApp: React.FC = () => {
     } else {
       coworkViewRef.current?.runWorkspaceShortcut(pendingWorkspaceAction.action);
     }
-  }, [appPageVisible, currentSessionId, mainView, pendingWorkspaceAction, shortcutBlocked, showSettings]);
+  }, [appPageVisible, currentSessionId, isChatView, pendingWorkspaceAction, shortcutBlocked, showSettings]);
   const routeShortcut = useCallback((action: AppShortcutAction) => {
     if (shortcutBlocked || searchOpen) return;
 
@@ -789,17 +799,17 @@ const InitializedApp: React.FC = () => {
         await handlePreparedNewChat({ canCommit: isCurrent, leaveSettings: true });
         return;
       }
-      if (showSettings || mainView !== SidebarView.Home || appPageVisible) {
+      if (showSettings || !isChatView || appPageVisible) {
         if (!(await requestCoworkNavigation({ preserveTabs: true, canCommit: isCurrent })) || !isCurrent()) return;
         appBrowserRegistry.dismissPages();
         setShowSettings(false);
-        setMainView(SidebarView.Home);
+        showCurrentChatView();
       }
       setPendingWorkspaceAction({ action });
     })().catch(() => undefined);
   }, [
-    appPageVisible, handlePreparedNewChat, handleShowSettings, mainView, openSessionSearch,
-    requestCoworkNavigation, requestSettingsLeave, searchOpen, shortcutBlocked, showSettings,
+    appPageVisible, handlePreparedNewChat, handleShowSettings, isChatView, openSessionSearch,
+    requestCoworkNavigation, requestSettingsLeave, searchOpen, shortcutBlocked, showCurrentChatView, showSettings,
   ]);
   useAppShortcuts(
     isInitialized && !initError && !shortcutBlocked && !searchOpen,
@@ -943,6 +953,7 @@ const InitializedApp: React.FC = () => {
             onShowSettings={handleShowSettings}
             activeView={mainView}
             onShowCowork={handleShowCowork}
+            onShowExternalSessions={handleShowExternalSessions}
             onShowScheduledTasks={handleShowScheduledTasks}
             onShowWorkboard={handleShowWorkboard}
             showWorkboard={workboardEnabled}
@@ -958,7 +969,7 @@ const InitializedApp: React.FC = () => {
         )}
         {!showSettings && (
           <div
-            className={`col-start-2 col-span-2 row-start-1 min-w-0 pt-1.5 pr-1.5 ${isSidebarCollapsed || mainView !== SidebarView.Home ? 'pl-1.5' : ''}`}
+            className={`col-start-2 col-span-2 row-start-1 min-w-0 pt-1.5 pr-1.5 ${isSidebarCollapsed || !isChatView ? 'pl-1.5' : ''}`}
           >
             <div className="overflow-hidden rounded-t-xl bg-background">
               <WindowHeader showEngineStatus />
@@ -966,7 +977,7 @@ const InitializedApp: React.FC = () => {
           </div>
         )}
         <div
-          className={`${showSettings ? 'hidden' : ''} col-start-3 row-start-2 min-h-0 min-w-0 pb-1.5 pr-1.5 ${isSidebarCollapsed || mainView !== SidebarView.Home ? 'pl-1.5' : ''}`}
+          className={`${showSettings ? 'hidden' : ''} col-start-3 row-start-2 min-h-0 min-w-0 pb-1.5 pr-1.5 ${isSidebarCollapsed || !isChatView ? 'pl-1.5' : ''}`}
         >
           <div className="relative h-full min-h-0 rounded-b-xl bg-background overflow-hidden">
             {mainView === 'scheduledTasks' && (
@@ -1006,7 +1017,7 @@ const InitializedApp: React.FC = () => {
                 onNewChat={handleNewChat}
               />
             )}
-            <div className={mainView === 'cowork' && !appPageVisible ? 'h-full' : 'hidden'}>
+            <div className={isChatView && !appPageVisible ? 'h-full' : 'hidden'}>
               <CoworkView
                 ref={coworkViewRef}
                 onRequestAppSettings={handleShowSettings}
@@ -1014,15 +1025,15 @@ const InitializedApp: React.FC = () => {
                 onNewChat={handleNewChat}
               />
             </div>
-            <div className={mainView === 'cowork' && appPageVisible ? 'h-full' : 'hidden'}>
+            <div className={isChatView && appPageVisible ? 'h-full' : 'hidden'}>
               <AppPageSlot
                 onVisibleChange={setAppPageVisible}
                 context={{
-                  active: !showSettings && mainView === 'cowork',
+                  active: !showSettings && isChatView,
                   navigation: {
                     revision: pageNavigation.current.revision,
                     requestTransition: requestCoworkNavigation,
-                    showChat: () => setMainView('cowork'),
+                    showChat: showCurrentChatView,
                   },
                 }}
               />
@@ -1032,6 +1043,7 @@ const InitializedApp: React.FC = () => {
       </div>
       {searchOpen && (
         <ApplicationSessionSearch
+          externalOnly={mainView === SidebarView.ExternalSessions}
           onClose={closeSessionSearch}
           onSelectSession={selectSearchSession}
           suspended={searchSuspended || shortcutBlocked}

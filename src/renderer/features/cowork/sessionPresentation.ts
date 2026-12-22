@@ -1,6 +1,6 @@
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
 import { CoworkSessionSource } from '@shared/cowork/sessionSource';
-import { ExternalSessionSource } from '@shared/integrations/externalSession';
+import { ExternalSessionClientKind, ExternalSessionSource } from '@shared/integrations/externalSession';
 
 import type { CoworkSessionSummary } from '@/features/cowork/coworkTypes';
 export type { SessionDetailStats } from '@shared/cowork/sessionDetails';
@@ -33,6 +33,7 @@ export interface SessionDateGroup<T extends SidebarSession = CoworkSessionSummar
 
 export interface SidebarSessionBuckets<T extends SidebarSession = CoworkSessionSummary> {
   cli: T[];
+  appServer: T[];
   chromeExtension: T[];
   regular: T[];
 }
@@ -61,14 +62,18 @@ export const partitionSidebarSessions = <T extends SidebarSession>(
   sessions: T[],
 ): SidebarSessionBuckets<T> => {
   const cli: T[] = [];
+  const appServer: T[] = [];
   const chromeExtension: T[] = [];
   const regular: T[] = [];
 
   for (const session of sessions) {
-    if (session.external?.origin === ExternalSessionSource.Cli) {
-      cli.push(session);
-    } else if (session.source === CoworkSessionSource.ChromeExtension) {
+    if (session.source === CoworkSessionSource.ChromeExtension) {
       chromeExtension.push(session);
+    } else if (session.external?.clientKind === ExternalSessionClientKind.AppServer ||
+      session.external?.origin === ExternalSessionSource.HistoricalAppServer) {
+      appServer.push(session);
+    } else if (session.external) {
+      cli.push(session);
     } else {
       regular.push(session);
     }
@@ -76,6 +81,7 @@ export const partitionSidebarSessions = <T extends SidebarSession>(
 
   return {
     cli: cli.sort(sortByRecentActivity),
+    appServer: appServer.sort(sortByRecentActivity),
     chromeExtension: chromeExtension.sort(sortByRecentActivity),
     regular,
   };

@@ -1,6 +1,6 @@
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import type { SessionExportMcpAppBranding } from '@shared/cowork/sessionExportMcpAppBranding';
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useSyncExternalStore } from 'react';
 import { useSelector } from 'react-redux';
 
@@ -28,8 +28,8 @@ import Modal from '@/shared/components/ui/Modal';
 import { store } from '@/store';
 
 import NavigationRail from './NavigationRail';
-import { isShellSessionVisible, loadShellSession } from './shellSessions';
-import { SidebarView } from './sidebarNavigation';
+import { isShellSessionInScope, isShellSessionVisible, loadShellSession } from './shellSessions';
+import { isSessionListView, SidebarView } from './sidebarNavigation';
 import { useSessionListResize } from './useSessionListResize';
 
 interface SidebarProps {
@@ -37,6 +37,7 @@ interface SidebarProps {
   onShowSettings: () => void;
   activeView: SidebarView;
   onShowCowork: () => void;
+  onShowExternalSessions: () => void;
   onShowScheduledTasks: () => void;
   onShowWorkboard: () => void;
   showWorkboard: boolean;
@@ -55,6 +56,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   onShowSettings,
   activeView,
   onShowCowork,
+  onShowExternalSessions,
   onShowScheduledTasks,
   onShowWorkboard,
   showWorkboard,
@@ -68,7 +70,9 @@ const Sidebar: React.FC<SidebarProps> = ({
   searchOpen,
 }) => {
   const sessionNavigationRequestRef = useRef(0);
-  const homePanelId = useId();
+  const sessionListId = useId();
+  const sessionListScrollRef = useRef<HTMLDivElement>(null);
+  const sessionListScroll = useRef({ desktop: 0, external: 0 });
   // An unmounted sidebar no longer owns any pending navigation.
   useEffect(() => {
     return () => {
@@ -95,17 +99,26 @@ const Sidebar: React.FC<SidebarProps> = ({
     );
   }, []);
   const [showBatchDeleteConfirm, setShowBatchDeleteConfirm] = useState(false);
-  const isHomePanelVisible = activeView === SidebarView.Home && !isCollapsed;
-  const sessionListResize = useSessionListResize(isHomePanelVisible);
+  const externalOnly = activeView === SidebarView.ExternalSessions;
+  const listScope = externalOnly ? 'external' : 'desktop';
+  const isSessionListVisible = isSessionListView(activeView) && !isCollapsed;
+  const showSessionView = externalOnly ? onShowExternalSessions : onShowCowork;
+  const sessionListResize = useSessionListResize(isSessionListVisible);
   const canResizeSessionList = sessionListResize.minWidth < sessionListResize.maxWidth;
 
+  useLayoutEffect(() => {
+    const scrollContainer = sessionListScrollRef.current;
+    if (isSessionListVisible && scrollContainer) {
+      scrollContainer.scrollTop = sessionListScroll.current[listScope];
+    }
+  }, [isSessionListVisible, listScope]);
+
   useEffect(() => {
-    if (isHomePanelVisible) return;
     sessionNavigationRequestRef.current += 1;
     setIsBatchMode(false);
     setSelectedIds(new Set());
     setShowBatchDeleteConfirm(false);
-  }, [isHomePanelVisible]);
+  }, [activeView, isSessionListVisible]);
 
   useEffect(() => {
     if (searchOpen) sessionNavigationRequestRef.current += 1;
@@ -118,7 +131,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       onBeforeCoworkNavigation,
       async () => {
         if (!isCurrent()) return;
-        onShowCowork();
+        showSessionView();
         await loadShellSession(sessionId, isCurrent);
       },
       { preserveTabs: true },
@@ -144,7 +157,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   useSyncExternalStore(appBrowserRegistry.subscribe, appBrowserRegistry.getContextRevision);
-  const visibleDirectory = directory.filter(isShellSessionVisible);
+  const scopedDirectory = directory.filter(session => isShellSessionInScope(session, externalOnly));
+  const visibleDirectory = scopedDirectory.filter(isShellSessionVisible);
   const visibleDirectoryIds = new Set(visibleDirectory.map(session => session.id));
   const visibleSessions = sessions.filter(session => visibleDirectoryIds.has(session.id));
   const { openExport, modalProps: exportModalProps } = useSessionExport(
@@ -156,7 +170,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       onBeforeCoworkNavigation,
       async () => {
         if (requestId !== sessionNavigationRequestRef.current) return;
-        onShowCowork();
+        showSessionView();
         const session = await coworkService.loadSession(sessionId, {
           canSelect: () => requestId === sessionNavigationRequestRef.current,
         });
@@ -223,19 +237,23 @@ const Sidebar: React.FC<SidebarProps> = ({
     sessionNavigationRequestRef.current += 1;
     navigate();
   };
+  const navigateToSessionList = (view: SidebarView, navigate: () => void) => {
+    navigateFromRail(navigate);
+    if (activeView === view || isCollapsed) onToggleCollapse();
+  };
 
   return (
     <>
       <NavigationRail
         activeView={activeView}
-        homePanelId={homePanelId}
-        isHomePanelExpanded={isHomePanelVisible}
+        sessionListId={sessionListId}
+        isSessionListExpanded={isSessionListVisible}
         showWorkboard={showWorkboard}
         unreadScheduledTaskResults={unreadScheduledTaskResults}
-        onShowHome={() => {
-          navigateFromRail(onShowCowork);
-          if (activeView === SidebarView.Home || isCollapsed) onToggleCollapse();
-        }}
+        onShowHome={() => navigateToSessionList(SidebarView.Home, onShowCowork)}
+        onShowExternalSessions={() =>
+          navigateToSessionList(SidebarView.ExternalSessions, onShowExternalSessions)
+        }
         onShowScheduledTasks={() => navigateFromRail(onShowScheduledTasks)}
         onShowPlugins={() => navigateFromRail(onShowPlugins)}
         onShowMemory={() => navigateFromRail(onShowMemory)}
@@ -244,22 +262,22 @@ const Sidebar: React.FC<SidebarProps> = ({
       />
       <aside
         ref={sessionListResize.panelRef}
-        id={homePanelId}
-        aria-label={i18nService.t('sidebarHome')}
-        hidden={!isHomePanelVisible}
+        id={sessionListId}
+        aria-label={i18nService.t(externalOnly ? 'sidebarExternalSessions' : 'sidebarHome')}
+        hidden={!isSessionListVisible}
         style={{ width: sessionListResize.width }}
-        className={`relative col-start-2 row-start-2 min-w-0 min-h-0 shrink-0 flex-col pr-1.5 border-r border-border bg-[var(--shell-sidebar-bg)] overflow-hidden ${isHomePanelVisible ? 'flex' : 'hidden'}`}
+        className={`relative col-start-2 row-start-2 min-w-0 min-h-0 shrink-0 flex-col pr-1.5 border-r border-border bg-[var(--shell-sidebar-bg)] overflow-hidden ${isSessionListVisible ? 'flex' : 'hidden'}`}
       >
         <div
           role="separator"
           aria-label={i18nService.t('sidebarResizeSessions')}
           aria-orientation="vertical"
-          aria-controls={homePanelId}
+          aria-controls={sessionListId}
           aria-valuemin={sessionListResize.minWidth}
           aria-valuemax={sessionListResize.maxWidth}
           aria-valuenow={sessionListResize.width}
           aria-disabled={!canResizeSessionList || undefined}
-          tabIndex={isHomePanelVisible && canResizeSessionList ? 0 : -1}
+          tabIndex={isSessionListVisible && canResizeSessionList ? 0 : -1}
           onPointerDown={sessionListResize.beginResize}
           onKeyDown={sessionListResize.handleKeyDown}
           className={`non-draggable absolute inset-y-0 right-0 z-20 w-1.5 ${
@@ -271,19 +289,21 @@ const Sidebar: React.FC<SidebarProps> = ({
         {sessionListStatus !== 'loading' && (
           <div className="shrink-0 px-1.5 pt-2 pb-1.5">
             <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => navigateFromRail(onNewChat)}
-                title={i18nService.t('newChat')}
-                className={`relative min-w-0 flex-auto inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-sm font-medium transition-colors ${
-                  activeView === SidebarView.Home
-                    ? 'text-primary hover:bg-surface'
-                    : 'text-secondary hover:text-foreground hover:bg-surface'
-                }`}
-              >
-                <ComposeIcon className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 truncate">{i18nService.t('newChat')}</span>
-              </button>
+              {externalOnly ? (
+                <h2 className="min-w-0 flex-auto truncate pl-3.5 pr-1.5 text-[13px] font-semibold leading-5 tracking-wide text-foreground/90">
+                  {i18nService.t('sidebarExternalSessions')}
+                </h2>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigateFromRail(onNewChat)}
+                  title={i18nService.t('newChat')}
+                  className="relative min-w-0 flex-auto inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-sm font-medium text-primary hover:bg-surface transition-colors"
+                >
+                  <ComposeIcon className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 truncate">{i18nService.t('newChat')}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -291,8 +311,8 @@ const Sidebar: React.FC<SidebarProps> = ({
                   onSearch();
                 }}
                 className="non-draggable ml-auto h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg text-secondary hover:text-foreground hover:bg-surface-raised transition-colors"
-                aria-label={i18nService.t('search')}
-                title={i18nService.t('search')}
+                aria-label={i18nService.t('searchDialogTitle')}
+                title={i18nService.t('searchDialogTitle')}
               >
                 <SearchIcon className="h-3.5 w-3.5" />
               </button>
@@ -300,12 +320,19 @@ const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto px-2.5 pb-4">
+        <div
+          ref={sessionListScrollRef}
+          onScroll={event => {
+            if (isSessionListVisible) sessionListScroll.current[listScope] = event.currentTarget.scrollTop;
+          }}
+          className="flex-1 overflow-y-auto px-2.5 pb-4"
+        >
           <CoworkSessionList
             groupRecentSessionsByDate
+            externalOnly={externalOnly}
             sessions={visibleSessions}
             directory={visibleDirectory}
-            workspaceDirectory={directory}
+            workspaceDirectory={scopedDirectory}
             onVisibleSessionIdsChange={handleVisibleSessionIdsChange}
             isLoading={sessionListStatus === 'loading'}
             loadFailed={sessionListStatus === 'error'}

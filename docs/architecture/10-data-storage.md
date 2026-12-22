@@ -337,6 +337,8 @@ SqliteStore.create 打开当前目标库、设置 PRAGMA，使用完整当前 `C
 CLI、ACP 与 app-server 不再另生成外部 UUID。已有异值映射保留原样，只按原外部 ID 查询，
 不扫描或改写历史，也不接受无对应外部映射的产品 ID。映射表继续保存来源、原生绑定和执行回执。
 
+`cowork_external_sessions.client_kind` 在新会话创建时保存展示用的入口，`cli` 表示普通 CLI 或 ACP，`app-server` 表示通用 App-Server 的 stdio 或 WebSocket。现有数据库新增可空字段，旧记录保留空值。会话目录、摘要和详情都读取该字段。多个协议共享原有 `source` 和会话身份，续接保留最初写入的入口。
+
 通用 app-server 的列表和元数据读取按同一 `source` 枚举外部映射，再核验存活的产品会话、
 助手与真实目录；返回的外部 ID 不替换为原生身份。`thread/name/set` 通过现有
 `cowork_sessions.title` 更新产品标题并广播列表变化，不新增字段或消息存储。

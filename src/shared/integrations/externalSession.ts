@@ -7,6 +7,15 @@ export const ExternalSessionSource = {
 export type ExternalSessionSource =
   (typeof ExternalSessionSource)[keyof typeof ExternalSessionSource];
 
+/** Creation entry point for display, independent of the session namespace. */
+export const ExternalSessionClientKind = {
+  Cli: 'cli',
+  AppServer: 'app-server',
+} as const;
+
+export type ExternalSessionClientKind =
+  (typeof ExternalSessionClientKind)[keyof typeof ExternalSessionClientKind];
+
 export const ExternalSessionStatus = {
   Running: 'running',
   Completed: 'completed',
@@ -19,6 +28,7 @@ export type ExternalSessionStatus =
 
 export interface ExternalSessionMetadata {
   origin: ExternalSessionSource;
+  clientKind?: ExternalSessionClientKind;
   readOnly: true;
   status: ExternalSessionStatus;
   sessionKey: string;

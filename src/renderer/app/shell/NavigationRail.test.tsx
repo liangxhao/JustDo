@@ -9,13 +9,16 @@ import { translations } from '@/services/i18n/translations';
 import NavigationRail from './NavigationRail';
 import { SidebarView } from './sidebarNavigation';
 
-const config = vi.hoisted(() => ({ sidebarPinnedItems: [] as unknown }));
+const config = vi.hoisted(() => ({
+  sidebarPinnedItems: [] as unknown,
+  sidebarExternalSessionsPinConfigured: undefined as boolean | undefined,
+}));
 
 vi.mock('@/services/config', () => ({
   configService: {
     getConfig: vi.fn(() => config),
-    updateConfig: vi.fn(async (patch: { sidebarPinnedItems: string[] }) => {
-      config.sidebarPinnedItems = patch.sidebarPinnedItems;
+    updateConfig: vi.fn(async (patch: Partial<typeof config>) => {
+      Object.assign(config, patch);
       window.dispatchEvent(new CustomEvent('config-updated'));
     }),
   },
@@ -29,11 +32,12 @@ vi.mock('@/services/i18n', () => ({
 
 const createProps = () => ({
   activeView: SidebarView.Home,
-  homePanelId: 'sidebar-home-panel',
-  isHomePanelExpanded: true,
+  sessionListId: 'sidebar-session-list',
+  isSessionListExpanded: true,
   showWorkboard: true,
   unreadScheduledTaskResults: 0,
   onShowHome: vi.fn(),
+  onShowExternalSessions: vi.fn(),
   onShowScheduledTasks: vi.fn(),
   onShowPlugins: vi.fn(),
   onShowMemory: vi.fn(),
@@ -43,6 +47,7 @@ const createProps = () => ({
 
 beforeEach(() => {
   config.sidebarPinnedItems = [];
+  config.sidebarExternalSessionsPinConfigured = undefined;
   vi.clearAllMocks();
   Object.defineProperty(window, 'electron', {
     configurable: true,
@@ -53,7 +58,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('NavigationRail', () => {
-  it('keeps the four default entries in order and settings at the end', () => {
+  it('places the default External Sessions pin after More', () => {
     const props = createProps();
     render(<NavigationRail {...props} />);
     const buttons = within(screen.getByRole('navigation')).getAllByRole('button');
@@ -62,6 +67,7 @@ describe('NavigationRail', () => {
       translations.zh.scheduledTasks,
       translations.zh.plugins,
       '更多',
+      '外部会话',
       translations.zh.authLogin,
       translations.zh.settings,
     ]);
@@ -69,11 +75,46 @@ describe('NavigationRail', () => {
     fireEvent.click(buttons[0]);
     fireEvent.click(buttons[1]);
     fireEvent.click(buttons[2]);
-    fireEvent.click(buttons[5]);
+    fireEvent.click(buttons[4]);
+    fireEvent.click(buttons[6]);
     expect(props.onShowHome).toHaveBeenCalledOnce();
+    expect(props.onShowExternalSessions).toHaveBeenCalledOnce();
     expect(props.onShowScheduledTasks).toHaveBeenCalledOnce();
     expect(props.onShowPlugins).toHaveBeenCalledOnce();
     expect(props.onShowSettings).toHaveBeenCalledOnce();
+  });
+
+  it('retains other pins and opens External Sessions from More after an explicit unpin', async () => {
+    config.sidebarPinnedItems = ['memory'];
+    const props = { ...createProps(), activeView: SidebarView.ExternalSessions };
+    const firstMount = render(<NavigationRail {...props} />);
+    const rail = within(screen.getByRole('navigation'));
+    expect(rail.getByRole('button', { name: '外部会话' }).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(rail.getByRole('button', { name: '更多' }));
+    const menu = within(screen.getByRole('dialog', { name: '更多' }));
+    expect(menu.getByRole('button', { name: '外部会话' })).toBeTruthy();
+    fireEvent.click(menu.getByRole('button', { name: '取消固定外部会话' }));
+    await waitFor(() => expect(rail.queryByRole('button', { name: '外部会话' })).toBeNull());
+    expect(rail.getByRole('button', { name: '更多' }).getAttribute('aria-current')).toBe('page');
+    expect(configService.updateConfig).toHaveBeenCalledExactlyOnceWith({
+      sidebarPinnedItems: ['memory'],
+      sidebarExternalSessionsPinConfigured: true,
+    });
+    firstMount.unmount();
+
+    render(<NavigationRail {...props} />);
+    const restored = within(screen.getByRole('navigation'));
+    expect(restored.queryByRole('button', { name: '外部会话' })).toBeNull();
+    expect(restored.getByRole('button', { name: translations.zh.memoryTitle })).toBeTruthy();
+    fireEvent.click(restored.getByRole('button', { name: '更多' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '更多' }))
+      .getByRole('button', { name: '外部会话' }));
+    expect(props.onShowExternalSessions).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(restored.getByRole('button', { name: '更多' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: '更多' }))
+      .getByRole('button', { name: '将外部会话固定到侧边栏' }));
+    await waitFor(() => expect(restored.getByRole('button', { name: '外部会话' })).toBeTruthy());
   });
 
   it('pins from More without navigating, restores saved pins and allows unpinning', async () => {
@@ -83,7 +124,10 @@ describe('NavigationRail', () => {
     const memoryLabel = translations.zh.memoryTitle;
     fireEvent.click(screen.getByRole('button', { name: `将${memoryLabel}固定到侧边栏` }));
     await waitFor(() => {
-      expect(configService.updateConfig).toHaveBeenCalledWith({ sidebarPinnedItems: ['memory'] });
+      expect(configService.updateConfig).toHaveBeenCalledWith({
+        sidebarPinnedItems: ['externalSessions', 'memory'],
+        sidebarExternalSessionsPinConfigured: true,
+      });
       expect(
         within(screen.getByRole('navigation')).getByRole('button', { name: memoryLabel }),
       ).toBeTruthy();
@@ -98,7 +142,7 @@ describe('NavigationRail', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
     fireEvent.click(screen.getByRole('button', { name: `取消固定${memoryLabel}` }));
     await waitFor(() => {
-      expect(config.sidebarPinnedItems).toEqual([]);
+      expect(config.sidebarPinnedItems).toEqual(['externalSessions']);
       expect(
         within(screen.getByRole('navigation')).queryByRole('button', { name: memoryLabel }),
       ).toBeNull();
@@ -132,6 +176,7 @@ describe('NavigationRail', () => {
     rerender(<NavigationRail {...props} />);
     const pinnedButtons = rail.getAllByRole('button').slice(4, -2);
     expect(pinnedButtons.map(button => button.getAttribute('aria-label'))).toEqual([
+      '外部会话',
       translations.zh.workboard,
       translations.zh.memoryTitle,
     ]);
@@ -165,7 +210,8 @@ describe('NavigationRail', () => {
       () =>
         new Promise<void>(resolve => {
           finishSave = () => {
-            config.sidebarPinnedItems = ['memory'];
+            config.sidebarPinnedItems = ['externalSessions', 'memory'];
+            config.sidebarExternalSessionsPinConfigured = true;
             resolve();
           };
         }),
@@ -189,7 +235,7 @@ describe('NavigationRail', () => {
     render(<NavigationRail {...createProps()} />);
     const more = screen.getByRole('button', { name: '更多' });
     fireEvent.click(more);
-    expect(document.activeElement?.textContent).toBe(translations.zh.memoryTitle);
+    expect(document.activeElement?.textContent).toBe('外部会话');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(more);
