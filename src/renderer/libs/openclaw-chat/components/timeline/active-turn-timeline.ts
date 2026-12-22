@@ -1058,7 +1058,7 @@ export function renderTimelineItem(
         </section>
       `,
       showAvatar,
-      item.kind === 'progress-receipt' ? 'chat-group--progress-receipt' : '',
+      item.kind === 'progress-receipt' ? 'chat-group--progress-receipt' : 'chat-group--live-process',
       'assistant',
       assistantAvatar,
     );

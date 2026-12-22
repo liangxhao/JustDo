@@ -212,9 +212,9 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   position: absolute;
   inset-block: 10px;
   inset-inline-start: calc(var(--avatar-size) + var(--avatar-gap) / 2 - 1px);
-  width: 2px;
+  width: 1px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--border);
 }
 .process-summary-group { min-width: 0; }
 .process-summary-group-toggle {
@@ -227,15 +227,14 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   padding: 3px 8px;
   border-radius: 6px;
   list-style: none;
-  background: color-mix(in srgb, var(--text) 4%, transparent);
+  background: transparent;
   color: var(--secondary);
   font-size: 14px;
   line-height: 1.5;
   transition: color 180ms ease, background-color 180ms ease;
 }
 .process-summary-group-toggle::-webkit-details-marker { display: none; }
-.process-summary-group-toggle:is(:hover, :focus-visible),
-.process-summary-group[open] > .process-summary-group-toggle {
+.process-summary-group-toggle:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: color-mix(in srgb, var(--secondary) 75%, var(--text));
 }
@@ -252,10 +251,10 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  gap: 12px;
+  gap: 3px;
   margin: 10px 0 8px 18px;
   padding-inline-start: 16px;
-  border-inline-start: 2px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  border-inline-start: 2px solid transparent;
 }
 .process-item { min-width: 0; padding: 4px 2px; font-size: 12px; }
 .process-item-toggle {

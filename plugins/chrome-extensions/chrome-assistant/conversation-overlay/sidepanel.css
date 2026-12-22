@@ -1,5 +1,6 @@
 :root {
   --chat-reading-gutter: 16px;
+  --chat-process-gap: 3px;
   --chat-turn-gap: 28px;
   color-scheme: var(--chat-scheme, dark);
   font:
@@ -561,6 +562,9 @@ main {
   background: transparent;
   font-size: 12px;
 }
+.message.process-live:has(+ .message.process-live) {
+  margin-bottom: var(--chat-process-gap);
+}
 .completed-process-title,
 .process-summary {
   display: flex;
@@ -583,13 +587,13 @@ main {
   gap: 8px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--chat-text) 4%, transparent);
+  background: transparent;
   font-size: 1rem;
   font-weight: 400;
   line-height: 1.5;
   transition: color 180ms ease, background-color 180ms ease;
 }
-.process-summary:is(:hover, :focus-visible, [aria-expanded='true']) {
+.process-summary:is(:hover, :focus-visible) {
   background-color: color-mix(in srgb, var(--chat-text) 7%, transparent);
   color: color-mix(in srgb, var(--chat-muted) 75%, var(--chat-text));
 }
@@ -638,19 +642,24 @@ main {
   max-width: 100%;
 }
 .process-items {
+  display: grid;
+  gap: var(--chat-process-gap);
   margin: 7px 0 0 6px;
   padding: 0 0 0 10px;
   border-left: 1px solid var(--chat-border);
   list-style: none;
 }
 .process-item {
-  padding: 7px 0 9px;
+  padding: 4px 0;
   min-width: 0;
 }
 .process-live-items {
   padding-left: 0;
   margin-left: 0;
   border-left: 0;
+}
+.message.process-live + .message.process-live > .process-live-items {
+  margin-top: 0;
 }
 .process-live-items > .process-item {
   padding-left: 0;

@@ -1403,7 +1403,7 @@ export function renderStreamingThinkingGroup(
   return html`
     <div
       data-live-process-id=${opts?.processId ?? nothing}
-      class=${`chat-group chat-group--assistant chat-group--streaming-thinking${
+      class=${`chat-group chat-group--assistant chat-group--streaming-thinking chat-group--live-process${
         isContinuation ? ' chat-group--continuation' : ''
       }`}
     >

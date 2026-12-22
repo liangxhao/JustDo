@@ -489,6 +489,7 @@ export const chatStyles = [
     }
 
     .chat-container {
+      --process-summary-item-gap: 12px;
       /* Match .cowork-content-width so the composer aligns with message text. */
       --chat-content-available-width: calc(
         100% - 2 * clamp(2px, (100% - 440px) / 4, var(--chat-content-max-gutter, 48px))
@@ -3137,7 +3138,6 @@ export const chatStyles = [
       margin-top: var(--justdo-message-gap, 8px);
     }
     .process-summary__items {
-      --process-summary-item-gap: 12px;
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       min-width: 0;

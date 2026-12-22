@@ -590,6 +590,13 @@ async function main() {
       fullPage: true,
     });
     assert.equal(await archivedHistory.locator('.process-summary-group[open]').count(), 2);
+    const archivedGroup = archivedHistory.locator('.process-summary-group[open]').first();
+    const archivedGroupStyles = await archivedGroup.evaluate(element => {
+      const summary = getComputedStyle(element.querySelector(':scope > summary'));
+      const items = getComputedStyle(element.querySelector('.process-items'));
+      return { background: summary.backgroundColor, gap: items.rowGap, rail: items.borderLeftWidth };
+    });
+    assert.deepEqual(archivedGroupStyles, { background: 'rgba(0, 0, 0, 0)', gap: '3px', rail: '1px' });
     assert.equal(await page.locator('details.process-thinking').count(), 0);
     assert.equal(
       await archivedHistory.getByText('Archived final answer', { exact: true }).count(),
@@ -805,6 +812,7 @@ async function main() {
     const currentSummary = page.locator('#messages > .process-summary-group');
     await currentSummary.locator(':scope > summary').click();
     await currentSummary.getByText('More offline thinking', { exact: true }).waitFor();
+    assert.equal(await currentSummary.locator('.process-items').evaluate(element => getComputedStyle(element).rowGap), '3px');
     assert.equal(await archivedSummaries.nth(1).evaluate(element => element.open), false);
     emit(4, 'tool', {
       phase: 'start',

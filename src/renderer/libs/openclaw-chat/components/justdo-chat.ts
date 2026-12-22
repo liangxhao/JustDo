@@ -1307,6 +1307,7 @@ export class JustDoChatElement extends LitElement {
           <div
             class="chat-container"
             role="log"
+            ?data-compact-process=${this.showProcessTurnStatus}
             ?data-following-history=${Boolean(timelineView.followingRows?.length)}
             aria-busy=${activeTurn?.status === 'running' || isStreaming || retryBusy}
           >
