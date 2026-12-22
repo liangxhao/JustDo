@@ -182,6 +182,9 @@ describe('local extension packaging', () => {
     const packagePath = path.join(outputDir, 'package.json');
     fs.writeFileSync(path.join(sourceDir, 'setup-api.ts'), 'export const revision: number = 1;');
     syncOpenClawRuntimeResources(runtimeRoot, { repoRoot });
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining('Runtime resources ready: OpenClaw docs synced,'),
+    );
     await precompileOpenClawExtensions(runtimeRoot, { required: true });
     const firstBuild = fs.readFileSync(path.join(outputDir, 'index.js'), 'utf8');
     const firstInventory = JSON.parse(fs.readFileSync(packagePath, 'utf8')).openclaw

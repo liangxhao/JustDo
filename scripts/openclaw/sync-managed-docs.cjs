@@ -5,6 +5,8 @@ const path = require('node:path');
 const { resolveBuilderProductMetadata } = require('../packaging/electron-builder-product-metadata.cjs');
 const { getAgentCliCommandName } = require('../../src/shared/integrations/agentCli.ts');
 
+const VERBATIM_PATHS = ['reference/templates', 'channels', 'gateway/config-channels.md'];
+
 function syncManagedDocs(repoRoot, runtimeRoot) {
   const sourceRoot = path.join(repoRoot, 'resources', 'openclaw', 'docs');
   const targetRoot = path.join(runtimeRoot, 'docs');
@@ -17,8 +19,7 @@ function syncManagedDocs(repoRoot, runtimeRoot) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const parts = [...segments, entry.name];
       const relative = parts.join('/');
-      // These are assembled through the existing bootstrap and channel resource paths.
-      if (['reference/templates', 'channels', 'gateway/config-channels.md'].includes(relative)) continue;
+      if (VERBATIM_PATHS.includes(relative)) continue;
       const source = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         collect(source, parts);
@@ -37,14 +38,25 @@ function syncManagedDocs(repoRoot, runtimeRoot) {
     }
   }
 
-  // The desktop subtree is product-owned. Remove withdrawn guides on resource resync.
-  fs.rmSync(path.join(targetRoot, 'desktop'), { recursive: true, force: true });
+  for (const relative of VERBATIM_PATHS) {
+    const source = path.join(sourceRoot, relative);
+    if (!fs.existsSync(source)) throw new Error(`OpenClaw doc source not found: ${source}`);
+  }
+
+  // Remove withdrawn content from these two product-owned subtrees on resync.
+  for (const relative of ['channels', 'desktop']) {
+    fs.rmSync(path.join(targetRoot, relative), { recursive: true, force: true });
+  }
+  for (const relative of VERBATIM_PATHS) {
+    const target = path.join(targetRoot, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.cpSync(path.join(sourceRoot, relative), target, { recursive: true, force: true });
+  }
   for (const [relative, content] of files) {
     const target = path.join(targetRoot, relative);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content, 'utf8');
   }
-  return files.size;
 }
 
 module.exports = { syncManagedDocs };

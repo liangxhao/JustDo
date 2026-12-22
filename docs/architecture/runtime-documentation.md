@@ -1,6 +1,6 @@
 # 随包 Agent 文档
 
-`resources/openclaw/docs/desktop/index.md` 是 Agent 查询产品行为的入口。构建把产品文档和旧路径覆盖页合入原生包的 `docs/`，以本地 `docs.json` 发布当前产品导航。`{{productName}}` 来自发布元数据，`{{cliName}}` 复用应用 CLI 命名。模板中的 `<stateDir>` 和 `<cli>` 仍表示当前配置实际解析出的路径。运行时的其他技术参考保留在包内，产品设置和操作以 `desktop/` 指引及现场状态为准。
+`resources/openclaw/docs/desktop/index.md` 是 Agent 查询产品行为的入口。运行时资源同步在同一步将 `resources/openclaw/docs/` 合入原生包的 `docs/`，以本地 `docs.json` 发布当前产品导航，并在资源汇总日志中报告文档同步结果。同步完整替换 `channels/` 和 `desktop/`，原样覆盖角色模板和 Gateway 渠道配置，保留包内的其他原生参考。产品指南中的 `{{productName}}` 来自发布元数据，`{{cliName}}` 复用应用 CLI 命名。模板中的 `<stateDir>` 和 `<cli>` 仍表示当前配置实际解析出的路径。产品设置和操作以 `desktop/` 指引及现场状态为准。
 
 Main 通过现有的最终提示替换入口将产品问题引导至 Runtime Services 的 `product_docs`。该工具按随包索引读取 `docs/desktop/` 的固定指南，沿用原生工具准入。原生通用文件工具仍受工作区和沙箱策略约束，项目的 `docs/docs.json` 也可能让原生优先显示项目文档。`tool_describe` 查到原生 `skill_library` 时会在结果中补充技能指南的查询方法，并注明该工具管理 Gateway 中的版本化个人库。核实加载路径时应以当前应用和会话的发现结果为准。
 

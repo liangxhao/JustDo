@@ -81,9 +81,10 @@ from `resources/openclaw/docs/` into the prepared runtime. The local `docs.json`
 and `desktop/index.md` direct agents to the desktop guides. Markdown overlays at
 existing native paths lead to the same product instructions. The assembly fills
 `{{productName}}` from `package.json` and `{{cliName}}` from the shared launcher
-naming function. Role templates and channel pages follow their existing copy
-paths. Repository design and feature documentation lives in the root `docs/`
-directory. See [runtime documentation](../docs/architecture/runtime-documentation.md)
+naming function. The same sync copies role templates and channel pages verbatim,
+replaces the product-owned `channels/` and `desktop/` subtrees, and reports one
+result in the runtime resource summary. Repository design and feature documentation
+lives in the root `docs/` directory. See [runtime documentation](../docs/architecture/runtime-documentation.md)
 for the scope and upgrade checks.
 
 `openclaw/prune-openclaw-runtime.cjs` reads `plugins/extensions/prune-policy.json`
