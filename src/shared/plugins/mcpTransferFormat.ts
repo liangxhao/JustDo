@@ -7,7 +7,6 @@ import {
   MCP_TRANSFER_MAX_ROWS,
   type McpExportOptions,
   type McpExportRow,
-  type McpImportFormat,
   type McpImportPreviewRow,
   type McpImportRowIssue,
   type McpTransferResult,
@@ -22,7 +21,7 @@ export interface ParsedMcpImportRow {
   config?: ImportConfig;
 }
 
-type ParsedMcpImport = { format: McpImportFormat; rows: ParsedMcpImportRow[] };
+type ParsedMcpImport = { rows: ParsedMcpImportRow[] };
 type ExportServer = McpServerConfig & { openClawConfig?: Record<string, unknown> };
 
 const inputReference = /\$\{[^}]+\}/u;
@@ -190,7 +189,6 @@ function parseRow(
   index: number,
   name: string,
   raw: unknown,
-  hasWorkspaceSandbox: boolean,
 ): ParsedMcpImportRow {
   const preview: McpImportPreviewRow = { index, name };
   const fail = (issue: McpImportRowIssue) => ({ preview: { ...preview, issue } });
@@ -224,7 +222,6 @@ function parseRow(
     return fail('invalid-config');
   }
   if (
-    (transportType === 'stdio' && hasWorkspaceSandbox) ||
     (isRecord(raw.env) && Object.values(raw.env).includes(null)) ||
     Object.entries(raw).some(([key, value]) => isUnsupportedField(key, value))
   ) {
@@ -283,21 +280,16 @@ export function parseMcpImport(text: string): McpTransferResult<ParsedMcpImport>
   try {
     const root = parseTree(text.replace(/^\uFEFF/u, ''), errors, { allowTrailingComma: true });
     if (!root || errors.length) return { success: false, code: 'invalid' };
-    const sources = root.children?.filter(property => {
-      const key = property.children?.[0]?.value;
-      return key === 'mcpServers' || key === 'servers';
-    });
-    const [key, map] = sources?.[0]?.children ?? [];
-    if (root.type !== 'object' || sources?.length !== 1 || map?.type !== 'object') {
+    const [key, map] = root.children?.[0]?.children ?? [];
+    if (
+      root.type !== 'object' || root.children?.length !== 1 ||
+      key?.value !== 'mcpServers' || map?.type !== 'object'
+    ) {
       return { success: false, code: 'unsupported-format' };
     }
     const entries = map.children ?? [];
     if (!entries.length) return { success: false, code: 'empty' };
     if (entries.length > MCP_TRANSFER_MAX_ROWS) return { success: false, code: 'too-large' };
-    const format = key.value as McpImportFormat;
-    const hasWorkspaceSandbox =
-      format === 'servers' &&
-      Boolean(root.children?.some(property => property.children?.[0]?.value === 'sandbox'));
     const names = new Map<string, number>();
     for (const property of entries) {
       const name = String(property.children?.[0]?.value).trim();
@@ -309,9 +301,9 @@ export function parseMcpImport(text: string): McpTransferResult<ParsedMcpImport>
       if ((names.get(name) ?? 0) > 1) return { preview: { index, name, issue: 'duplicate-name' } };
       if (!raw || hasAmbiguousObject(raw))
         return { preview: { index, name, issue: 'invalid-config' } };
-      return parseRow(index, name, getNodeValue(raw), hasWorkspaceSandbox);
+      return parseRow(index, name, getNodeValue(raw));
     });
-    return { success: true, value: { format, rows } };
+    return { success: true, value: { rows } };
   } catch {
     return { success: false, code: 'invalid' };
   }

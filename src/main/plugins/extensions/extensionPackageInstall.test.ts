@@ -31,6 +31,15 @@ afterEach(() => {
   fs.rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
+function writeNativePackage(directory: string): void {
+  fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+    name: 'package-plugin',
+    openclaw: { extensions: ['./index.mjs'] },
+  }));
+  fs.writeFileSync(path.join(directory, 'index.mjs'), 'export default { register() {} };');
+}
+
 function fixture(
   options: {
     companion?: boolean;
@@ -46,7 +55,7 @@ function fixture(
   const configPath = path.join(state, 'openclaw.json');
   fs.mkdirSync(source);
   fs.mkdirSync(state);
-  fs.writeFileSync(path.join(source, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+  writeNativePackage(source);
   if (options.companion) {
     fs.mkdirSync(path.join(source, 'app'));
     fs.writeFileSync(path.join(source, 'app', 'app.artifact.json'), '{}');
@@ -160,8 +169,35 @@ test('does not start an automatic install without the stopped package owner', as
   expect(fs.existsSync(f.installed)).toBe(false);
 });
 
+function writeUnrelatedMultiEntryPackage(installed: string): void {
+  const unrelated = path.join(path.dirname(installed), 'unrelated');
+  fs.mkdirSync(unrelated, { recursive: true });
+  fs.writeFileSync(path.join(unrelated, 'openclaw.plugin.json'), '{"id":"unrelated"}');
+  fs.writeFileSync(path.join(unrelated, 'package.json'), JSON.stringify({
+    name: 'unrelated',
+    openclaw: { extensions: ['./alpha.js', './beta.js'] },
+  }));
+}
+
+test('updates a single-entry package without resolving unrelated multi-entry ownership', async () => {
+  const f = fixture();
+  writeUnrelatedMultiEntryPackage(f.installed);
+  fs.cpSync(f.source, f.installed, { recursive: true });
+  const packageOwnership = vi.spyOn(extensionPackageOwnership, 'readExtensionPackageOwnership')
+    .mockRejectedValue(new Error('Unrelated package ownership unavailable'));
+
+  const result = await f.service.importPath(f.source, undefined, {
+    applyPackageMutation: (_target, operation) => operation(ExtensionPackageLifecycleMode.STOPPED),
+  });
+
+  expect(result).toMatchObject({ success: true, extensionId: 'package-plugin', installPath: f.installed });
+  expect(packageOwnership).not.toHaveBeenCalled();
+  expect(f.runCommand).toHaveBeenCalledOnce();
+});
+
 test('matches a custom multi-entry install receipt by its native child while retaining the canonical package path', async () => {
   const f = fixture();
+  writeUnrelatedMultiEntryPackage(f.installed);
   const childIds = ['package-plugin/alpha', 'package-plugin/beta'];
   fs.writeFileSync(path.join(f.source, 'package.json'), JSON.stringify({
     name: 'package-plugin',
@@ -311,6 +347,7 @@ function routedFixture(options: {
   activationUnknown?: boolean;
   reusableNetwork?: boolean;
   nativeSkillIds?: string[];
+  selectedEntry?: boolean;
   directoryOperations?: ManagedDirectoryOperationCoordinator;
   managedMcp?: Pick<OpenClawConfigMutationContext, 'suspendNativeMcpData' | 'restoreNativeMcpData'>;
 } = {}) {
@@ -320,7 +357,7 @@ function routedFixture(options: {
   const configPath = path.join(state, 'openclaw.json');
   fs.mkdirSync(source);
   fs.mkdirSync(state);
-  fs.writeFileSync(path.join(source, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+  writeNativePackage(source);
   fs.writeFileSync(configPath, JSON.stringify({
     plugins: options.marketplaceDisabled ? {
       entries: { 'package-plugin': { enabled: false } },
@@ -389,7 +426,13 @@ function routedFixture(options: {
       plugin: { id: 'package-plugin' },
       restartRequired: options.restartRequired === true,
       ...(options.outcome === 'incomplete' ? {} : {
-        runtime: { generation: 2, pluginIds: ['package-plugin'] },
+        runtime: {
+          generation: 2,
+          pluginIds: ['package-plugin'],
+          ...(options.selectedEntry ? {
+            selectedEntries: { 'package-plugin': path.join(installed, 'entry.mjs') },
+          } : {}),
+        },
       }),
     };
   });
@@ -409,6 +452,7 @@ function routedFixture(options: {
     };
   });
   const restartGatewayAfterMutation = vi.fn(async () => ({ phase: 'running' }));
+  const inspectNetworkPolicy = vi.fn((_directory: string) => null);
   const service = new OpenClawExtensionImportService({
     getOpenClawEngineManager: () => manager,
     getConnectedGatewayClient: () => connected ? client : null,
@@ -424,7 +468,7 @@ function routedFixture(options: {
       finally { configMutation = false; }
     },
     outboundHeaderPolicy: {
-      inspectExtension: vi.fn(() => null),
+      inspectExtension: inspectNetworkPolicy,
       reconcile: () => ({
         enabled: false, groups: [], digest:
           (committed && options.policyChanged) || (activated && options.policyChangedOnActivation)
@@ -446,7 +490,7 @@ function routedFixture(options: {
   });
   return {
     service, source, installed, configPath, manager, sources, targets, applyPackageMutation,
-    connectedRequest, requestGateway, runCommand, restartGatewayAfterMutation,
+    connectedRequest, requestGateway, runCommand, restartGatewayAfterMutation, inspectNetworkPolicy,
     disconnect: () => { connected = false; },
     inConfigMutation: () => configMutation,
   };
@@ -468,6 +512,8 @@ test.each([
     ...(intent.preserveActivation ? { enable: false } : {}),
   }, { timeoutMs: 600_000 });
   expect(f.sources[0]).not.toBe(f.source);
+  expect(f.inspectNetworkPolicy.mock.calls.filter(([directory]) => directory !== f.installed))
+    .toEqual([[f.sources[0]]]);
   expect(f.targets[0]).toMatchObject({
     nativePluginIds: ['package-plugin'], sourceDirectory: f.sources[0], installPath: f.installed,
   });
@@ -476,6 +522,29 @@ test.each([
   expect(f.requestGateway).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   expect(fs.existsSync(f.sources[0])).toBe(false);
+});
+
+test.each([
+  { selectedEntry: true, declaresMcp: false, skipsSync: true },
+  { selectedEntry: true, declaresMcp: true, skipsSync: false },
+  { selectedEntry: false, declaresMcp: false, skipsSync: false },
+])('uses the exact native install receipt to avoid unrelated MCP discovery: %o', async spec => {
+  const f = routedFixture({ selectedEntry: spec.selectedEntry });
+  fs.writeFileSync(path.join(f.source, 'package.json'), JSON.stringify({
+    name: 'package-plugin', openclaw: { extensions: ['./entry.mjs'] },
+  }));
+  fs.writeFileSync(path.join(f.source, 'entry.mjs'), 'export default {};');
+  fs.writeFileSync(path.join(f.source, 'openclaw.plugin.json'), JSON.stringify({
+    id: 'package-plugin',
+    configSchema: { type: 'object' },
+    ...(spec.declaresMcp ? { mcpServers: {} } : {}),
+  }));
+
+  const result = await f.service.importPath(f.source, undefined, { applyPackageMutation: f.applyPackageMutation });
+
+  expect(result.success).toBe(true);
+  expect(result.nativeMcpDataSyncAttempted).toBe(spec.skipsSync ? true : undefined);
+  expect(f.connectedRequest).toHaveBeenCalledOnce();
 });
 
 test.each([
@@ -1109,7 +1178,7 @@ test('classifies the native package directory before a misleading archive root m
   const packageRoot = path.join(archiveRoot, 'package');
   fs.mkdirSync(path.join(packageRoot, 'app'), { recursive: true });
   fs.writeFileSync(path.join(archiveRoot, 'openclaw.plugin.json'), '{"id":"misleading-root"}');
-  fs.writeFileSync(path.join(packageRoot, 'openclaw.plugin.json'), '{"id":"package-plugin"}');
+  writeNativePackage(packageRoot);
   fs.writeFileSync(path.join(packageRoot, 'app', 'app.artifact.json'), '{}');
   const archive = path.join(fixtureRoot, 'mixed-package.tgz');
   await tar.create({ file: archive, cwd: archiveRoot }, ['openclaw.plugin.json', 'package']);
@@ -1121,6 +1190,26 @@ test('classifies the native package directory before a misleading archive root m
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.connectedRequest).toHaveBeenCalledOnce();
   expect(f.connectedRequest.mock.calls[0][1]).toMatchObject({ enable: false });
+});
+
+test.each([false, true])('rejects an unsupported archive root even with a native manifest marker (%s)', async decoyManifest => {
+  const f = routedFixture();
+  const root = path.join(fixtureRoot, 'mixed-archive');
+  fs.mkdirSync(path.join(root, '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.claude-plugin', 'plugin.json'), '{"name":"foreign"}');
+  fs.cpSync(f.source, path.join(root, 'extension'), { recursive: true });
+  if (decoyManifest) {
+    fs.writeFileSync(path.join(root, 'openclaw.plugin.json'), '{"id":"foreign"}');
+    fs.writeFileSync(path.join(root, 'package.json'), '{"name":"foreign"}');
+  }
+  const archive = path.join(fixtureRoot, 'mixed-package.tgz');
+  await tar.create({ file: archive, cwd: root }, fs.readdirSync(root));
+
+  await expect(f.service.importPath(archive, undefined, { applyPackageMutation: f.applyPackageMutation }))
+    .resolves.toMatchObject({ success: false, error: t('extensionNativeFormatRequired') });
+  expect(f.applyPackageMutation).not.toHaveBeenCalled();
+  expect(f.connectedRequest).not.toHaveBeenCalled();
+  expect(f.runCommand).not.toHaveBeenCalled();
 });
 
 test('does not start a disconnected Gateway during a managed hot installation', async () => {

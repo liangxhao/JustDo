@@ -131,15 +131,20 @@ export const runExtensionCommand = (
       clearCommandTimers();
       if (settled) return;
       const cleanupConfirmed = platform === 'win32'
-        ? timedOut || code === 0
+        ? timedOut || code === 0 || windowsSuccessTerminations.length === 0
           ? Promise.resolve(false)
           : new Promise<boolean>(confirmCleanup => {
+              // The target has exited. A stuck helper can leave the exit code
+              // unexplained, but cannot keep the mutation pending indefinitely.
+              const timer = setTimeout(() => confirmCleanup(false), TERMINATION_ESCALATION_DELAY_MS);
               let remaining = windowsSuccessTerminations.length;
-              if (remaining === 0) confirmCleanup(false);
               for (const termination of windowsSuccessTerminations) {
                 void termination.then(success => {
                   remaining -= 1;
-                  if (success || remaining === 0) confirmCleanup(success);
+                  if (success || remaining === 0) {
+                    clearTimeout(timer);
+                    confirmCleanup(success);
+                  }
                 });
               }
             })

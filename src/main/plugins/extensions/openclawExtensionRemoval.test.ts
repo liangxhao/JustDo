@@ -11,8 +11,10 @@ import { getOutboundHeaderPolicyConfig } from '../../core/network/outboundHeader
 import { OutboundHeaderPolicyService } from '../../core/network/outboundHeaderPolicyService';
 import type { OpenClawConfigMutationContext } from '../../openclaw/config/openclawConfigSyncService';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
+import { AppPluginManager } from '../app/manager';
+import type { AppHostResources } from '../app/registry';
 import { nativeMcpDataDirectory, prepareNativeMcpData } from '../data/nativeMcpData';
-import { type PluginDataRemovalSnapshot,preparePluginDataDirectory } from '../data/pluginDataService';
+import { preparePluginDataDirectory, type removePluginData } from '../data/pluginDataService';
 import { removeExtensionPackage } from './extensionMutation';
 import {
   type ApplyExtensionPackageMutation,
@@ -176,60 +178,52 @@ describe('extension removal receipts and package lifecycle', () => {
     failCleanup?: boolean; nativePluginId?: string; packagePluginIds?: string[];
   } = {}) {
     const order: string[] = [];
-    const snapshot = {} as PluginDataRemovalSnapshot;
     const pluginData = {
       inspect: vi.fn(async () => ({ exists: true, bytes: 123, canDelete: true })),
-      prepareRemoval: vi.fn(async () => {
-        expect(f.state.leased).toBe(true);
+      remove: vi.fn<typeof removePluginData>(async () => {
+        expect(f.state.leased).toBe(false);
         expect(f.state.configMutation).toBe(true);
-        order.push('snapshot');
-        return snapshot;
-      }),
-      remove: vi.fn(async (selected: PluginDataRemovalSnapshot) => {
-        expect(selected).toBe(snapshot);
-        expect(f.state.leased).toBe(true);
         expect(fs.existsSync(f.installedDir)).toBe(false);
         order.push('cleanup');
         if (options.failCleanup) throw new Error('Model file is locked');
       }),
     };
-    const f = fixture({ pluginData, nativePluginId: options.nativePluginId, packagePluginIds: options.packagePluginIds });
-    const native = f.runCommand.getMockImplementation()!;
-    f.runCommand.mockImplementation(async (...args) => {
-      order.push('uninstall');
-      return native(...args);
+    const f = fixture({ pluginData, connectedOnly: true, nativePluginId: options.nativePluginId, packagePluginIds: options.packagePluginIds });
+    const native = f.requestGateway.getMockImplementation()!;
+    f.requestGateway.mockImplementation(async method => {
+      if (method === 'plugins.uninstall') order.push('uninstall');
+      return native(method);
     });
     const apply: ApplyExtensionPackageMutation = async (target, operation) => {
-      expect(target.requireStopped).toBe(true);
-      f.state.leased = true;
-      try { return await operation(ExtensionPackageLifecycleMode.STOPPED); }
-      finally { order.push('restore'); f.state.leased = false; }
+      expect(target.nativePluginIds).toContain(options.nativePluginId ?? 'network-plugin');
+      const result = await operation(ExtensionPackageLifecycleMode.HOT);
+      order.push('app-retired');
+      return result;
     };
     return { ...f, pluginData, order, apply };
   }
 
-  it('freezes the complete package data before uninstall and deletes only before runtime restoration', async () => {
+  it('cleans data for the complete package after the native and App owners finish', async () => {
     const f = dataFixture({ packagePluginIds: ['network-child', 'second-child'] });
     const info = await f.service.getDataInfo('network-child');
     expect(info).toEqual({ success: true, exists: true, bytes: 123, canDelete: true });
     expect(f.pluginData.inspect).toHaveBeenCalledWith(
-      path.join(fixtureRoot, 'state'), ['network-child', 'network-plugin', 'second-child'], undefined,
+      path.join(fixtureRoot, 'state'), ['network-child', 'network-plugin', 'second-child'],
     );
 
     const result = await f.service.delete('network-child', undefined, f.apply, { deleteData: true });
 
-    expect(result).toEqual({ success: true });
-    expect(f.order).toEqual(['snapshot', 'uninstall', 'cleanup', 'restore']);
-    expect(f.pluginData.prepareRemoval).toHaveBeenCalledWith(
-      path.join(fixtureRoot, 'state'), ['network-child', 'network-plugin', 'second-child'], undefined,
+    expect(result).toMatchObject({ success: true });
+    expect(f.order).toEqual(['uninstall', 'app-retired', 'cleanup']);
+    expect(f.pluginData.remove).toHaveBeenCalledWith(
+      path.join(fixtureRoot, 'state'), ['network-child', 'network-plugin', 'second-child'],
     );
-    expect(f.runCommand).toHaveBeenCalledOnce();
+    expect(f.runCommand).not.toHaveBeenCalled();
   });
 
   it('preserves plugin data by default without inspecting or deleting it', async () => {
     const f = dataFixture();
     await expect(f.service.delete('network-plugin')).resolves.toMatchObject({ success: true });
-    expect(f.pluginData.prepareRemoval).not.toHaveBeenCalled();
     expect(f.pluginData.remove).not.toHaveBeenCalled();
   });
 
@@ -253,7 +247,6 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(f.pluginData.inspect).not.toHaveBeenCalled();
     await expect(f.service.delete('ExampleGenerator', undefined, f.apply, { deleteData: true }))
       .resolves.toMatchObject({ success: false });
-    expect(f.pluginData.prepareRemoval).not.toHaveBeenCalled();
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.requestGateway).not.toHaveBeenCalled();
   });
@@ -267,14 +260,14 @@ describe('extension removal receipts and package lifecycle', () => {
       success: true, exists: true, canDelete: true,
     });
     expect(f.pluginData.inspect).toHaveBeenCalledExactlyOnceWith(
-      path.join(fixtureRoot, 'state'), ['managed-child', 'second-child'], undefined,
+      path.join(fixtureRoot, 'state'), ['managed-child', 'second-child'],
     );
     await expect(f.service.delete('managed-child', undefined, f.apply, { deleteData: true }))
-      .resolves.toEqual({ success: true });
-    expect(f.pluginData.prepareRemoval).toHaveBeenCalledExactlyOnceWith(
-      path.join(fixtureRoot, 'state'), ['managed-child', 'second-child'], undefined,
+      .resolves.toMatchObject({ success: true });
+    expect(f.pluginData.remove).toHaveBeenCalledExactlyOnceWith(
+      path.join(fixtureRoot, 'state'), ['managed-child', 'second-child'],
     );
-    expect(f.order).toEqual(['snapshot', 'uninstall', 'cleanup', 'restore']);
+    expect(f.order).toEqual(['uninstall', 'app-retired', 'cleanup']);
   });
 
   it('reports retained execution records without presenting them as a read failure', async () => {
@@ -288,37 +281,32 @@ describe('extension removal receipts and package lifecycle', () => {
     });
   });
 
-  async function legacyMcpFixture() {
-    const id = 'knowledge-wiki-app';
-    const f = fixture({ nativePluginId: id });
+  async function mcpDataFixture(service = 'knowledge-wiki', managedMcp?: ManagedMcpPreparation, retained = false) {
+    const id = `${service}-app`;
+    const f = fixture({ nativePluginId: id, connectedOnly: true, managedMcp });
     const stateDir = path.dirname(f.configPath);
     fs.writeFileSync(f.configPath, JSON.stringify({ plugins: { entries: { [id]: { enabled: false } } } }));
     fs.writeFileSync(path.join(f.installedDir, 'package.json'), JSON.stringify({
-      name: '@local-mcp/knowledge-wiki-app', openclaw: { extensions: ['./dist/extension.cjs'] },
+      name: `@local-mcp/${id}`, openclaw: { extensions: ['./dist/extension.cjs'] },
     }));
     fs.writeFileSync(path.join(f.installedDir, 'openclaw.plugin.json'), JSON.stringify({
-      id, mcpServers: { 'knowledge-wiki': { command: 'node', args: ['./dist/server.cjs'],
+      id, mcpServers: { [service]: { command: 'node', args: ['./dist/server.cjs'],
         env: { PLUGIN_DATA: '${PLUGIN_DATA}' } } },
     }));
-    const data = await preparePluginDataDirectory(stateDir, id, { directory: 'managed-v1', retention: 'retain' });
+    if (retained) await preparePluginDataDirectory(stateDir, id, { directory: 'managed-v1', retention: 'retain' });
+    await prepareNativeMcpData(stateDir, [id]);
+    const data = nativeMcpDataDirectory(stateDir, id);
     fs.writeFileSync(path.join(data, 'knowledge.sqlite'), 'wiki records');
     const apply: ApplyExtensionPackageMutation = async (target, operation) => {
-      expect(target.requireStopped).toBe(true);
-      f.state.leased = true;
-      try { return await operation(ExtensionPackageLifecycleMode.STOPPED); }
-      finally { f.state.leased = false; }
+      expect(target.nativePluginIds).toEqual([id]);
+      return operation(ExtensionPackageLifecycleMode.HOT);
     };
-    return { ...f, id, stateDir, data, apply };
+    return { ...f, id, data, apply };
   }
 
-  it.each([false, true])('offers cleanup for a disabled legacy MCP library and honors the selection (%s)', async deleteData => {
-    const f = await legacyMcpFixture();
-    const marker = path.join(f.data, '.owner.json');
-    const owner = fs.readFileSync(marker, 'utf8');
-    await prepareNativeMcpData(f.stateDir, [f.id]);
-    expect(nativeMcpDataDirectory(f.stateDir, f.id)).toBe(f.data);
+  it.each([false, true])('offers cleanup for a disabled MCP library and honors the selection (%s)', async deleteData => {
+    const f = await mcpDataFixture();
     await expect(f.service.getDataInfo(f.id)).resolves.toMatchObject({ success: true, exists: true, canDelete: true });
-    expect(fs.readFileSync(marker, 'utf8')).toBe(owner);
 
     const result = deleteData
       ? await f.service.delete(f.id, undefined, f.apply, { deleteData: true })
@@ -328,39 +316,91 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(fs.existsSync(f.data)).toBe(!deleteData);
   });
 
-  it('rechecks legacy cleanup eligibility if the exact package acquires an App companion', async () => {
-    const f = await legacyMcpFixture();
-    await expect(f.service.getDataInfo(f.id)).resolves.toMatchObject({ success: true, canDelete: true });
-    fs.writeFileSync(path.join(f.installedDir, 'app.plugin.json'), '{}');
-
+  it('honors the saved retention policy for an older Univer data directory', async () => {
+    const f = await mcpDataFixture('univer', undefined, true);
     await expect(f.service.getDataInfo(f.id)).resolves.toMatchObject({ success: true, canDelete: false });
-    await expect(f.service.delete(f.id, undefined, f.apply, { deleteData: true })).rejects.toThrow('must be retained');
+    await expect(f.service.delete(f.id, undefined, f.apply, { deleteData: true })).resolves.toMatchObject({
+      success: true, refreshWarning: true, error: expect.stringContaining('must be retained'),
+    });
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(fs.readFileSync(path.join(f.data, 'knowledge.sqlite'), 'utf8')).toBe('wiki records');
   });
 
-  it('rejects unsafe data before sending uninstall', async () => {
+  it('reports unsafe data as a cleanup failure after successful uninstall', async () => {
     const f = dataFixture();
-    f.pluginData.prepareRemoval.mockRejectedValue(new Error('Data ownership changed'));
+    f.pluginData.remove.mockRejectedValue(new Error('Data ownership changed'));
 
     await expect(f.service.delete('network-plugin', undefined, f.apply, { deleteData: true }))
-      .rejects.toThrow('Data ownership changed');
+      .resolves.toMatchObject({
+        success: true, refreshWarning: true, error: expect.stringContaining('Data ownership changed'),
+      });
 
     expect(f.runCommand).not.toHaveBeenCalled();
+    expect(f.pluginData.remove).toHaveBeenCalledOnce();
+    expect(fs.existsSync(f.installedDir)).toBe(false);
+  });
+
+  it('uninstalls a newly installed Univer and deletes its managed data without stopping Gateway', async () => {
+    const managedMcp = {
+      suspendNativeMcpData: vi.fn(async () => true),
+      restoreNativeMcpData: vi.fn(async () => true),
+    };
+    const f = await mcpDataFixture('univer', managedMcp);
+    const progress = vi.fn<(stage: PluginOperationStage) => void>();
+    const withStoppedGateway = vi.fn();
+    const app = new AppPluginManager({
+      retentionRoot: path.join(fixtureRoot, 'retained'),
+      resources: {} as AppHostResources,
+      readDesiredEnabled: () => undefined,
+      candidates: async () => [],
+      broadcast: vi.fn(),
+      isGatewayConnected: () => f.state.connected,
+      withStoppedGateway,
+    });
+    try {
+      await expect(app.withExtensionPackageMutation(apply =>
+        f.service.delete(f.id, progress, apply, { deleteData: true })))
+        .resolves.toMatchObject({ success: true });
+    } finally {
+      app.dispose();
+    }
+    expect(progress).toHaveBeenLastCalledWith(PluginOperationStage.CLEANING_PLUGIN_DATA);
+    expect(fs.existsSync(f.installedDir)).toBe(false);
+    expect(fs.existsSync(f.data)).toBe(false);
+    expect(f.requestGateway).toHaveBeenCalledOnce();
+    expect(f.runCommand).not.toHaveBeenCalled();
+    expect(withStoppedGateway).not.toHaveBeenCalled();
+    expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+    expect(managedMcp.suspendNativeMcpData.mock.invocationCallOrder[0])
+      .toBeLessThan(f.requestGateway.mock.invocationCallOrder[0]);
+    expect(managedMcp.restoreNativeMcpData.mock.invocationCallOrder[0])
+      .toBeGreaterThan(f.requestGateway.mock.invocationCallOrder[0]);
+  });
+
+  it('preserves the uninstall receipt and skips data cleanup if App retirement fails', async () => {
+    const f = dataFixture();
+    const apply: ApplyExtensionPackageMutation = async (target, operation) => {
+      await f.apply(target, operation);
+      throw new Error('Target App retirement failed');
+    };
+
+    await expect(f.service.delete('network-plugin', undefined, apply, { deleteData: true }))
+      .resolves.toMatchObject({
+        success: true, refreshWarning: true, error: expect.stringContaining(t('extensionDataRemovalFailed')),
+      });
     expect(f.pluginData.remove).not.toHaveBeenCalled();
-    expect(fs.existsSync(f.installedDir)).toBe(true);
+    expect(fs.existsSync(f.installedDir)).toBe(false);
   });
 
   it('does not delete data after an unconfirmed native uninstall', async () => {
     const f = dataFixture();
-    f.runCommand.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'Command timed out' });
+    f.requestGateway.mockResolvedValue(null);
 
     const result = await f.service.delete('network-plugin', undefined, f.apply, { deleteData: true });
 
     expect(result.success).toBe(false);
-    expect(f.pluginData.prepareRemoval).toHaveBeenCalledOnce();
     expect(f.pluginData.remove).not.toHaveBeenCalled();
-    expect(f.runCommand).toHaveBeenCalledOnce();
+    expect(f.runCommand).not.toHaveBeenCalled();
   });
 
   it('keeps the confirmed uninstall receipt when data cleanup fails', async () => {
@@ -373,11 +413,11 @@ describe('extension removal receipts and package lifecycle', () => {
       error: expect.stringContaining(t('extensionDataRemovalFailed')),
     });
     expect(result.error).toContain('Model file is locked');
-    expect(f.order).toEqual(['snapshot', 'uninstall', 'cleanup', 'restore']);
-    expect(f.runCommand).toHaveBeenCalledOnce();
+    expect(f.order).toEqual(['uninstall', 'app-retired', 'cleanup']);
+    expect(f.runCommand).not.toHaveBeenCalled();
   });
 
-  it('requires the stopped package owner when data deletion is requested', async () => {
+  it('requires the package reservation when data deletion is requested', async () => {
     const f = dataFixture();
 
     const result = await f.service.delete('network-plugin', undefined, undefined, { deleteData: true });
@@ -385,7 +425,6 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(result).toEqual({ success: false, error: t('extensionDataRemovalUnavailable') });
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.requestGateway).not.toHaveBeenCalled();
-    expect(f.pluginData.prepareRemoval).not.toHaveBeenCalled();
   });
 
   it('uses one offline uninstall while the package owner deliberately holds the Gateway stopped', async () => {
@@ -569,6 +608,27 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(fs.existsSync(f.installedDir)).toBe(true);
   });
 
+  it('does not reconcile MCP projections when the exact package has no MCP declarations or receipt', async () => {
+    const managedMcp = {
+      suspendNativeMcpData: vi.fn(async () => false),
+      restoreNativeMcpData: vi.fn(async () => false),
+    };
+    const f = fixture({ connectedOnly: true, managedMcp });
+    fs.writeFileSync(path.join(f.installedDir, 'package.json'), JSON.stringify({
+      openclaw: { extensions: ['./native.js'] },
+    }));
+    fs.writeFileSync(path.join(f.installedDir, 'openclaw.plugin.json'), JSON.stringify({
+      id: 'network-plugin', configSchema: { type: 'object' },
+    }));
+
+    await expect(f.service.delete('network-plugin')).resolves.toMatchObject({
+      success: true, nativeMcpDataSyncAttempted: true,
+    });
+    expect(f.requestGateway).toHaveBeenCalledOnce();
+    expect(managedMcp.suspendNativeMcpData).not.toHaveBeenCalled();
+    expect(managedMcp.restoreNativeMcpData).not.toHaveBeenCalled();
+  });
+
   it('waits for the target package background services before dispatch and reconciles a native refusal', async () => {
     const suspended = Promise.withResolvers<boolean>();
     const started = Promise.withResolvers<void>();
@@ -619,9 +679,8 @@ describe('extension removal receipts and package lifecycle', () => {
   });
 
   it.each(['stale inventory', 'temporary read failure'])(
-    'confirms an uncertain removal after %s while the same Gateway keeps running',
+    'keeps a removal unconfirmed after reading %s once',
     async initialRead => {
-      vi.useFakeTimers();
       const f = fixture({ connectedOnly: true });
       f.requestGateway
         .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), {
@@ -631,18 +690,13 @@ describe('extension removal receipts and package lifecycle', () => {
           if (initialRead === 'temporary read failure')
             throw Object.assign(new Error('Gateway read timed out'), { code: 'CLIENT_TIMEOUT' });
           return { plugins: [{ id: 'network-plugin', installed: true }] };
-        })
-        .mockImplementationOnce(async () => {
-          fs.rmSync(f.installedDir, { recursive: true });
-          return { plugins: [] };
         });
 
-      const pending = f.service.delete('network-plugin');
-      await vi.advanceTimersByTimeAsync(100);
-
-      await expect(pending).resolves.toEqual({ success: true });
+      await expect(f.service.delete('network-plugin')).resolves.toMatchObject({
+        success: false, operationUnconfirmed: true,
+      });
       expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
-        'plugins.uninstall', 'plugins.list', 'plugins.list', 'plugins.refresh',
+        'plugins.uninstall', 'plugins.list',
       ]);
       expect(f.requestGateway).toHaveBeenNthCalledWith(2, 'plugins.list', {}, { timeoutMs: 2000 });
       expect(f.runCommand).not.toHaveBeenCalled();
@@ -654,29 +708,21 @@ describe('extension removal receipts and package lifecycle', () => {
   it.each([
     { code: 'CLIENT_TIMEOUT', reason: 'extensionGatewayResponseTimedOut' },
     { code: 'CLIENT_CLOSED', reason: 'extensionGatewayConnectionLost' },
-  ])('bounds removal confirmation and reports $code when the original directory remains', async ({ code, reason }) => {
-    vi.useFakeTimers();
+  ])('reports $code when the original directory remains after an absent catalog entry', async ({ code, reason }) => {
     const f = fixture({ connectedOnly: true });
     f.requestGateway
       .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code }))
       .mockResolvedValue({ plugins: [] });
-    let settled = false;
 
-    const pending = f.service.delete('network-plugin').finally(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync(1999);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    await expect(pending).resolves.toMatchObject({
+    await expect(f.service.delete('network-plugin')).resolves.toMatchObject({
       success: false, operationUnconfirmed: true, error: t(reason),
     });
-    expect(f.requestGateway.mock.calls.filter(([method]) => method === 'plugins.uninstall')).toHaveLength(1);
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual(['plugins.uninstall', 'plugins.list']);
     expect(f.runCommand).not.toHaveBeenCalled();
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
-  it('continues a timed-out removal observation after the original result without replaying any mutation', async () => {
-    vi.useFakeTimers();
+  it('confirms a timed-out removal with one deferred read and invalidates an in-flight catalog', async () => {
     const f = fixture({ connectedOnly: true });
     let publishStaleInventory!: (inventory: unknown) => void;
     const staleInventory = new Promise(resolve => { publishStaleInventory = resolve; });
@@ -691,18 +737,18 @@ describe('extension removal receipts and package lifecycle', () => {
         return { plugins: fs.existsSync(f.installedDir) ? [{ id: 'network-plugin', installed: true }] : [] };
       });
     const onRemovalUnconfirmed = vi.fn();
-    const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(2000);
-    await expect(pending).resolves.toMatchObject({ success: false, operationUnconfirmed: true });
+    await expect(f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed }))
+      .resolves.toMatchObject({ success: false, operationUnconfirmed: true });
     const [confirm, isCurrent] = onRemovalUnconfirmed.mock.calls[0] as [() => Promise<boolean>, () => boolean];
     const previousCatalog = f.service.listCatalog();
+    fs.rmSync(f.installedDir, { recursive: true });
     const confirmation = confirm();
     expect(confirm()).toBe(confirmation);
-    await vi.advanceTimersByTimeAsync(1000);
-    fs.rmSync(f.installedDir, { recursive: true });
-    await vi.advanceTimersByTimeAsync(1000);
 
     await expect(confirmation).resolves.toBe(true);
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+      'plugins.uninstall', 'plugins.list', 'plugins.list', 'plugins.list',
+    ]);
     expect(isCurrent()).toBe(true);
     await expect(f.service.listCatalog()).resolves.toEqual([]);
     publishStaleInventory({ plugins: [{ id: 'network-plugin', installed: true, enabled: false }] });
@@ -716,49 +762,40 @@ describe('extension removal receipts and package lifecycle', () => {
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
-  it('stops the retained observation after 60 seconds without claiming completion', async () => {
-    vi.useFakeTimers();
+  it('keeps a removal unconfirmed when the single deferred read cannot confirm it', async () => {
     const f = fixture({ connectedOnly: true });
     f.requestGateway
       .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code: 'CLIENT_TIMEOUT' }))
       .mockResolvedValue({ plugins: [] });
     const onRemovalUnconfirmed = vi.fn();
-    const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(2000);
-    await pending;
+    await f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
     const confirm = onRemovalUnconfirmed.mock.calls[0][0] as () => Promise<boolean>;
-    let settled = false;
-    const confirmation = confirm().finally(() => { settled = true; });
 
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-
-    await expect(confirmation).resolves.toBe(false);
-    const reads = f.requestGateway.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(f.requestGateway).toHaveBeenCalledTimes(reads);
+    await expect(confirm()).resolves.toBe(false);
+    fs.rmSync(f.installedDir, { recursive: true });
+    await expect(confirm()).resolves.toBe(false);
+    expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+      'plugins.uninstall', 'plugins.list', 'plugins.list',
+    ]);
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   });
 
   it('cancels the retained observation when a newer extension mutation reuses its target', async () => {
-    vi.useFakeTimers();
     const f = fixture({ connectedOnly: true });
+    const deferredInventory = Promise.withResolvers<unknown>();
     f.requestGateway
       .mockRejectedValueOnce(Object.assign(new Error('Gateway reply was lost'), { code: 'CLIENT_TIMEOUT' }))
-      .mockResolvedValue({ plugins: [] });
+      .mockResolvedValueOnce({ plugins: [] })
+      .mockReturnValueOnce(deferredInventory.promise);
     const onRemovalUnconfirmed = vi.fn();
-    const pending = f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
-    await vi.advanceTimersByTimeAsync(2000);
-    await pending;
+    await f.service.delete('network-plugin', undefined, undefined, { onRemovalUnconfirmed });
     const [confirm, isCurrent] = onRemovalUnconfirmed.mock.calls[0] as [() => Promise<boolean>, () => boolean];
     const confirmation = confirm();
-    await vi.advanceTimersByTimeAsync(100);
     await expect(f.service.delete('network-plugin', undefined, async () => {
       throw new Error('New package mutation admitted');
     })).rejects.toThrow('New package mutation admitted');
     fs.rmSync(f.installedDir, { recursive: true });
-    await vi.advanceTimersByTimeAsync(200);
+    deferredInventory.resolve({ plugins: [] });
 
     await expect(confirmation).resolves.toBe(false);
     expect(isCurrent()).toBe(false);

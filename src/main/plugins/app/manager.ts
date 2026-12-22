@@ -794,14 +794,12 @@ export class AppPluginManager {
         target.nativePluginIds.length > 4096 || target.nativePluginIds.some(id =>
           typeof id !== 'string' || !id.trim() || id !== id.trim() || id.length > 512) ||
         [target.installPath, target.sourceDirectory].some(directory =>
-          directory !== undefined && (typeof directory !== 'string' || !path.isAbsolute(directory))) ||
-        (target.requireStopped !== undefined && target.requireStopped !== true))
+          directory !== undefined && (typeof directory !== 'string' || !path.isAbsolute(directory))))
       throw new Error(AppPluginError.Invalid);
   }
   /** Only host-owned data preparation and explicit offline work need a stopped lease. */
   private async requiresStoppedExtensionMutation(target: ExtensionPackageMutationTarget): Promise<boolean> {
-    if (target.requireStopped === true ||
-        (!this.dependencies.isGatewayConnected() && this.dependencies.getGatewayProcessId?.() == null)) return true;
+    if (!this.dependencies.isGatewayConnected() && this.dependencies.getGatewayProcessId?.() == null) return true;
     if (!target.sourceDirectory || !hasAppCompanionMarker(target.sourceDirectory)) return false;
     const artifact = await readAppArtifactIndex(path.join(target.sourceDirectory, 'app')).catch((): null => null);
     this.assertAvailable();
@@ -837,6 +835,16 @@ export class AppPluginManager {
     this.hotPackageMutation = owner;
     const affected = [...ids];
     const hadCompanion = affected.some(id => this.selected.has(id));
+    // A removal of a proven Native-only package cannot change App inventory.
+    // Keep the normal App reconciliation when an installed package shadows a
+    // bundled companion, has historical App ownership, or is being replaced.
+    const { installPath } = target;
+    const nativeOnlyRemoval = !!installPath && !target.sourceDirectory && !hadCompanion &&
+      affected.every(id => !this.knownAppExecutionOwners.has(id) &&
+        candidates.some(candidate => candidate.nativeOnly && candidate.nativePluginId === id &&
+          samePackagePath(installPath, candidate.nativeRoot)) &&
+        !candidates.some(candidate => !candidate.nativeOnly &&
+          (candidate.nativePluginId ?? candidate.identity?.id ?? candidate.retainedReceipt?.id) === id));
     let entered = false;
     let reconciled = false;
     let unchanged = false;
@@ -866,15 +874,17 @@ export class AppPluginManager {
         unchanged = true;
         return value;
       }
-      clearProof();
-      await this.reconcilePackages(false, affected, owner.prepared);
-      owner.assertCurrent();
-      if (this.registry.snapshot().some(item => ids.has(item.id) && item.state === 'blocked'))
-        throw new Error(AppPluginError.Unavailable);
-      // The native write/config queue has been released by operation(). Publish
-      // the actual new Main contributions through the existing config owner.
-      if (hadCompanion || affected.some(id => this.selected.has(id))) await this.dependencies.syncConfiguration?.();
-      owner.assertCurrent();
+      if (!nativeOnlyRemoval) {
+        clearProof();
+        await this.reconcilePackages(false, affected, owner.prepared);
+        owner.assertCurrent();
+        if (this.registry.snapshot().some(item => ids.has(item.id) && item.state === 'blocked'))
+          throw new Error(AppPluginError.Unavailable);
+        // The native write/config queue has been released by operation(). Publish
+        // the actual new Main contributions through the existing config owner.
+        if (hadCompanion || affected.some(id => this.selected.has(id))) await this.dependencies.syncConfiguration?.();
+        owner.assertCurrent();
+      }
       for (const id of ids) this.pendingPackageOwners.delete(id);
       reconciled = true;
       return value;
@@ -958,6 +968,14 @@ export class AppPluginManager {
           } catch (error) {
             this.packageRepairPending = true;
             this.registry.setPackageAdmissionBlocked(true);
+            if ('error' in outcome) {
+              throw new AggregateError(
+                [outcome.error, error],
+                [outcome.error, error]
+                  .map(cause => cause instanceof Error ? cause.message : AppPluginError.Unavailable)
+                  .join('\n'),
+              );
+            }
             throw error;
           }
           if ('error' in outcome) throw outcome.error;

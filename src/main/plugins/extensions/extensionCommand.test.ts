@@ -213,6 +213,20 @@ test('does not wait for a Windows helper to classify an actual zero exit', async
   });
 });
 
+test('retains the native receipt and exit code when the Windows helper never finishes', async () => {
+  const fixture = createCommand();
+  fixture.target.stdout.emit('data', 'Final native receipt.\n');
+  await vi.advanceTimersByTimeAsync(250);
+  fixture.target.emit('exit', 1);
+  await vi.advanceTimersByTimeAsync(2_000);
+
+  await expect(fixture.command).resolves.toMatchObject({
+    exitCode: 1,
+    nativeReceiptObserved: true,
+  });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('does not wait for Windows helpers to classify a sticky timeout after target exit', async () => {
   const fixture = createCommand();
   fixture.target.stdout.emit('data', 'Final native receipt.\n');

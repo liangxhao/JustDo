@@ -424,105 +424,39 @@ async function readJson(file: string, maxBytes: number, signal: AbortSignal) {
   }
 }
 
-const extensionManifestPaths = [
-  'openclaw.plugin.json',
-  '.codex-plugin/plugin.json',
-  '.cursor-plugin/plugin.json',
-  '.claude-plugin/plugin.json',
-  'plugin.json',
-] as const;
-const AGENT_MANIFEST_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
-const bundleSlug = (name: string) =>
-  name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '-')
-    .replace(/^-|-$/gu, '');
-
-async function readBundledMcpNames(directory: string, signal: AbortSignal): Promise<string[]> {
-  try {
-    const mcp = await readJson(path.join(directory, '.mcp.json'), MANIFEST_BYTES, signal);
-    return Object.keys(object(mcp.mcpServers) ?? object(mcp.servers) ?? mcp).filter(
-      name => !name.startsWith('$'),
-    );
-  } catch (error) {
-    if (!missing(error)) throw error;
-    return [];
-  }
-}
-
 async function readExtensionManifest(
   directory: string,
   signal: AbortSignal,
 ): Promise<InventoryRecord | undefined> {
-  for (const relative of extensionManifestPaths) {
-    const file = path.join(directory, relative);
+  const manifest = await readJson(path.join(directory, 'openclaw.plugin.json'), MANIFEST_BYTES, signal);
+  const id = text(manifest.id);
+  if (!id) return;
+  let version = text(manifest.version, 96);
+  if (!version) {
     try {
-      const manifest = await readJson(file, MANIFEST_BYTES, signal);
-      if (relative === 'plugin.json' && manifest.$schema !== AGENT_MANIFEST_SCHEMA) continue;
-      const id =
-        relative === 'openclaw.plugin.json'
-          ? text(manifest.id)
-          : bundleSlug(
-              typeof manifest.name === 'string' ? manifest.name : path.basename(directory),
-            );
-      if (!id) return;
-      let version = text(manifest.version, 96);
-      if (!version) {
-        try {
-          version = text(
-            (await readJson(path.join(directory, 'package.json'), MANIFEST_BYTES, signal)).version,
-            96,
-          );
-        } catch {
-          signal.throwIfAborted();
-        }
-      }
-      return {
-        id,
-        name: manifest.name,
-        version,
-        packagePresent: true,
-        packageDefaultEnabled:
-          manifest.enabledByDefault === true ||
-          (Array.isArray(manifest.enabledByDefaultOnPlatforms) &&
-            manifest.enabledByDefaultOnPlatforms.includes(process.platform)),
-        kind: typeof manifest.kind === 'string' ? [manifest.kind] : manifest.kind,
-        providers: manifest.providers,
-        channels: manifest.channels,
-        tools: object(manifest.contracts)?.tools,
-        declaredMcpServers: [
-          ...Object.keys(object(manifest.mcpServers) ?? {}),
-          ...(relative === 'openclaw.plugin.json'
-            ? []
-            : await readBundledMcpNames(directory, signal)),
-        ],
-      };
-    } catch (error) {
-      if (!missing(error)) throw error;
+      version = text(
+        (await readJson(path.join(directory, 'package.json'), MANIFEST_BYTES, signal)).version,
+        96,
+      );
+    } catch {
+      signal.throwIfAborted();
     }
   }
-  // The host plugin importer also accepts packs built from conventional bundle components.
-  for (const marker of [
-    'skills',
-    'commands',
-    'agents',
-    'hooks/hooks.json',
-    '.mcp.json',
-    '.lsp.json',
-    'settings.json',
-  ]) {
-    try {
-      await assertDiagnosticLogPath(path.join(directory, marker), signal);
-      return {
-        id: bundleSlug(path.basename(directory)) || 'bundle-plugin',
-        packagePresent: true,
-        declaredMcpServers: await readBundledMcpNames(directory, signal),
-      };
-    } catch (error) {
-      if (!missing(error)) throw error;
-    }
-  }
+  return {
+    id,
+    name: manifest.name,
+    version,
+    packagePresent: true,
+    packageDefaultEnabled:
+      manifest.enabledByDefault === true ||
+      (Array.isArray(manifest.enabledByDefaultOnPlatforms) &&
+        manifest.enabledByDefaultOnPlatforms.includes(process.platform)),
+    kind: typeof manifest.kind === 'string' ? [manifest.kind] : manifest.kind,
+    providers: manifest.providers,
+    channels: manifest.channels,
+    tools: object(manifest.contracts)?.tools,
+    declaredMcpServers: Object.keys(object(manifest.mcpServers) ?? {}),
+  };
 }
 
 const sourceFromConfig = (value: unknown, project: InventoryProjector) => {

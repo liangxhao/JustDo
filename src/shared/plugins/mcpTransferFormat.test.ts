@@ -25,13 +25,13 @@ const httpServer: McpServerConfig = {
 };
 
 describe('MCP configuration transfer', () => {
-  it('reads VS Code JSONC and leaves URL-only connections for explicit transport selection', () => {
+  it('reads mcpServers JSONC and leaves URL-only connections for explicit transport selection', () => {
     const result = parse(
       '\uFEFF' +
         [
           '{',
           '  // Credentials are supplied by the destination.',
-          '  "servers": {',
+          '  "mcpServers": {',
           '    "lookup": {',
           '      "url": "https://example.com/mcp?token=sample",',
           '      "headers": {"Authorization": "Bearer \${input:secret}"},',
@@ -42,7 +42,6 @@ describe('MCP configuration transfer', () => {
     );
 
     expect(result).toMatchObject({
-      format: 'servers',
       rows: [
         {
           preview: {
@@ -57,6 +56,13 @@ describe('MCP configuration transfer', () => {
     expect(result.rows[0].config?.transportType).toBeUndefined();
     expect(result.rows[0].config?.headers).toEqual({ Authorization: '' });
     expect(JSON.stringify(result.rows[0].preview)).not.toContain('token=sample');
+  });
+
+  it.each([
+    '{"servers":{"local":{"command":"node"}}}',
+    '{"mcpServers":{"local":{"command":"node"}},"servers":{"other":{"command":"node"}}}',
+  ])('rejects alternate or mixed MCP configuration formats', text => {
+    expect(parseMcpImport(text)).toEqual({ success: false, code: 'unsupported-format' });
   });
 
   it('isolates ambiguous and unsupported rows without dropping a valid connection', () => {

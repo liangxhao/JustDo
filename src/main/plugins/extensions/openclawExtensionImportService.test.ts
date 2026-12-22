@@ -26,6 +26,15 @@ vi.mock('../../core/filesystem/windowsFileLockDiagnostics', () => ({
 
 type ExtensionServiceDeps = ConstructorParameters<typeof OpenClawExtensionImportService>[0];
 
+function writeNativeSource(directory: string, manifest: { id: string } & Record<string, unknown>): void {
+  fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+    name: manifest.id,
+    openclaw: { extensions: ['./index.mjs'] },
+  }));
+  fs.writeFileSync(path.join(directory, 'index.mjs'), 'export default { register() {} };');
+}
+
 const createConnectedCatalogService = (
   deps: ExtensionServiceDeps & { requestGateway: NonNullable<ExtensionServiceDeps['requestGateway']> },
 ) => {
@@ -171,10 +180,7 @@ describe('OpenClawExtensionImportService', () => {
     const configPath = path.join(stateDir, 'openclaw.json');
     fs.mkdirSync(sourceDir);
     fs.mkdirSync(stateDir);
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'market-extension' }),
-    );
+    writeNativeSource(sourceDir, { id: 'market-extension' });
     const disabledBefore = scenario === 'residual-disable' || scenario === 'missing-configuration';
     const requiredConfigurationMissing = scenario.includes('missing-configuration');
     fs.writeFileSync(
@@ -257,10 +263,7 @@ describe('OpenClawExtensionImportService', () => {
     const configPath = path.join(stateDir, 'openclaw.json');
     fs.mkdirSync(sourceDir);
     fs.mkdirSync(stateDir);
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'market-extension' }),
-    );
+    writeNativeSource(sourceDir, { id: 'market-extension' });
     const runCommand = vi.fn(async () => {
       fs.cpSync(sourceDir, installedDir, { recursive: true });
       fs.writeFileSync(
@@ -339,13 +342,7 @@ describe('OpenClawExtensionImportService', () => {
       const stateDir = path.join(fixtureRoot, 'state');
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(stateDir);
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({
-          id: 'demo',
-          configSchema: { type: 'object' },
-        }),
-      );
+      writeNativeSource(sourceDir, { id: 'demo', configSchema: { type: 'object' } });
       const manager = {
         getStatus: () => ({ phase: 'running' }),
         getBaseDir: () => fixtureRoot,
@@ -383,7 +380,7 @@ describe('OpenClawExtensionImportService', () => {
     const installedDir = path.join(stateDir, 'extensions', 'demo');
     fs.mkdirSync(sourceDir);
     fs.mkdirSync(path.dirname(installedDir), { recursive: true });
-    fs.writeFileSync(path.join(sourceDir, 'openclaw.plugin.json'), '{"id":"demo"}');
+    writeNativeSource(sourceDir, { id: 'demo' });
     const requestGateway = vi.fn(async () => {
       fs.cpSync(sourceDir, installedDir, { recursive: true });
       return { ok: true, plugin: { id: 'demo' } };
@@ -426,7 +423,7 @@ describe('OpenClawExtensionImportService', () => {
       const stateDir = path.join(fixtureRoot, 'state');
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(stateDir);
-      fs.writeFileSync(path.join(sourceDir, 'openclaw.plugin.json'), '{"id":"demo"}');
+      writeNativeSource(sourceDir, { id: 'demo' });
       const runCommand = vi.fn(async () => {
         if (outcome === 'throw') throw new Error('Synthetic connection closed');
         return {
@@ -477,10 +474,7 @@ describe('OpenClawExtensionImportService', () => {
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(installedDir, { recursive: true });
       fs.writeFileSync(path.join(installedDir, 'openclaw.plugin.json'), '{"id":"demo","version":"1.0.0"}');
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({ id: 'demo', version: '2.0.0', configSchema: { type: 'object' } }),
-      );
+      writeNativeSource(sourceDir, { id: 'demo', version: '2.0.0', configSchema: { type: 'object' } });
       const configPath = path.join(stateDir, 'openclaw.json');
       const config = {
         plugins: {
@@ -548,7 +542,7 @@ describe('OpenClawExtensionImportService', () => {
     },
   );
 
-  it('routes a wrapped foreign archive through conversion before preparing the runtime', async () => {
+  it('rejects a wrapped non-native archive before preparing the runtime', async () => {
     const sourceDir = path.join(fixtureRoot, 'foreign');
     fs.mkdirSync(path.join(sourceDir, '.codex-plugin'), { recursive: true });
     fs.writeFileSync(path.join(sourceDir, '.codex-plugin', 'plugin.json'), '{"name":"foreign"}');
@@ -563,7 +557,7 @@ describe('OpenClawExtensionImportService', () => {
     const createTemporaryDirectory = vi.spyOn(fs, 'mkdtempSync');
     await expect(service.importPath(archivePath)).resolves.toEqual({
       success: false,
-      error: t('extensionConversionNotImplemented'),
+      error: t('extensionNativeFormatRequired'),
       failedStage: 'validating',
     });
     expect(getOpenClawEngineManager).not.toHaveBeenCalled();
@@ -2693,13 +2687,10 @@ describe('OpenClawExtensionImportService', () => {
       const stateDir = path.join(fixtureRoot, 'state');
       const configPath = path.join(stateDir, 'openclaw.json');
       fs.mkdirSync(sourceDir);
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({
-          id: 'sample-extension',
-          configSchema: { type: 'object', additionalProperties: false },
-        }),
-      );
+      writeNativeSource(sourceDir, {
+        id: 'sample-extension',
+        configSchema: { type: 'object', additionalProperties: false },
+      });
       fs.mkdirSync(stateDir);
       fs.writeFileSync(
         configPath,
@@ -2802,10 +2793,7 @@ describe('OpenClawExtensionImportService', () => {
       const stateDir = path.join(fixtureRoot, 'state');
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(stateDir);
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({ id: 'hot-extension', configSchema: { type: 'object' } }),
-      );
+      writeNativeSource(sourceDir, { id: 'hot-extension', configSchema: { type: 'object' } });
       const restartGateway = vi.fn().mockResolvedValue({ phase: 'running' });
       const requestGateway = vi.fn().mockResolvedValue({
         ok: true,
@@ -2851,10 +2839,7 @@ describe('OpenClawExtensionImportService', () => {
       const stateDir = path.join(fixtureRoot, 'state');
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(stateDir);
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({ id: 'partial-extension', configSchema: { type: 'object' } }),
-      );
+      writeNativeSource(sourceDir, { id: 'partial-extension', configSchema: { type: 'object' } });
       const restartGatewayAfterMutation = vi.fn();
       if (failure === 'exception')
         restartGatewayAfterMutation.mockRejectedValue(new Error('restart failed'));
@@ -3095,7 +3080,13 @@ describe('OpenClawExtensionImportService', () => {
       });
       expect(result.success).toBe(false);
       expect(result.installationCommitted, result.error).toBe(true);
-      expect(result.operationFailedStage).toBe('confirming');
+      expect(result.operationFailedStage ?? result.failedStage).toBe(
+        outcome === 'persisted-owner-unconfirmed' ? 'installing' : 'confirming',
+      );
+      if (outcome === 'persisted-owner-unconfirmed') {
+        expect(result.error).toContain('Native package persisted');
+        expect(result.error).toContain(t('extensionPackageOwnershipUnconfirmed'));
+      }
       expect(onOperationProgress).toHaveBeenCalledWith('confirming');
       expect(result.extensionId).toBe(
         outcome === 'receipt-child-unconfirmed' ? childId : undefined,
@@ -3108,12 +3099,9 @@ describe('OpenClawExtensionImportService', () => {
   it.each(['source', 'prepared'] as const)('identifies the %s location when policy inspection fails before installation', async location => {
     const sourceDir = path.join(fixtureRoot, 'source');
     fs.mkdirSync(sourceDir);
-    fs.writeFileSync(path.join(sourceDir, 'openclaw.plugin.json'), '{"id":"policy-extension"}');
+    writeNativeSource(sourceDir, { id: 'policy-extension' });
     const reason = 'outbound-header-policy.json: file identifiers differ (detail $&)';
-    const inspectExtension = vi.fn((directory: string) => {
-      if (location === 'source' || directory !== sourceDir) throw new Error(reason);
-      return null;
-    });
+    const inspectExtension = vi.fn(() => { throw new Error(reason); });
     const runCommand = vi.fn();
     const applyPackageMutation = vi.fn(async () => { throw new Error('Installation must not start'); });
     const service = new OpenClawExtensionImportService({
@@ -3129,13 +3117,14 @@ describe('OpenClawExtensionImportService', () => {
       },
     });
 
-    const result = await service.importPath(sourceDir, undefined, { applyPackageMutation });
+    const result = await service.importPath(sourceDir, undefined,
+      location === 'prepared' ? { applyPackageMutation } : undefined);
 
     expect(result.success).toBe(false);
     expect(result.error).toContain(t(location === 'source' ? 'networkPolicySource' : 'networkPolicyPreparedSource'));
     expect(result.error).toContain(reason);
     expect(result.installationCommitted).toBeUndefined();
-    expect(inspectExtension).toHaveBeenCalledTimes(location === 'source' ? 1 : 2);
+    expect(inspectExtension).toHaveBeenCalledOnce();
     expect(runCommand).not.toHaveBeenCalled();
     expect(applyPackageMutation).not.toHaveBeenCalled();
   });
@@ -3149,10 +3138,7 @@ describe('OpenClawExtensionImportService', () => {
       const configPath = path.join(stateDir, 'openclaw.json');
       fs.mkdirSync(sourceDir);
       fs.mkdirSync(stateDir);
-      fs.writeFileSync(
-        path.join(sourceDir, 'openclaw.plugin.json'),
-        JSON.stringify({ id: 'policy-extension' }),
-      );
+      writeNativeSource(sourceDir, { id: 'policy-extension' });
       let committed = false;
       const onOperationProgress = vi.fn();
       const runCommand = vi.fn(async () => {
@@ -3213,10 +3199,7 @@ describe('OpenClawExtensionImportService', () => {
     const sourceDir = path.join(fixtureRoot, 'locked-extension');
     const stateDir = path.join(fixtureRoot, 'state');
     fs.mkdirSync(sourceDir);
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'locked-extension' }),
-    );
+    writeNativeSource(sourceDir, { id: 'locked-extension' });
     fs.writeFileSync(
       path.join(sourceDir, 'outbound-header-policy.json'),
       JSON.stringify({
@@ -3382,10 +3365,7 @@ describe('OpenClawExtensionImportService', () => {
     const sourceDir = path.join(fixtureRoot, 'locked-extension');
     const stateDir = path.join(fixtureRoot, 'state');
     fs.mkdirSync(sourceDir);
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'locked-extension' }),
-    );
+    writeNativeSource(sourceDir, { id: 'locked-extension' });
     const manager = {
       getStatus: vi.fn(() => ({ phase: 'ready' })),
       getStateDir: vi.fn(() => stateDir),
@@ -3429,10 +3409,7 @@ describe('OpenClawExtensionImportService', () => {
     const installedDir = path.join(stateDir, 'extensions', 'directory-alias');
     fs.mkdirSync(sourceDir, { recursive: true });
     fs.mkdirSync(installedDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(sourceDir, 'openclaw.plugin.json'),
-      JSON.stringify({ id: 'canonical-extension' }),
-    );
+    writeNativeSource(sourceDir, { id: 'canonical-extension' });
     fs.writeFileSync(
       path.join(installedDir, 'openclaw.plugin.json'),
       JSON.stringify({ id: 'canonical-extension', name: 'Canonical Extension' }),
@@ -3509,7 +3486,7 @@ describe('OpenClawExtensionImportService', () => {
 
       expect(result).toEqual({
         success: false,
-        error: t('extensionConversionNotImplemented'),
+        error: t('extensionNativeFormatRequired'),
         failedStage: 'validating',
       });
       expect(runCommand).not.toHaveBeenCalled();
@@ -3829,7 +3806,7 @@ describe('OpenClawExtensionImportService', () => {
     expect(policyService.reconcile().groups).not.toContainEqual(group);
   });
 
-  it('fills local descriptions from compatible manifest and package metadata', () => {
+  it('fills local descriptions from OpenClaw manifest and package metadata', () => {
     const stateDir = path.join(fixtureRoot, 'state');
     const extensionsDir = path.join(stateDir, 'extensions');
     const shortDescriptionDir = path.join(extensionsDir, 'short-description');
@@ -3867,7 +3844,7 @@ describe('OpenClawExtensionImportService', () => {
     ]);
   });
 
-  it('lists installed bundle plugins with their OpenClaw-normalized id', () => {
+  it('ignores foreign manifests during local discovery', () => {
     const stateDir = path.join(fixtureRoot, 'state');
     const installedDir = path.join(stateDir, 'extensions', 'team-tools');
     fs.mkdirSync(path.join(installedDir, '.claude-plugin'), { recursive: true });
@@ -3885,15 +3862,26 @@ describe('OpenClawExtensionImportService', () => {
       getOpenClawEngineManager: () => manager,
     });
 
-    expect(service.listInstalled()).toEqual([
-      expect.objectContaining({
-        id: 'team-tools',
-        name: 'Team Tools',
-        description: 'Internal tools',
-        version: '2.0.0',
-        installPath: installedDir,
-      }),
-    ]);
+    expect(service.listInstalled()).toEqual([]);
+  });
+
+  it('uses the native catalog for installed bundles without a local manifest', async () => {
+    const id = 'team-tools';
+    const directory = path.join(fixtureRoot, 'extensions', id);
+    fs.mkdirSync(path.join(directory, 'skills'), { recursive: true });
+    const requestGateway = vi.fn().mockResolvedValue({
+      mutationAllowed: true,
+      plugins: [{ id, name: 'Team Tools', installed: true, enabled: true, state: 'enabled', removable: true }],
+    });
+    const service = createConnectedCatalogService({
+      getOpenClawEngineManager: () => ({ getStateDir: () => fixtureRoot }) as OpenClawEngineManager,
+      requestGateway,
+    });
+
+    expect(service.listInstalled()).toEqual([]);
+    const [entry] = await service.listCatalog();
+    expect(entry).toMatchObject({ id, canToggle: true, removable: true });
+    expect(entry.installPath).toBeUndefined();
   });
 
   it('reports provider environment variables that are not configured', () => {
@@ -4689,7 +4677,7 @@ describe('OpenClawExtensionImportService', () => {
     expect(restartGateway).not.toHaveBeenCalled();
   });
 
-  it('preserves the injected npm environment and reports dependency installation progress', async () => {
+  it('preserves the injected npm environment and reports a native dependency failure', async () => {
     const sourceDir = path.join(fixtureRoot, 'network-extension');
     fs.mkdirSync(sourceDir);
     fs.writeFileSync(
@@ -4701,8 +4689,13 @@ describe('OpenClawExtensionImportService', () => {
     );
     fs.writeFileSync(
       path.join(sourceDir, 'package.json'),
-      JSON.stringify({ dependencies: { 'missing-package': '1.0.0' } }),
+      JSON.stringify({
+        name: 'network-extension',
+        openclaw: { extensions: ['./index.mjs'] },
+        dependencies: { 'missing-package': '1.0.0' },
+      }),
     );
+    fs.writeFileSync(path.join(sourceDir, 'index.mjs'), 'export default { register() {} };');
     const manager = {
       getStatus: vi.fn().mockReturnValue({ phase: 'ready' }),
       getBaseDir: vi.fn().mockReturnValue(path.join(fixtureRoot, 'openclaw-home')),
@@ -4751,7 +4744,7 @@ describe('OpenClawExtensionImportService', () => {
         npm_config_offline: 'true',
       }),
     );
-    expect(onProgress).toHaveBeenCalledWith({ stage: 'installing_dependencies', percent: 55 });
+    expect(onProgress).not.toHaveBeenCalledWith(expect.objectContaining({ stage: 'installing_dependencies' }));
   });
 
   it('classifies missing compiled JavaScript as package validation failure', async () => {
@@ -4763,8 +4756,13 @@ describe('OpenClawExtensionImportService', () => {
     );
     fs.writeFileSync(
       path.join(sourceDir, 'package.json'),
-      JSON.stringify({ dependencies: { json5: '^2.2.3' } }),
+      JSON.stringify({
+        name: 'typescript-only-extension',
+        openclaw: { extensions: ['./index.ts'] },
+        dependencies: { json5: '^2.2.3' },
+      }),
     );
+    fs.writeFileSync(path.join(sourceDir, 'index.ts'), 'export default { register() {} };');
     const manager = {
       getStatus: vi.fn().mockReturnValue({ phase: 'ready' }),
       getBaseDir: vi.fn().mockReturnValue(path.join(fixtureRoot, 'openclaw-home')),

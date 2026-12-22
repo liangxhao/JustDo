@@ -56,7 +56,7 @@ const readAuthoredConfig = async () => {
   return { snapshot: await readSnapshot(configReadOptions) };
 };
 const readConfig = async () => {
-  if (mode === 'config-sync-data' || mode === 'config-sync-list') {
+  if (mode === 'config-sync-data' || mode === 'config-sync-names') {
     // Managed plugin settings are projected after this metadata read.
     const { snapshot, writeOptions } = await readAuthoredConfig();
     // Upgrade projection owns schema changes. The native reader only publishes
@@ -136,7 +136,7 @@ if (mode === 'package-stdio') {
   ));
 } else if (mode === 'data' || mode === 'config-sync-data') {
   const candidates = manifestRegistry.plugins.flatMap(plugin => {
-    if (plugin.format === 'bundle' || !plugin.mcpServers) return [];
+    if (plugin.format !== 'openclaw' || !plugin.mcpServers) return [];
     const names = Object.entries(plugin.mcpServers).filter(([, server]) =>
       server && typeof server.command === 'string' &&
       server.env?.PLUGIN_DATA === '\${PLUGIN_DATA}').map(([name]) => name);
@@ -162,29 +162,31 @@ if (mode === 'package-stdio') {
 }
 
 async function runServerOperation() {
-  const loadMcp = await load('bundle-mcp-', 'loadEnabledBundleMcpConfig');
-  const mergeMcp = await load('bundle-mcp-config-', 'loadMergedBundleMcpConfig');
-  const resolveTransport = await load('mcp-transport-config-', 'resolveMcpTransportConfig');
-  const redactError = await load('mcp-error-', 'redactMcpDiagnosticError');
-  const bundle = loadMcp({ cfg, manifestRegistry, workspaceDir });
-  const loaded = mergeMcp({ cfg, manifestRegistry, workspaceDir });
-  const inspectBundle = await load('bundle-mcp-', 'inspectBundleMcpRuntimeSupport');
-  const inspectNative = await load('bundle-mcp-', 'inspectNativePluginMcpRuntimeSupport');
-  const inspected = manifestRegistry.plugins.flatMap(plugin => {
-      const support = plugin.format === 'bundle' && plugin.bundleFormat
-        ? inspectBundle({ pluginId: plugin.id, rootDir: plugin.rootDir, bundleFormat: plugin.bundleFormat })
-        : plugin.mcpServers ? inspectNative({ rootDir: plugin.rootDir, mcpServers: plugin.mcpServers }) : null;
-      return support ? [{ plugin, support }] : [];
+  const loadDeclared = await load('bundle-mcp-', 'loadPluginDeclaredMcpServers');
+  const declarations = manifestRegistry.plugins.flatMap(plugin => {
+    const servers = Object.entries(loadDeclared(plugin));
+    return servers.length ? [{ plugin, servers }] : [];
   });
   const declaredOwners = new Map();
-  for (const { plugin, support } of inspected) {
-    for (const name of [...support.supportedServerNames, ...support.unsupportedServerNames]) {
+  for (const { plugin, servers } of declarations) {
+    for (const [name] of servers) {
       const owners = declaredOwners.get(name) ?? new Set();
       owners.add(plugin.id); declaredOwners.set(name, owners);
     }
   }
+  if (mode === 'override-names' || mode === 'config-sync-names') {
+    process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify([...declaredOwners.keys()]));
+    return;
+  }
+
+  const nativeDeclarations = declarations.filter(({ plugin }) => plugin.format === 'openclaw');
+  const loadMcp = await load('bundle-mcp-', 'loadEnabledBundleMcpConfig');
+  const mergeMcp = await load('bundle-mcp-config-', 'mergeConfiguredBundleMcpServers');
+  const resolveTransport = await load('mcp-transport-config-', 'resolveMcpTransportConfig');
+  const extensionMcp = loadMcp({ cfg, manifestRegistry, workspaceDir });
+  const loaded = mergeMcp(extensionMcp, { cfg });
   const ownsServer = (plugin, name) => {
-    const owner = bundle.pluginIdsByServer[name];
+    const owner = extensionMcp.pluginIdsByServer[name];
     if (owner === plugin.id) return true;
     const override = cfg.mcp?.servers?.[name];
     // An explicit native connection override is independent of plugin enablement.
@@ -197,38 +199,37 @@ async function runServerOperation() {
     const override = cfg.mcp?.servers?.[name];
     const disableOnly = override && typeof override === 'object' && !Array.isArray(override) &&
       override.enabled === false && Object.keys(override).length === 1;
-    return !disableOnly && override ? override : bundle.config.mcpServers[name];
+    return !disableOnly && override ? override : extensionMcp.config.mcpServers[name];
   };
-  if (mode === 'list' || mode === 'config-sync-list') {
-    const inventory = inspected.flatMap(({ plugin, support }) => {
-      const stdio = new Set(support.stdioServerNames);
-      return [{ plugin: { id: plugin.id, name: plugin.name, description: plugin.description,
+  if (mode === 'list') {
+    const inventory = nativeDeclarations.map(({ plugin, servers }) => {
+      return { plugin: { id: plugin.id, name: plugin.name, description: plugin.description,
         format: plugin.format, origin: plugin.origin },
-        mcpServers: [...support.supportedServerNames, ...support.unsupportedServerNames].map(name => {
+        mcpServers: servers.map(([name, declared]) => {
           const owned = ownsServer(plugin, name);
           const effective = owned && Object.hasOwn(loaded.config.mcpServers, name);
           const definition = owned ? resolveDefinition(name) : null;
           const transport = definition ? resolveTransport(name, definition, { logWarnings: false }) : null;
-          return { name, hasStdioTransport: stdio.has(name), unsupported: effective ? !transport : support.unsupportedServerNames.includes(name),
+          return { name, unsupported: !(effective ? transport : resolveTransport(name, declared, { logWarnings: false })),
             enabled: effective && loaded.config.mcpServers[name]?.enabled !== false,
             toggleable: owned && !!transport,
-            configurable: !!owned || (!bundle.pluginIdsByServer[name] && declaredOwners.get(name)?.size === 1),
+            configurable: !!owned || (!extensionMcp.pluginIdsByServer[name] && declaredOwners.get(name)?.size === 1),
             transportType: transport?.transportType === 'streamable-http' ? 'http' : transport?.transportType,
             connectionSummary: transport?.description,
             connectionTimeoutMs: transport?.connectionTimeoutMs,
             requestTimeoutMs: transport?.requestTimeoutMs,
           };
-        }) }];
+        }) };
     });
     process.stdout.write('${OUTPUT_PREFIX}' + JSON.stringify(inventory));
   } else {
     const id = process.env.JUSTDO_EXTENSION_MCP_ID;
-    const match = inspected.flatMap(({ plugin, support }) =>
-      [...support.supportedServerNames, ...support.unsupportedServerNames]
-        .filter(name => (ownsServer(plugin, name) ||
-          (mode === 'settings' && !bundle.pluginIdsByServer[name] && declaredOwners.get(name)?.size === 1)) &&
+    const match = nativeDeclarations.flatMap(({ plugin, servers }) =>
+      servers
+        .filter(([name]) => (ownsServer(plugin, name) ||
+          (mode === 'settings' && !extensionMcp.pluginIdsByServer[name] && declaredOwners.get(name)?.size === 1)) &&
           'extension:' + plugin.id + ':' + name === id)
-        .map(name => ({ name, plugin })))[0];
+        .map(([name]) => ({ name, plugin })))[0];
     if (!match) throw new Error('Extension MCP server is unavailable');
     const { name } = match;
     const definition = resolveDefinition(name);
@@ -242,8 +243,9 @@ async function runServerOperation() {
     } else {
       const transport = definition && resolveTransport(name, definition, { logWarnings: false });
       if (!transport) throw new Error('Extension MCP transport is unsupported');
+      const redactError = await load('mcp-error-', 'redactMcpDiagnosticError');
       const preparation = loaded.prepareDataDirsByServer?.[name] ??
-        (definition === bundle.config.mcpServers[name] ? bundle.prepareDataDirsByServer?.[name] : undefined);
+        (definition === extensionMcp.config.mcpServers[name] ? extensionMcp.prepareDataDirsByServer?.[name] : undefined);
       const { createSessionMcpRuntime } = await import(pathToFileURL(path.join(dist, 'agents/agent-bundle-mcp-runtime.js')).href);
       // Native config is resolved above using inherited env. Only this HTTP test gets the proxy capability.
       if (mode === 'probe' && transport.kind === 'http' && proxyEnvironment) {
@@ -318,7 +320,7 @@ const runCommand: ExtensionMcpCommandRunner = async (executable, args, options) 
 
 export const runExtensionMcpOperation = async <T>(
   manager: OpenClawEngineManager,
-  mode: 'list' | 'probe' | 'read' | 'settings' | 'data' | 'package-stdio' | 'config-sync-data' | 'config-sync-list',
+  mode: 'list' | 'probe' | 'read' | 'settings' | 'data' | 'package-stdio' | 'config-sync-data' | 'override-names' | 'config-sync-names',
   id = '',
   uri = '',
   runner: ExtensionMcpCommandRunner = runCommand,

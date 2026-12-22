@@ -4,7 +4,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getLanguage, type LanguageType, setLanguage, t } from '../../core/i18n';
-import { assertNativeExtensionDirectory } from './extensionConversion';
+import { assertNativeExtensionDirectory } from './nativeExtensionFormat';
 
 vi.mock('../../../shared/productMetadata', () => ({ PRODUCT_NAME: 'ExampleProduct' }));
 
@@ -62,7 +62,7 @@ describe('assertNativeExtensionDirectory', () => {
     marker => {
       fs.mkdirSync(path.join(pluginDirectory, marker));
       expect(() => assertNativeExtensionDirectory(pluginDirectory))
-        .toThrow(t('extensionConversionNotImplemented'));
+        .toThrow(t('extensionNativeFormatRequired'));
       expect(fs.readdirSync(pluginDirectory)).toEqual([marker]);
     },
   );

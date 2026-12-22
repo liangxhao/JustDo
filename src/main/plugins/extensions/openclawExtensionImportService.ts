@@ -6,7 +6,6 @@ import os from 'os';
 import path from 'path';
 import * as tar from 'tar';
 
-import { APP_PLUGIN_MANIFEST } from '../../../../plugins/sdk/app-plugin-sdk/contracts';
 import { assertPluginDataId } from '../../../../plugins/sdk/app-plugin-sdk/data';
 import { redactLogText } from '../../../shared/diagnostics/redaction';
 import {
@@ -43,12 +42,9 @@ import type { OpenClawConfigMutationContext } from '../../openclaw/config/opencl
 import { requireOpenClawCliExecutable } from '../../openclaw/runtime/launch/cliNodeRuntime';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { hasNativeMcpDataProjection, hasPackageMcpSuspension } from '../data/nativeMcpData';
-import {
-  inspectPluginData,
-  preparePluginDataRemoval,
-  removePluginData,
-} from '../data/pluginDataService';
+import { inspectPluginData, removePluginData } from '../data/pluginDataService';
 import { sanitizeInstallationFailureReason } from '../installation/installationFailureReason';
+import { isNativePackageWithoutMcp } from '../mcp/extensionMcpDiscovery';
 import {
   type CommandOptions,
   type CommandResult,
@@ -62,7 +58,6 @@ import {
   isValidTextConfigurationValue,
   setNestedValue,
 } from './extensionConfigurationFields';
-import { assertNativeExtensionDirectory } from './extensionConversion';
 import {
   captureExtensionFileLockTarget,
   type ExtensionFileLockTarget,
@@ -85,6 +80,13 @@ import {
 } from './extensionPackageOwnership';
 import { isExtensionSecretReferenceField, saveExtensionSecrets } from './extensionSecretFile';
 import {
+  assertNativeExtensionDirectory,
+  isSupportedArchive,
+  OPENCLAW_PLUGIN_MANIFEST,
+  readNativeExtensionEntries,
+  resolveExtractedPluginDirectory,
+} from './nativeExtensionFormat';
+import {
   hasNativePluginMutationOutcome,
   isNativePluginAdmissionBusy,
   NATIVE_PLUGIN_RUNTIME_MUTATION_TIMEOUT_MS,
@@ -93,22 +95,9 @@ import {
   requestNativePluginMutation,
 } from './nativePluginMutation';
 
-const OPENCLAW_PLUGIN_MANIFEST = 'openclaw.plugin.json';
 const PLUGIN_RUNTIME_SERVICE_FAILED = 'service-failed';
-const AGENT_PLUGIN_MANIFEST_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
-const SUPPORTED_ARCHIVE_EXTENSIONS = ['.zip', '.tar', '.tar.gz', '.tgz'];
-const PLUGIN_ARCHIVE_ROOT_MARKERS = [
-  'package.json',
-  OPENCLAW_PLUGIN_MANIFEST,
-  '.codex-plugin/plugin.json',
-  '.claude-plugin/plugin.json',
-  '.cursor-plugin/plugin.json',
-  'plugin.json',
-];
 const GATEWAY_PACKAGE_MUTATION_TIMEOUT_MS = 600_000;
 const PLUGIN_STATE_READ_TIMEOUT_MS = 2000;
-const REMOVAL_CONFIRMATION_READ_TIMEOUT_MS = 5_000;
-const REMOVAL_BACKGROUND_CONFIRMATION_TIMEOUT_MS = 60_000;
 type RemovalUnconfirmedHandler = (
   confirm: () => Promise<boolean>,
   isCurrent: () => boolean,
@@ -119,8 +108,13 @@ const appendRecoveryFailure = (primary: string, recovery?: string): string =>
     ? `${primary}\n${t('extensionPackageRecoveryFailed')}\n${recovery}`
     : primary;
 const OPENCLAW_UNINSTALL_SUCCESS_PATTERN = /(?:^|\r?\n)Uninstalled plugin\s+['"][^'"\r\n]+['"]/i;
-const OPENCLAW_TOGGLE_SUCCESS_PATTERN =
-  /(?:^|\r?\n)(?:Enabled|Disabled) plugin\s+['"][^'"\r\n]+['"]/i;
+const createToggleSuccessPattern = (extensionId: string, enabled: boolean): RegExp => {
+  const escapedId = extensionId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const action = enabled ? 'Enabled' : 'Disabled';
+  return new RegExp(
+    `(?:^|\\r?\\n)${action} plugin "${escapedId}"\\.(?: Saved for the next Gateway start\\.)?(?:\\r?\\n|$)`,
+  );
+};
 const isPathWithinDirectory = (rootDirectory: string, candidatePath: string): boolean => {
   const relativePath = path.relative(path.resolve(rootDirectory), path.resolve(candidatePath));
   return (
@@ -237,7 +231,6 @@ type OpenClawExtensionImportServiceDeps = {
   readPackageOwnership?: typeof readExtensionPackageOwnership;
   pluginData?: {
     inspect: typeof inspectPluginData;
-    prepareRemoval: typeof preparePluginDataRemoval;
     remove: typeof removePluginData;
   };
 };
@@ -247,28 +240,6 @@ const NETWORK_POLICY_LOCATION = {
   PREPARED: 'networkPolicyPreparedSource',
   INSTALLED: 'networkPolicyInstalled',
 } as const;
-const isSupportedArchive = (filePath: string): boolean => {
-  const lowerPath = filePath.toLowerCase();
-  return SUPPORTED_ARCHIVE_EXTENSIONS.some(extension => lowerPath.endsWith(extension));
-};
-
-const resolveExtractedPluginDirectory = (extractDir: string): string => {
-  // Match the native archive installer's packed-root selection exactly. A root
-  // manifest cannot hide the package/ directory that Native will actually use.
-  const packed = path.join(extractDir, 'package');
-  try {
-    if (fs.statSync(packed).isDirectory()) return packed;
-  } catch {
-    // A missing package/ directory permits the remaining native layout rules.
-  }
-  if (PLUGIN_ARCHIVE_ROOT_MARKERS.some(marker => fs.existsSync(path.join(extractDir, marker))))
-    return extractDir;
-  const directories = fs.readdirSync(extractDir, { withFileTypes: true })
-    .filter(entry => entry.isDirectory());
-  if (directories.length !== 1) throw new Error(t('extensionImportArchiveLayoutInvalid'));
-  return path.join(extractDir, directories[0].name);
-};
-
 const assertNoSymbolicLinks = (directory: string): void => {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const entryPath = path.join(directory, entry.name);
@@ -278,110 +249,6 @@ const assertNoSymbolicLinks = (directory: string): void => {
     if (entry.isDirectory()) {
       assertNoSymbolicLinks(entryPath);
     }
-  }
-};
-
-const readExtensionId = (pluginDir: string): string | undefined => {
-  try {
-    const content = fs.readFileSync(path.join(pluginDir, OPENCLAW_PLUGIN_MANIFEST), 'utf8');
-    try {
-      const manifest = JSON5.parse(content) as { id?: unknown };
-      if (typeof manifest.id === 'string' && manifest.id.trim()) return manifest.id.trim();
-    } catch {
-      // Use a narrow fallback only for the result label. The OpenClaw installer remains
-      // the authority for full manifest validation.
-      const match = content.match(/(?:^|[,\s{])['"]?id['"]?\s*:\s*['"]([^'"]+)['"]/m);
-      if (match?.[1]?.trim()) return match[1].trim();
-    }
-  } catch {
-    // The caller reports the missing/invalid manifest through the installer.
-  }
-  return undefined;
-};
-
-const findSupportedPluginManifestPath = (pluginDir: string): string | undefined => {
-  const manifestPath = [
-    OPENCLAW_PLUGIN_MANIFEST,
-    path.join('.codex-plugin', 'plugin.json'),
-    path.join('.cursor-plugin', 'plugin.json'),
-    path.join('.claude-plugin', 'plugin.json'),
-  ]
-    .map(candidate => path.join(pluginDir, candidate))
-    .find(candidate => fs.existsSync(candidate));
-  if (manifestPath) return manifestPath;
-
-  const agentManifestPath = path.join(pluginDir, 'plugin.json');
-  if (!fs.existsSync(agentManifestPath)) return undefined;
-  try {
-    const agentManifest = JSON.parse(fs.readFileSync(agentManifestPath, 'utf8')) as unknown;
-    return isRecord(agentManifest) && agentManifest.$schema === AGENT_PLUGIN_MANIFEST_SCHEMA
-      ? agentManifestPath
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-const validateNativePluginDirectory = (pluginDir: string): string | undefined => {
-  const manifestPath = findSupportedPluginManifestPath(pluginDir);
-  if (!manifestPath) {
-    const hasManifestlessBundleMarker = [
-      'skills',
-      'commands',
-      'agents',
-      path.join('hooks', 'hooks.json'),
-      '.mcp.json',
-      '.lsp.json',
-      'settings.json',
-    ].some(candidate => fs.existsSync(path.join(pluginDir, candidate)));
-    if (hasManifestlessBundleMarker) {
-      return (
-        path
-          .basename(pluginDir)
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'bundle-plugin'
-      );
-    }
-    throw new Error(
-      'The selected directory is not an OpenClaw plugin. Select a code plugin or a supported bundle plugin directory.',
-    );
-  }
-  if (path.basename(manifestPath) === OPENCLAW_PLUGIN_MANIFEST) return readExtensionId(pluginDir);
-  const manifest = readJsonRecord(manifestPath);
-  const rawId =
-    typeof manifest.name === 'string' && manifest.name.trim()
-      ? manifest.name
-      : path.basename(pluginDir);
-  return (
-    rawId
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'bundle-plugin'
-  );
-};
-
-const hasRuntimeDependencies = (pluginDir: string): boolean => {
-  const packagePath = path.join(pluginDir, 'package.json');
-  if (!fs.existsSync(packagePath)) return false;
-  try {
-    const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8')) as {
-      dependencies?: unknown;
-      optionalDependencies?: unknown;
-    };
-    return [packageJson.dependencies, packageJson.optionalDependencies].some(
-      dependencies =>
-        dependencies !== null &&
-        typeof dependencies === 'object' &&
-        !Array.isArray(dependencies) &&
-        Object.keys(dependencies).length > 0,
-    );
-  } catch {
-    return false;
   }
 };
 
@@ -499,56 +366,13 @@ const readJsonRecord = (filePath: string): Record<string, unknown> => {
   }
 };
 
-const hasMultipleRuntimeEntries = (directory: string): boolean => {
-  const manifest = readJsonRecord(path.join(directory, 'package.json'));
-  return (
-    isRecord(manifest.openclaw) &&
-    Array.isArray(manifest.openclaw.extensions) &&
-    manifest.openclaw.extensions.length > 1
-  );
-};
+const readExtensionId = (pluginDirectory: string): string | undefined =>
+  normalizeMetadataText(readJsonRecord(path.join(pluginDirectory, OPENCLAW_PLUGIN_MANIFEST)).id);
 
 const sameInstallPath = (left: string, right: string): boolean => {
   const normalize = (value: string) =>
     process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
   return normalize(left) === normalize(right);
-};
-
-// These native-only packages were shipped before native MCP storage became removable.
-const legacyNativeMcpServices = new Map([
-  ['knowledge-wiki-app', 'knowledge-wiki'],
-  ['perspective-app', 'perspective'],
-  ['univer-app', 'univer'],
-]);
-
-const legacyNativeMcpDataOwner = ({ installed, nativePluginIds }: {
-  installed?: InstalledOpenClawExtension;
-  nativePluginIds: readonly string[];
-}): string | undefined => {
-  if (!installed || nativePluginIds.length !== 1) return;
-  const { id, installPath } = installed;
-  const serviceName = legacyNativeMcpServices.get(id);
-  if (!serviceName || !installPath) return;
-  try {
-    if (fs.realpathSync(installPath) !== installPath ||
-        fs.lstatSync(path.join(installPath, APP_PLUGIN_MANIFEST), { throwIfNoEntry: false }) ||
-        fs.lstatSync(path.join(installPath, 'app'), { throwIfNoEntry: false })) return;
-    const packagePath = path.join(installPath, 'package.json');
-    const manifestPath = path.join(installPath, OPENCLAW_PLUGIN_MANIFEST);
-    if (!fs.lstatSync(packagePath).isFile() || !fs.lstatSync(manifestPath).isFile()) return;
-    const metadata = readJsonRecord(packagePath);
-    const entries = isRecord(metadata.openclaw) ? metadata.openclaw.extensions : undefined;
-    if (metadata.name !== `@local-mcp/${id}` || metadata.app || !Array.isArray(entries) ||
-        entries.length !== 1 || entries[0] !== './dist/extension.cjs') return;
-    const manifest = readJsonRecord(manifestPath);
-    const server = isRecord(manifest.mcpServers) ? manifest.mcpServers[serviceName] : undefined;
-    if (manifest.id === id && isRecord(server) && server.command === 'node' &&
-        (server.transport === undefined || server.transport === 'stdio') &&
-        Array.isArray(server.args) && server.args.length === 1 && server.args[0] === './dist/server.cjs' &&
-        isRecord(server.env) && server.env.PLUGIN_DATA === '${PLUGIN_DATA}') return id;
-  } catch {
-    // Missing or ambiguous metadata cannot establish eligibility for legacy cleanup.
-  }
 };
 
 const normalizeMetadataText = (value: unknown): string | undefined =>
@@ -566,14 +390,6 @@ const resolveExtensionDescription = (
     normalizeMetadataText(packageJson?.description) ??
     ''
   );
-};
-
-const readExtensionDescriptionFromDirectory = (pluginDirectory: string): string => {
-  const manifestPath = findSupportedPluginManifestPath(pluginDirectory);
-  const manifest = manifestPath ? readJsonRecord(manifestPath) : {};
-  const packagePath = path.join(pluginDirectory, 'package.json');
-  const packageJson = fs.existsSync(packagePath) ? readJsonRecord(packagePath) : undefined;
-  return resolveExtensionDescription(manifest, packageJson);
 };
 
 const findBundledExtensionDirectory = (
@@ -595,7 +411,7 @@ type NativeToggleReceipt = {
   restartRequired: boolean;
   warnings?: string[];
   plugin?: { id?: unknown; origin?: unknown; kind?: unknown };
-  runtime?: { pluginIds?: unknown };
+  runtime?: { pluginIds?: unknown; selectedEntries?: Record<string, unknown> };
 };
 
 type ExtensionToggleResult = ExtensionSetEnabledResult & {
@@ -629,16 +445,43 @@ const receiptSelectsMemorySlot = (receipt: NativeToggleReceipt | undefined, exte
     (kind === MEMORY_PLUGIN_KIND || (Array.isArray(kind) && kind.includes(MEMORY_PLUGIN_KIND)));
 };
 
-/** Use the existing native receipt to exclude a bundled toggle from data reconciliation. */
-const isBundledToggleWithoutMcpData = (
+const isSelectedExtensionWithoutMcpData = (
+  manager: OpenClawEngineManager,
+  extensionId: string,
+  entry: unknown,
+  installPath?: string,
+): boolean => {
+  if (typeof entry !== 'string' || !path.isAbsolute(entry)) return false;
+  try {
+    const stateDirectory = manager.getStateDir();
+    const extensionsDirectory = path.join(stateDirectory, 'extensions');
+    if (!isPathWithinDirectory(extensionsDirectory, entry)) return false;
+    const [directory, child] = path.relative(extensionsDirectory, entry).split(path.sep);
+    const selectedPath = path.join(extensionsDirectory, directory);
+    return !!child && (!installPath || sameInstallPath(installPath, selectedPath)) &&
+      isNativePackageWithoutMcp(stateDirectory, selectedPath, [extensionId]) &&
+      !hasNativeMcpDataProjection(manager.getConfigPath(), stateDirectory, extensionId);
+  } catch {
+    return false;
+  }
+};
+
+/** Use native runtime ownership to skip reconciliation for packages without MCP data. */
+const isToggleWithoutMcpData = (
   manager: OpenClawEngineManager,
   extensionId: string,
   receipt: NativeToggleReceipt,
+  gateway?: ConnectedGateway,
 ): boolean => {
   const affected = receipt.runtime?.pluginIds;
   if (receipt.ok !== true || receipt.restartRequired !== false || receipt.plugin?.id !== extensionId ||
-      receipt.plugin.origin !== 'bundled' || receipt.plugin.kind !== undefined ||
+      receipt.plugin.kind !== undefined ||
       !Array.isArray(affected) || affected.length !== 1 || affected[0] !== extensionId) return false;
+  if (receipt.plugin.origin === 'global') {
+    return gateway?.isCurrent() === true &&
+      isSelectedExtensionWithoutMcpData(manager, extensionId, receipt.runtime?.selectedEntries?.[extensionId]);
+  }
+  if (receipt.plugin.origin !== 'bundled') return false;
   try {
     const directory = findBundledExtensionDirectory(manager, extensionId);
     if (!directory) return false;
@@ -662,14 +505,7 @@ const findInstalledExtensionPath = (
   for (const entry of fs.readdirSync(extensionsRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const installPath = path.join(extensionsRoot, entry.name);
-    try {
-      const installedId = validateNativePluginDirectory(installPath);
-      if (installedId === extensionId && isPathWithinDirectory(extensionsRoot, installPath)) {
-        return installPath;
-      }
-    } catch {
-      // Ignore unrelated directories in the OpenClaw extensions root.
-    }
+    if (readExtensionId(installPath) === extensionId) return installPath;
   }
   return undefined;
 };
@@ -1129,23 +965,24 @@ export class OpenClawExtensionImportService {
   }
 
   private async syncExtensionSkills(
-    extensionId: string,
+    skillIds: readonly string[],
     enabled: boolean,
-    viaGateway: boolean,
-    requestGateway = this.deps.requestGateway,
+    requestGateway?: OpenClawExtensionImportServiceDeps['requestGateway'],
   ): Promise<void> {
-    for (const skillId of this.deps.getNativeSkillIds?.(extensionId) ?? []) {
-      try {
-        if (viaGateway && requestGateway) {
+    try {
+      if (requestGateway) {
+        for (const skillId of skillIds) {
           const result = await requestGateway<{ ok: boolean }>('skills.update', {
             skillKey: skillId,
             enabled,
           });
           if (!result.ok) throw new Error('Skill update rejected');
-          continue;
         }
-        const manager = this.deps.getOpenClawEngineManager();
-        const cli = await manager.buildCliEnvironment();
+        return;
+      }
+      const manager = this.deps.getOpenClawEngineManager();
+      const cli = await manager.buildCliEnvironment();
+      for (const skillId of skillIds) {
         const result = await this.runCommand(
           requireOpenClawCliExecutable(cli.env),
           [
@@ -1162,17 +999,16 @@ export class OpenClawExtensionImportService {
           },
         );
         if (result.exitCode !== 0) throw new Error('Skill update rejected');
-        const config = readJsonRecord(manager.getConfigPath());
-        const skills = isRecord(config.skills) ? config.skills : {};
-        const entries = isRecord(skills.entries) ? skills.entries : {};
-        const entry = entries[skillId];
-        if (!isRecord(entry) || entry.enabled !== enabled)
-          throw new Error('Skill update not persisted');
-      } catch {
-        // The plugin write may already have committed. Report the skill failure
-        // without replaying the plugin mutation.
-        throw new Error(t('appPluginSkillSyncFailed'));
       }
+      const config = readJsonRecord(manager.getConfigPath());
+      const skills = isRecord(config.skills) ? config.skills : {};
+      const entries = isRecord(skills.entries) ? skills.entries : {};
+      if (skillIds.some(skillId => !isRecord(entries[skillId]) || entries[skillId].enabled !== enabled))
+        throw new Error('Skill update not persisted');
+    } catch {
+      // The plugin write may already have committed. Report the skill failure
+      // without replaying the plugin mutation.
+      throw new Error(t('appPluginSkillSyncFailed'));
     }
   }
 
@@ -1232,28 +1068,29 @@ export class OpenClawExtensionImportService {
     }
   }
 
-  private async waitForHotSkillApplication(
-    skillIds: string[],
+  private async confirmHotSkillApplication(
+    manager: OpenClawEngineManager,
+    generation: number,
+    skillIds: readonly string[],
     enabled: boolean,
-    requestGateway: NonNullable<OpenClawExtensionImportServiceDeps['requestGateway']>,
+    gateway: ConnectedGateway,
   ): Promise<void> {
-    for (const delay of [0, 100, 250, 500, 1000, 2000, 5000]) {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      const snapshot = await requestGateway<{
+    const isApplied = async () => {
+      if (!gateway.isCurrent()) return false;
+      const snapshot = await gateway.request<{
         valid?: boolean;
         configRevisionHash?: string;
         appliedConfigHash?: string;
         config?: { skills?: { entries?: Record<string, { enabled?: boolean }> } };
       }>('config.get', {});
-      if (
-        snapshot.valid === true &&
+      return gateway.isCurrent() && snapshot.valid === true &&
         typeof snapshot.configRevisionHash === 'string' && snapshot.configRevisionHash.length > 0 &&
         snapshot.configRevisionHash === snapshot.appliedConfigHash &&
-        skillIds.every(id => snapshot.config?.skills?.entries?.[id]?.enabled === enabled)
-      )
-        return;
-    }
-    throw new Error('Native skill configuration has not been applied.');
+        skillIds.every(id => snapshot.config?.skills?.entries?.[id]?.enabled === enabled);
+    };
+    if (await isApplied()) return;
+    await manager.waitForGatewayConfigReload(generation, 9_000);
+    if (!await isApplied()) throw new Error('Native skill configuration has not been applied.');
   }
 
   private async runDirectoryCommand(
@@ -1360,38 +1197,20 @@ export class OpenClawExtensionImportService {
       .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
       .flatMap(entry => {
         const installPath = path.join(extensionsDir, entry.name);
-        try {
-          const id = validateNativePluginDirectory(installPath);
-          if (!id) return [];
-          const manifestPath = findSupportedPluginManifestPath(installPath);
-          const manifest = manifestPath ? readJsonRecord(manifestPath) : {};
-          const packagePath = path.join(installPath, 'package.json');
-          const packageJson = fs.existsSync(packagePath) ? readJsonRecord(packagePath) : undefined;
-          return [
-            {
-              id,
-              manifest,
-              name:
-                typeof manifest.name === 'string' && manifest.name.trim()
-                  ? manifest.name.trim()
-                  : id,
-              description: resolveExtensionDescription(manifest, packageJson),
-              version:
-                typeof manifest.version === 'string'
-                  ? manifest.version
-                  : typeof packageJson?.version === 'string'
-                    ? packageJson.version
-                    : undefined,
-              installPath,
-            },
-          ];
-        } catch (error) {
-          console.warn(
-            `[OpenClawExtensionImportService] Failed to read installed extension ${entry.name}:`,
-            error instanceof Error ? error.message : String(error),
-          );
-          return [];
-        }
+        const manifest = readJsonRecord(path.join(installPath, OPENCLAW_PLUGIN_MANIFEST));
+        const id = normalizeMetadataText(manifest.id);
+        if (!id) return [];
+        const packageJson = readJsonRecord(path.join(installPath, 'package.json'));
+        return [{
+          id,
+          manifest,
+          name: normalizeMetadataText(manifest.name) ?? id,
+          description: resolveExtensionDescription(manifest, packageJson),
+          version: typeof manifest.version === 'string'
+            ? manifest.version
+            : typeof packageJson.version === 'string' ? packageJson.version : undefined,
+          installPath,
+        }];
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -1406,7 +1225,7 @@ export class OpenClawExtensionImportService {
   private async readPackageOwnership(
     local: ReadonlyArray<Pick<InstalledOpenClawExtension, 'id' | 'installPath'>>,
   ): Promise<ExtensionPackageOwnership[]> {
-    const multiple = local.filter(entry => hasMultipleRuntimeEntries(entry.installPath));
+    const multiple = local.filter(entry => readNativeExtensionEntries(entry.installPath).length > 1);
     if (!multiple.length) return [];
     const packages = await (this.deps.readPackageOwnership ?? readExtensionPackageOwnership)(
       this.deps.getOpenClawEngineManager(),
@@ -1542,7 +1361,9 @@ export class OpenClawExtensionImportService {
           const description =
             normalizeMetadataText(plugin.description) ??
             normalizeMetadataText(local?.description) ??
-            (bundledDirectory ? readExtensionDescriptionFromDirectory(bundledDirectory) : '');
+            (bundledDirectory && manifest ? resolveExtensionDescription(
+              manifest, readJsonRecord(path.join(bundledDirectory, 'package.json')),
+            ) : '');
           // Memory slot exclusion differs from a desired plugin that failed or has yet to load.
           const runtimeState = plugin.runtime?.state;
           const memoryProvider = plugin.enabled && isMemorySlotProvider(plugin.kind);
@@ -1609,8 +1430,7 @@ export class OpenClawExtensionImportService {
     const pluginDirectory =
       installed?.installPath ?? findBundledExtensionDirectory(manager, extensionId);
     if (!pluginDirectory) return { success: false, error: 'Extension is not installed.' };
-    const manifestPath = findSupportedPluginManifestPath(pluginDirectory);
-    const manifest = manifestPath ? readJsonRecord(manifestPath) : {};
+    const manifest = readJsonRecord(path.join(pluginDirectory, OPENCLAW_PLUGIN_MANIFEST));
     const fields = getExtensionConfigurationState(readExtensionConfiguration(manager), extensionId, manifest).fields;
     const fieldsByPath = new Map<string, OpenClawExtensionConfigurationField>();
     for (const field of fields) {
@@ -1897,7 +1717,7 @@ export class OpenClawExtensionImportService {
       if (!dataPluginIds.length)
         return { success: true, exists: false, bytes: 0, canDelete: true };
       const info = await (this.deps.pluginData?.inspect ?? inspectPluginData)(
-        this.deps.getOpenClawEngineManager().getStateDir(), dataPluginIds, legacyNativeMcpDataOwner(target),
+        this.deps.getOpenClawEngineManager().getStateDir(), dataPluginIds,
       );
       return {
         success: true, exists: info.exists, bytes: info.bytes, canDelete: info.canDelete,
@@ -1925,7 +1745,7 @@ export class OpenClawExtensionImportService {
   ): Promise<ExtensionRemovalResult> {
     onProgress?.(PluginOperationStage.QUEUED);
     return this.runMutationExclusive(async () => {
-      onProgress?.(PluginOperationStage.VALIDATING);
+      onProgress?.(PluginOperationStage.PREPARING_PACKAGE);
       // Resolve package ownership after earlier extension mutations complete.
       // A child entry removes its entire package, including any App companion.
       let target: Awaited<ReturnType<OpenClawExtensionImportService['resolveRemovalTarget']>>;
@@ -1937,32 +1757,40 @@ export class OpenClawExtensionImportService {
       const installPath = owner?.installPath ?? installed?.installPath;
       if (options.deleteData && (!applyPackageMutation || (!installed && !owner) || !dataPluginIds.length))
         return { success: false, error: t('extensionDataRemovalUnavailable') };
+      const manager = this.deps.getOpenClawEngineManager();
+      const stateDir = options.deleteData ? manager.getStateDir() : undefined;
       let mode: ExtensionPackageLifecycleMode = ExtensionPackageLifecycleMode.HOT;
-      return removeExtensionPackage(
+      let packageReconciled = false;
+      let mcpReconciliationFailed = false;
+      const result = await removeExtensionPackage(
         () => this.runConfigMutationExclusive(async config => {
-          if (options.deleteData && mode !== ExtensionPackageLifecycleMode.STOPPED)
-            return { success: false, error: t('extensionDataRemovalUnavailable') };
-          // Freeze all package-owned paths only after Main drained and Native stopped.
-          // Unsafe or changed data prevents admission before uninstall is sent.
-          const removal = options.deleteData
-            ? await (this.deps.pluginData?.prepareRemoval ?? preparePluginDataRemoval)(
-                this.deps.getOpenClawEngineManager().getStateDir(), dataPluginIds, legacyNativeMcpDataOwner(target),
-              )
-            : undefined;
+          // The exact plain package has no declarations or projected settings
+          // to invalidate. Avoid global MCP discovery after its native receipt.
+          let skipMcpReconciliation = false;
+          if (config && installPath) {
+            try {
+              const currentState = manager.getStateDir();
+              skipMcpReconciliation = isNativePackageWithoutMcp(currentState, installPath, nativePluginIds) &&
+                !hasNativeMcpDataProjection(manager.getConfigPath(), currentState, extensionId);
+            } catch {
+              // Unknown receipt or source leaves the regular reconciliation in charge.
+            }
+          }
           let restoreMcp: ((confirmed: boolean) => Promise<boolean>) | undefined;
           let result = await this.deleteExclusive(
             extensionId, onProgress, installed, mode, !!applyPackageMutation,
             !config ? options.onRemovalUnconfirmed : options.onRemovalUnconfirmed && ((confirm, isCurrent) =>
-              options.onRemovalUnconfirmed?.(confirm, isCurrent, async () =>
-                this.runConfigMutationExclusive(async context =>
+              options.onRemovalUnconfirmed?.(confirm, isCurrent, skipMcpReconciliation ? async () => false :
+                async () => this.runConfigMutationExclusive(async context =>
                   context ? context.restoreNativeMcpData(nativePluginIds, isCurrent) : false))),
-            config && (async isCurrent => {
+            config && !skipMcpReconciliation ? async isCurrent => {
               const suspensionId = randomUUID();
               restoreMcp = confirmed => config.restoreNativeMcpData(
                 nativePluginIds, isCurrent, confirmed ? undefined : suspensionId);
-              if (!await config.suspendNativeMcpData(nativePluginIds, isCurrent, { installPath, suspensionId }))
+              if (!await config.suspendNativeMcpData(nativePluginIds, isCurrent, { installPath, suspensionId }) &&
+                  !options.deleteData)
                 restoreMcp = undefined;
-            }),
+            } : undefined,
             options.releaseFileLocks,
           );
           if (restoreMcp && !result.operationUnconfirmed) {
@@ -1973,6 +1801,7 @@ export class OpenClawExtensionImportService {
               await restoreMcp(result.success);
               result = { ...result, nativeMcpDataSyncAttempted: true };
             } catch {
+              mcpReconciliationFailed = true;
               result = {
                 ...result, nativeMcpDataSyncAttempted: true, refreshWarning: true,
                 failedStage: result.failedStage ?? PluginOperationStage.APPLYING_CONFIGURATION,
@@ -1980,34 +1809,55 @@ export class OpenClawExtensionImportService {
               };
             }
           }
-          if (!removal || !result.success || result.operationUnconfirmed) return result;
-          onProgress?.(PluginOperationStage.CLEANING_PLUGIN_DATA);
-          try {
-            await (this.deps.pluginData?.remove ?? removePluginData)(removal);
-            return result;
-          } catch (error) {
-            const detail = sanitizeInstallationFailureReason(
-              error instanceof Error ? error.message : error, [], { preserveLocalPaths: true },
-            );
-            return {
-              ...result,
-              refreshWarning: true as const,
-              failedStage: result.failedStage ?? PluginOperationStage.CLEANING_PLUGIN_DATA,
-              error: [result.error, t('extensionDataRemovalFailed'), detail].filter(Boolean).join('\n'),
-            };
-          }
+          return skipMcpReconciliation ? { ...result, nativeMcpDataSyncAttempted: true as const } : result;
         }),
         applyPackageMutation
-          ? operation => applyPackageMutation({
+          ? async operation => {
+            const receipt = await applyPackageMutation({
               nativePluginIds,
-              ...(options.deleteData ? { requireStopped: true as const } : {}),
               ...(installPath ? { installPath } : {}),
             }, selectedMode => {
               mode = selectedMode;
               return operation();
-            })
+            });
+            packageReconciled = true;
+            return receipt;
+          }
           : undefined,
       );
+      if (!stateDir || !result.success || result.operationUnconfirmed) return result;
+
+      // The native uninstall and the App companion's retirement both precede
+      // cleanup. The outer package reservation still prevents replacement.
+      if (!packageReconciled || mcpReconciliationFailed) {
+        return {
+          ...result,
+          refreshWarning: true,
+          failedStage: result.failedStage ?? PluginOperationStage.CLEANING_PLUGIN_DATA,
+          error: [result.error, t('extensionDataRemovalFailed')].filter(Boolean).join('\n'),
+        };
+      }
+      try {
+        onProgress?.(PluginOperationStage.CLEANING_PLUGIN_DATA);
+        await this.runConfigMutationExclusive(async () => {
+          if (manager !== this.deps.getOpenClawEngineManager() || manager.getStateDir() !== stateDir)
+            throw new Error(t('extensionDataRemovalLocationChanged'));
+          await (this.deps.pluginData?.remove ?? removePluginData)(
+            stateDir, dataPluginIds,
+          );
+        });
+        return result;
+      } catch (error) {
+        const detail = sanitizeInstallationFailureReason(
+          error instanceof Error ? error.message : error, [], { preserveLocalPaths: true },
+        );
+        return {
+          ...result,
+          refreshWarning: true,
+          failedStage: result.failedStage ?? PluginOperationStage.CLEANING_PLUGIN_DATA,
+          error: [result.error, t('extensionDataRemovalFailed'), detail].filter(Boolean).join('\n'),
+        };
+      }
     }, false);
   }
 
@@ -2021,12 +1871,11 @@ export class OpenClawExtensionImportService {
     suspendManagedMcp?: (isCurrent: () => boolean) => Promise<void>,
     releaseFileLocks?: ReleaseExtensionFileLocks,
   ): Promise<ExtensionRemovalResult> {
-    let currentStage: PluginOperationStage = PluginOperationStage.VALIDATING;
+    let currentStage: PluginOperationStage = PluginOperationStage.PREPARING_PACKAGE;
     const onProgress: OperationProgress = stage => {
       currentStage = stage;
       reportProgress?.(stage);
     };
-    onProgress(PluginOperationStage.VALIDATING);
     if (this.deps.getManagedPluginIds?.().includes(extensionId)) {
       return { success: false, error: 'Managed extensions cannot be deleted.' };
     }
@@ -2056,36 +1905,19 @@ export class OpenClawExtensionImportService {
           gatewayProcessId === manager.getGatewayProcessId?.() &&
           gatewayGeneration === manager.getGatewayProcessGeneration?.() &&
           gatewayLifecycle === manager.getGatewayLifecycleGeneration?.()));
-    const confirmRemoval = async (
-      waitForCompletion = true,
-      timeoutMs = PLUGIN_STATE_READ_TIMEOUT_MS,
-    ): Promise<boolean> => {
-      if (!installedBeforeGateway || !requestGateway) return false;
-      const deadline = Date.now() + timeoutMs;
-      let interval = 100;
-      while (ownsGateway() && manager.getStatus().phase === 'running' && Date.now() < deadline) {
-        try {
-          const catalog = await requestGateway<{
-            plugins: Array<{ id: string; installed: boolean }>;
-          }>('plugins.list', {}, {
-            timeoutMs: Math.min(REMOVAL_CONFIRMATION_READ_TIMEOUT_MS, deadline - Date.now()),
-          });
-          if (!ownsGateway() || !Array.isArray(catalog?.plugins)) return false;
-          if (!catalog.plugins.some(plugin => plugin.id === extensionId && plugin.installed) &&
-              !fs.existsSync(installedBeforeGateway.installPath)) return true;
-        } catch (error) {
-          // Only observation is retried. A replacement Gateway cannot confirm
-          // this request, and an explicit native rejection remains authoritative.
-          if (!isGatewayUnavailableError(error) || (isRecord(error) && 'gatewayCode' in error))
-            return false;
-        }
-        if (!waitForCompletion) return false;
-        const remaining = deadline - Date.now();
-        if (!ownsGateway() || remaining <= 0) return false;
-        await new Promise(resolve => setTimeout(resolve, Math.min(interval, remaining)));
-        interval = Math.min(interval * 2, 2000);
+    const confirmRemoval = async (): Promise<boolean> => {
+      if (!installedBeforeGateway || !requestGateway ||
+          !ownsGateway() || manager.getStatus().phase !== 'running') return false;
+      try {
+        const catalog = await requestGateway<{
+          plugins: Array<{ id: string; installed: boolean }>;
+        }>('plugins.list', {}, { timeoutMs: PLUGIN_STATE_READ_TIMEOUT_MS });
+        return ownsGateway() && Array.isArray(catalog?.plugins) &&
+          !catalog.plugins.some(plugin => plugin.id === extensionId && plugin.installed) &&
+          !fs.existsSync(installedBeforeGateway.installPath);
+      } catch {
+        return false;
       }
-      return false;
     };
     const policyDigestBefore = this.deps.outboundHeaderPolicy?.reconcile().digest;
     type FollowupFailure = { error: string; failedStage: PluginOperationStage };
@@ -2168,7 +2000,7 @@ export class OpenClawExtensionImportService {
         let confirmation: Promise<boolean> | undefined;
         try {
           onRemovalUnconfirmed(
-            () => confirmation ??= confirmRemoval(true, REMOVAL_BACKGROUND_CONFIRMATION_TIMEOUT_MS).then(removed => {
+            () => confirmation ??= confirmRemoval().then(removed => {
               if (removed && ownsGateway()) this.catalogRead = undefined;
               return removed;
             }),
@@ -2249,7 +2081,7 @@ export class OpenClawExtensionImportService {
               ? captureExtensionFileLockTarget(installedBeforeGateway.installPath)
               : undefined;
             onProgress(PluginOperationStage.CONFIRMING);
-            if (await confirmRemoval(false)) {
+            if (await confirmRemoval()) {
               // The uninstall committed and only its response was lost. Do not
               // repeat the destructive mutation; only converge the live runtime.
               return completedRemoval(await convergePolicy(true, true));
@@ -2639,13 +2471,15 @@ export class OpenClawExtensionImportService {
         }
         options?.deferRuntimeConvergence?.({ restartRequired });
         let skillSyncError: string | undefined;
-        if ((this.deps.getNativeSkillIds?.(extensionId)?.length ?? 0) > 0) {
+        if (nativeSkills.length > 0) {
           // A skills.* mutation invalidates persisted session skill snapshots even
           // when native filesystem watching is disabled. The extension owns this skill.
           onProgress(PluginOperationStage.APPLYING_CONFIGURATION);
           try {
-            await this.syncExtensionSkills(extensionId, enabled, true, followupGateway);
-            if (hotToggle) await this.waitForHotSkillApplication(nativeSkills, enabled, followupGateway);
+            const generation = hotToggle ? manager.getGatewayConfigReloadGeneration() : undefined;
+            await this.syncExtensionSkills(nativeSkills, enabled, followupGateway);
+            if (generation !== undefined && dispatchGateway)
+              await this.confirmHotSkillApplication(manager, generation, nativeSkills, enabled, dispatchGateway);
           } catch {
             skillSyncError = t('extensionSkillSyncFailed');
           }
@@ -2682,7 +2516,7 @@ export class OpenClawExtensionImportService {
               success: true,
               warnings: receipt?.warnings,
               ...(refreshCatalog ? { refreshCatalog: true as const } : {}),
-              ...(!networkPolicyChanged && receipt && isBundledToggleWithoutMcpData(manager, extensionId, receipt)
+              ...(!networkPolicyChanged && receipt && isToggleWithoutMcpData(manager, extensionId, receipt, dispatchGateway)
                 ? { skipNativeMcpDataSync: true as const }
                 : {}),
             };
@@ -2721,9 +2555,9 @@ export class OpenClawExtensionImportService {
     if (previous === undefined) return { success: false, error: 'Extension is not installed.' };
     const selectingMemorySlot = enabled && isBundledMemorySlotProvider(extensionId);
     if (previous.enabled === enabled && (!selectingMemorySlot || previous.selectedMemorySlot === extensionId)) {
-      if ((this.deps.getNativeSkillIds?.(extensionId)?.length ?? 0) > 0) {
+      if (nativeSkills.length > 0) {
         try {
-          await this.syncExtensionSkills(extensionId, enabled, false);
+          await this.syncExtensionSkills(nativeSkills, enabled);
         } catch {
           return { success: false, error: t('extensionSkillSyncFailed') };
         }
@@ -2731,6 +2565,7 @@ export class OpenClawExtensionImportService {
       const convergenceError = await convergeColdState(gatewayMayNeedRestore);
       return convergenceError ? { success: false, error: convergenceError } : { success: true };
     }
+    let settingSaved = false;
     try {
       onProgress(PluginOperationStage.PREPARING_RUNTIME);
       const cli = await manager.buildCliEnvironment();
@@ -2755,52 +2590,59 @@ export class OpenClawExtensionImportService {
             OPENCLAW_HOME: manager.getBaseDir(),
             ELECTRON_RUN_AS_NODE: '1',
           },
-          successPattern: OPENCLAW_TOGGLE_SUCCESS_PATTERN,
+          successPattern: createToggleSuccessPattern(extensionId, enabled),
         },
       );
       if (result.exitCode !== 0) {
         const error = formatCommandError(result);
         console.error('[OpenClawExtensionImportService] Plugin status update failed:', error);
+        const failedStage = currentStage;
+        if (result.nativeReceiptObserved) {
+          const convergenceError = await convergeColdState(wasRuntimeActive, true);
+          return savedToggleFailure(appendRecoveryFailure(error, convergenceError), failedStage);
+        }
         const convergenceError = await convergeColdState(gatewayMayNeedRestore);
         return {
           success: false,
-          failedStage: enabled ? PluginOperationStage.ENABLING : PluginOperationStage.DISABLING,
+          failedStage,
           ...(result.timedOut ? { operationUnconfirmed: true as const } : {}),
           error: appendRecoveryFailure(error, convergenceError),
         };
       }
 
-      onProgress?.(PluginOperationStage.CONFIRMING);
-      const updated = await this.readToggleState(extensionId);
-      if (updated?.enabled !== enabled ||
-          (selectingMemorySlot && updated.selectedMemorySlot !== undefined && updated.selectedMemorySlot !== extensionId)) {
-        const convergenceError = await convergeColdState(gatewayMayNeedRestore);
-        return {
-          success: false,
-          failedStage: PluginOperationStage.CONFIRMING,
-          error: appendRecoveryFailure(
-            `OpenClaw did not ${enabled ? 'enable' : 'disable'} the extension. Check the global plugin policy, allowlist, and denylist.`,
-            convergenceError,
-          ),
-        };
+      if (!result.nativeReceiptObserved) {
+        onProgress?.(PluginOperationStage.CONFIRMING);
+        const updated = await this.readToggleState(extensionId);
+        if (updated?.enabled !== enabled ||
+            (selectingMemorySlot && updated.selectedMemorySlot !== undefined && updated.selectedMemorySlot !== extensionId)) {
+          const convergenceError = await convergeColdState(gatewayMayNeedRestore);
+          return {
+            success: false,
+            failedStage: PluginOperationStage.CONFIRMING,
+            error: appendRecoveryFailure(
+              `OpenClaw did not ${enabled ? 'enable' : 'disable'} the extension. Check the global plugin policy, allowlist, and denylist.`,
+              convergenceError,
+            ),
+          };
+        }
       }
 
-      if (nativeSkills.length > 0) await this.syncExtensionSkills(extensionId, enabled, false);
+      settingSaved = true;
+      if (nativeSkills.length > 0) {
+        onProgress(PluginOperationStage.APPLYING_CONFIGURATION);
+        await this.syncExtensionSkills(nativeSkills, enabled);
+      }
       const convergenceError = await convergeColdState(wasRuntimeActive, true);
       return convergenceError
-        ? { success: false, error: convergenceError }
+        ? savedToggleFailure(convergenceError)
         : { success: true, ...(selectingMemorySlot ? { refreshCatalog: true as const } : {}) };
     } catch (error) {
       const failedStage = currentStage;
       const convergenceError = await convergeColdState(gatewayMayNeedRestore);
-      return {
-        success: false,
-        failedStage,
-        error: appendRecoveryFailure(
-          error instanceof Error ? error.message : 'Failed to update extension status',
-          convergenceError,
-        ),
-      };
+      const detail = appendRecoveryFailure(
+        error instanceof Error ? error.message : 'Failed to update extension status', convergenceError,
+      );
+      return settingSaved ? savedToggleFailure(detail, failedStage) : { success: false, failedStage, error: detail };
     }
   }
 
@@ -2921,13 +2763,11 @@ export class OpenClawExtensionImportService {
       }
 
       assertNativeExtensionDirectory(pluginDirectory);
-      extensionId = validateNativePluginDirectory(pluginDirectory);
-      this.inspectNetworkPolicy(pluginDirectory, NETWORK_POLICY_LOCATION.SOURCE);
-
       reportProgress('preparing_runtime', 35);
       const manager = this.deps.getOpenClawEngineManager();
       const cli = await manager.buildCliEnvironment();
       let installSourcePath = frozenArchivePath ?? normalizedSourcePath;
+      const originalPluginDirectory = pluginDirectory;
       if (stats.isDirectory() || options?.applyPackageMutation) {
         const installSource = await prepareExtensionInstallSource(pluginDirectory, cli.runtimeRoot,
           options?.applyPackageMutation ? {
@@ -2939,16 +2779,20 @@ export class OpenClawExtensionImportService {
           installSourcePath = frozenArchivePath ?? installSource.directory;
           retainedInstallSourcePath = installSourcePath;
         }
-        if (installSource.directory !== pluginDirectory) {
-          pluginDirectory = installSource.directory;
-          extensionId = validateNativePluginDirectory(pluginDirectory);
-          this.inspectNetworkPolicy(pluginDirectory, NETWORK_POLICY_LOCATION.PREPARED);
-        }
+        pluginDirectory = installSource.directory;
       }
+      reportProgress('validating', 35);
+      if (pluginDirectory !== originalPluginDirectory) assertNativeExtensionDirectory(pluginDirectory);
+      // OpenClaw selects its native installer from this declaration.
+      const nativeEntries = readNativeExtensionEntries(pluginDirectory);
+      if (!nativeEntries.length) throw new Error(t('extensionNativeFormatRequired'));
+      extensionId = readExtensionId(pluginDirectory);
+      this.inspectNetworkPolicy(pluginDirectory, pluginDirectory === originalPluginDirectory
+        ? NETWORK_POLICY_LOCATION.SOURCE : NETWORK_POLICY_LOCATION.PREPARED);
       // Discovery can name a multi-entry package's children differently from
       // its on-disk manifest owner. Keep the exact owner for directory checks.
       const installOwnerId = extensionId;
-      const multipleRuntimeEntries = hasMultipleRuntimeEntries(pluginDirectory);
+      const multipleRuntimeEntries = nativeEntries.length > 1;
       let artifactPluginIds = extensionId ? [extensionId] : [];
       if (multipleRuntimeEntries) {
         artifactPluginIds = await readExtensionArtifactPluginIds(manager, pluginDirectory);
@@ -3060,6 +2904,7 @@ export class OpenClawExtensionImportService {
           }
           let allowlistError = '';
           let gatewayRestartRequired = false;
+          let selectedEntryWithoutPeers: unknown;
           const confirmInstalledIdentity = async (): Promise<void> => {
             reportOperationProgress(PluginOperationStage.CONFIRMING);
             if (installOwnerId)
@@ -3069,14 +2914,9 @@ export class OpenClawExtensionImportService {
             // The successful native receipt names a child; persistence errors and
             // cold CLI installs can name the package owner. Normalize only through
             // the native package resolver, never a child-ID naming convention.
-            const local = this.listInstalled();
-            const packages = await this.readPackageOwnership(local);
-            const owner = packages.find(
-              owner =>
-                owner.ownerId === installOwnerId &&
-                installationPath &&
-                sameInstallPath(owner.installPath, installationPath),
-            );
+            const [owner] = installOwnerId && installationPath
+              ? await this.readPackageOwnership([{ id: installOwnerId, installPath: installationPath }])
+              : [];
             if (!owner) {
               if (!gatewayAppliedRuntime) extensionId = undefined;
               throw new Error(t('extensionPackageOwnershipUnconfirmed'));
@@ -3084,9 +2924,6 @@ export class OpenClawExtensionImportService {
             extensionId = owner.pluginIds[0];
           };
           reportProgress('installing', 45);
-          if (hasRuntimeDependencies(pluginDirectory)) {
-            reportProgress('installing_dependencies', 55);
-          }
           if (config && hotGateway && onlineReplacement) {
             const { isCurrent } = hotGateway;
             const suspensionId = randomUUID();
@@ -3106,9 +2943,13 @@ export class OpenClawExtensionImportService {
               try {
                 const installed = await this.requestPluginMutation<{
                   ok: boolean;
-                  plugin: { id: string };
+                  plugin: { id: string; kind?: unknown };
                   restartRequired: boolean;
-                  runtime?: { generation: number; pluginIds: string[] };
+                  runtime?: {
+                    generation: number;
+                    pluginIds: string[];
+                    selectedEntries?: Record<string, unknown>;
+                  };
                 }>(
                   'plugins.install',
                   {
@@ -3153,6 +2994,9 @@ export class OpenClawExtensionImportService {
                 extensionId = installed.plugin.id;
                 gatewayAppliedRuntime = true;
                 gatewayRestartRequired = installed.restartRequired;
+                if (installed.plugin.kind === undefined && installed.runtime.pluginIds.length === 1) {
+                  selectedEntryWithoutPeers = installed.runtime.selectedEntries?.[extensionId];
+                }
                 return { exitCode: 0, stdout: '', stderr: '' };
               } catch (error) {
                 const details = isRecord(error) && isRecord(error.details) ? error.details : undefined;
@@ -3162,7 +3006,18 @@ export class OpenClawExtensionImportService {
                   installationCommitted = true;
                   extensionId = persistence.pluginId;
                   installSourceInFlight = false;
-                  await confirmInstalledIdentity();
+                  const failureStage = currentOperationStage;
+                  try {
+                    await confirmInstalledIdentity();
+                  } catch (confirmationError) {
+                    throw new Error(appendRecoveryFailure(
+                      error instanceof Error ? error.message : t('extensionInstallReceiptIncomplete'),
+                      confirmationError instanceof Error ? confirmationError.message
+                        : t('extensionFollowupFailureReasonUnavailable'),
+                    ), { cause: error });
+                  } finally {
+                    currentOperationStage = failureStage;
+                  }
                 } else if (
                   isGatewayMutationNotSent(error) ||
                   (isRecord(error) && typeof error.gatewayCode === 'string') ||
@@ -3394,10 +3249,15 @@ export class OpenClawExtensionImportService {
           }
 
           reportProgress('completed', 100);
+          const mcpSyncUnneeded = extensionId && installationPath && hotGateway?.isCurrent() && !gatewayRestartRequired &&
+            !appCompanion && !restoreManagedMcp && artifactPluginIds.length === 1 &&
+            artifactPluginIds[0] === extensionId && previousPluginIds.every(id => id === extensionId) &&
+            isSelectedExtensionWithoutMcpData(manager, extensionId, selectedEntryWithoutPeers, installationPath);
           return {
             success: true,
             extensionId,
             ...(installationPath ? { installPath: installationPath } : {}),
+            ...(mcpSyncUnneeded ? { nativeMcpDataSyncAttempted: true as const } : {}),
           };
         } catch (error) {
           return failedImport(error);
@@ -3405,11 +3265,9 @@ export class OpenClawExtensionImportService {
       };
       const { applyPackageMutation, onInstalled } = options ?? {};
       if (!applyPackageMutation) return await performInstall();
-      const installedPackages = installedPath
-        ? await this.readPackageOwnership(this.listInstalled()) : [];
-      const existingPackage = installedPackages.find(owner =>
-        owner.ownerId === installOwnerId && installedPath &&
-          sameInstallPath(owner.installPath, installedPath));
+      const [existingPackage] = installedPath && installOwnerId
+        ? await this.readPackageOwnership([{ id: installOwnerId, installPath: installedPath }])
+        : [];
       const nativePluginIds = [...new Set([
         ...artifactPluginIds,
         ...(installOwnerId ? [installOwnerId] : []),
@@ -3486,7 +3344,7 @@ export class OpenClawExtensionImportService {
       }
       if (temporaryDirectory && !installSourceInFlight) {
         try {
-          fs.rmSync(temporaryDirectory, {
+          await fs.promises.rm(temporaryDirectory, {
             recursive: true,
             force: true,
             maxRetries: process.platform === 'win32' ? 5 : 0,
@@ -3507,8 +3365,5 @@ export const __openClawExtensionImportTestUtils = {
   createInstallSuccessPattern,
   isDirectoryLockError,
   isGatewayUnavailableError,
-  isSupportedArchive,
-  resolveExtractedPluginDirectory,
   runCommand,
-  validateNativePluginDirectory,
 };

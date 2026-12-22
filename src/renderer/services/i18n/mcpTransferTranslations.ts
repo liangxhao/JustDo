@@ -5,7 +5,7 @@ export const mcpTransferTranslations = {
     mcpTransferImport: '导入',
     mcpTransferExport: '导出',
     mcpTransferChooseFile: '选择 JSON 文件',
-    mcpTransferFormats: 'Claude、Cursor、Cherry Studio 或 VS Code 配置',
+    mcpTransferFormats: 'mcpServers JSON 或 JSONC 配置',
     mcpTransferPaste: '或粘贴配置 JSON',
     mcpTransferPreview: '预览配置',
     mcpTransferImportPreview: '预览导入项',
@@ -58,7 +58,7 @@ export const mcpTransferTranslations = {
     mcpTransferDone: '完成',
     'mcpTransfer.error.invalid': '配置格式有误。请检查 JSON 的括号、引号和逗号。',
     'mcpTransfer.error.unsupported-format':
-      '未找到 MCP 配置。JSON 顶层需包含 mcpServers 或 servers。',
+      '请输入顶层仅含 mcpServers 对象的 MCP 配置。',
     'mcpTransfer.error.empty': '配置中没有可处理的连接。',
     'mcpTransfer.error.too-large': '配置超出大小或条目数量上限。请分批处理。',
     'mcpTransfer.error.read-failed': '无法读取文件。请选择可访问的 JSON 文件。',
@@ -89,7 +89,7 @@ export const mcpTransferTranslations = {
     mcpTransferImport: 'Import',
     mcpTransferExport: 'Export',
     mcpTransferChooseFile: 'Choose a JSON file',
-    mcpTransferFormats: 'Claude, Cursor, Cherry Studio, or VS Code configuration',
+    mcpTransferFormats: 'mcpServers JSON or JSONC configuration',
     mcpTransferPaste: 'Or paste configuration JSON',
     mcpTransferPreview: 'Preview configuration',
     mcpTransferImportPreview: 'Preview imports',
@@ -144,7 +144,7 @@ export const mcpTransferTranslations = {
     'mcpTransfer.error.invalid':
       'The configuration is invalid. Check the JSON brackets, quotes, and commas.',
     'mcpTransfer.error.unsupported-format':
-      'No MCP configuration found. The JSON must contain mcpServers or servers at the top level.',
+      'Enter an MCP configuration with a single top-level mcpServers object.',
     'mcpTransfer.error.empty': 'The configuration has no connections to process.',
     'mcpTransfer.error.too-large':
       'The configuration exceeds the size or entry limit. Process it in smaller batches.',

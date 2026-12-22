@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { PluginOperationStage } from '../../../shared/plugins/pluginOperation';
 import { t } from '../../core/i18n';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
+import type { CommandOptions } from './extensionCommand';
 import { OpenClawExtensionImportService } from './openclawExtensionImportService';
 
 function fixture() {
@@ -14,6 +15,8 @@ function fixture() {
     getStatus: vi.fn(() => ({ phase: 'running' })),
     getGatewayProcessId: vi.fn<() => number | null>(() => 123),
     getGatewayProcessGeneration: vi.fn(() => 1),
+    getGatewayConfigReloadGeneration: vi.fn(() => 4),
+    waitForGatewayConfigReload: vi.fn(),
     withStoppedGatewayForMutation: vi.fn(),
     restartGateway: vi.fn(),
   };
@@ -55,7 +58,12 @@ it.each([
   { name: 'a slot-owning extension', kind: 'memory' },
   { name: 'a package with another entry', multiple: true },
   { name: 'another affected runtime owner', affectsAnother: true },
-  { name: 'a user-installed extension', origin: 'global' },
+  { name: 'a user-installed extension without a matching local package', origin: 'global' },
+  { name: 'a global receipt that does not identify its matching local folder', origin: 'global', local: true },
+  { name: 'an enabled global package selected in a different folder', origin: 'global', local: true, selectEntry: true, skip: true },
+  { name: 'a selected global folder with its own MCP declaration', origin: 'global', local: true, selectEntry: true, mcpServers: {} },
+  { name: 'a selected global folder with an existing projection', origin: 'global', local: true, selectEntry: true, projected: true },
+  { name: 'a selected global folder on a superseded connection', origin: 'global', local: true, selectEntry: true, superseded: true },
   { name: 'an incomplete native receipt', incomplete: true },
 ])('skips managed data sync only with confirmed negative evidence ($name)', async scenario => {
   const f = fixture();
@@ -63,11 +71,12 @@ it.each([
   const enabled = scenario.enabled ?? true;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-toggle-'));
   try {
-    const directory = path.join(root, 'dist', 'extensions', id);
+    const directory = scenario.local
+      ? path.join(root, 'extensions', 'actual-package-folder') : path.join(root, 'dist', 'extensions', id);
     const configPath = path.join(root, 'openclaw.json');
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), JSON.stringify({
-      id, kind: scenario.kind, mcpServers: scenario.mcpServers,
+      id, configSchema: {}, kind: scenario.kind, mcpServers: scenario.mcpServers,
     }));
     fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
       openclaw: { extensions: scenario.multiple ? ['./index.js', './other.js'] : ['./index.js'] },
@@ -79,11 +88,17 @@ it.each([
       entries: [{ kind: 'config', owner: scenario.projected ? id : 'another-plugin',
         name: 'dataDirectory', dataId: 'same-data', hash: 'a'.repeat(64) }],
     }));
-    f.requestGateway.mockResolvedValueOnce({
-      ok: true, restartRequired: false,
-      plugin: { id, origin: scenario.origin ?? 'bundled' },
-      ...(scenario.incomplete ? {} : { runtime: { pluginIds: scenario.affectsAnother ? [id, 'other'] : [id] } }),
-    } as Awaited<ReturnType<typeof f.requestGateway>>);
+    f.requestGateway.mockImplementationOnce(async () => {
+      if (scenario.superseded) f.manager.getGatewayProcessGeneration.mockReturnValue(2);
+      return {
+        ok: true, restartRequired: false,
+        plugin: { id, origin: scenario.origin ?? 'bundled' },
+        ...(scenario.incomplete ? {} : { runtime: {
+          pluginIds: scenario.affectsAnother ? [id, 'other'] : [id],
+          ...(scenario.selectEntry ? { selectedEntries: { [id]: path.join(directory, 'index.js') } } : {}),
+        } }),
+      };
+    });
     const manager = { ...f.manager, getRuntimeRoot: () => root, getStateDir: () => root, getConfigPath: () => configPath };
     const service = new OpenClawExtensionImportService({
       ...f.deps, getOpenClawEngineManager: () => manager as unknown as OpenClawEngineManager,
@@ -97,6 +112,50 @@ it.each([
     expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { receipt: 'Disabled plugin "sample.plugin". Saved for the next Gateway start.', confirmed: true },
+  { receipt: 'Disabled plugin "sample.plugin".', confirmed: true, exitCode: 1 },
+  { receipt: 'Disabled plugin "other.plugin". Saved for the next Gateway start.', confirmed: false },
+  { receipt: 'Enabled plugin "sample.plugin". Saved for the next Gateway start.', confirmed: false },
+])('uses only the exact native CLI outcome: $receipt', async ({ receipt, confirmed, exitCode = 0 }) => {
+  const id = 'sample.plugin';
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-toggle-cli-'));
+  try {
+    const directory = path.join(state, 'extensions', id);
+    const configPath = path.join(state, 'openclaw.json');
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'openclaw.plugin.json'), JSON.stringify({ id }));
+    const writeEnabled = (enabled: boolean) => fs.writeFileSync(configPath,
+      JSON.stringify({ plugins: { entries: { [id]: { enabled } } } }));
+    writeEnabled(true);
+    const manager = {
+      getStatus: () => ({ phase: 'stopped' }),
+      getStateDir: () => state,
+      getBaseDir: () => state,
+      getConfigPath: () => configPath,
+      buildCliEnvironment: async () => ({
+        env: { JUSTDO_ELECTRON_PATH: process.execPath }, runtimeRoot: state, openclawEntry: 'openclaw.mjs',
+      }),
+    } as unknown as OpenClawEngineManager;
+    const runCommand = vi.fn(async (_executable: string, _args: string[], options: CommandOptions) => {
+      writeEnabled(false);
+      return { exitCode, stdout: receipt, stderr: exitCode ? 'Native finalization failed' : '',
+        ...(options.successPattern?.test(receipt) ? { nativeReceiptObserved: true as const } : {}) };
+    });
+    const progress = vi.fn();
+    const service = new OpenClawExtensionImportService({ getOpenClawEngineManager: () => manager, runCommand });
+
+    const result = await service.setEnabled(id, false, progress);
+    expect(result).toMatchObject(exitCode ? {
+      success: false, settingSaved: true, error: expect.stringContaining('Native finalization failed'),
+    } : { success: true });
+    expect(progress.mock.calls.flat().includes(PluginOperationStage.CONFIRMING)).toBe(exitCode === 0 && !confirmed);
+    expect(runCommand).toHaveBeenCalledOnce();
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
   }
 });
 it.each([
@@ -470,33 +529,35 @@ it('reports skill-update failure without restarting or replaying plugin enableme
   expect(f.runCommand).not.toHaveBeenCalled();
 });
 
-it('waits for the native applied revision after a skill write without repeating mutations', async () => {
-  vi.useFakeTimers();
-  try {
-    const f = fixture();
-    let reads = 0;
-    const request = f.requestGateway.getMockImplementation()!;
-    f.requestGateway.mockImplementation(async (method, params) => {
-      const result = await request(method, params);
-      if (method === 'config.get' && ++reads === 1)
-        return { ...result, configRevisionHash: 'new', appliedConfigHash: 'old' };
-      return result;
-    });
-    const operation = new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true);
-    await vi.runAllTimersAsync();
-    expect(await operation).toMatchObject({ success: true });
-    expect(reads).toBe(2);
-    expect(
-      f.requestGateway.mock.calls.filter(([method]) => method === 'plugins.setEnabled'),
-    ).toHaveLength(1);
-    expect(
-      f.requestGateway.mock.calls.filter(([method]) => method === 'skills.update'),
-    ).toHaveLength(1);
-    expect(f.runCommand).not.toHaveBeenCalled();
-    expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+it('uses the native reload event to verify the skill update without polling or repeating writes', async () => {
+  const f = fixture();
+  const reload = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  let reads = 0;
+  const request = f.requestGateway.getMockImplementation()!;
+  f.requestGateway.mockImplementation(async (method, params) => {
+    const result = await request(method, params);
+    if (method === 'config.get' && ++reads === 1)
+      return { ...result, configRevisionHash: 'new', appliedConfigHash: 'old' };
+    return result;
+  });
+  f.manager.waitForGatewayConfigReload.mockImplementation(async () => {
+    waiting.resolve();
+    await reload.promise;
+    return true;
+  });
+  const operation = new OpenClawExtensionImportService(f.deps).setEnabled('agent-team', true);
+  await waiting.promise;
+  expect(reads).toBe(1);
+  reload.resolve();
+
+  await expect(operation).resolves.toMatchObject({ success: true });
+  expect(f.manager.waitForGatewayConfigReload).toHaveBeenCalledExactlyOnceWith(4, 9_000);
+  expect(f.requestGateway.mock.calls.map(([method]) => method)).toEqual([
+    'plugins.setEnabled', 'skills.update', 'config.get', 'config.get',
+  ]);
+  expect(f.runCommand).not.toHaveBeenCalled();
+  expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
 });
 
 

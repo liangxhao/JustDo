@@ -179,7 +179,7 @@ describe('openclawLocalExtensions', () => {
     },
   );
 
-  it('discovers compatible bundle manifests using OpenClaw id normalization', () => {
+  it('does not register a directory containing only a foreign plugin manifest', () => {
     const extensionsDir = path.join(resourcesDir, 'bundle-extensions');
     const extensionDir = path.join(extensionsDir, 'different-directory-name');
     fs.mkdirSync(path.join(extensionDir, '.claude-plugin'), { recursive: true });
@@ -189,19 +189,19 @@ describe('openclawLocalExtensions', () => {
     );
 
     expect(inspectOpenClawExtensionDirectory(extensionsDir)).toEqual({
-      complete: true,
-      ids: ['internal-research-tools'],
+      complete: false,
+      ids: [],
     });
   });
 
-  it('discovers manifestless Claude-compatible bundles', () => {
+  it('keeps manifestless directories unresolved instead of inventing extension IDs', () => {
     const extensionsDir = path.join(resourcesDir, 'bundle-extensions');
     const extensionDir = path.join(extensionsDir, 'Company Skills');
     fs.mkdirSync(path.join(extensionDir, 'skills'), { recursive: true });
 
     expect(inspectOpenClawExtensionDirectory(extensionsDir)).toEqual({
-      complete: true,
-      ids: ['company-skills'],
+      complete: false,
+      ids: [],
     });
   });
 

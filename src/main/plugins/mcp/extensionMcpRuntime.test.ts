@@ -9,11 +9,11 @@ import { expect, test, vi } from 'vitest';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { EXTENSION_MCP_SCRIPT, runExtensionMcpOperation } from './extensionMcpRuntime';
 
-function writeRuntimeConfigSdk(dist: string): void {
+function writeRuntimeConfigSdk(dist: string, config: unknown = {}): void {
   const sdk = path.join(dist, 'plugin-sdk');
   fs.mkdirSync(sdk, { recursive: true });
   fs.writeFileSync(path.join(sdk, 'runtime-config-snapshot.js'),
-    'export const captureRuntimeConfigAsyncReader = () => async () => ({});');
+    `export const captureRuntimeConfigAsyncReader = () => async () => (${JSON.stringify(config)});`);
 }
 
 test('passes a server identity as data and projects only the native result', async () => {
@@ -97,9 +97,9 @@ test.each([
     writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
     const declaration = { command: 'node', env: { PLUGIN_DATA: '${PLUGIN_DATA}' } };
     const nativePlugins = managed ? [
-      { id: 'selected', mcpServers: { shared: declaration, disabled: declaration } },
-      { id: 'unselected', mcpServers: { shared: declaration, inactive: declaration } },
-    ] : [{ id: 'ordinary', mcpServers: { plain: { command: 'node' } } }];
+      { id: 'selected', format: 'openclaw', mcpServers: { shared: declaration, disabled: declaration } },
+      { id: 'unselected', format: 'openclaw', mcpServers: { shared: declaration, inactive: declaration } },
+    ] : [{ id: 'ordinary', format: 'openclaw', mcpServers: { plain: { command: 'node' } } }];
     writeModule('manifest-registry-test', `export const loadPluginManifestRegistryCore = () => ({ plugins: ${JSON.stringify(nativePlugins)} });`);
     if (managed) writeModule('bundle-mcp-test', `export function loadEnabledBundleMcpConfig({ manifestRegistry }) {
       if (manifestRegistry.plugins.length !== 2) throw new Error('Expected the full registry');
@@ -118,6 +118,64 @@ test.each([
       ] : [],
       coldStorageDefaultSource,
     })}`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('lists only OpenClaw extension MCP servers while preserving native shared-name ownership', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-mcp-native-only-'));
+  try {
+    const dist = path.join(root, 'dist');
+    const server = { command: 'node' };
+    const authoredConfig = { mcp: { servers: { dormant: server } } };
+    writeRuntimeConfigSdk(dist, authoredConfig);
+    const plugins = [
+      { id: 'native', format: 'openclaw', mcpServers: { nativeOnly: server, shared: server, dormant: server } },
+      { id: 'foreign', format: 'bundle', mcpServers: { foreignOnly: server, shared: server, dormant: server } },
+    ];
+    const writeModule = (name: string, source: string) => fs.writeFileSync(path.join(dist, `${name}.mjs`), source);
+    writeModule('control-plane-workspace-test', 'export const resolvePluginControlPlaneWorkspace = () => ({});');
+    writeModule('manifest-registry-test', `export const loadPluginManifestRegistryCore = () => ({ plugins: ${JSON.stringify(plugins)} });`);
+    writeModule('bundle-mcp-test', `
+      export const loadPluginDeclaredMcpServers = plugin => plugin.mcpServers;
+      export function loadEnabledBundleMcpConfig({ manifestRegistry }) {
+        if (manifestRegistry.plugins.length !== 2) throw new Error('Expected the full registry');
+        return {
+          pluginIdsByServer: { nativeOnly: 'native', shared: 'foreign', foreignOnly: 'foreign' },
+          config: { mcpServers: { nativeOnly: { command: 'node' }, shared: { command: 'node' }, foreignOnly: { command: 'node' } } },
+        };
+      }
+    `);
+    writeModule('bundle-mcp-config-test', `
+      export const mergeConfiguredBundleMcpServers = (active, { cfg }) => ({
+        config: { mcpServers: { ...active.config.mcpServers, ...cfg.mcp.servers } },
+      });
+    `);
+    writeModule('mcp-transport-config-test', 'export const resolveMcpTransportConfig = () => ({ kind: "stdio" });');
+    const run = (mode: string, id = '') => execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', EXTENSION_MCP_SCRIPT],
+      {
+        cwd: root, env: { ...process.env, JUSTDO_EXTENSION_MCP_MODE: mode, JUSTDO_EXTENSION_MCP_ID: id },
+        encoding: 'utf8', stdio: 'pipe', windowsHide: true,
+      },
+    );
+    const result = (mode: string) => JSON.parse(run(mode).slice('JUSTDO_EXTENSION_MCP='.length));
+
+    expect(result('list')).toEqual([
+      {
+        plugin: { id: 'native', format: 'openclaw' },
+        mcpServers: [
+          expect.objectContaining({ name: 'nativeOnly', enabled: true, toggleable: true }),
+          expect.objectContaining({ name: 'shared', enabled: false, toggleable: false }),
+          expect.objectContaining({ name: 'dormant', enabled: false, configurable: false }),
+        ],
+      },
+    ]);
+    expect(result('override-names')).toEqual(['nativeOnly', 'shared', 'dormant', 'foreignOnly']);
+    expect(() => run('settings', 'extension:foreign:foreignOnly')).toThrow('Extension MCP server is unavailable');
+    expect(() => run('settings', 'extension:native:dormant')).toThrow('Extension MCP server is unavailable');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -14,8 +14,6 @@ type PluginInspectEntry = {
     id?: unknown;
     name?: unknown;
     description?: unknown;
-    enabled?: unknown;
-    status?: unknown;
     format?: unknown;
     origin?: unknown;
   };
@@ -34,7 +32,7 @@ export const parseExtensionMcpInventory = (value: unknown): ExtensionProvidedMcp
     const plugin = entry.plugin;
     if (
       !plugin ||
-      (plugin.format !== 'bundle' && plugin.format !== 'openclaw') ||
+      plugin.format !== 'openclaw' ||
       typeof plugin.id !== 'string' ||
       !plugin.id.trim() ||
       !Array.isArray(entry.mcpServers)
@@ -49,7 +47,8 @@ export const parseExtensionMcpInventory = (value: unknown): ExtensionProvidedMcp
       typeof plugin.description === 'string' ? plugin.description.trim() : '';
 
     return entry.mcpServers.flatMap(rawServer => {
-      if (!isRecord(rawServer) || typeof rawServer.name !== 'string' || !rawServer.name.trim()) {
+      if (!isRecord(rawServer) || typeof rawServer.name !== 'string' || !rawServer.name.trim() ||
+          typeof rawServer.enabled !== 'boolean') {
         return [];
       }
       const name = rawServer.name.trim();
@@ -60,10 +59,7 @@ export const parseExtensionMcpInventory = (value: unknown): ExtensionProvidedMcp
           providerId,
           providerName,
           providerDescription,
-          enabled:
-            typeof rawServer.enabled === 'boolean'
-              ? rawServer.enabled
-              : plugin.enabled === true && plugin.status !== 'error',
+          enabled: rawServer.enabled,
           // Native inspection supports both stdio and HTTP; only this flag means unsupported.
           supported: rawServer.unsupported !== true,
           ...(typeof rawServer.toggleable === 'boolean'
@@ -96,20 +92,12 @@ export const parseExtensionMcpInventory = (value: unknown): ExtensionProvidedMcp
   });
 };
 
-const readExtensionMcpInventory = async (
-  manager: OpenClawEngineManager,
-  mode: 'list' | 'config-sync-list',
-  commandRunner?: ExtensionMcpCommandRunner,
-): Promise<ExtensionProvidedMcpServer[]> => {
-  return parseExtensionMcpInventory(
-    await runExtensionMcpOperation(manager, mode, '', '', commandRunner),
-  );
-};
-
-export const discoverExtensionMcpServers = (
+export const discoverExtensionMcpServers = async (
   manager: OpenClawEngineManager,
   commandRunner?: ExtensionMcpCommandRunner,
-): Promise<ExtensionProvidedMcpServer[]> => readExtensionMcpInventory(manager, 'list', commandRunner);
+): Promise<ExtensionProvidedMcpServer[]> => parseExtensionMcpInventory(
+  await runExtensionMcpOperation(manager, 'list', '', '', commandRunner),
+);
 
 /** Native metadata supplies selected identities and normalized launch paths, without loading extension code. */
 export type NativeConfigSourceRevision = {
@@ -199,15 +187,15 @@ export const readNativeDisabledMcpServerNames = (configPath: string): ReadonlySe
 export const discoverExtensionMcpOverrideNames = async (
   manager: OpenClawEngineManager,
   userNames: ReadonlySet<string>,
-  discover: typeof discoverExtensionMcpServers = discoverExtensionMcpServers,
+  discover = (manager: OpenClawEngineManager) => runExtensionMcpOperation<string[]>(manager, 'override-names'),
 ): Promise<ReadonlySet<string>> => {
   const names = readNativeMcpServerNames(manager.getConfigPath());
   if (![...names].some(name => !userNames.has(name))) return new Set();
-  return new Set((await discover(manager)).map(server => server.name));
+  return new Set(await discover(manager));
 };
 
 export const discoverExtensionMcpOverrideNamesForConfigSync = (
   manager: OpenClawEngineManager,
   userNames: ReadonlySet<string>,
 ): Promise<ReadonlySet<string>> => discoverExtensionMcpOverrideNames(manager, userNames,
-  manager => readExtensionMcpInventory(manager, 'config-sync-list'));
+  manager => runExtensionMcpOperation<string[]>(manager, 'config-sync-names'));

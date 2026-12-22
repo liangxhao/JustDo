@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 
 import { assertPluginDataId, resolvePluginDataDirectory } from '../../../../plugins/sdk/app-plugin-sdk/data';
-import { preparePluginDataDirectory, preparePluginDataRemoval, removePluginData } from '../data/pluginDataService';
+import { preparePluginDataDirectory, removePluginData } from '../data/pluginDataService';
 import { AppApprovalStore } from './approvalStore';
 import { appPluginStoragePaths } from './storage';
 
@@ -30,7 +30,7 @@ it('shares one root while uninstall cleanup remains limited to plugin-owned data
     expect(() => assertPluginDataId(path.basename(paths.host))).toThrow();
     await writeFile(path.join(data, 'model'), 'private model');
 
-    await removePluginData(await preparePluginDataRemoval(state, ['sample']));
+    await removePluginData(state, ['sample']);
 
     expect(existsSync(data)).toBe(false);
     expect(await approvals.read()).toEqual({ sample: hash });

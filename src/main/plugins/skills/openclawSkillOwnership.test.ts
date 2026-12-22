@@ -82,17 +82,16 @@ test('keeps a skill from a user extension in the user-owned group', () => {
   });
 });
 
-test('resolves the source of a workspace skill published from a bundle extension', () => {
+test('resolves a workspace skill owner from its OpenClaw extension manifest', () => {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-source-'));
   temporaryDirectories.push(fixtureRoot);
   const stateDir = path.join(fixtureRoot, 'state');
   const pluginRoot = path.join(fixtureRoot, 'project', '.openclaw', 'extensions', 'bundle');
   const skillDir = path.join(pluginRoot, 'skills', 'example');
   fs.mkdirSync(skillDir, { recursive: true });
-  fs.mkdirSync(path.join(pluginRoot, '.claude-plugin'));
-  fs.writeFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), '{"name":"Bundle Tools"}');
+  fs.writeFileSync(path.join(pluginRoot, 'openclaw.plugin.json'), '{"id":"workspace-tools"}');
   const publishedSkillDir = path.join(stateDir, 'plugin-skills', 'example');
   fs.mkdirSync(path.dirname(publishedSkillDir), { recursive: true });
   fs.symlinkSync(skillDir, publishedSkillDir, 'junction');
-  expect(resolveSkillOwnership(createPluginSkill(publishedSkillDir)).extensionId).toBe('bundle-tools');
+  expect(resolveSkillOwnership(createPluginSkill(publishedSkillDir)).extensionId).toBe('workspace-tools');
 });

@@ -12,7 +12,6 @@ import {
   MCP_TRANSFER_MAX_ROWS,
   type McpExportPreview,
   type McpExportSaveReceipt,
-  type McpImportFormat,
   type McpImportPreview,
   type McpTransferResult,
 } from '../../../shared/plugins/mcpTransfer';
@@ -41,7 +40,6 @@ type Preview<T> = {
 };
 
 type ImportPreview = {
-  format: McpImportFormat;
   sourceLabel?: string;
   rows: ParsedMcpImportRow[];
 };
@@ -126,7 +124,6 @@ export class McpTransferService {
   ): McpImportPreview {
     return {
       token: preview.token,
-      format: preview.value.format,
       sourceLabel: preview.value.sourceLabel,
       rows: preview.value.rows.map(row => ({
         ...row.preview,

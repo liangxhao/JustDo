@@ -43,7 +43,6 @@ test('previews pasted connections, requires transport and rename choices, and im
     success: true,
     value: {
       token: 'preview-token',
-      format: 'mcpServers',
       rows: [
         { index: 0, name: 'search', transportType: 'http', conflict: true },
         { index: 1, name: 'endpoint', connectionSummary: 'https://tools.example/mcp' },
@@ -100,7 +99,7 @@ test('keeps user selection when a name conflict is refreshed at commit', async (
   ];
   bridge.previewImport.mockResolvedValue({
     success: true,
-    value: { token: 'initial', format: 'servers', rows },
+    value: { token: 'initial', rows },
   });
   onImport
     .mockResolvedValueOnce({
@@ -109,7 +108,6 @@ test('keeps user selection when a name conflict is refreshed at commit', async (
       conflictingIndices: [0],
       preview: {
         token: 'updated',
-        format: 'servers',
         rows: [{ ...rows[0], conflict: true }, ...rows.slice(1)],
       },
     })
@@ -150,7 +148,6 @@ test('reports an interrupted connection and refreshes the export list without re
     success: true,
     value: {
       token: 'preview',
-      format: 'mcpServers',
       rows: [{ index: 0, name: 'local', transportType: 'stdio' }],
     },
   });

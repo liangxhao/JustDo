@@ -392,6 +392,25 @@ test('native-only changes finish while an unrelated companion handshake is still
   }
 });
 
+test('a native-only removal does not rescan App inventory after the native receipt', async () => {
+  const f = await fixture();
+  const installPath = path.join(f.root, 'native-package');
+  f.setCandidates([{
+    root: path.join(installPath, 'app'), nativeRoot: installPath,
+    nativePluginId: 'native-package', nativeOnly: true, trusted: false,
+  }]);
+  const receipt = { success: true };
+  const result = await f.manager.withExtensionPackageMutation(apply => apply({
+    nativePluginIds: ['native-package'], installPath,
+  }, async () => {
+    f.failCatalog(true);
+    return receipt;
+  }));
+
+  expect(result).toBe(receipt);
+  expect(f.counts()).toEqual({ stops: 0, resumes: 0 });
+});
+
 test('a disconnected but still owned Gateway is left for hot admission to reject before send', async () => {
   const f = await fixture();
   f.disconnect();
@@ -488,16 +507,6 @@ test('a selected cleanup-only App owner participates without forcing a Native re
 
   expect(mode).toBe(ExtensionPackageLifecycleMode.HOT);
   expect(f.counts()).toEqual({ stops: 0, resumes: 0 });
-});
-
-test('an ordinary plugin data removal requires the stopped package lifecycle', async () => {
-  const f = await fixture();
-  const mode = await f.manager.withExtensionPackageMutation(apply => apply({
-    nativePluginIds: ['ordinary-package'], requireStopped: true,
-  }, async mode => mode));
-
-  expect(mode).toBe(ExtensionPackageLifecycleMode.STOPPED);
-  expect(f.counts()).toEqual({ stops: 1, resumes: 1 });
 });
 
 test.each(['unapproved', 'bundled', 'retained'] as const)(
@@ -957,6 +966,20 @@ test('retains a package reconciliation error when engine recovery is also pendin
   expect(f.counts()).toEqual({ stops: 1, resumes: 1 });
   expect(f.manager.snapshot()[0].state).toBe('cleanup');
   expect(f.manager.snapshot()[0].presentationEntry).toBeUndefined();
+});
+
+test('retains the native error when stopped App inventory reconciliation also fails', async () => {
+  const f = await fixture();
+  const nativeError = new Error('Native package operation failed');
+  const result = f.manager.mutatePackage(async () => {
+    f.failCatalog(true);
+    throw nativeError;
+  });
+
+  await expect(result).rejects.toMatchObject({
+    message: 'Native package operation failed\ntemporary catalog failure',
+    errors: [nativeError, expect.objectContaining({ message: 'temporary catalog failure' })],
+  });
 });
 
 test('checks Native quiescence before stopping Gateway to repair package admission', async () => {

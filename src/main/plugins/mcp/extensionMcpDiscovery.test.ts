@@ -39,7 +39,7 @@ it('does not prepare or inspect the native runtime when there are no extension o
       configPath,
       JSON.stringify({ mcp: { servers: { user: { command: 'node' } } } }),
     );
-    discover.mockResolvedValue([{ name: 'plugin-server' }]);
+    discover.mockResolvedValue(['plugin-server']);
     expect(await discoverExtensionMcpOverrideNames(manager, new Set(), discover)).toEqual(
       new Set(['plugin-server']),
     );
@@ -55,103 +55,46 @@ it('does not prepare or inspect the native runtime when there are no extension o
 });
 
 describe('parseExtensionMcpInventory', () => {
-  it('returns MCP servers from enabled bundle extensions', () => {
+  it('does not project MCP servers from foreign plugin formats', () => {
     expect(
       parseExtensionMcpInventory([
         {
           plugin: {
             id: 'calendar-bundle',
-            name: 'Calendar Bundle',
-            description: 'Calendar integration',
-            enabled: true,
-            status: 'loaded',
             format: 'bundle',
-            origin: 'bundled',
           },
-          mcpServers: [
-            { name: 'calendar', hasStdioTransport: true },
-            { name: 'remote-calendar', hasStdioTransport: false },
-          ],
+          mcpServers: [{ name: 'calendar', enabled: true }],
         },
       ]),
-    ).toEqual([
+    ).toEqual([]);
+  });
+
+  it('projects native transport support and effective enablement', () => {
+    expect(parseExtensionMcpInventory([
       {
-        id: 'extension:calendar-bundle:calendar',
-        name: 'calendar',
-        providerId: 'calendar-bundle',
-        providerName: 'Calendar Bundle',
-        providerDescription: 'Calendar integration',
-        enabled: true,
-        supported: true,
-        scope: 'system',
+        plugin: { id: 'transport-demo', format: 'openclaw', origin: 'global' },
+        mcpServers: [
+          { name: 'stdio', enabled: true, unsupported: false },
+          { name: 'http', enabled: false, unsupported: false },
+          { name: 'invalid', enabled: false, unsupported: true },
+        ],
       },
-      {
-        id: 'extension:calendar-bundle:remote-calendar',
-        name: 'remote-calendar',
-        providerId: 'calendar-bundle',
-        providerName: 'Calendar Bundle',
-        providerDescription: 'Calendar integration',
-        enabled: true,
-        supported: true,
-        scope: 'system',
-      },
+    ])).toMatchObject([
+      { name: 'stdio', enabled: true, supported: true },
+      { name: 'http', enabled: false, supported: true },
+      { name: 'invalid', enabled: false, supported: false },
     ]);
   });
 
-  it.each(['bundle', 'openclaw'])(
-    'uses native transport support flags for %s extension MCP servers',
-    format => {
-      expect(
-        parseExtensionMcpInventory([
-          {
-            plugin: { id: 'transport-demo', format, origin: 'global', enabled: true },
-            mcpServers: [
-              { name: 'stdio', hasStdioTransport: true },
-              { name: 'http', hasStdioTransport: false },
-              { name: 'invalid', hasStdioTransport: false, unsupported: true },
-            ],
-          },
-        ]).map(({ name, supported }) => ({ name, supported })),
-      ).toEqual([
-        { name: 'stdio', supported: true },
-        { name: 'http', supported: true },
-        { name: 'invalid', supported: false },
-      ]);
-    },
-  );
-
-  it('keeps MCP servers from disabled or failed bundles as inactive', () => {
-    const makeEntry = (overrides: Record<string, unknown>) => ({
-      plugin: {
-        id: 'ignored',
-        enabled: true,
-        status: 'loaded',
-        format: 'bundle',
-        ...overrides,
-      },
-      mcpServers: [{ name: 'server', hasStdioTransport: true }],
-    });
-
-    expect(parseExtensionMcpInventory([makeEntry({ enabled: false })])).toMatchObject([
-      { name: 'server', enabled: false },
-    ]);
-    expect(parseExtensionMcpInventory([makeEntry({ status: 'error' })])).toMatchObject([
-      { name: 'server', enabled: false },
-    ]);
-    expect(parseExtensionMcpInventory([makeEntry({ format: 'unknown' })])).toEqual([]);
-  });
-
-  it('returns native extension MCP servers with parent-owned enablement', () => {
+  it('returns exported native extension MCP metadata with its origin', () => {
     const makeEntry = (enabled: boolean) => ({
       plugin: {
         id: 'plugin-smoke-demo',
         name: 'Plugin Smoke Demo',
         format: 'openclaw',
         origin: 'global',
-        enabled,
-        status: enabled ? 'loaded' : 'disabled',
       },
-      mcpServers: [{ name: 'plugin-smoke-demo', hasStdioTransport: true }],
+      mcpServers: [{ name: 'plugin-smoke-demo', enabled, unsupported: false }],
     });
 
     expect(parseExtensionMcpInventory([makeEntry(true)])).toEqual([
@@ -169,12 +112,12 @@ describe('parseExtensionMcpInventory', () => {
     expect(parseExtensionMcpInventory([makeEntry(false)])).toMatchObject([{ enabled: false }]);
   });
 
-  it('keeps user bundle MCP servers out of the system scope', () => {
+  it('keeps workspace extension MCP servers out of the system scope', () => {
     expect(
       parseExtensionMcpInventory([
         {
-          plugin: { id: 'user-bundle', format: 'bundle', origin: 'workspace', enabled: true },
-          mcpServers: [{ name: 'echo', hasStdioTransport: true }],
+          plugin: { id: 'workspace-plugin', format: 'openclaw', origin: 'workspace' },
+          mcpServers: [{ name: 'echo', enabled: true }],
         },
       ]),
     ).toMatchObject([{ scope: 'personal', enabled: true }]);

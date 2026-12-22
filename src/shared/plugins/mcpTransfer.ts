@@ -43,7 +43,6 @@ export type McpImportRowIssue =
   | 'unsupported-fields';
 
 export type McpExportRowIssue = 'unsupported-fields' | 'invalid-config' | 'sensitive-connection';
-export type McpImportFormat = 'mcpServers' | 'servers';
 export type McpImportSource = { kind: 'file' } | { kind: 'text'; text: string };
 
 export interface McpImportPreviewRow {
@@ -61,7 +60,6 @@ export interface McpImportPreviewRow {
 export interface McpImportPreview {
   token: string;
   sourceLabel?: string;
-  format: McpImportFormat;
   rows: McpImportPreviewRow[];
 }
 

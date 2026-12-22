@@ -94,28 +94,28 @@ test('native extension MCP inventory, targeted connection, resources, and parent
       { name: 'native-untested', owner: 'native-fixture' },
     ]);
     const inventory = await runExtensionMcpOperation(manager, 'list');
-    assert.deepEqual(inventory.filter(entry => ['bundle-fixture', 'native-fixture'].includes(entry.plugin.id))
-      .map(entry => entry.plugin.id).sort(), ['bundle-fixture', 'native-fixture']);
-    assert.ok(inventory.filter(entry => !['bundle-fixture', 'native-fixture'].includes(entry.plugin.id))
+    assert.ok(inventory.every(entry => entry.plugin.format === 'openclaw' && entry.plugin.id !== 'bundle-fixture'));
+    assert.ok(inventory.filter(entry => entry.plugin.id !== 'native-fixture')
       .every(entry => entry.mcpServers.every(server => server.enabled === false)),
     'Other bundled metadata does not enable MCP outside the fixture allowlist');
-    for (const format of ['native', 'bundle']) {
-      const entry = inventory.find(entry => entry.plugin.id === `${format}-fixture`);
-      assert.equal(entry.mcpServers.find(server => server.name === `${format}-echo`).enabled, true);
-      assert.equal(entry.mcpServers.find(server => server.name === `${format}-echo`).toggleable, true);
-      assert.equal(entry.mcpServers.find(server => server.name === `${format}-echo`).configurable, true);
-      const id = `extension:${format}-fixture:${format}-echo`;
-      const definition = await runExtensionMcpOperation(manager, 'settings', id);
+    const nativeServerId = 'extension:native-fixture:native-echo';
+    const activeMetadata = inventory.find(entry => entry.plugin.id === 'native-fixture')
+      .mcpServers.find(server => server.name === 'native-echo');
+    assert.equal(activeMetadata.enabled, true);
+    assert.equal(activeMetadata.toggleable, true);
+    assert.equal(activeMetadata.configurable, true);
+    {
+      const definition = await runExtensionMcpOperation(manager, 'settings', nativeServerId);
       assert.equal(definition.command, process.execPath);
       assert.ok(path.isAbsolute(definition.args[0]));
       assert.equal(definition.env.MCP_TOKEN, '__OPENCLAW_REDACTED__');
       assert.ok(!JSON.stringify(definition).includes('private-fixture-token'));
-      const result = await runExtensionMcpOperation(manager, 'probe', id);
+      const result = await runExtensionMcpOperation(manager, 'probe', nativeServerId);
       assert.equal(result.available, true, JSON.stringify(result));
       assert.deepEqual(result.tools.map(tool => tool.name), ['echo']);
       assert.deepEqual(result.resources.map(resource => resource.uri), ['fixture://data']);
       assert.deepEqual(result.prompts.map(prompt => prompt.name), ['fixture-prompt']);
-      const content = await runExtensionMcpOperation(manager, 'read', id, 'fixture://data');
+      const content = await runExtensionMcpOperation(manager, 'read', nativeServerId, 'fixture://data');
       assert.equal(content.contents[0].text, 'native resource content');
     }
     config.mcp.servers['native-echo'] = { enabled: false };
@@ -126,22 +126,19 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     assert.equal(disabledMetadata.toggleable, true);
     assert.equal(disabledMetadata.transportType, 'stdio');
     assert.equal(disabledMetadata.requestTimeoutMs, 60000);
-    for (const format of ['native', 'bundle']) {
-      config.mcp.servers[`${format}-echo`] = { enabled: false };
-      writeFileSync(configPath, JSON.stringify(config));
+    {
       const before = readFileSync(configPath, 'utf8');
-      const id = `extension:${format}-fixture:${format}-echo`;
-      const definition = await runExtensionMcpOperation(manager, 'settings', id);
+      const definition = await runExtensionMcpOperation(manager, 'settings', nativeServerId);
       assert.equal(definition.command, process.execPath);
       assert.ok(definition.args.length > 0);
-      const probe = await runExtensionMcpOperation(manager, 'probe', id);
+      const probe = await runExtensionMcpOperation(manager, 'probe', nativeServerId);
       assert.equal(probe.available, true, JSON.stringify(probe));
       assert.deepEqual(probe.tools.map(tool => tool.name), ['echo']);
-      const content = await runExtensionMcpOperation(manager, 'read', id, 'fixture://data');
+      const content = await runExtensionMcpOperation(manager, 'read', nativeServerId, 'fixture://data');
       assert.equal(content.contents[0].text, 'native resource content');
       assert.equal(readFileSync(configPath, 'utf8'), before);
       const after = await runExtensionMcpOperation(manager, 'list');
-      assert.equal(after.find(entry => entry.plugin.id === `${format}-fixture`).mcpServers.find(server => server.name === `${format}-echo`).enabled, false);
+      assert.equal(after.find(entry => entry.plugin.id === 'native-fixture').mcpServers.find(server => server.name === 'native-echo').enabled, false);
     }
 
     const nativeDir = path.join(stateDir, 'native-fixture');
@@ -189,7 +186,7 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     assert.equal(disabled.find(entry => entry.plugin.id === 'native-fixture').mcpServers[0].enabled, false);
     assert.equal(disabled.find(entry => entry.plugin.id === 'native-fixture').mcpServers[0].configurable, true);
     await assert.rejects(runExtensionMcpOperation(manager, 'probe', 'extension:native-fixture:native-echo'));
-    await assert.rejects(runExtensionMcpOperation(manager, 'probe', 'extension:wrong-owner:bundle-echo'));
+    await assert.rejects(runExtensionMcpOperation(manager, 'probe', 'extension:bundle-fixture:bundle-echo'));
 
     const manifestPath = path.join(nativeDir, 'openclaw.plugin.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -202,15 +199,14 @@ test('native extension MCP inventory, targeted connection, resources, and parent
     config.skills = { workshop: { autonomous: { mode: 'off' } } };
     config.plugins.entries['native-fixture'].enabled = true;
     config.mcp.servers['native-echo'] = { enabled: false };
+    config.mcp.servers['bundle-echo'] = { enabled: false };
     const priorConfig = JSON.stringify(config);
     writeFileSync(configPath, priorConfig);
 
     await assert.rejects(runExtensionMcpOperation(manager, 'list'), /Native extension MCP operation failed/);
-    const preSyncInventory = await runExtensionMcpOperation(manager, 'config-sync-list');
-    const extensionServers = preSyncInventory.find(entry => entry.plugin.id === 'native-fixture').mcpServers;
-    assert.equal(extensionServers.find(server => server.name === 'native-echo').enabled, false);
     const ownedNames = await discoverExtensionMcpOverrideNamesForConfigSync(manager, new Set());
     assert.ok(ownedNames.has('native-echo'));
+    assert.ok(ownedNames.has('bundle-echo'));
     const { bindings } = await discoverNativeMcpDataBindings(manager, 'config-sync');
     const managedBinding = bindings.find(entry => entry.pluginId === 'native-fixture');
     assert.deepEqual(Object.keys(managedBinding.servers), ['managed-data']);

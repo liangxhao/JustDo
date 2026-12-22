@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,7 +10,6 @@ import { PLUGIN_DATA_OWNER_FILE,resolvePluginDataDirectory } from '../../../../p
 import {
   inspectPluginData,
   preparePluginDataDirectory,
-  preparePluginDataRemoval,
   removePluginData,
 } from './pluginDataService';
 
@@ -81,7 +80,7 @@ describe('managed private plugin data', () => {
       bytes: Buffer.byteLength(owner) + Buffer.byteLength('unsettled-run'), canDelete: false, retained: true });
     await preparePluginDataDirectory(state, 'sample', declaration);
     expect(await readFile(path.join(directory, PLUGIN_DATA_OWNER_FILE), 'utf8')).toBe(owner);
-    await expect(preparePluginDataRemoval(state, ['sample'])).rejects.toThrow('must be retained');
+    await expect(removePluginData(state, ['sample'])).rejects.toThrow('must be retained');
     expect(await readFile(path.join(directory, 'receipt'), 'utf8')).toBe('unsettled-run');
   });
 
@@ -102,30 +101,18 @@ describe('managed private plugin data', () => {
     const info = await inspectPluginData(state, ['sample', 'child']);
     expect(info).toMatchObject({ exists: true, canDelete: false, retained: true });
     expect(info.bytes).toBeGreaterThan(0);
-    await expect(preparePluginDataRemoval(state, ['sample', 'child'])).rejects.toThrow('must be retained');
+    await expect(removePluginData(state, ['sample', 'child'])).rejects.toThrow('must be retained');
     expect(existsSync(path.join(managed('sample'), PLUGIN_DATA_OWNER_FILE))).toBe(true);
     expect(existsSync(path.join(managed('child'), PLUGIN_DATA_OWNER_FILE))).toBe(true);
-  });
-
-  it('rechecks a strengthened retention policy before deleting any owner in a captured package', async () => {
-    await preparePluginDataDirectory(state, 'sample', declaration);
-    await preparePluginDataDirectory(state, 'child', declaration);
-    const snapshot = await preparePluginDataRemoval(state, ['sample', 'child']);
-    await preparePluginDataDirectory(state, 'child', retainedDeclaration);
-    await expect(removePluginData(snapshot)).rejects.toThrow('must be retained');
-    expect(existsSync(path.join(managed('sample'), PLUGIN_DATA_OWNER_FILE))).toBe(true);
-    expect(JSON.parse(await readFile(path.join(managed('child'), PLUGIN_DATA_OWNER_FILE), 'utf8')).retention)
-      .toBe('retain');
   });
 
   it('fails closed for a malformed retained marker without deleting another selected owner', async () => {
     await preparePluginDataDirectory(state, 'sample', declaration);
     await preparePluginDataDirectory(state, 'child', declaration);
-    const snapshot = await preparePluginDataRemoval(state, ['sample', 'child']);
     const marker = path.join(managed('child'), PLUGIN_DATA_OWNER_FILE);
     const original = JSON.parse(await readFile(marker, 'utf8'));
     await writeFile(marker, JSON.stringify({ ...original, retention: 'unknown' }));
-    await expect(removePluginData(snapshot)).rejects.toThrow('Invalid plugin data owner');
+    await expect(removePluginData(state, ['sample', 'child'])).rejects.toThrow('Invalid plugin data owner');
     expect(existsSync(path.join(managed('sample'), PLUGIN_DATA_OWNER_FILE))).toBe(true);
     expect(existsSync(marker)).toBe(true);
   });
@@ -170,7 +157,7 @@ describe('managed private plugin data', () => {
     await mkdir(managed(), { recursive: true });
     await writeFile(path.join(managed(), 'model'), 'keep');
     expect(await inspectPluginData(state, ['sample'])).toMatchObject({ exists: true, bytes: 0, canDelete: false });
-    await expect(preparePluginDataRemoval(state, ['sample'])).rejects.toThrow();
+    await expect(removePluginData(state, ['sample'])).rejects.toThrow();
     expect(await readFile(path.join(managed(), 'model'), 'utf8')).toBe('keep');
   });
 
@@ -184,6 +171,7 @@ describe('managed private plugin data', () => {
     await writeFile(path.join(outside, 'keep'), 'private');
     await link(path.join(outside, 'keep'), path.join(managed(), 'hardlink'));
     expect(await inspectPluginData(state, ['sample'])).toMatchObject({ exists: true, canDelete: false });
+    await expect(removePluginData(state, ['sample'])).rejects.toThrow('linked or unsupported files');
     expect(await readFile(path.join(outside, 'keep'), 'utf8')).toBe('private');
   });
 
@@ -195,42 +183,11 @@ describe('managed private plugin data', () => {
     }
     await mkdir(path.join(state, 'sample'));
     await writeFile(path.join(state, 'sample', 'history'), 'keep');
-    const snapshot = await preparePluginDataRemoval(state, ['sample', 'child']);
-    await removePluginData(snapshot);
+    await removePluginData(state, ['sample', 'child']);
     expect(existsSync(managed('sample'))).toBe(false);
     expect(existsSync(managed('child'))).toBe(false);
     expect(await readFile(path.join(managed('other'), 'models', 'data'), 'utf8')).toBe('other');
     expect(await readFile(path.join(state, 'sample', 'history'), 'utf8')).toBe('keep');
-    await expect(removePluginData(snapshot)).rejects.toThrow('unavailable');
   });
 
-  it('checks all owners before deletion and rejects a newly added file without removing the first owner', async () => {
-    await preparePluginDataDirectory(state, 'sample', declaration);
-    await preparePluginDataDirectory(state, 'child', declaration);
-    const snapshot = await preparePluginDataRemoval(state, ['sample', 'child']);
-    await writeFile(path.join(managed('child'), 'late'), 'keep');
-    await expect(removePluginData(snapshot)).rejects.toThrow('changed before removal');
-    expect(existsSync(path.join(managed('sample'), PLUGIN_DATA_OWNER_FILE))).toBe(true);
-    expect(await readFile(path.join(managed('child'), 'late'), 'utf8')).toBe('keep');
-  });
-
-  it('rejects a replacement owner and an unrecorded replacement directory', async () => {
-    await preparePluginDataDirectory(state, 'sample', declaration);
-    const first = await preparePluginDataRemoval(state, ['sample']);
-    await writeFile(path.join(managed(), PLUGIN_DATA_OWNER_FILE), JSON.stringify({ schemaVersion: 1,
-      pluginId: 'sample', dataId: randomUUID() }));
-    await expect(removePluginData(first)).rejects.toThrow('changed before removal');
-    const second = await preparePluginDataRemoval(state, ['sample']);
-    await rename(managed(), path.join(state, 'previous'));
-    await preparePluginDataDirectory(state, 'sample', declaration);
-    await expect(removePluginData(second)).rejects.toThrow('changed before removal');
-    expect(existsSync(path.join(managed(), PLUGIN_DATA_OWNER_FILE))).toBe(true);
-  });
-
-  it('fails closed if a selected tree appears after the pre-uninstall snapshot', async () => {
-    const snapshot = await preparePluginDataRemoval(state, ['sample']);
-    await preparePluginDataDirectory(state, 'sample', declaration);
-    await expect(removePluginData(snapshot)).rejects.toThrow('root changed');
-    expect(existsSync(managed())).toBe(true);
-  });
 });

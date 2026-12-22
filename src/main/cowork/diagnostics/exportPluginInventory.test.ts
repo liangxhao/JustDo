@@ -172,7 +172,7 @@ describe('diagnostic plugin inventory', () => {
     expect(serializeDiagnosticPluginInventory(inventory)).not.toContain('configuredEnabled');
   });
 
-  it('exports declared and disabled native MCP servers from known offline directories', async () => {
+  it('exports saved and declared native MCP servers without inferring extensions from other files', async () => {
     const { config, locations } = await fixture();
     const bundle = path.join(locations.stateDir, 'extensions', 'bundle-connector');
     await fs.mkdir(bundle);
@@ -181,6 +181,12 @@ describe('diagnostic plugin inventory', () => {
       JSON.stringify({
         mcpServers: { 'bundle-server': { command: 'PRIVATE_COMMAND' } },
       }),
+    );
+    const foreign = path.join(locations.stateDir, 'extensions', 'foreign', '.claude-plugin');
+    await fs.mkdir(foreign, { recursive: true });
+    await fs.writeFile(
+      path.join(foreign, 'plugin.json'),
+      JSON.stringify({ name: 'Foreign plugin', mcpServers: { 'foreign-server': {} } }),
     );
     await fs.writeFile(
       config,
@@ -204,13 +210,8 @@ describe('diagnostic plugin inventory', () => {
     const inventory = await collectDiagnosticPluginInventory({
       readExtensions: signal => readDiagnosticNativeExtensions(locations, signal),
     });
-    expect(inventory.extensions.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'Bundled' }),
-        expect.objectContaining({ id: 'installed' }),
-        expect.objectContaining({ id: 'bundle-connector', declaredMcpServers: ['bundle-server'] }),
-      ]),
-    );
+    expect(inventory.extensions.entries.map(row => row.id)).toEqual(['Bundled', 'installed']);
+    expect(inventory.extensions.gaps).toContain('local_discovery_incomplete');
     expect(inventory.savedSkills.entries).toEqual([
       { id: 'maintenance', configuredEnabled: false },
     ]);
@@ -220,7 +221,6 @@ describe('diagnostic plugin inventory', () => {
     expect(inventory.nativeMcpServers.entries).toEqual([
       { name: 'diagram', declaredBy: ['Bundled'], configuredEnabled: false },
       { name: 'remote', declaredBy: [], configuredEnabled: true, configuredTransport: 'http' },
-      { name: 'bundle-server', declaredBy: ['bundle-connector'] },
     ]);
     expect(serializeDiagnosticPluginInventory(inventory)).not.toContain('PRIVATE');
   });

@@ -21,22 +21,10 @@ interface Entry {
   stamp: string;
 }
 interface Inventory {
-  directory: string;
-  owner: string;
   entries: Entry[];
   bytes: number;
   retained?: true;
 }
-interface Removal {
-  state: string;
-  root: string;
-  stateIdentity: string;
-  rootIdentity?: string;
-  pluginIds: string[];
-  legacyNativeMcpOwner?: string;
-  inventories: Inventory[];
-}
-export interface PluginDataRemovalSnapshot { readonly token: string }
 export interface PluginDataInfo {
   exists: boolean;
   bytes: number;
@@ -44,7 +32,6 @@ export interface PluginDataInfo {
   reason?: string;
   retained?: true;
 }
-const removals = new WeakMap<PluginDataRemovalSnapshot, Removal>();
 const MAX_ENTRIES = 200_000;
 const MAX_DEPTH = 128;
 const LEGACY_RESERVED = new Set([
@@ -107,15 +94,15 @@ async function tree(directory: string): Promise<{ entries: Entry[]; bytes: numbe
   await visit(directory, 0);
   return { entries, bytes };
 }
-async function inventory(state: string, pluginId: string, legacyNativeMcpOwner?: string): Promise<Inventory> {
+async function inventory(state: string, pluginId: string): Promise<Inventory> {
   const directory = resolvePluginDataDirectory(state, pluginId);
   const owner = await readFile(path.join(directory, PLUGIN_DATA_OWNER_FILE), 'utf8');
   const inspected = await tree(directory);
   if (resolvePluginDataDirectory(state, pluginId) !== directory ||
       await readFile(path.join(directory, PLUGIN_DATA_OWNER_FILE), 'utf8') !== owner)
     throw new Error('Plugin data owner changed during inspection');
-  const retained = parsePluginDataOwner(JSON.parse(owner)).retention === 'retain' && pluginId !== legacyNativeMcpOwner;
-  return { directory, owner, ...inspected, ...(retained ? { retained: true as const } : {}) };
+  const retained = parsePluginDataOwner(JSON.parse(owner)).retention === 'retain';
+  return { ...inspected, ...(retained ? { retained: true as const } : {}) };
 }
 
 /** Preparation may strengthen retention, but never remove a durable policy. */
@@ -145,12 +132,6 @@ async function retainOwner(directory: string, pluginId: string): Promise<void> {
       await unlink(temporary);
   }
 }
-function sameInventory(previous: Inventory, next: Inventory): boolean {
-  return previous.directory === next.directory && previous.owner === next.owner &&
-    previous.entries.length === next.entries.length && previous.entries.every((entry, index) =>
-      entry.file === next.entries[index].file && entry.stamp === next.entries[index].stamp);
-}
-
 /** New directories can be prepared live. Legacy migration requires the caller's stopped Gateway lease. */
 export async function preparePluginDataDirectory(
   stateDirectory: string,
@@ -253,7 +234,7 @@ export async function preparePluginDataDirectory(
 
 /** Read only. Failure never means zero bytes or permission to remove an unowned tree. */
 export async function inspectPluginData(
-  stateDirectory: string, pluginIds: readonly string[], legacyNativeMcpOwner?: string,
+  stateDirectory: string, pluginIds: readonly string[],
 ): Promise<PluginDataInfo> {
   let exists = false;
   try {
@@ -265,7 +246,7 @@ export async function inspectPluginData(
     for (const pluginId of owners) {
       if (!await stat(path.join(root, pluginId))) continue;
       exists = true;
-      const inspected = await inventory(state, pluginId, legacyNativeMcpOwner);
+      const inspected = await inventory(state, pluginId);
       bytes += inspected.bytes;
       retained ||= inspected.retained === true;
       if (!Number.isSafeInteger(bytes)) throw new Error('Plugin data size exceeds the safety limit');
@@ -274,51 +255,30 @@ export async function inspectPluginData(
   } catch (error) { return { exists, bytes: 0, canDelete: false, reason: message(error) }; }
 }
 
-/** Capture every owner before any native uninstall begins, inside the stopped lease. */
-export async function preparePluginDataRemoval(
-  stateDirectory: string, pluginIds: readonly string[], legacyNativeMcpOwner?: string,
-): Promise<PluginDataRemovalSnapshot> {
+/** Uninstall callers must retain the package reservation and confirmed native removal. */
+export async function removePluginData(
+  stateDirectory: string, pluginIds: readonly string[],
+): Promise<void> {
   const { state, root, stateInfo, rootInfo } = await roots(stateDirectory);
   const owners = ids(pluginIds);
+  if (!rootInfo) return;
+  const stateIdentity = id(stateInfo);
+  const rootIdentity = id(rootInfo);
   const inventories: Inventory[] = [];
-  if (rootInfo) for (const pluginId of owners) {
+  for (const pluginId of owners) {
     if (await stat(path.join(root, pluginId))) {
-      const inspected = await inventory(state, pluginId, legacyNativeMcpOwner);
+      const inspected = await inventory(state, pluginId);
       if (inspected.retained) throw new Error('Plugin data must be retained');
       inventories.push(inspected);
     }
   }
-  const snapshot = Object.freeze({ token: randomUUID() });
-  removals.set(snapshot, { state, root, stateIdentity: id(stateInfo), rootIdentity: rootInfo && id(rootInfo),
-    pluginIds: owners, legacyNativeMcpOwner, inventories });
-  return snapshot;
-}
-
-/** Caller must retain the stopped lease and a successful authoritative native uninstall receipt. */
-export async function removePluginData(snapshot: PluginDataRemovalSnapshot): Promise<void> {
-  const captured = removals.get(snapshot);
-  if (!captured) throw new Error('Plugin data removal snapshot is unavailable');
-  removals.delete(snapshot);
-  const { state, root, stateInfo, rootInfo } = await roots(captured.state);
-  if (id(stateInfo) !== captured.stateIdentity || (rootInfo && id(rootInfo)) !== captured.rootIdentity)
-    throw new Error('Plugin data root changed before removal');
-  const current: Inventory[] = [];
-  if (rootInfo) for (const pluginId of captured.pluginIds) {
-    if (await stat(path.join(root, pluginId))) {
-      const inspected = await inventory(state, pluginId, captured.legacyNativeMcpOwner);
-      if (inspected.retained) throw new Error('Plugin data must be retained');
-      current.push(inspected);
-    }
-  }
-  if (current.length !== captured.inventories.length || current.some((item, index) =>
-    !sameInventory(captured.inventories[index], item))) throw new Error('Plugin data changed before removal');
-  // Recheck all owners together before touching any data. Delete only recorded regular entries,
+  // Inspect all owners before touching any data. Delete only recorded regular entries,
   // with non-recursive operations, so unexpected files or links stop cleanup rather than expand it.
-  for (const item of captured.inventories) {
+  for (const item of inventories) {
     const directories = new Map(item.entries.filter(entry => entry.directory).map(entry => [entry.file, entry]));
     for (const entry of [...item.entries].reverse()) {
-      if (id(await regularDirectory(state)) !== captured.stateIdentity ||
-          id(await regularDirectory(root)) !== captured.rootIdentity)
+      if (id(await regularDirectory(state)) !== stateIdentity ||
+          id(await regularDirectory(root)) !== rootIdentity)
         throw new Error('Plugin data root changed during removal');
       let parent = path.dirname(entry.file);
       while (directories.has(parent)) {

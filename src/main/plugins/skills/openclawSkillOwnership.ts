@@ -20,7 +20,7 @@ const isPathWithinDirectory = (rootDirectory: string, candidatePath: string): bo
 const findSkillExtensionId = (realSkillPath: string): string | undefined => {
   let directory = realSkillPath;
   while (true) {
-    const { ids } = inspectOpenClawExtensionCandidate(directory, { manifestOnly: true });
+    const { ids } = inspectOpenClawExtensionCandidate(directory);
     if (ids.length) return ids[0];
     const parent = path.dirname(directory);
     if (parent === directory) return undefined;

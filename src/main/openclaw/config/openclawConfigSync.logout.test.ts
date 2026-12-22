@@ -3057,15 +3057,15 @@ describe('OpenClaw auth logout config sync', () => {
     expect(config.plugins.allow).toContain('unverified-plugin');
   });
 
-  test('skips cleanup for a compatible bundle used as a direct load path', () => {
+  test('preserves a native extension using a direct load path', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'justdo-compatible-plugin-'));
     temporaryDirectories.push(directory);
     const configPath = path.join(directory, 'openclaw.json');
     const bundleDir = path.join(directory, 'compatible-bundle');
-    fs.mkdirSync(path.join(bundleDir, '.codex-plugin'), { recursive: true });
+    fs.mkdirSync(bundleDir, { recursive: true });
     fs.writeFileSync(
-      path.join(bundleDir, '.codex-plugin', 'plugin.json'),
-      JSON.stringify({ name: 'compatible-plugin' }),
+      path.join(bundleDir, 'openclaw.plugin.json'),
+      JSON.stringify({ id: 'compatible-plugin' }),
       'utf8',
     );
 

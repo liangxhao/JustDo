@@ -253,8 +253,7 @@ export function McpTransferImport({
                 {i18nService.t('mcpTransferImportPreview')}
               </h3>
               <p className="text-xs text-secondary [overflow-wrap:anywhere]">
-                {preview.sourceLabel || i18nService.t('mcpTransferPastedSource')} ·{' '}
-                <code>{preview.format}</code>
+                {preview.sourceLabel || i18nService.t('mcpTransferPastedSource')}
               </p>
             </div>
             {error && (
