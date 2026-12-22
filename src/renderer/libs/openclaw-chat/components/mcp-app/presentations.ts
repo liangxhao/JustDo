@@ -416,9 +416,9 @@ export class McpAppPresentations {
       entry.surface?.hide();
       if (entry.layer.style.display !== 'none') entry.layer.style.display = 'none';
     }
-    if (entry.visible === visible) return;
+    const visibilityChanged = entry.visible !== visible;
     entry.visible = visible;
-    entry.view.refreshPresentation?.();
+    entry.view.refreshPresentation?.(visibilityChanged);
   }
 
   /** Called by anchor/target observers; it never reads the App's internal document. */

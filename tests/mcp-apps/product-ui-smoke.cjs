@@ -23,6 +23,7 @@ if (!process.versions.electron) {
       format: 'esm',
       target: 'chrome140',
       jsx: 'automatic',
+      loader: { '.md': 'text' },
       alias: { '@shared': path.join(root, 'src/shared'), '@': path.join(root, 'src/renderer') },
     });
     const result = require('node:child_process').spawnSync(require('electron'), [__filename], {

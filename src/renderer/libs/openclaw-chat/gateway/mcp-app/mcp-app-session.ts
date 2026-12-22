@@ -12,6 +12,7 @@ import {
   MCP_APP_FILE_TOO_LARGE,
   type McpAppDescriptor,
   type McpAppDiscovery,
+  McpAppEvent,
   type McpAppLaunchInput,
   McpAppMethod,
   type McpAppModelContext,
@@ -45,6 +46,10 @@ export interface McpAppSessionBinding {
 type Method = (typeof McpAppMethod)[keyof typeof McpAppMethod];
 const methods = new Set<string>(Object.values(McpAppMethod));
 const scopedFields = ['sessionKey', 'sessionId', 'agentId', 'viewId', 'requesterId', 'requestId'];
+const MODEL_CONTEXT_RECEIPT_LIMIT = 32;
+type ModelContextChange =
+  | { method: typeof McpAppMethod.ModelContext; updateId: string | null }
+  | { method: typeof McpAppMethod.UpdateModelContext | typeof McpAppMethod.RemoveModelContext; updateId: string };
 const canvasSessions = new Set<McpAppSession>();
 const VIEW_KEEPALIVE_INTERVAL_MS = 60_000;
 const VIEW_KEEPALIVE_BACKOFF_MS = 2 * VIEW_KEEPALIVE_INTERVAL_MS;
@@ -174,7 +179,8 @@ export class McpAppSession {
     {
       viewId: string;
       title: string;
-      updateId: string;
+      updateId: string | null;
+      acknowledgedIds: readonly string[];
       binding: McpAppSessionBinding;
       epoch: number;
       owner?: McpAppSessionView;
@@ -331,19 +337,29 @@ export class McpAppSession {
   }
 
   getContexts(): Array<{ viewId: string; title: string; updateId: string }> {
-    return [...this.contexts.values()]
-      .filter(item => item.binding.isCurrent())
-      .map(({ viewId, title, updateId }) => ({ viewId, title, updateId }));
+    return [...this.contexts.values()].flatMap(({ viewId, title, updateId, binding }) =>
+      updateId && binding.isCurrent() ? [{ viewId, title, updateId }] : [],
+    );
   }
 
   reportContext(viewId: string, title: string, state: McpAppModelContext | null): void {
-    if (state) {
+    if (state && typeof state.updateId !== 'string') return;
+    this.recordContext(viewId, title, state?.updateId ?? null);
+  }
+
+  private recordContext(
+    viewId: string,
+    title: string,
+    updateId: string | null,
+    acknowledgedIds: readonly string[] = [],
+  ): void {
+    if (updateId !== null || acknowledgedIds.length) {
       const binding = this.capture();
-      if (typeof state.updateId !== 'string') return;
       this.contexts.set(viewId, {
         viewId,
         title,
-        updateId: state.updateId,
+        updateId,
+        acknowledgedIds,
         binding,
         epoch: this.epoch,
         owner: this.presentations.get(viewId),
@@ -352,12 +368,38 @@ export class McpAppSession {
     for (const listener of this.listeners) listener();
   }
 
+  private applyContextChange(viewId: string, title: string, change: ModelContextChange): void {
+    const context = this.contexts.get(viewId);
+    const acknowledgedIds = context?.acknowledgedIds ?? [];
+    const projectedId = context?.updateId ?? null;
+    if (change.method === McpAppMethod.ModelContext) {
+      this.recordContext(viewId, title, change.updateId);
+    } else if (change.method === McpAppMethod.UpdateModelContext) {
+      if (change.updateId === projectedId || acknowledgedIds.includes(change.updateId)) return;
+      // Responses can arrive in a different order than the Gateway commits.
+      const next = [...acknowledgedIds, change.updateId].slice(-MODEL_CONTEXT_RECEIPT_LIMIT);
+      this.recordContext(viewId, title, projectedId, next);
+    } else if (change.updateId === projectedId || acknowledgedIds.includes(change.updateId)) {
+      this.recordContext(
+        viewId,
+        title,
+        projectedId === change.updateId ? null : projectedId,
+        acknowledgedIds.filter(id => id !== change.updateId),
+      );
+    }
+  }
+
   async removeContext(viewId: string, updateId: string): Promise<void> {
-    await (this.presentations.get(viewId) ?? this.bind(viewId)).request(
-      McpAppMethod.RemoveModelContext,
-      { updateId },
-    );
-    if (this.contexts.get(viewId)?.updateId === updateId) this.reportContext(viewId, '', null);
+    const view = this.presentations.get(viewId) ?? this.bind(viewId);
+    await view.request(McpAppMethod.RemoveModelContext, { updateId });
+    if (!view.isCurrent()) return;
+    const presented = this.presentations.get(viewId);
+    if (presented === view) view.noteModelContextCleared(updateId);
+    else if (!presented)
+      this.applyContextChange(viewId, this.contexts.get(viewId)?.title ?? '', {
+        method: McpAppMethod.RemoveModelContext,
+        updateId,
+      });
   }
 
   private async clearContext(
@@ -379,19 +421,39 @@ export class McpAppSession {
       return;
     this.contexts.delete(viewId);
     for (const listener of this.listeners) listener();
-    // Cleanup is limited to the known update on its original socket. It must
-    // never clear a newer selection or replay through a replacement generation.
-    if (binding.client.generation !== binding.generation) return;
-    await binding.client.request(
-      McpAppMethod.RemoveModelContext,
-      {
-        sessionKey: binding.sessionKey,
-        ...(binding.agentId ? { agentId: binding.agentId } : {}),
-        viewId: owner?.nativeViewId ?? viewId,
-        updateId: context.updateId,
-      },
-      { timeoutMs: 10_000 },
-    );
+    const updateIds = new Set([...context.acknowledgedIds].reverse());
+    if (context.updateId !== null) updateIds.add(context.updateId);
+    let mismatch: unknown;
+    for (const updateId of updateIds) {
+      // Continue only after a definite mismatch, with a distinct receipt on
+      // the original socket. An unknown removal outcome is never retried.
+      if (binding.client.generation !== binding.generation) return;
+      if (mismatch) {
+        const presentation = this.presentations.get(viewId);
+        if (this.contexts.has(viewId) || (presentation && presentation !== owner)) return;
+      }
+      try {
+        await binding.client.request(
+          McpAppMethod.RemoveModelContext,
+          {
+            sessionKey: binding.sessionKey,
+            ...(binding.agentId ? { agentId: binding.agentId } : {}),
+            viewId: owner?.nativeViewId ?? viewId,
+            updateId,
+          },
+          { timeoutMs: 10_000 },
+        );
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          (error as { gatewayCode?: string }).gatewayCode !== 'UNAVAILABLE' ||
+          error.message !== 'MCP App context changed; refresh before removing it'
+        ) throw error;
+        mismatch = error;
+      }
+    }
+    if (mismatch) throw mismatch;
   }
 
   private capture(): McpAppSessionBinding {
@@ -403,7 +465,7 @@ export class McpAppSession {
     return { ...binding, isCurrent: () => this.epoch === epoch && binding.isCurrent() };
   }
 
-  bind(viewId?: string): McpAppSessionView {
+  bind(viewId?: string, title = ''): McpAppSessionView {
     const binding = this.capture();
     const scope = { binding, epoch: this.epoch };
     return new McpAppSessionView(
@@ -435,6 +497,10 @@ export class McpAppSession {
       },
       () => {
         for (const listener of this.listeners) listener();
+      },
+      (view, change) => {
+        if (!viewId || this.presentations.get(viewId) !== view) return;
+        this.applyContextChange(viewId, title, change);
       },
     );
   }
@@ -600,6 +666,7 @@ export class McpAppSessionView {
   suspended = false;
   private revision = 0;
   private retainedRevision = 0;
+  private modelContextRevision = 0;
   private readonly preparedRuns = new Set<string>();
   private stopPreparedRuns?: () => void;
   private keepAliveTimer?: ReturnType<typeof setTimeout>;
@@ -909,6 +976,10 @@ export class McpAppSessionView {
     private readonly present: (view: McpAppSessionView) => void = () => undefined,
     private readonly rebound: (binding: McpAppSessionBinding) => void = () => undefined,
     private readonly changed: () => void = () => undefined,
+    private readonly recordContextReceipt: (
+      view: McpAppSessionView,
+      change: ModelContextChange,
+    ) => void = () => undefined,
   ) {}
 
   suspend(): boolean {
@@ -961,15 +1032,16 @@ export class McpAppSessionView {
 
   /** Only the trusted canvas adapter may finish work already bound to this editor. */
   isRetainedEditorCurrent(): boolean {
-    return (
-      this.isCurrent() ||
-      Boolean(
-        !this.disposed &&
-          this.suspended &&
-          this.preservePresentation &&
-          this.binding.client.generation === this.binding.generation &&
-          this.binding.isOwnerCurrent?.(),
-      )
+    return this.isCurrent() || this.isSuspendedOwnerCurrent();
+  }
+
+  private isSuspendedOwnerCurrent(): boolean {
+    return Boolean(
+      !this.disposed &&
+      this.suspended &&
+      this.preservePresentation &&
+      this.binding.client.generation === this.binding.generation &&
+      this.binding.isOwnerCurrent?.(),
     );
   }
 
@@ -982,6 +1054,12 @@ export class McpAppSessionView {
     if (method === McpAppMethod.Launch && input.entrypointType === 'file')
       throw new Error('File entries must use the plugin file RPC');
     return this.dispatch(method, input, signal);
+  }
+
+  noteModelContextCleared(updateId: string): void {
+    if (!this.isCurrent()) return;
+    this.modelContextRevision++;
+    this.recordContextReceipt(this, { method: McpAppMethod.RemoveModelContext, updateId });
   }
 
   async launch(input: McpAppLaunchInput, signal?: AbortSignal): Promise<unknown> {
@@ -1042,6 +1120,9 @@ export class McpAppSessionView {
     if (!isCurrent()) throw new Error('MCP App binding expired');
     const binding = this.binding;
     const revision = retainedOperation ? this.retainedRevision : this.revision;
+    const modelContextRevision = method === McpAppMethod.ModelContext
+      ? ++this.modelContextRevision
+      : this.modelContextRevision;
     const params = { ...input };
     for (const field of scopedFields) delete params[field];
     const scope = {
@@ -1072,6 +1153,23 @@ export class McpAppSessionView {
         combined.aborted
       )
         throw new Error('MCP App response superseded');
+      if (method === McpAppMethod.UpdateModelContext) {
+        const meta = mcpAppRecord(mcpAppRecord(result)?._meta);
+        const updateId = mcpAppRecord(meta?.['openai/modelContext'])?.updateId;
+        if (typeof updateId === 'string' && updateId) {
+          this.modelContextRevision++;
+          // The receipt owns cleanup even if the follow-up projection never completes.
+          this.recordContextReceipt(this, { method: McpAppMethod.UpdateModelContext, updateId });
+        }
+      } else if (method === McpAppMethod.ModelContext) {
+        if (modelContextRevision !== this.modelContextRevision)
+          throw new Error('MCP App model context response superseded');
+        const state = mcpAppRecord(result)?.state;
+        const updateId = mcpAppRecord(state)?.updateId;
+        if (state === null) this.recordContextReceipt(this, { method: McpAppMethod.ModelContext, updateId: null });
+        else if (typeof updateId === 'string' && updateId)
+          this.recordContextReceipt(this, { method: McpAppMethod.ModelContext, updateId });
+      }
       return result;
     } catch (error) {
       controller.abort();
@@ -1257,19 +1355,38 @@ export class McpAppSessionView {
     return result;
   }
 
-  subscribe(listener: (event: GatewayEventFrame) => void): () => void {
-    return this.subscribeView(listener, false);
+  subscribe(
+    listener: (event: GatewayEventFrame) => void,
+    onResourceUpdatedWhileSuspended?: (uri: string) => void,
+  ): () => void {
+    return this.subscribeView(listener, false, onResourceUpdatedWhileSuspended);
   }
 
   subscribeRetainedEditor(listener: (event: GatewayEventFrame) => void): () => void {
     return this.subscribeView(listener, true);
   }
 
-  private subscribeView(listener: (event: GatewayEventFrame) => void, retained: boolean) {
+  private subscribeView(
+    listener: (event: GatewayEventFrame) => void,
+    retained: boolean,
+    onResourceUpdatedWhileSuspended?: (uri: string) => void,
+  ) {
     return this.binding.client.subscribeEvents(event => {
-      if (!(retained ? this.isRetainedEditorCurrent() : this.isCurrent())) return;
-      const payload = event.payload as { viewId?: unknown } | undefined;
-      if (payload?.viewId === this.nativeViewId) listener(event);
+      const payload = mcpAppRecord(event.payload);
+      if (payload?.viewId !== this.nativeViewId) return;
+      if (retained ? this.isRetainedEditorCurrent() : this.isCurrent()) {
+        listener(event);
+      } else if (
+        onResourceUpdatedWhileSuspended &&
+        this.nativeViewId &&
+        event.event === McpAppEvent.ResourceUpdated &&
+        typeof payload?.uri === 'string' &&
+        this.isSuspendedOwnerCurrent()
+      ) {
+        // Only an invalidation hint can be queued during suspension. The App
+        // receives it after the original native view becomes interactive again.
+        onResourceUpdatedWhileSuspended(payload.uri);
+      }
     });
   }
 

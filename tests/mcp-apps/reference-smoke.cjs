@@ -22,11 +22,6 @@ if (!process.versions.electron) {
   };
   buildSync({
     ...browser,
-    entryPoints: [path.join(__dirname, 'reference-smoke-host.tsx')],
-    outfile: path.join(output, 'host.js'),
-  });
-  buildSync({
-    ...browser,
     stdin: {
       contents:
         "import { installMcpAppFrameMessaging } from './src/renderer/libs/openclaw-chat/components/mcp-app/transport';import {installNativeWidgetMessaging} from './src/renderer/libs/openclaw-chat/components/native-widget/messaging';installMcpAppFrameMessaging();installNativeWidgetMessaging();const root=document.createElement('div');root.id='workspace-root';document.body.append(root);",
@@ -87,10 +82,33 @@ if (!process.versions.electron) {
     path.join(root, 'tests/workspace-window/preload.cjs'),
     path.join(output, 'preload.cjs'),
   );
-  require('postcss')([require('tailwindcss')({ config: path.join(root, 'tailwind.config.js') })])
-    .process('@tailwind base;@tailwind utilities;', {
+  import('vite')
+    .then(({ build }) => build({
+      configFile: false,
+      root,
+      base: './',
+      publicDir: false,
+      logLevel: 'warn',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      resolve: { alias: browser.alias },
+      build: {
+        target: 'chrome140',
+        outDir: output,
+        emptyOutDir: false,
+        lib: {
+          entry: path.join(__dirname, 'reference-smoke-host.tsx'),
+          formats: ['es'],
+          fileName: () => 'host.js',
+          cssFileName: 'host',
+        },
+        rolldownOptions: { output: { codeSplitting: false } },
+      },
+    }))
+    .then(() => require('postcss')([
+      require('tailwindcss')({ config: path.join(root, 'tailwind.config.js') }),
+    ]).process('@tailwind base;@tailwind utilities;', {
       from: path.join(root, 'src/renderer/index.css'),
-    })
+    }))
     .then(css => {
       fs.writeFileSync(path.join(output, 'layout.css'), css.css);
       const env = { ...process.env };
@@ -152,13 +170,10 @@ if (!process.versions.electron) {
         sandboxPort: sandbox.address().port,
         sandboxUrl: native.r(),
       };
-      const wrapperFile = fs.readdirSync(dist).find(file => /^wrap-.*\.mjs$/.test(file));
-      const wrapperSource = fs.readFileSync(path.join(dist, wrapperFile), 'utf8');
-      const wrapperAlias = wrapperSource.match(/buildWidgetDocument as (\w+)/)[1];
-      const wrap = (await import(pathToFileURL(path.join(dist, wrapperFile)).href))[wrapperAlias];
+      const buildWidgetDocument = native.c;
       const widgetPayload = {
         ...payload,
-        html: wrap(
+        html: buildWidgetDocument(
           'Composite widget',
           '<input id="widget-input" value="Original widget"><script>document.body.dataset.widgetReady="true";window.widgetDocumentInstance=Math.random()</script>',
         ),
@@ -176,7 +191,8 @@ if (!process.versions.electron) {
             '<!doctype html><html><body><script type="module" src="/widget-viewer.js"></script></body></html>',
           );
         } else if (
-          ['host.js', 'workspace.js', 'widget-viewer.js', 'host.css', 'layout.css'].includes(file)
+          ['host.js', 'workspace.js', 'widget-viewer.js', 'host.css', 'layout.css'].includes(file) ||
+          /^assets\/[\w.-]+\.js$/.test(file)
         ) {
           res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : 'text/css');
           res.end(fs.readFileSync(path.join(output, file)));
@@ -212,11 +228,20 @@ if (!process.versions.electron) {
           preload: path.join(output, 'preload.cjs'),
         },
       });
+      const errors = [];
+      const watchRendererErrors = contents => contents.on('console-message', event => {
+        if (
+          event.level === 'error' &&
+          event.message !== "Unrecognized Content-Security-Policy directive 'webrtc'."
+        ) errors.push(event.message);
+      });
       const configureWidgetHost = contents => {
         contents.on('will-attach-webview', (event, prefs, params) => {
           if (!viewers.prepare(event, prefs, params, contents)) event.preventDefault();
         });
-        contents.on('did-attach-webview', (_event, guest) => viewers.attach(guest, contents));
+        contents.on('did-attach-webview', (_event, guest) => {
+          if (viewers.attach(guest, contents)) watchRendererErrors(guest);
+        });
       };
       configureWidgetHost(win.webContents);
       let workspace;
@@ -240,14 +265,7 @@ if (!process.versions.electron) {
       win.webContents.setWindowOpenHandler(
         details => manager.handleOpen(details) ?? { action: 'deny' },
       );
-      const errors = [];
-      win.webContents.on('console-message', event => {
-        if (
-          event.level === 'error' &&
-          event.message !== "Unrecognized Content-Security-Policy directive 'webrtc'."
-        )
-          errors.push(event.message);
-      });
+      watchRendererErrors(win.webContents);
       await win.loadURL(base);
       const evaluate = async script => {
         try {
@@ -265,14 +283,15 @@ if (!process.versions.electron) {
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         throw new Error(
-          'Reference probe timed out: ' +
+          `Reference probe timed out at ${stage}: ` +
             description +
             ' ' +
             JSON.stringify(errors) +
             ' ' +
             (await evaluate(
-              'JSON.stringify({selected:currentSelected,counts:compositeCounts,entries:window.manager?.entries.map(e=>({id:e.id,error:e.view.error,loading:e.view.loading})),panels:[...document.querySelectorAll("aside")].map(e=>({class:e.className,rect:e.getBoundingClientRect().toJSON(),hidden:e.getAttribute("aria-hidden")})),focus:document.activeElement?.outerHTML?.slice(0,180)})',
+              'JSON.stringify({selected:currentSelected,counts:compositeCounts,entries:window.manager?.entries.map(e=>({id:e.id,error:e.view.error,loading:e.view.loading})),widgets:widgetManager.entries.map(e=>({failure:e.view.failure,kind:e.view.failureKind,ready:e.view.ready,visible:e.visible,native:e.view.ownerDocument!==document})),panels:[...document.querySelectorAll("aside")].map(e=>({class:e.className,rect:e.getBoundingClientRect().toJSON(),hidden:e.getAttribute("aria-hidden")})),focus:document.activeElement?.outerHTML?.slice(0,180)})',
             )) +
+            ' documents=' + JSON.stringify(webContents.getAllWebContents().map(contents => contents.getURL())) +
             ' workspace=' +
             (workspace && !workspace.isDestroyed()
               ? await workspace.executeJavaScript(

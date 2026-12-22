@@ -77,8 +77,8 @@ export interface McpAppBridgeHost {
   canInteract: () => boolean;
   canRead?: () => boolean;
   canPrepareContext?: () => boolean;
-  confirmDraft: (content: unknown[], target: 'active' | 'new') => Promise<boolean>;
-  confirmFile: (path: string) => Promise<boolean>;
+  confirmDraft: (content: unknown[], target: 'active' | 'new', signal: AbortSignal) => Promise<boolean>;
+  confirmFile: (path: string, signal: AbortSignal) => Promise<boolean>;
   openFile: (file: { path: string; name: string }) => Promise<boolean>;
   openedFile?: {
     name: string;
@@ -102,17 +102,22 @@ export interface McpAppBridgeHost {
 export function createMcpAppBridge(host: McpAppBridgeHost): {
   bridge: McpAppHostBridge;
   dispose: () => void;
+  flushResourceUpdates: () => void;
   refreshContext: (clearedUpdateId?: string) => Promise<void>;
   prepareContext: (signal?: AbortSignal) => Promise<void>;
 } {
   const { session, payload } = host;
   const interactive = payload.messageSupported === true;
   const openedFile = interactive ? host.openedFile : undefined;
+  const initialHostContext = host.hostContext();
+  const initialContext = mcpAppRecord(initialHostContext['openai/modelContext']);
   let disposed = false;
-  let context: McpAppModelContext | null = null;
+  let context: McpAppModelContext | null =
+    typeof initialContext?.updateId === 'string' ? (initialContext as McpAppModelContext) : null;
   let revision = 0;
   let preparingContext = false;
   const subscriptions = new Set<string>();
+  const pendingResourceUpdates = new Set<string>();
   const request = (
     method: Parameters<McpAppSessionView['request']>[0],
     params: Record<string, unknown> = {},
@@ -195,7 +200,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
         ...(payload.openFilesSupported ? { 'openai/files': {} } : {}),
       },
     },
-    { hostContext: host.hostContext() },
+    { hostContext: initialHostContext },
   );
 
   bridge.oncalltool = async (params, extra) => {
@@ -260,9 +265,10 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     );
 
   const refreshContext = async (clearedUpdateId?: string) => {
-    if (clearedUpdateId && context?.updateId !== clearedUpdateId) return;
+    if (disposed || !session.isCurrent()) return;
+    if (clearedUpdateId) session.noteModelContextCleared(clearedUpdateId);
     const current = ++revision;
-    const next = clearedUpdateId
+    const next = clearedUpdateId && context?.updateId === clearedUpdateId
       ? null
       : (await session.request<{ state: McpAppModelContext | null }>(McpAppMethod.ModelContext))
           .state;
@@ -288,7 +294,11 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
         JSON.stringify(params.content).length > 8 * 1024 * 1024
       )
         return { isError: true };
-      return (await host.confirmDraft(params.content, message?.target === 'new' ? 'new' : 'active'))
+      return (await host.confirmDraft(
+        params.content,
+        message?.target === 'new' ? 'new' : 'active',
+        extra.mcpReq.signal,
+      ))
         ? {}
         : { isError: true };
     });
@@ -297,7 +307,8 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       const response = recordSchema.parse(
         await request(McpAppMethod.UpdateModelContext, { ...params }, extra.mcpReq.signal),
       );
-      await refreshContext();
+      // The Gateway has acknowledged the write. A separate projection read may fail.
+      void refreshContext().catch(() => undefined);
       return response;
     });
   if (payload.fileResourcesSupported || payload.workspaceFile) {
@@ -321,7 +332,10 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       const response = recordSchema.parse(
         await request(McpAppMethod.UnsubscribeResource, params, extra.mcpReq.signal),
       );
-      if (typeof params.uri === 'string') subscriptions.delete(params.uri);
+      if (typeof params.uri === 'string') {
+        subscriptions.delete(params.uri);
+        pendingResourceUpdates.delete(params.uri);
+      }
       return response;
     });
   }
@@ -392,15 +406,22 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   if (payload.openFilesSupported)
     bridge.setExtension('openai/files/open', async (params, extra) => {
       const path = typeof params.path === 'string' ? params.path.trim() : '';
-      if (!path || !host.canInteract() || !(await host.confirmFile(path)) || !host.canInteract())
+      const signal = extra.mcpReq.signal;
+      if (
+        !path ||
+        !host.canInteract() ||
+        !(await host.confirmFile(path, signal)) ||
+        signal.aborted ||
+        !host.canInteract()
+      )
         return { isError: true };
       const file = recordSchema.parse(
-        await request(McpAppMethod.OpenFile, { ...params, path }, extra.mcpReq.signal),
+        await request(McpAppMethod.OpenFile, { ...params, path }, signal),
       );
       if (
         disposed ||
         !host.canInteract() ||
-        extra.mcpReq.signal.aborted ||
+        signal.aborted ||
         typeof file.path !== 'string' ||
         typeof file.name !== 'string' ||
         !session.isCurrent()
@@ -413,31 +434,48 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   bridge.onrequestteardown = () => {
     if (!disposed && (host.canRead?.() ?? host.canInteract())) host.close();
   };
-  const stop = session.subscribe(event => {
-    if (disposed) return;
-    const value = mcpAppRecord(event.payload);
-    if (event.event === McpAppEvent.HostContextChanged) {
-      void refreshContext(
-        value?.modelContext === null && typeof value.updateId === 'string'
-          ? value.updateId
-          : undefined,
-      ).catch(() => undefined);
-    }
+  const flushResourceUpdates = () => {
     if (
-      event.event === McpAppEvent.ResourceUpdated &&
-      typeof value?.uri === 'string' &&
-      subscriptions.has(value.uri)
-    ) {
+      !pendingResourceUpdates.size ||
+      disposed ||
+      preparingContext ||
+      !session.isCurrent() ||
+      !host.canInteract()
+    )
+      return;
+    for (const uri of pendingResourceUpdates) {
       void bridge
-        .notification({
-          method: 'notifications/resources/updated',
-          params: { uri: value.uri },
-        })
+        .notification({ method: 'notifications/resources/updated', params: { uri } })
         .catch(() => undefined);
     }
-  });
+    pendingResourceUpdates.clear();
+  };
+  const queueResourceUpdate = (uri: string) => {
+    if (disposed || !subscriptions.has(uri)) return;
+    // Subscribers commonly read immediately. Keep one invalidation per
+    // subscribed URI until the exact view can accept that read again.
+    pendingResourceUpdates.add(uri);
+    flushResourceUpdates();
+  };
+  const stop = session.subscribe(
+    event => {
+      if (disposed) return;
+      const value = mcpAppRecord(event.payload);
+      if (event.event === McpAppEvent.HostContextChanged) {
+        void refreshContext(
+          value?.modelContext === null && typeof value.updateId === 'string'
+            ? value.updateId
+            : undefined,
+        ).catch(() => undefined);
+      }
+      if (event.event === McpAppEvent.ResourceUpdated && typeof value?.uri === 'string')
+        queueResourceUpdate(value.uri);
+    },
+    payload.fileResourcesSupported ? queueResourceUpdate : undefined,
+  );
   return {
     bridge,
+    flushResourceUpdates,
     refreshContext,
     async prepareContext(signal) {
       if (disposed || !session.isCurrent() || !(host.canPrepareContext?.() ?? host.canInteract()))
@@ -480,6 +518,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       for (const uri of subscriptions)
         void session.request(McpAppMethod.UnsubscribeResource, { uri }).catch(() => undefined);
       subscriptions.clear();
+      pendingResourceUpdates.clear();
       void bridge.close();
     },
   };

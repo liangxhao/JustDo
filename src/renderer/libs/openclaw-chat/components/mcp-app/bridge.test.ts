@@ -4,11 +4,13 @@ import { MCP_APP_PREVIEW_RESOURCE } from '@shared/plugins/mcpAppResourcePreview'
 import {
   MCP_APP_OPENED_FILE_CHUNK_BYTES,
   MCP_APP_READ_OPENED_FILE,
+  McpAppEvent,
   McpAppMethod,
 } from '@shared/plugins/mcpApps';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import type { GatewayEventFrame } from '../../gateway/client';
 import { McpAppOpenedFileReopenRequired, type McpAppSessionView } from '../../gateway/mcp-app/mcp-app-session';
 import { createMcpAppBridge } from './bridge';
 
@@ -39,6 +41,9 @@ async function fixture(
   openedFile?: Parameters<typeof createMcpAppBridge>[0]['openedFile'],
 ) {
   let interactive = true;
+  let current = true;
+  let eventListener: ((event: GatewayEventFrame) => void) | undefined;
+  let suspendedResourceListener: ((uri: string) => void) | undefined;
   const request = vi.fn(
     async (method: string, _params?: unknown, _signal?: AbortSignal): Promise<unknown> => {
       if (method === McpAppMethod.CallTool) return { content: [{ type: 'text', text: 'updated' }] };
@@ -83,8 +88,19 @@ async function fixture(
     session: {
       request,
       fileResource,
-      subscribe: () => () => undefined,
-      isCurrent: () => true,
+      subscribe: (
+        listener: (event: GatewayEventFrame) => void,
+        onResourceUpdatedWhileSuspended: (uri: string) => void,
+      ) => {
+        eventListener = listener;
+        suspendedResourceListener = onResourceUpdatedWhileSuspended;
+        return () => {
+          eventListener = undefined;
+          suspendedResourceListener = undefined;
+        };
+      },
+      isCurrent: () => current,
+      noteModelContextCleared: () => undefined,
       canReadHistoricalTool: Boolean(historyTool),
       readHistoricalTool: historyTool,
     } as unknown as McpAppSessionView,
@@ -125,8 +141,16 @@ async function fixture(
     openFile,
     contextChanged,
     close,
+    emit: (event: string, payload: unknown) => eventListener?.({ type: 'event', event, payload }),
+    emitSuspendedResourceUpdate: (uri: string) => suspendedResourceListener?.(uri),
     hide: () => {
       interactive = false;
+    },
+    show: () => {
+      interactive = true;
+    },
+    setSessionCurrent: (value: boolean) => {
+      current = value;
     },
   };
 }
@@ -258,6 +282,58 @@ describe('MCP Apps SDK round trip', () => {
       await app.close();
     }
   });
+  it('coalesces hidden resource updates until a subscribed App can read them again', async () => {
+    const { app, host, request, emit, hide, show, emitSuspendedResourceUpdate, setSessionCurrent } = await fixture();
+    const uri = 'openclaw-file://model';
+    const notified = vi.fn();
+    const received = vi.fn();
+    app.setNotificationHandler(
+      'notifications/resources/updated',
+      { params: z.object({ uri: z.string() }) },
+      async ({ uri }) => {
+        notified(uri);
+        const result = await app.readServerResource({ uri });
+        received(result.contents[0]?.uri);
+      },
+    );
+    try {
+      await app.request({ method: 'resources/subscribe', params: { uri } }, z.object({}));
+      hide();
+      emit(McpAppEvent.ResourceUpdated, { uri });
+      emit(McpAppEvent.ResourceUpdated, { uri });
+      emit(McpAppEvent.ResourceUpdated, { uri: 'openclaw-file://other' });
+      host.flushResourceUpdates();
+      await Promise.resolve();
+      expect(notified).not.toHaveBeenCalled();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([McpAppMethod.SubscribeResource]);
+
+      show();
+      host.flushResourceUpdates();
+      host.flushResourceUpdates();
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(uri));
+      expect(notified).toHaveBeenCalledOnce();
+
+      setSessionCurrent(false);
+      emitSuspendedResourceUpdate(uri);
+      await Promise.resolve();
+      expect(notified).toHaveBeenCalledOnce();
+      setSessionCurrent(true);
+      host.flushResourceUpdates();
+      await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(2));
+
+      hide();
+      emit(McpAppEvent.ResourceUpdated, { uri });
+      show();
+      await app.request({ method: 'resources/unsubscribe', params: { uri } }, z.object({}));
+      host.flushResourceUpdates();
+      await Promise.resolve();
+      expect(notified).toHaveBeenCalledTimes(2);
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
   it('routes only the bound plugin file through its adapter and denies background writes', async () => {
     const file = { uri: `app-file://${'a'.repeat(64)}`, name: 'file.xlsx', writable: true };
     const { app, host, request, fileResource, hide } = await fixture(undefined, file);
@@ -351,14 +427,61 @@ describe('MCP Apps SDK round trip', () => {
         expect.any(AbortSignal),
       );
       await app.updateModelContext({ structuredContent: { selected: 1 } });
-      expect(contextChanged).toHaveBeenCalledWith(
-        expect.objectContaining({ updateId: 'selection-1' }),
+      await vi.waitFor(() =>
+        expect(contextChanged).toHaveBeenCalledWith(expect.objectContaining({ updateId: 'selection-1' })),
       );
       expect(
         await app.sendMessage({ role: 'user', content: [{ type: 'text', text: 'continue' }] }),
       ).toEqual({ isError: true });
-      expect(confirmDraft).toHaveBeenCalledWith([{ type: 'text', text: 'continue' }], 'active');
+      expect(confirmDraft).toHaveBeenCalledWith(
+        [{ type: 'text', text: 'continue' }],
+        'active',
+        expect.any(AbortSignal),
+      );
       expect(request.mock.calls.some(([method]) => method === 'chat.send')).toBe(false);
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
+  it('returns the model-context write acknowledgement even when projection is unavailable', async () => {
+    const { app, host, request, contextChanged } = await fixture();
+    const acknowledgement = { _meta: { 'openai/modelContext': { updateId: 'saved-selection' } } };
+    let rejectRead!: (reason: Error) => void;
+    request.mockImplementation(async method => {
+      if (method === McpAppMethod.UpdateModelContext) return acknowledgement;
+      return new Promise((_resolve, reject) => {
+        rejectRead = reject;
+      });
+    });
+    try {
+      const update = app.updateModelContext({ content: [{ type: 'text', text: 'selection' }] });
+      await vi.waitFor(() => expect(rejectRead).toBeDefined());
+      await expect(update).resolves.toEqual(acknowledgement);
+      rejectRead(new Error('Projection unavailable'));
+      expect(contextChanged).not.toHaveBeenCalled();
+      request.mockRejectedValueOnce(new Error('Gateway denied update'));
+      await expect(app.updateModelContext({ content: [] })).rejects.toThrow('Gateway denied update');
+      expect(request.mock.calls.filter(([method]) => method === McpAppMethod.ModelContext)).toHaveLength(1);
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
+  it('does not republish a context snapshot cleared while its read was pending', async () => {
+    const { host, app, request, contextChanged, emit } = await fixture();
+    let finishRead!: (value: unknown) => void;
+    request.mockImplementationOnce(async () => new Promise(resolve => { finishRead = resolve; }));
+    request.mockResolvedValueOnce({ state: null });
+    try {
+      const pending = host.refreshContext();
+      emit(McpAppEvent.HostContextChanged, { modelContext: null, updateId: 'cleared-selection' });
+      await vi.waitFor(() => expect(contextChanged).toHaveBeenCalledWith(null));
+      finishRead({ state: { updateId: 'cleared-selection', content: [{ type: 'text', text: 'old' }] } });
+      await pending;
+      expect(contextChanged).toHaveBeenCalledExactlyOnceWith(null);
     } finally {
       host.dispose();
       await app.close();
@@ -399,7 +522,11 @@ describe('MCP Apps SDK round trip', () => {
     });
     try {
       await expect(app.sendMessage(message('new', 'New draft'))).resolves.toEqual({});
-      expect(confirmDraft).toHaveBeenLastCalledWith([{ type: 'text', text: 'New draft' }], 'new');
+      expect(confirmDraft).toHaveBeenLastCalledWith(
+        [{ type: 'text', text: 'New draft' }],
+        'new',
+        expect.any(AbortSignal),
+      );
       await expect(app.sendMessage(message('unknown', 'Invalid target'))).resolves.toEqual({
         isError: true,
       });

@@ -104,6 +104,7 @@ function AppPanel({
     };
   }, [entry.preview, entry.context, register]);
   useLayoutEffect(() => {
+    currentView.current?.refreshPresentation();
     if (!active) return;
     let listening = true;
     const resume = () =>

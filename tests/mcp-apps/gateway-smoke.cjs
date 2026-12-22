@@ -400,16 +400,15 @@ async function verifyModelSelection({
         systemAgent: { agentId: 'main' },
       },
     },
-    plugins: { enabled: historyRecovery, allow: [] },
+    plugins: {
+      enabled: historyRecovery || drawio,
+      allow: drawio ? ['drawio'] : [],
+      ...(drawio ? { entries: { drawio: { enabled: true } } } : {}),
+    },
     mcp: {
       apps: { enabled: true, sandboxPort },
       servers: drawio
-        ? {
-            drawio: {
-              command: process.execPath,
-              args: [path.join(root, 'plugins/extensions/drawio/assets/server.cjs')],
-            },
-          }
+        ? {}
         : {
             fixture: {
               command: process.execPath,
@@ -822,43 +821,32 @@ async function verifyModelSelection({
       );
       const filePath = path.join(workspace, '采购 图 #%.drawio');
       fs.writeFileSync(filePath, xml);
-      const opened = await client.request('mcp.app.launch', {
+      const { session } = await client.request('sessions.describe', { key: scope.sessionKey });
+      const openFile = file => client.request('mcp-app-files.open.drawio', {
         ...scope,
+        sessionId: session.sessionId,
         serverName: 'drawio',
         toolName: fileEntry.toolName,
         entrypointType: 'file',
-        filePath,
+        filePath: file,
       });
+      const opened = await openFile(filePath);
+      assert.equal(opened.openedFile.version, 1);
       const fileTarget = { ...scope, viewId: opened.viewId };
       const fileView = await client.request('mcp.app.view', fileTarget);
-      const file = fileView.toolInput.file;
-      assert.equal(file.name, path.basename(filePath));
-      assert.equal(fileView.fileResourcesSupported, true);
-      assert.deepEqual(fileView.toolResult.structuredContent, { file });
-      const contents = await client.request('mcp.app.readResource', {
-        ...fileTarget,
-        uri: file.resourceUri,
-        _meta: { 'openai/resource': { representation: 'text' } },
+      assert.equal(typeof fileView.hostContext['openai/deepLink'].url, 'string');
+      const grant = await client.request('sessions.files.download', {
+        ...scope,
+        path: filePath,
       });
-      assert.equal(contents.contents[0].text, xml);
-      await assert.rejects(() =>
-        client.request('mcp.app.readResource', {
-          ...scope,
-          viewId: launched.viewId,
-          uri: file.resourceUri,
-        }),
-      );
+      assert.equal(grant.filename, path.basename(filePath));
+      assert.match(grant.url, /^\/api\/artifacts\/download\//);
+      const contents = await fetch(new URL(grant.url, `http://127.0.0.1:${port}`));
+      assert.equal(contents.status, 200);
+      assert.equal(await contents.text(), xml);
       const outsideFile = path.join(state, 'outside.drawio');
       fs.writeFileSync(outsideFile, xml);
-      await assert.rejects(() =>
-        client.request('mcp.app.launch', {
-          ...scope,
-          serverName: 'drawio',
-          toolName: fileEntry.toolName,
-          entrypointType: 'file',
-          filePath: outsideFile,
-        }),
-      );
+      await assert.rejects(() => openFile(outsideFile));
       assert.equal(fs.readFileSync(filePath, 'utf8'), xml, 'Opening a diagram must not modify it');
       const history = await client.request('chat.history', {
         sessionKey: scope.sessionKey,
@@ -975,7 +963,7 @@ async function verifyModelSelection({
     const created = await launch();
     const target = { ...scope, viewId: created.viewId };
     const view = await client.request('mcp.app.view', target);
-    assert.equal(view.appIdentity, undefined);
+    assert.deepEqual(view.appIdentity, { label: 'MCP Apps fixture', icons: [] });
     assert.equal(view.hostLeaseId, undefined);
     assert.equal(typeof view.html, 'string');
     await assert.rejects(

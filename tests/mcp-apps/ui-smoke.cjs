@@ -43,19 +43,54 @@ if (!process.versions.electron) {
       resolveDir: root,
       contents: `
     import { App } from '@modelcontextprotocol/ext-apps';
+    import { z } from 'zod';
     const app = new App({name:'Fixture',version:'1'}, {}, {autoResize:false});
     const contextChanged = () => { const context = app.getHostContext(); document.body.dataset.theme = context.theme; document.body.dataset.background = context.styles?.variables?.['--color-background-primary']; };
     app.onhostcontextchanged = contextChanged;
-    app.onteardown = async () => { document.body.dataset.tornDown = 'true'; await new Promise(resolve => setTimeout(resolve, 250)); return {}; };
-    app.ontoolresult = () => document.body.dataset.seed = 'received';
+    app.onteardown = async () => {
+      document.body.dataset.tornDown = 'true';
+      const mode = await app.requestDisplayMode({mode:'fullscreen'});
+      const link = await app.openLink({url:'https://example.invalid/'});
+      document.body.dataset.teardownActions = mode.mode === 'inline' && link.isError === true ? 'blocked' : 'allowed';
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return {};
+    };
+    app.ontoolresult = async () => {
+      try {
+        const result = await app.callServerTool({name:'echo',arguments:{value:'initial'}});
+        document.body.dataset.seed = result.content[0].text === 'echo:initial' ? 'received' : 'unexpected';
+      } catch (error) {
+        document.body.dataset.seed = String(error);
+      }
+    };
     document.querySelector('#call').onclick = async () => {
       const result = await app.callServerTool({name:'echo',arguments:{value:'clicked'}});
       document.querySelector('#result').textContent = result.content[0].text;
     };
-    document.querySelector('#message').onclick = async () => {
-      const result = await app.sendMessage({role:'user',content:[{type:'text',text:'Suggested follow-up'}]});
-      document.body.dataset.messageResult = result.isError ? 'declined' : 'accepted';
+    window.fixtureSendMessage = async rich => {
+      const controller = new AbortController();
+      window.fixtureCancelMessage = () => controller.abort();
+      const content = [{type:'text',text:'Suggested follow-up'}];
+      if (rich) content.push({type:'resource_link',uri:'fixture://attachment',name:'Attachment'});
+      delete document.body.dataset.messageResult;
+      try {
+        const result = await app.sendMessage({role:'user',content}, {signal:controller.signal});
+        document.body.dataset.messageResult = result.isError ? 'declined' : 'accepted';
+      } catch (error) {
+        document.body.dataset.messageResult = controller.signal.aborted ? 'cancelled' : String(error);
+      }
     };
+    document.querySelector('#message').onclick = () => window.fixtureSendMessage(false);
+    window.fixtureSubscribeResource = uri => app.request({ method: 'resources/subscribe', params: { uri } }, z.object({}));
+    app.setNotificationHandler('notifications/resources/updated', { params: z.object({ uri: z.string() }) }, async ({ uri }) => {
+      document.body.dataset.resourceNotifications = String(1 + Number(document.body.dataset.resourceNotifications ?? 0));
+      try {
+        const result = await app.readServerResource({ uri });
+        document.body.dataset.resourceText = result.contents[0]?.text;
+      } catch (error) {
+        document.body.dataset.resourceText = String(error);
+      }
+    });
     await app.connect();
     contextChanged();
     document.body.dataset.initialized = 'true';
@@ -177,20 +212,30 @@ if (!process.versions.electron) {
         throw new Error('UI probe timed out: ' + state + ': ' + JSON.stringify(errors));
       };
       await until(() => win.webContents.executeJavaScript('Boolean(window.fixtureReady)'));
-      const verifyLoadingAnimation = async () => {
+      const workspace = process.argv.includes('--workspace');
+      const verifyLoading = async (visible = true) => {
         await until(() =>
           win.webContents.executeJavaScript(`(() => {
             const view = window.fixtureView;
             const status = view.shadowRoot.querySelector('[role="status"]');
             const indicator = status?.querySelector('.app-loading-indicator');
-            return view.loading && Boolean(status?.textContent?.trim()) &&
+            return view.loading && Boolean(status?.textContent?.trim()) && indicator && (!${visible} || (
               view.ownerDocument.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches &&
-              indicator?.getAnimations().some(animation => animation.playState === 'running');
+              indicator.getAnimations().some(animation => animation.playState === 'running')));
           })()`),
         );
-        await until(() => win.webContents.executeJavaScript('window.fixtureReleaseViewRead()'));
       };
-      await verifyLoadingAnimation();
+      await verifyLoading(!workspace);
+      const releaseViewRead = () =>
+        until(() => win.webContents.executeJavaScript('window.fixtureReleaseViewRead()'));
+      await releaseViewRead();
+      await until(() => win.webContents.executeJavaScript('window.fixturePresentationChecked'));
+      const startedEarly = await win.webContents.executeJavaScript(
+        'Boolean(window.fixtureView.shadowRoot.querySelector("iframe"))',
+      );
+      if (startedEarly) throw new Error('App started before its presentation was visible');
+      await verifyLoading(!workspace);
+      await win.webContents.executeJavaScript('window.fixtureSetPresentation(true);true');
       const inner = await until(async () => {
         for (const frame of win.webContents.mainFrame.framesInSubtree) {
           try {
@@ -222,6 +267,21 @@ if (!process.versions.electron) {
           'document.body.dataset.theme === "light" && document.body.dataset.background === "#abcdef"',
         ),
       );
+      if (workspace) {
+        await inner.executeJavaScript('window.fixtureSubscribeResource("openclaw-file://fixture")');
+        await win.webContents.executeJavaScript(`
+          window.fixtureView.parentElement.inert = true;
+          window.fixtureNotifyResourceUpdated('openclaw-file://fixture');
+          window.fixtureNotifyResourceUpdated('openclaw-file://fixture');
+          true;
+        `);
+        if (await inner.executeJavaScript('Boolean(document.body.dataset.resourceNotifications)'))
+          throw new Error('An occluded App received an invalidation before it could read the resource');
+        await win.webContents.executeJavaScript('window.fixtureView.parentElement.inert = false;true');
+        await until(() => inner.executeJavaScript(
+          'document.body.dataset.resourceText === "updated fixture resource" && document.body.dataset.resourceNotifications === "1"',
+        ));
+      }
       await win.webContents.executeJavaScript(
         'window.postMessage({jsonrpc:"2.0",id:"forged",method:"tools/call",params:{name:"echo"}},location.origin);true',
       );
@@ -285,10 +345,26 @@ if (!process.versions.electron) {
       await until(() =>
         win.webContents.executeJavaScript('Boolean(window.fixtureView.confirmation)'),
       );
+      await inner.executeJavaScript('window.fixtureCancelMessage();true');
+      await until(() => inner.executeJavaScript('document.body.dataset.messageResult === "cancelled"'));
+      await until(() => win.webContents.executeJavaScript('!window.fixtureView.confirmation'));
+      await inner.executeJavaScript('void window.fixtureSendMessage(true);true');
+      await until(() =>
+        win.webContents.executeJavaScript('Boolean(window.fixtureView.confirmation)'),
+      );
+      await win.webContents.executeJavaScript(
+        'window.fixtureView.shadowRoot.querySelector(".confirmation .primary").click();true',
+      );
+      await until(() => inner.executeJavaScript('document.body.dataset.messageResult === "accepted"'));
+      await inner.executeJavaScript('document.querySelector("#message").click();true');
+      await until(() =>
+        win.webContents.executeJavaScript('Boolean(window.fixtureView.confirmation)'),
+      );
       await win.webContents.executeJavaScript(
         'window.fixtureClosing=window.fixtureView.closeApp();true',
       );
       await until(() => inner.executeJavaScript('document.body.dataset.tornDown === "true"'));
+      await until(() => inner.executeJavaScript('document.body.dataset.teardownActions === "blocked"'));
       await win.webContents.executeJavaScript('window.fixtureClosing');
       const collapsed = await win.webContents.executeJavaScript(
         '!window.fixtureView.expanded && !window.fixtureView.hasAttribute("expanded") && window.fixtureView.ownerDocument.defaultView.getComputedStyle(window.fixtureView).position !== "fixed"',
@@ -299,7 +375,8 @@ if (!process.versions.electron) {
       await win.webContents.executeJavaScript(
         'window.fixtureView.shadowRoot.querySelector("[data-action=reopen]").click();true',
       );
-      await verifyLoadingAnimation();
+      await verifyLoading();
+      await releaseViewRead();
       await until(() =>
         win.webContents.executeJavaScript(
           '!window.fixtureView.closed && !window.fixtureView.loading && !window.fixtureView.error && Boolean(window.fixtureView.shadowRoot.querySelector("iframe"))',
@@ -392,13 +469,34 @@ if (!process.versions.electron) {
           'window.fixtureView.closed && !window.fixtureView.shadowRoot.querySelector("iframe") && Boolean(window.fixtureView.shadowRoot.querySelector("[data-action=reopen]")) && getComputedStyle(window.fixtureView.shadowRoot.querySelector("header")).display !== "none"',
         ),
       );
+      if (!workspace) {
+        await win.webContents.executeJavaScript(`
+          window.fixtureSetPresentation(false);
+          window.fixtureView.shadowRoot.querySelector('[data-action="reopen"]').click();
+          true;
+        `);
+        await releaseViewRead();
+        await until(() => win.webContents.executeJavaScript('window.fixturePresentationChecked'));
+        const cancelled = await win.webContents.executeJavaScript(`(async () => {
+          const view = window.fixtureView;
+          await view.closeApp();
+          window.fixtureSetPresentation(true);
+          await view.updateComplete;
+          return view.closed && !view.loading && !view.error && !view.shadowRoot.querySelector('iframe');
+        })()`);
+        if (!cancelled) throw new Error('Closing while waiting for presentation did not cancel App startup');
+      }
       const receipts = await win.webContents.executeJavaScript('window.fixtureCalls');
+      const toolValues = receipts.filter(item => item.method === 'mcp.app.callTool')
+        .map(item => item.params.arguments.value);
       if (
-        receipts.filter(item => item.method === 'mcp.app.callTool').length !== 1 ||
+        JSON.stringify(toolValues) !== JSON.stringify(['initial', 'clicked', 'initial']) ||
         receipts.some(
           item => item.method === 'mcp.app.release' || item.method === 'mcp.app.cancel',
         ) ||
-        receipts.some(item => item.method === 'draft')
+        receipts.filter(item => item.method === 'mcp.app.readResource').length !== Number(workspace) ||
+        receipts.filter(item => item.method === 'mcp.app.updateModelContext').length !== 1 ||
+        receipts.filter(item => item.method === 'draft').length !== 1
       )
         throw new Error('Unexpected operation receipts');
       fs.writeFileSync(
@@ -408,13 +506,15 @@ if (!process.versions.electron) {
             sdkHandshake: true,
             initialAndReopenedViewsAnimateUnderReducedMotion: true,
             initialResult: true,
-            toolCalls: 1,
+            toolCalls: toolValues.length,
             sameDocumentExpansionRetainedDraft: retained,
             keyboardCollapse: true,
             expandedCloseReturnsInline: returned,
             teardown: true,
             closeRemovesOverlay: collapsed,
             closeDeclinesPendingDraft: true,
+            cancellingMessageDismissesConfirmation: true,
+            approvedRichMessageSurvivesProjectionFailure: true,
             closedAppCanReopen: true,
             reopenedAppCanClose: true,
             workspaceHidesDuplicateHeader: true,

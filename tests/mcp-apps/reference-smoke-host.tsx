@@ -123,12 +123,33 @@ fixture.iconCatalog = {
   ],
 };
 let active = true;
+const widgetHistory = [{
+  role: 'toolResult',
+  toolName: 'show_widget',
+  toolCallId: 'composite-widget-call',
+  content: [{
+    type: 'text',
+    text: JSON.stringify({
+      kind: 'canvas',
+      presentation: { target: 'assistant_message', sandbox: 'scripts', title: 'Composite widget' },
+      view: { id: 'composite-widget' },
+    }),
+  }],
+  __openclaw: { id: 'widget-entry', seq: 1 },
+}];
 const client = {
   generation: 1,
   gatewayUrl: 'ws://127.0.0.1:18789',
   subscribeEvents: () => () => undefined,
   request: async (method: string, params: any) => {
     fixture.calls.push({ method, params });
+    if (method === 'chat.history') return {
+      messages: widgetHistory,
+      sessionId: 'incarnation',
+      totalMessages: 1,
+      hasMore: false,
+      sessionInfo: { sessionId: 'incarnation', activeLeafEntryId: 'widget-entry' },
+    };
     if (method === 'canvas.document.view') {
       if (params.docId !== 'composite-widget') throw new Error('Unexpected widget document');
       return fixture.widgetPayload;
@@ -152,31 +173,8 @@ Object.assign(widgetController.state, {
   connected: true,
   client,
   sessionKey: 'agent:a:reference',
-  currentSessionId: 'incarnation',
-  initialHistoryReady: true,
-  chatMessages: [
-    {
-      role: 'toolResult',
-      toolName: 'show_widget',
-      toolCallId: 'composite-widget-call',
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            kind: 'canvas',
-            presentation: {
-              target: 'assistant_message',
-              sandbox: 'scripts',
-              title: 'Composite widget',
-            },
-            view: { id: 'composite-widget' },
-          }),
-        },
-      ],
-    },
-  ],
 });
-widgetController.state.visibleChatMessages = widgetController.state.chatMessages;
+if (!(await widgetController.loadHistory())) throw new Error('Could not load composite widget history');
 const captureWidgetContext = (): NativeWidgetContext => ({
   client: client as never,
   generation: 1,

@@ -28,7 +28,11 @@ import { type McpAppSession, type McpAppSessionView, McpAppViewRecoveryUnavailab
 import { isNativeAppReference } from '../../pipeline/native-app-reference';
 import { isNativeMcpAppPreview, readNativeMcpAppIdentity } from '../../pipeline/native-mcp-app';
 import { resolveNativeSandboxUrl } from '../native-widget/host';
-import { presentationTargetVisible } from '../presentation-documents';
+import {
+  observePresentationSize,
+  presentationParent,
+  presentationTargetVisible,
+} from '../presentation-documents';
 import { createMcpAppBridge } from './bridge';
 import { prepareMcpAppDownload } from './download';
 import { MCP_APP_ICON_STYLE, renderMcpAppIcon } from './icon';
@@ -94,6 +98,8 @@ type Resources = {
   teardown?: () => Promise<void>;
   update?: () => void;
   refreshContext?: () => Promise<void>;
+  flushResourceUpdates?: () => void;
+  checkPresentation?: () => void;
   prepareContext?: (signal?: AbortSignal) => Promise<void>;
   preparingContext?: boolean;
   content?: Readonly<McpAppContentIdentity>;
@@ -283,6 +289,7 @@ export class McpAppView extends LitElement {
   private current(resources: Resources, version: number): boolean {
     return (
       this.isConnected &&
+      !this.closed &&
       this.resources === resources &&
       this.version === version &&
       resources.session.isCurrent() &&
@@ -310,9 +317,66 @@ export class McpAppView extends LitElement {
       this.preview === local.preview && resources.frame?.isConnected === true && local.owner();
   }
 
-  refreshPresentation(): void {
+  refreshPresentation(visibilityChanged = true): void {
+    this.resources?.checkPresentation?.();
+    this.resources?.flushResourceUpdates?.();
+    if (!visibilityChanged) return;
     if (!this.visible()) this.confirmation?.respond(false);
     this.requestUpdate();
+  }
+
+  private observeDirectVisibility(changed: () => void): (() => void) | undefined {
+    // Message surfaces already receive layout notifications from the manager.
+    if (this.presentationVisible) return;
+    const doc = this.ownerDocument;
+    const owner = doc.defaultView as Window & typeof globalThis;
+    const attributes = new owner.MutationObserver(changed);
+    const targets = new Set<Element>([this]);
+    for (let target = presentationParent(this); target; target = presentationParent(target))
+      targets.add(target);
+    const options = {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'inert', 'aria-hidden', 'open'],
+    };
+    for (const target of targets) attributes.observe(target, options);
+    const transition = (event: Event) => {
+      if (targets.has(event.target as Element)) changed();
+    };
+    doc.addEventListener('transitionend', transition, true);
+    return () => {
+      attributes.disconnect();
+      doc.removeEventListener('transitionend', transition, true);
+    };
+  }
+
+  private waitForPresentation(resources: Resources): Promise<void> | undefined {
+    if (this.visible()) return;
+    const { signal } = resources.controller;
+    const doc = this.ownerDocument;
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        resources.checkPresentation = undefined;
+        size?.disconnect();
+        stopVisibility?.();
+        doc.removeEventListener('visibilitychange', check);
+        signal.removeEventListener('abort', abort);
+      };
+      const check = () => {
+        if (!this.visible()) return;
+        cleanup();
+        resolve();
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      signal.throwIfAborted();
+      resources.checkPresentation = check;
+      const size = this.presentationVisible ? undefined : observePresentationSize(this, check);
+      const stopVisibility = this.observeDirectVisibility(check);
+      doc.addEventListener('visibilitychange', check);
+      signal.addEventListener('abort', abort, { once: true });
+    });
   }
 
   private clear(): void {
@@ -334,21 +398,27 @@ export class McpAppView extends LitElement {
     if (resources && map?.get(resources.viewId) === this) map.delete(resources.viewId);
   }
 
-  private confirm(text: string, purpose: Confirmation['purpose'] = 'draft'): Promise<boolean> {
-    if (this.closed || !this.visible() || this.confirmation) return Promise.resolve(false);
+  private confirm(text: string, purpose: Confirmation['purpose'], signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted || this.closed || !this.visible() || this.confirmation)
+      return Promise.resolve(false);
     return new Promise(resolve => {
+      const respond = (accepted: boolean) => {
+        if (this.confirmation?.respond !== respond) return;
+        this.confirmation = undefined;
+        signal.removeEventListener('abort', cancel);
+        resolve(accepted && !signal.aborted && !this.closed && this.visible());
+      };
+      const cancel = () => respond(false);
       this.confirmation = {
         text,
         purpose,
-        respond: accepted => {
-          this.confirmation = undefined;
-          resolve(accepted && !this.closed && this.visible());
-        },
+        respond,
       };
+      signal.addEventListener('abort', cancel, { once: true });
     });
   }
 
-  private async draft(content: unknown[], target: 'active' | 'new'): Promise<boolean> {
+  private async draft(content: unknown[], target: 'active' | 'new', signal: AbortSignal): Promise<boolean> {
     const resources = this.resources;
     const version = this.version;
     if (!resources || !this.context?.canDraft() || (target === 'new' && !this.context.addNewDraft))
@@ -369,21 +439,21 @@ export class McpAppView extends LitElement {
       !text.trim() ||
       text.length > 4000 ||
       /^\s*[!/]/.test(text) ||
-      !(await this.confirm(text, target === 'new' ? 'new' : 'draft')) ||
+      !(await this.confirm(text, target === 'new' ? 'new' : 'draft', signal)) ||
+      signal.aborted ||
+      resources.preparingContext ||
       !this.current(resources, version) ||
-      this.closed ||
+      !this.visible() ||
       !this.context?.canDraft()
     )
       return false;
     if (target === 'new') return this.context.addNewDraft?.(text, content) ?? false;
     if (content.some(value => mcpAppRecord(value)?.type !== 'text')) {
-      await resources.session.request(McpAppMethod.UpdateModelContext, { content });
-      const response = await resources.session.request<{ state: McpAppModelContext | null }>(
-        McpAppMethod.ModelContext,
-      );
-      if (!this.current(resources, version) || this.closed || !this.context?.canDraft())
+      await resources.session.request(McpAppMethod.UpdateModelContext, { content }, signal);
+      void resources.refreshContext?.().catch(() => undefined);
+      if (signal.aborted || resources.preparingContext || !this.current(resources, version) ||
+        !this.visible() || !this.context?.canDraft())
         return false;
-      this.context.apps.reportContext(resources.viewId, this.preview?.title ?? '', response.state);
     }
     return this.context.addDraft(text);
   }
@@ -457,7 +527,7 @@ export class McpAppView extends LitElement {
     map.set(preview.viewId, this);
     let session: McpAppSessionView;
     try {
-      session = context.apps.bind(preview.viewId);
+      session = context.apps.bind(preview.viewId, preview.title);
     } catch {
       map.delete(preview.viewId);
       this.error = i18nService.t('mcpAppsUnavailable');
@@ -546,6 +616,8 @@ export class McpAppView extends LitElement {
       });
       this.selection =
         (mcpAppRecord(nativeContext?.['openai/modelContext']) as McpAppModelContext | null) ?? null;
+      if (this.selection && payload.updateModelContextSupported)
+        context.apps.reportContext(preview.viewId, preview.title, this.selection);
       this.inactive = readOnly;
       this.mountKey++;
       this.requestUpdate();
@@ -557,6 +629,10 @@ export class McpAppView extends LitElement {
       const managedFileAvailable = context.openFile && sourceServer && payload.messageSupported &&
         await window.electron?.mcpApps?.canOpenManagedFile?.({ gatewayUrl, serverName: sourceServer })
           .then(result => result.success && result.value).catch(() => false);
+      if (!current()) return;
+      // A message surface or workspace tab can mount before it becomes visible.
+      // The plugin can start making requests as soon as its HTML is initialized.
+      await this.waitForPresentation(resources);
       if (!current()) return;
       const mount = this.renderRoot.querySelector('.mount');
       if (!mount) throw new Error('Missing MCP App mount');
@@ -591,18 +667,16 @@ export class McpAppView extends LitElement {
           this.visible() &&
           this.context?.canDraft() === true &&
           !this.inactive &&
-          !this.closed &&
           !resources.preparingContext,
         canRead: () =>
           current() &&
           this.visible() &&
           this.context?.canDraft() === true &&
-          !this.closed &&
           !resources.preparingContext,
         canPrepareContext: () =>
-          current() && this.context?.canDraft() === true && !this.inactive && !this.closed,
-        confirmDraft: (content, target) => this.draft(content, target),
-        confirmFile: path => this.confirm(path, 'file'),
+          current() && this.context?.canDraft() === true && !this.inactive,
+        confirmDraft: (content, target, signal) => this.draft(content, target, signal),
+        confirmFile: (path, signal) => this.confirm(path, 'file', signal),
         openFile: file => this.context?.openFile?.(file) ?? Promise.resolve(false),
         ...(openedFile ? {
           openedFile: {
@@ -610,7 +684,7 @@ export class McpAppView extends LitElement {
             byteLength: openedFile.byteLength,
             // A file selected by the user can finish loading if another tab
             // gains focus in the same session. Its exact source must stay current.
-            isCurrent: () => current() && !this.closed && !this.inactive &&
+            isCurrent: () => current() && !this.inactive &&
               this.context?.canDraft() === true && this.context.apps.openedFile(preview) === openedFile,
             read: async (offset, length, signal) => {
               const bytes = await openedFile.read(offset, length, signal);
@@ -664,7 +738,6 @@ export class McpAppView extends LitElement {
         } : {}),
         contextChanged: state => {
           this.selection = state;
-          context.apps.reportContext(preview.viewId, preview.title, state);
         },
         close: () => {
           void this.closeApp();
@@ -675,6 +748,7 @@ export class McpAppView extends LitElement {
         host.dispose();
       };
       const { bridge } = host;
+      resources.flushResourceUpdates = host.flushResourceUpdates;
       if (payload.updateModelContextSupported) {
         resources.prepareContext = host.prepareContext;
         resources.refreshContext = host.refreshContext;
@@ -683,7 +757,7 @@ export class McpAppView extends LitElement {
         const localExport = resources.localExport?.connectionLost === true;
         if (localExport
           ? !this.ownsLocalExport(resources) || !this.presentationIsVisible()
-          : this.closed || resources.preparingContext || !current() || !this.visible() || !this.context?.canDraft())
+          : resources.preparingContext || !current() || !this.visible() || !this.context?.canDraft())
           return { isError: true };
         try {
           const input = prepareMcpAppDownload(contents, localExport ? undefined : this.context?.getWorkingDirectory?.());
@@ -709,6 +783,7 @@ export class McpAppView extends LitElement {
       };
       bridge.onsizechange = ({ height }) => {
         if (
+          current() &&
           typeof height === 'number' &&
           Number.isFinite(height) &&
           !this.expanded &&
@@ -748,11 +823,20 @@ export class McpAppView extends LitElement {
         abortListener = () => reject(new Error('MCP App initialization cancelled'));
         resources.controller.signal.addEventListener('abort', abortListener, { once: true });
       });
-      const timeout = owner.setTimeout(() => resources.controller.abort(), 15_000);
+      let timeout = owner.setTimeout(() => resources.controller.abort(), 15_000);
       try {
         await bridge.connect(new McpAppFrameTransport(frame, new URL(url).origin));
         await Promise.race([proxyReady, aborted]);
         if (!current()) return;
+        const foreground = this.waitForPresentation(resources);
+        if (foreground) {
+          // A hidden presentation can wait indefinitely. Only the proxy and
+          // the plugin handshake have a protocol timeout.
+          owner.clearTimeout(timeout);
+          await foreground;
+          if (!current()) return;
+          timeout = owner.setTimeout(() => resources.controller.abort(), 15_000);
+        }
         await bridge.sendSandboxResourceReady({ html: payload.html, csp: payload.csp });
         await Promise.race([initialization, aborted]);
       } finally {
@@ -766,8 +850,12 @@ export class McpAppView extends LitElement {
           .teardownResource({}, { timeout: 1500, maxTotalTimeout: 1500 })
           .then(() => undefined)
           .catch(() => undefined);
+      // The presentation may have been hidden while the iframe was initializing.
+      await this.waitForPresentation(resources);
+      if (!current()) return;
       bridge.setHostContext(buildContext());
       await bridge.sendToolInput({ arguments: payload.toolInput ?? {} });
+      if (!current()) return;
       if (payload.toolResult) await bridge.sendToolResult(payload.toolResult as never);
       if (!current()) return;
       const plugin = connectAppContent({
@@ -776,7 +864,7 @@ export class McpAppView extends LitElement {
         session: resources.session,
         context,
         bridge,
-        current: () => current() && !this.closed && this.context?.canDraft() === true,
+        current: () => current() && this.context?.canDraft() === true,
         operationCurrent: () =>
           this.isConnected &&
           this.resources === resources &&
@@ -790,7 +878,13 @@ export class McpAppView extends LitElement {
       resources.ownsReadOnlyNotice = plugin?.ownsReadOnlyNotice;
       resources.contentTitle = plugin?.title;
       resources.retainOnNavigation = plugin?.retainOnNavigation;
-      resources.update = () => bridge.setHostContext(buildContext());
+      resources.update = () => {
+        bridge.setHostContext(buildContext());
+        host.flushResourceUpdates();
+      };
+      const doc = frame.ownerDocument;
+      doc.addEventListener('visibilitychange', host.flushResourceUpdates);
+      const stopVisibility = this.observeDirectVisibility(host.flushResourceUpdates);
       const observer = new (owner as Window & typeof globalThis).MutationObserver(() =>
         resources.update?.(),
       );
@@ -810,9 +904,11 @@ export class McpAppView extends LitElement {
         resources.stopAuthenticatedContent?.();
         observer.disconnect();
         resize.disconnect();
+        stopVisibility?.();
+        doc.removeEventListener('visibilitychange', host.flushResourceUpdates);
         host.dispose();
       };
-      if (payload.updateModelContextSupported) await host.refreshContext();
+      if (payload.updateModelContextSupported) void host.refreshContext().catch(() => undefined);
       if (!current()) return;
       if (!recovered && !readOnly && context.isLocalExportOwner &&
         resources.session.contentAdapter?.adapter.localExportOnDisconnect) {
@@ -890,6 +986,7 @@ export class McpAppView extends LitElement {
       await resources.prepareContext(signal ? AbortSignal.any([signal, frame]) : frame);
     } finally {
       resources.preparingContext = false;
+      resources.flushResourceUpdates?.();
     }
   }
 
@@ -927,7 +1024,7 @@ export class McpAppView extends LitElement {
   private async setMode(mode: 'inline' | 'fullscreen'): Promise<void> {
     const localReturn = mode === 'inline' && this.resources?.localExport?.connectionLost &&
       this.ownsLocalExport(this.resources) && this.presentationIsVisible();
-    if ((!this.visible() && !localReturn) || !this.modes.includes(mode)) return;
+    if (this.closed || (!this.visible() && !localReturn) || !this.modes.includes(mode)) return;
     if (this.fillContainer) {
       let accepted = false;
       this.dispatchEvent(
@@ -1069,6 +1166,7 @@ export class McpAppView extends LitElement {
 
   protected render() {
     const t = (key: string) => i18nService.t(key);
+    const confirmation = this.confirmation;
     const blankReopenStatus = this.blankReopen?.status();
     const identity = readNativeMcpAppIdentity(this.preview);
     const icons = identity
@@ -1129,15 +1227,15 @@ export class McpAppView extends LitElement {
         </span>
       </header>
       ${
-        this.confirmation
+        confirmation
           ? html`<div class="confirmation">
-              ${t(this.confirmation.purpose === 'file' ? 'mcpAppsConfirmFile' : this.confirmation.purpose === 'new' ? 'mcpAppsConfirmNewDraft' : 'mcpAppsConfirmDraft')}
-              <p>${this.confirmation.text}</p>
+              ${t(confirmation.purpose === 'file' ? 'mcpAppsConfirmFile' : confirmation.purpose === 'new' ? 'mcpAppsConfirmNewDraft' : 'mcpAppsConfirmDraft')}
+              <p>${confirmation.text}</p>
               <div class="actions">
-                <button class="primary" @click=${() => this.confirmation?.respond(true)}>
-                  ${t(this.confirmation.purpose === 'file' ? 'mcpAppsPreview' : 'mcpAppsAddDraft')}
+                <button class="primary" @click=${() => confirmation.respond(true)}>
+                  ${t(confirmation.purpose === 'file' ? 'mcpAppsPreview' : 'mcpAppsAddDraft')}
                 </button>
-                <button @click=${() => this.confirmation?.respond(false)}>
+                <button @click=${() => confirmation.respond(false)}>
                   ${t('mcpAppsCancel')}
                 </button>
               </div>

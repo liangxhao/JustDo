@@ -23,6 +23,7 @@ vi.mock('@/libs/openclaw-chat/components/mcp-app/view', () => {
   class TestAppView extends HTMLElement {
     declare context?: McpAppViewContext;
     resume = vi.fn();
+    refreshPresentation = vi.fn();
     prepareContext = vi.fn().mockResolvedValue(undefined);
     cancelReopen() {}
     get workspaceContext() {
@@ -557,14 +558,18 @@ test('returning to an App tab resumes its view after binding notifications, only
   await act(async () => openWorkspaceApp(entry));
   const view = document.querySelector('test-mcp-app-view') as HTMLElement & {
     resume: ReturnType<typeof vi.fn>;
+    refreshPresentation: ReturnType<typeof vi.fn>;
   };
   expect(view.resume).toHaveBeenCalledOnce();
+  view.refreshPresentation.mockClear();
   fixture.rerender(<Fixture session="other" activeId={null} />);
   expect(listeners.size).toBe(0);
+  expect(view.refreshPresentation).toHaveBeenCalledOnce();
   fixture.rerender(<Fixture session="session" activeId={entry.id} />);
   await act(async () => {});
   expect(document.querySelector('test-mcp-app-view')).toBe(view);
   expect(view.resume).toHaveBeenCalledTimes(2);
+  expect(view.refreshPresentation).toHaveBeenCalledTimes(2);
   await act(async () => listeners.forEach(listener => listener()));
   expect(view.resume).toHaveBeenCalledTimes(3);
   act(() => {

@@ -1,4 +1,4 @@
-import { type McpAppDiscovery, McpAppMethod } from '@shared/plugins/mcpApps';
+import { type McpAppDiscovery, McpAppEvent, McpAppMethod } from '@shared/plugins/mcpApps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -335,6 +335,45 @@ describe('MCP App native session authority', () => {
     apps.invalidate();
     expect(view.suspended).toBe(false);
     expect(apps.resume(view)).toBe(false);
+  });
+
+  it('captures only resource invalidations for a suspended view with its original owner', async () => {
+    const { apps, client, request, emit, expire, expireOwner } = fixture(true);
+    const view = apps.bind('mcp-app-retained');
+    await view.view();
+    view.preservePresentation = true;
+    const foregroundEvent = vi.fn();
+    const suspendedResource = vi.fn();
+    const stop = view.subscribe(foregroundEvent, suspendedResource);
+    const uri = 'openclaw-file://current';
+    const update: GatewayEventFrame = {
+      type: 'event', event: McpAppEvent.ResourceUpdated, payload: { viewId: view.viewId, uri },
+    };
+    try {
+      emit(update);
+      expect(foregroundEvent).toHaveBeenCalledWith(update);
+      expect(suspendedResource).not.toHaveBeenCalled();
+
+      apps.invalidate(true);
+      expire();
+      emit({ ...update, event: McpAppEvent.HostContextChanged });
+      emit({ ...update, payload: { viewId: 'mcp-app-other', uri } });
+      emit(update);
+      expect(suspendedResource).toHaveBeenCalledWith(uri);
+      client.generation++;
+      emit(update);
+      client.generation--;
+      expireOwner();
+      emit(update);
+
+      expect(view.suspended).toBe(true);
+      expect(foregroundEvent).toHaveBeenCalledOnce();
+      expect(suspendedResource).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+      await view.close();
+    }
   });
 
   it('binds plugin resource access to the authenticated view and strips forged scope', async () => {
@@ -1093,6 +1132,102 @@ describe('MCP App native session authority', () => {
     );
     expect(apps.getContexts()).toEqual([]);
     await expect(view.request(McpAppMethod.CallTool)).rejects.toThrow('expired');
+  });
+
+  it('uses the acknowledged update ID to close while the context projection is pending', async () => {
+    const { apps, request } = fixture();
+    const view = apps.bind('view', 'Editor');
+    await view.view();
+    let rejectProjection!: (error: Error) => void;
+    request.mockImplementation(async method => {
+      if (method === McpAppMethod.UpdateModelContext)
+        return { _meta: { 'openai/modelContext': { updateId: 'confirmed-native-update' } } };
+      if (method === McpAppMethod.ModelContext)
+        return new Promise((_resolve, reject) => { rejectProjection = reject; });
+      return {};
+    });
+
+    await view.request(McpAppMethod.UpdateModelContext, {
+      content: [{ type: 'text', text: 'Confirmed draft' }],
+    });
+    const projection = expect(view.request(McpAppMethod.ModelContext)).rejects.toThrow('unavailable');
+    await view.close();
+    rejectProjection(new Error('Projection unavailable'));
+    await projection;
+
+    expect(request).toHaveBeenLastCalledWith(
+      McpAppMethod.RemoveModelContext,
+      expect.objectContaining({ viewId: 'view', updateId: 'confirmed-native-update' }),
+      expect.anything(),
+    );
+    expect(apps.getContexts()).toEqual([]);
+  });
+
+  it('keeps acknowledgements out of the projection and retires them on an authenticated clear read', async () => {
+    const { apps, request } = fixture();
+    const view = apps.bind('view', 'Editor');
+    await view.view();
+    let finishRead!: (value: unknown) => void;
+    request.mockImplementationOnce(async () => new Promise(resolve => { finishRead = resolve; }));
+    request.mockResolvedValueOnce({ _meta: { 'openai/modelContext': { updateId: 'new' } } });
+    request.mockResolvedValueOnce({ state: null });
+
+    const staleRead = expect(view.request(McpAppMethod.ModelContext)).rejects.toThrow('superseded');
+    await view.request(McpAppMethod.UpdateModelContext, { structuredContent: { selection: 1 } });
+    view.noteModelContextCleared('older');
+    finishRead({ state: { updateId: 'older' } });
+    await staleRead;
+    expect(apps.getContexts()).toEqual([]);
+
+    await view.request(McpAppMethod.ModelContext);
+    await view.close();
+
+    expect(apps.getContexts()).toEqual([]);
+    expect(request.mock.calls.some(([method]) => method === McpAppMethod.RemoveModelContext)).toBe(false);
+  });
+
+  it('does not restore a context cleared before its write acknowledgement arrives', async () => {
+    const { apps, request } = fixture();
+    const view = apps.bind('view', 'Editor');
+    await view.view();
+    let acknowledge!: (value: unknown) => void;
+    request.mockImplementationOnce(async () => new Promise(resolve => { acknowledge = resolve; }));
+
+    const write = view.request(McpAppMethod.UpdateModelContext, { structuredContent: { selection: 1 } });
+    view.noteModelContextCleared('cleared');
+    acknowledge({ _meta: { 'openai/modelContext': { updateId: 'cleared' } } });
+    await write;
+    expect(apps.getContexts()).toEqual([]);
+    await view.close();
+  });
+
+  it.each([
+    { title: 'cleans the live receipt when an older acknowledgement arrives last', replacement: false, ids: ['older', 'live'] },
+    { title: 'stops cleanup when a replacement has adopted the native view', replacement: true, ids: ['older'] },
+  ])('$title', async ({ replacement, ids }) => {
+    const { apps, request } = fixture();
+    const view = apps.bind('view', 'Editor');
+    await view.view();
+    let acknowledgeFirst!: (value: unknown) => void;
+    let rejectRemoval!: (error: Error) => void;
+    request.mockImplementationOnce(async () => new Promise(resolve => { acknowledgeFirst = resolve; }));
+    request.mockResolvedValueOnce({ _meta: { 'openai/modelContext': { updateId: 'live' } } });
+    request.mockImplementationOnce(async () => new Promise((_resolve, reject) => { rejectRemoval = reject; }));
+
+    const first = view.request(McpAppMethod.UpdateModelContext, { structuredContent: { selection: 0 } });
+    await view.request(McpAppMethod.UpdateModelContext, { structuredContent: { selection: 1 } });
+    acknowledgeFirst({ _meta: { 'openai/modelContext': { updateId: 'older' } } });
+    await first;
+    expect(apps.getContexts()).toEqual([]);
+    const closed = view.close();
+    if (replacement) await apps.bind('view', 'Replacement').view();
+    rejectRemoval(Object.assign(
+      new Error('MCP App context changed; refresh before removing it'),
+      { gatewayCode: 'UNAVAILABLE' },
+    ));
+    await closed;
+    expect(request.mock.calls.filter(([method]) => method === McpAppMethod.RemoveModelContext)
+      .map(([, params]) => params?.updateId)).toEqual(ids);
   });
 
   it('removes context retained by a detached frame on session retirement', async () => {
