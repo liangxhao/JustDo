@@ -3137,10 +3137,11 @@ export const chatStyles = [
       margin-top: var(--justdo-message-gap, 8px);
     }
     .process-summary__items {
+      --process-summary-item-gap: 12px;
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       min-width: 0;
-      gap: 12px;
+      gap: var(--process-summary-item-gap);
       margin: 2px 0 8px 18px;
       padding: 0 0 0 14px;
       border-left: 1px solid var(--justdo-chat-border, rgba(148, 163, 184, 0.32));
@@ -3150,7 +3151,7 @@ export const chatStyles = [
       display: block;
     }
     .process-summary__items > .history-viewport-row:not([data-history-row-index='0']) {
-      padding-top: 12px;
+      padding-top: var(--process-summary-item-gap);
     }
     .process-summary__item {
       min-width: 0;

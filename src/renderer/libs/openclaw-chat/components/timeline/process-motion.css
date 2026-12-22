@@ -45,6 +45,9 @@
 .completed-process[data-process-status][open] > summary .completed-process__chevron {
   transform: rotate(270deg);
 }
+.completed-process[data-process-status] .process-summary:not(:hover, :focus-visible) {
+  background: transparent;
+}
 .completed-process__items {
   position: relative;
   padding-block: 6px;
@@ -57,6 +60,10 @@
   width: 2px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--justdo-chat-accent, #2563eb) 20%, transparent);
+}
+.completed-process[data-process-status] .completed-process__items::before {
+  width: 1px;
+  background: var(--justdo-chat-border, #cbd5e1);
 }
 .process-summary-group > summary {
   list-style: none;
@@ -74,6 +81,10 @@
   padding-inline-start: 16px;
   border-left-width: 2px;
   border-left-color: color-mix(in srgb, var(--justdo-chat-accent, #2563eb) 20%, transparent);
+}
+.completed-process[data-process-status] .process-summary__items {
+  --process-summary-item-gap: 3px;
+  border-left-color: transparent;
 }
 .process-disclosure-content {
   display: flow-root;
