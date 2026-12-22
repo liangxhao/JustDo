@@ -218,11 +218,10 @@ describe('Browser Control extension', () => {
     } finally { service.stop(); }
   });
 
-  test('cannot substitute model parameters for missing Native identity or execution admission', async () => {
+  test('cannot substitute model parameters for missing Native execution admission', async () => {
     const { createNativeTool, emit, service } = registrations();
     try {
       const sessionKey = 'agent:worker:subagent:unadmitted-task';
-      expect(createNativeTool({ sessionKey, assertInvocationCurrent: () => {} })).toBeNull();
       const tool = createNativeTool({ sessionKey, sessionId: 'unadmitted-native', assertInvocationCurrent: () => {} });
       const result = await tool!.execute('forged-call', { action: 'status', headless: true,
         sessionKey, sessionId: 'unadmitted-native', runId: 'model-run', trigger: 'user', workspaceDir: 'C:\\workspace' });

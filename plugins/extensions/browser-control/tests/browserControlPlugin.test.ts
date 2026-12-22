@@ -147,6 +147,26 @@ function fixture(
 }
 
 describe('embedded browser trusted execution integration', () => {
+  it('lists the browser for session discovery without consuming a prepared tool call', async () => {
+    const f = fixture();
+    await f.prompt();
+    f.prepare();
+
+    const preview = f.factory.create({
+      sessionKey: f.run.sessionKey,
+      assertInvocationCurrent: f.assertInvocationCurrent,
+    });
+
+    expect(preview).toMatchObject({ name: 'browser', label: 'Browser' });
+    await expect(preview.execute('call', { action: 'status', sessionId: f.run.sessionId }))
+      .resolves.toMatchObject({ isError: true });
+    expect(f.requested()).toEqual([]);
+    await expect(f.tool.execute('call', { action: 'status' })).resolves.toMatchObject({
+      details: { ok: true },
+    });
+    expect(f.requested()).toHaveLength(1);
+  });
+
   it.each([
     [{ chosenBrowser: 'electron' }, 'evaluate', 'upload', undefined],
     [{ connection: 'extension' }, 'fill', 'text', 'screenshot'],

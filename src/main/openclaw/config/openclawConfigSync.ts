@@ -146,8 +146,8 @@ import {
   mergeOpenClawPluginConfig,
   mergeOpenClawSkillConfig,
   migrateLegacyPluginPromptPermissions,
+  projectBrowserPluginReplacement,
   projectManagedSkillWorkshopConfig,
-  removeRetiredBrowserPluginPolicy,
 } from './plugins/pluginProjection';
 import { withComputerControlPolicy } from './policies/computerControlConfig';
 import {
@@ -998,7 +998,12 @@ export class OpenClawConfigSync {
       { workspace: workspaceInventory, sources: extensionSources },
     );
     if (isRecord(config.plugins)) {
-      config.plugins = removeRetiredBrowserPluginPolicy(config.plugins, availableExtensionIds);
+      config.plugins = projectBrowserPluginReplacement(
+        config.plugins,
+        availableExtensionIds,
+        // Only the bundled successor can inherit the retired app plugin's policy.
+        extensionSources.isBundledAvailable(OpenClawExtensionId.BROWSER_CONTROL) ? previousConfig : undefined,
+      );
     }
     if (this.nativeVideoSelection && availableExtensionIds === null && previousConfig) {
       captureNativeVideoConfiguration(previousConfig)(config);

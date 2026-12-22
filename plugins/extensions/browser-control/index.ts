@@ -570,7 +570,7 @@ const plugin = {
         create: context => {
           const sessionKey = context.sessionKey?.trim() ?? '';
           const sessionId = context.sessionId?.trim() ?? '';
-          if (!sessionId || !isBrowserSessionCandidate(sessionKey)) return null;
+          if (!isBrowserSessionCandidate(sessionKey)) return null;
           return {
             name: TOOL_NAME,
             label: 'Browser',
@@ -581,6 +581,8 @@ const plugin = {
             async execute(toolCallId: string, params: unknown, signal?: AbortSignal) {
               let call: AdmittedBrowserCall | undefined;
               try {
+                // The native tools inventory can discover a tool before it has a session ID.
+                if (!sessionId) throw new Error('Browser execution requires a native session ID.');
                 call = manager.admission.claimToolCall(
                   sessionKey,
                   sessionId,

@@ -3165,20 +3165,86 @@ describe('OpenClaw auth logout config sync', () => {
   );
 
   test.each([true, false])(
-    'keeps browser control excluded by an existing allowlist (configured=%s)',
+    'carries the retired app browser grant to Browser Control (configured=%s)',
     configured => {
-      const fixture = createConfigurationFixture(configured, 'local', {
-        plugins: { allow: ['agent-team'] },
-      });
       for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+        const fixture = createConfigurationFixture(configured, 'local', {
+          plugins: {
+            allow: ['browser', 'embedded-browser', 'agent-team'],
+            deny: ['agent-team'],
+            entries: { browser: { enabled: false }, 'embedded-browser': { enabled: true } },
+          },
+        });
+
         expect(fixture.sync.sync(reason).ok).toBe(true);
         const { plugins } = fixture.read();
-        expect(plugins.allow).toContain('agent-team');
-        expect(plugins.allow).not.toContain('browser-control');
+        expect(plugins.allow).toEqual(expect.arrayContaining(['browser-control', 'agent-team']));
+        expect(plugins.allow).not.toContain('embedded-browser');
+        expect(plugins.entries).not.toHaveProperty('embedded-browser');
+        expect(plugins.entries['browser-control']).toEqual({ enabled: true });
         expect(plugins.entries.browser).toEqual({ enabled: false });
+        expect(plugins.deny).toEqual(['agent-team']);
       }
     },
   );
+
+  test.each([['agent-team', true], ['browser', false]] as const)(
+    'keeps Browser Control excluded by an existing allowlist for %s',
+    (id, browserAvailable) => {
+      optionalInventory.browserAvailable = browserAvailable;
+      for (const configured of [true, false]) {
+        const fixture = createConfigurationFixture(configured, 'local', { plugins: { allow: [id] } });
+        for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+          expect(fixture.sync.sync(reason).ok).toBe(true);
+          const { plugins } = fixture.read();
+          if (browserAvailable) expect(plugins.allow).toContain(id);
+          else expect(plugins.allow).not.toContain(id);
+          expect(plugins.allow).not.toContain('browser-control');
+        }
+      }
+    },
+  );
+
+  test('keeps a legacy browser deny effective after replacing the app plugin', () => {
+    const fixture = createConfigurationFixture(true, 'local', {
+      plugins: { deny: ['embedded-browser', 'agent-team'] },
+    });
+
+    expect(fixture.sync.sync('startup').ok).toBe(true);
+
+    expect(fixture.read().plugins.deny).toEqual(['agent-team', 'browser-control']);
+  });
+
+  test('keeps the replacement disabled when the old app browser was explicitly disabled', () => {
+    const fixture = createConfigurationFixture(true, 'local', {
+      plugins: { entries: { 'embedded-browser': { enabled: false } } },
+    });
+
+    expect(fixture.sync.sync(BuiltinModelSyncReason.AuthLogin).ok).toBe(true);
+
+    expect(fixture.read().plugins.entries['browser-control']).toEqual({ enabled: false });
+  });
+
+  test('preserves Browser Control policy written with a noncanonical plugin ID', () => {
+    const browserPolicyId = ' Browser-Control ';
+    const fixture = createConfigurationFixture(true, 'local', {
+      plugins: {
+        allow: ['agent-team', browserPolicyId],
+        deny: [browserPolicyId],
+        entries: { [browserPolicyId]: { enabled: false } },
+      },
+    });
+
+    for (const reason of ['startup', BuiltinModelSyncReason.AuthLogin]) {
+      expect(fixture.sync.sync(reason).ok).toBe(true);
+      const { plugins } = fixture.read();
+      expect(plugins.allow).toContain(browserPolicyId);
+      expect(plugins.allow).not.toContain('browser-control');
+      expect(plugins.deny).toContain(browserPolicyId);
+      expect(plugins.entries[browserPolicyId]).toEqual({ enabled: false });
+      expect(plugins.entries['browser-control']).toBeUndefined();
+    }
+  });
 
   test.each([true, false])(
     'lets included configuration own the browser control toggle (configured=%s)',

@@ -336,7 +336,7 @@ async function main() {
           },
         },
       },
-      tools: { allow: ['browser'], codeMode: false, toolSearch: false },
+      tools: { allow: ['browser', 'session_status'], codeMode: false, toolSearch: false },
       browser: { enabled: true },
       plugins: {
         slots: { memory: 'none' },
@@ -403,6 +403,8 @@ async function main() {
     resolve: (requestId, response) =>
       socket.request('browserControl.resolve', { requestId, ...response }),
   });
+  const commandRunId = randomBytes(16).toString('hex');
+  let commandReply;
   await new Promise((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error('Isolated authenticated handshake timeout')),
@@ -426,6 +428,13 @@ async function main() {
         reject(error);
       },
       onEvent: event => {
+        if (
+          event.event === 'chat' &&
+          event.payload?.runId === commandRunId &&
+          event.payload?.state === 'final'
+        ) {
+          commandReply = textOf(event.payload.message?.content);
+        }
         if (event.event.startsWith('plugin.browser-control.')) {
           const value = event.payload;
           report.browserEvents.push({
@@ -457,6 +466,19 @@ async function main() {
     }
   }, 'native sidecar readiness');
   await socket.request('sessions.create', { key, cwd: workspace, permissionMode: 'full' });
+  const catalog = await socket.request('chat.send', {
+    sessionKey: key,
+    message: '/tools verbose',
+    deliver: false,
+    idempotencyKey: commandRunId,
+  });
+  assert.equal(catalog.runId, commandRunId);
+  await until(() => commandReply !== undefined, 'native /tools verbose reply');
+  assert.match(commandReply, /^\s*Browser - /mu);
+  assert.doesNotMatch(commandReply, /plugins\.allow does not include browser/u);
+  assert.equal(report.executions.length, 0, 'Inventory cannot execute browser actions');
+  assert.equal(report.requests.length, 0, 'The slash command does not invoke the model');
+
   const send = await socket.request('chat.send', {
     sessionKey: key,
     message: 'Synthetic browser retry verification: use browser open, then browser status.',
