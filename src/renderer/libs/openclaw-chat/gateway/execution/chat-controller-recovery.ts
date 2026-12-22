@@ -1116,6 +1116,13 @@ export function handleTimelineEvent(
     if (sessionId && targetSessionId && sessionId !== targetSessionId) return;
     if (!sessionKey && (!sessionId || sessionId !== targetSessionId) &&
         runId !== eventActiveTurn?.runId && runId !== target.chatRunId) return;
+    if (stream === 'lifecycle' && data.phase === 'progress' && runId !== target.chatRunId &&
+        !(eventActiveTurn?.status === 'running' && eventActiveTurn.runId === runId)) {
+      const compaction = this.localCompactionStatusBySession.get(backgroundSession?.[0] ?? this.state.sessionKey);
+      // A manual compaction can make its own model call. Its progress cannot claim a chat turn.
+      if (compaction?.eventId?.startsWith('operation:') &&
+          compaction.message.__openclaw.phase === 'in-progress') return;
+    }
     if (
       isDormantAnnounceRun(normalized.event.runId, eventActiveTurn) &&
       readRunProgress(normalized.event.stream, normalized.event.data)

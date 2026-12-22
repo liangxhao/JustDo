@@ -761,6 +761,11 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       goalReadReady && goalExecutionReadFailed && goalAutoRunning &&
       goalExecution?.goalId === sessionGoal?.id && !nativeRunActive && !isStopping;
     const isSubmissionRunActive = isRunActive && !canSendWithStaleGoalActivity;
+    const compactContextAvailable = Boolean(sessionId && slashCommandSessionKey && supportsSlashCommands) &&
+      !disabled && !isRunActive && !changingWorkingDirectory && !goalActionPending;
+    const compactContext = { available: compactContextAvailable, nativeSessionId: contextUsage?.sessionId };
+    const compactContextRef = useRef(compactContext);
+    compactContextRef.current = compactContext;
     const skillsBlocked = completionFeedback !== null ||
       (hasSessionGoal && sessionGoal?.status !== SessionGoalStatus.Complete);
     const blocksOrdinarySubmission = goalSubmissionBlocked &&
@@ -1609,16 +1614,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         );
     }, [appComposer, draftKey, getCatalogSelection, getValue]);
     const handleSubmit = useCallback(
-      async (promptOverride?: string) => {
+      async (promptOverride?: string, source: 'composer' | 'context-panel' = 'composer') => {
         dismissSlashSearch();
         if (workingDirectoryChangePending.current) return;
         if (sendPreparationRef.current?.contextKey === modelSelectionContextKey) return;
+        const fromContextPanel = source === 'context-panel';
+        const { available: canCompact, nativeSessionId } = compactContextRef.current;
         const body = getValue();
         const selected = getCatalogSelection();
-        const quickAction = promptOverride !== undefined;
+        const quickAction = !fromContextPanel && promptOverride !== undefined;
         if (
-          (selected && selected !== catalogSelection) ||
-          (quickAction && (!activeCatalogContextRef.current || !isCatalogActionDraftEmpty()))
+          fromContextPanel ? !canCompact :
+            (selected && selected !== catalogSelection) ||
+              (quickAction && (!activeCatalogContextRef.current || !isCatalogActionDraftEmpty()))
         ) return;
         const prompt = promptOverride ?? composeCatalogPrompt(body, selected);
         if (prompt === null) return;
@@ -1631,7 +1639,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           return;
         }
 
-        const draftLifetimeIsCurrent = captureComposerDraftLifetime(draftKey);
+        const startedAt = Date.now();
+        const draftLifetimeIsCurrent = fromContextPanel ? undefined : captureComposerDraftLifetime(draftKey);
         const catalogDraftMatches = () => getCatalogSelection() === selected &&
           (!(selected || quickAction) || getValue() === body) &&
           (!quickAction || isCatalogActionDraftEmpty());
@@ -1642,10 +1651,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               !submissionAvailabilityRef.current.disabled && !isStopPending() &&
               (selected?.kind !== ComposerCatalogKind.Skill || !submissionAvailabilityRef.current.skillsBlocked)
           : undefined;
-        const submission: ComposerSubmissionMetadata = {
-          startedAt: Date.now(),
+        const submission: ComposerSubmissionMetadata | undefined = fromContextPanel ? undefined : {
+          startedAt,
           sendMotionOrigin: captureSendMotionOrigin(textareaRef.current),
-          isDraftCurrent: () => draftLifetimeIsCurrent() && catalogDraftMatches(),
+          isDraftCurrent: () => draftLifetimeIsCurrent?.() === true && catalogDraftMatches(),
           ...(isCatalogDraftCurrent ? { canDispatchCatalog: catalogDraftMatches } : {}),
           ...(homeRuntimeId && homeRuntimeModelId
             ? { externalRuntimeModel: { runtimeId: homeRuntimeId, modelId: homeRuntimeModelId } }
@@ -1655,6 +1664,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         const modelContext = renderedModelContextRef.current;
         const sendContext = composerSendContext.current;
         const isCurrentSelection = appComposer.isCurrentSelection;
+        const ownsPreparation = () => sendPreparationRef.current === owner &&
+          (isTemporarySideChat || renderedModelContextRef.current === modelContext) &&
+          composerSendContext.current === sendContext && sendContext.active;
         sendPreparationRef.current = owner;
         setSendPreparation(owner);
         try {
@@ -1684,13 +1696,32 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             // Allow the same-tick model selection to render its current capabilities.
             await Promise.resolve();
           }
+          if (!submission) {
+            const canDispatchCatalog = () => ownsPreparation() &&
+              activeCatalogContextRef.current === catalogScope &&
+              compactContextRef.current.nativeSessionId === nativeSessionId &&
+              compactContextRef.current.available && !isStopPending() &&
+              !workingDirectoryChangePending.current && !goalActionPendingRef.current;
+            // The context panel issues a session command independently of the draft and plugin mode.
+            if (!canDispatchCatalog()) return;
+            let accepted: boolean | void;
+            try {
+              accepted = await submitPrompt(prompt, undefined, undefined, false, undefined, {
+                startedAt,
+                canDispatchCatalog,
+              });
+            } catch {
+              accepted = false;
+            }
+            if (accepted === false && canDispatchCatalog()) {
+              window.dispatchEvent(new CustomEvent('app:showToast', {
+                detail: i18nService.t('coworkContextUsageCompactStartFailed'),
+              }));
+            }
+            return;
+          }
           if (
-            sendPreparationRef.current !== owner ||
-            (!isTemporarySideChat && renderedModelContextRef.current !== modelContext) ||
-            composerSendContext.current !== sendContext ||
-            !sendContext.active ||
-            !isCurrentSelection() ||
-            !catalogDraftMatches() ||
+            !ownsPreparation() || !isCurrentSelection() || !catalogDraftMatches() ||
             isCatalogDraftCurrent?.() === false
           )
             return;
@@ -1708,7 +1739,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       },
       [modelSelectionContextKey, sessionId, appComposer, getValue, isTemporarySideChat,
         onSideChatCommand, disabled, draftKey, setValue, homeRuntimeId, homeRuntimeModelId,
-        catalogSelection, getCatalogSelection, isCatalogActionDraftEmpty, isStopPending, dismissSlashSearch],
+        catalogSelection, getCatalogSelection, isCatalogActionDraftEmpty, isStopPending, dismissSlashSearch,
+        submitPrompt],
     );
 
     const updateSlashSearch = (text: string) => {
@@ -1900,7 +1932,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       };
     }, [contextUsage, effectiveAgentId, effectiveSelectedModel, sessionId, slashCommandSessionKey, isStreaming, isCompacting]);
     const contextUsageBadge = contextUsageDisplay ? (
-      <ContextUsageIndicator {...contextUsageDisplay} />
+      <ContextUsageIndicator
+        key={JSON.stringify([commandContextKey, contextUsage?.sessionId])}
+        {...contextUsageDisplay}
+        onCompact={supportsSlashCommands ? () => void handleSubmit('/compact', 'context-panel') : undefined}
+        compactDisabled={!compactContextAvailable || preparingSend}
+        compacting={isCompacting}
+      />
     ) : null;
 
     const {

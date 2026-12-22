@@ -80,6 +80,46 @@ test('completes marker-free automatic recovery without scheduling marker catchup
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test('settles manual compaction after unowned model progress arrives on the same session', async () => {
+  vi.useFakeTimers();
+  const { controller } = setup();
+  const { sessionKey } = controller.state;
+  const sessionId = 'native-compaction-session';
+  controller.state.currentSessionId = sessionId;
+  let finishCompact!: (result: unknown) => void;
+  const compact = new Promise(resolve => { finishCompact = resolve; });
+  const request = vi.fn(async (method: string, _params: Record<string, unknown>) =>
+    method === 'sessions.compact' ? compact : { sessionId, messages: [] },
+  );
+  controller.state.client = { request } as never;
+  const handle = (event: string, payload: unknown) =>
+    (controller as unknown as { handleEvent(frame: { event: string; payload: unknown }): void })
+      .handleEvent({ event, payload });
+
+  const sending = controller.sendMessage('/compact');
+  const operationId = request.mock.calls[0][1].operationId;
+  handle('agent', {
+    sessionKey, sessionId, runId: 'diagnostic-model-call', seq: 1, stream: 'lifecycle',
+    data: { phase: 'progress', stage: 'waiting_model' },
+  });
+  handle('session.operation', {
+    sessionKey, operation: 'compact', operationId, phase: 'end',
+    completed: true, outcome: 'completed', markerExpected: false,
+  });
+  finishCompact({ ok: true, compacted: true, operationId });
+  await sending;
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(controller.state.chatSending).toBe(false);
+  expect(controller.state.compactionInFlight).toBe(false);
+  expect(controller.state.chatRunId).toBeNull();
+  expect(controller.state.runActivity).toBeNull();
+  expect(controller.state.transcript.activeTurn).toBeNull();
+  expect(controller.state.chatMessages).toContainEqual(expect.objectContaining({
+    __openclaw: expect.objectContaining({ kind: 'compaction-status', phase: 'completed' }),
+  }));
+});
+
 test.each([true, false])(
   'refreshes manual marker-free history once when native end precedes the RPC (history succeeds: %s)',
   async historySucceeds => {

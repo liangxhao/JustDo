@@ -29,7 +29,7 @@ describe('ContextUsageIndicator', () => {
     vi.useFakeTimers();
     render(<ContextUsageIndicator {...usage} />);
 
-    const indicator = screen.getByRole('img', {
+    const indicator = screen.getByRole('button', {
       name: 'Context usage: 23%, Used 41.6k, Total context 180k',
     });
     expect(screen.queryByRole('tooltip')).toBeNull();
@@ -58,7 +58,7 @@ describe('ContextUsageIndicator', () => {
       />,
     );
 
-    const indicator = screen.getByRole('img');
+    const indicator = screen.getByRole('button');
     fireEvent.focus(indicator);
     await vi.advanceTimersByTimeAsync(300);
 
@@ -75,7 +75,7 @@ describe('ContextUsageIndicator', () => {
     vi.useFakeTimers();
     render(<ContextUsageIndicator {...usage} />);
 
-    const indicator = screen.getByRole('img');
+    const indicator = screen.getByRole('button');
     const tooltipTrigger = indicator.parentElement!;
     fireEvent.mouseEnter(tooltipTrigger);
     fireEvent.focus(indicator);
@@ -92,7 +92,7 @@ describe('ContextUsageIndicator', () => {
     vi.useFakeTimers();
     render(<ContextUsageIndicator {...usage} />);
 
-    const indicator = screen.getByRole('img');
+    const indicator = screen.getByRole('button');
     const tooltipTrigger = indicator.parentElement!;
     fireEvent.mouseEnter(tooltipTrigger);
     fireEvent.focus(indicator);
@@ -101,6 +101,22 @@ describe('ContextUsageIndicator', () => {
     await vi.advanceTimersByTimeAsync(300);
 
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('opens the context panel, focuses its action and returns focus on Escape', () => {
+    render(<ContextUsageIndicator {...usage} onCompact={vi.fn()} />);
+    const indicator = screen.getByRole('button', { name: /^Context usage/ });
+    fireEvent.click(indicator);
+
+    const panel = screen.getByRole('dialog', { name: 'Context usage' });
+    const compact = within(panel).getByRole('button', { name: 'Compact context' });
+    expect(indicator.getAttribute('aria-controls')).toBe(panel.id);
+    expect(within(panel).getByText('41.6k')).toBeTruthy();
+    expect(document.activeElement).toBe(compact);
+
+    fireEvent.keyDown(compact, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(indicator);
   });
 
   it.each([

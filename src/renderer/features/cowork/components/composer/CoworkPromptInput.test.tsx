@@ -169,12 +169,81 @@ test('keeps the existing context ring during a run while the model catalog has n
   );
   const name = new RegExp(i18nService.t('coworkContextUsageTitle'));
   const { rerender } = render(composer(true));
-  const indicator = await screen.findByRole('img', { name });
+  const indicator = await screen.findByRole('button', { name });
   expect(indicator.getAttribute('aria-label')).toContain('~25%');
-  expect(screen.queryByRole('tooltip')).toBeNull();
+  fireEvent.click(indicator);
+  expect(screen.getByRole('button', { name: i18nService.t('coworkContextUsageCompact') }))
+    .toHaveProperty('disabled', true);
 
   rerender(composer(false));
-  expect(screen.queryByRole('img', { name })).toBeNull();
+  expect(screen.queryByRole('button', { name })).toBeNull();
+});
+
+test.each([
+  { size: 'normal', accepted: true },
+  { size: 'large', accepted: false },
+] as const)('submits compaction from the $size context panel with the draft intact', async ({ size, accepted }) => {
+  const prepare = vi.fn();
+  desktop.modes = [{ id: 'fixture-mode', pluginId: 'fixture-plugin', epoch: 'current', labelKey: 'fixtureMode', prepare }];
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal: null }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+  });
+  const sessionId = 'context-compact';
+  const sessionKey = `agent:main:justdo:${sessionId}`;
+  const attachment = { path: 'E:/draft.txt', name: 'draft.txt' };
+  store.dispatch(addDraftAttachment({ draftKey: sessionId, attachment }));
+  onTestFinished(() => { store.dispatch(clearDraftAttachments(sessionId)); });
+  const submit = vi.fn().mockResolvedValue(accepted);
+  const queue = vi.fn();
+  const toast = vi.fn();
+  window.addEventListener('app:showToast', toast);
+  onTestFinished(() => window.removeEventListener('app:showToast', toast));
+  render(
+    <Provider store={store}>
+      <CoworkPromptInput
+        size={size}
+        sessionId={sessionId}
+        slashCommandSessionKey={sessionKey}
+        contextUsage={{
+          sessionKey, sessionId: 'native-context-compact', totalTokens: 40_000, contextTokens: 200_000,
+          totalTokensFresh: true, updatedAt: 100, modelRef: null,
+        }}
+        onSubmit={submit}
+        onQueue={queue}
+      />
+    </Provider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('composerFeatures') }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'fixtureMode' }));
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Draft for after compaction' } });
+  const removeMode = screen.getByRole('button', { name: i18nService.t('appPluginRemoveMode') });
+
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nService.t('coworkContextUsageTitle')) }));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkContextUsageCompact') })));
+
+  expect(submit).toHaveBeenCalledExactlyOnceWith('/compact', undefined, undefined, false, undefined,
+    { startedAt: expect.any(Number), canDispatchCatalog: expect.any(Function) });
+  expect(queue).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(input).toHaveProperty('value', 'Draft for after compaction');
+  expect(screen.getByText('draft.txt')).toBeTruthy();
+  expect(removeMode.isConnected).toBe(true);
+  if (accepted) {
+    expect(toast).not.toHaveBeenCalled();
+  } else {
+    expect(toast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      detail: i18nService.t('coworkContextUsageCompactStartFailed'),
+    }));
+  }
 });
 
 test('lets an approved queue transfer continue while the composer is disabled for a history read', async () => {
