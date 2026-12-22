@@ -6,6 +6,7 @@
     <title>__PRODUCT_NAME__ Chat</title>
     <link rel="stylesheet" href="appearance.css" />
     <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="modules/sidepanel-conversations.css" />
     <link rel="stylesheet" href="modules/sidepanel-rich-content.css" />
     <link rel="stylesheet" href="modules/sidepanel-approvals.css" />
     <link rel="stylesheet" href="modules/sidepanel-questions.css" />
@@ -14,14 +15,35 @@
     <header>
       <div class="brand" title="__PRODUCT_NAME__"><img src="icons/icon32.png" alt="" /></div>
       <div class="conversation-picker">
-        <select id="session" aria-label="Conversation" data-i18n-aria-label="conversation">
-          <button type="button"><selectedcontent></selectedcontent></button>
+        <select id="session" hidden>
           <option value="" data-i18n="newChat">New chat</option>
         </select>
-        <svg class="conversation-chevron" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        <button id="conversationToggle" type="button" aria-expanded="false" aria-controls="conversationPanel">
+          <span data-i18n="newChat">New chat</span>
+          <svg class="conversation-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
       </div>
+      <section id="conversationPanel" class="conversation-panel" data-i18n-aria-label="conversationList" hidden>
+        <div class="conversation-tools">
+          <div class="conversation-modes" role="group" data-i18n-aria-label="conversationGrouping">
+            <button type="button" data-grouping="time" aria-pressed="true" data-i18n-aria-label="conversationByTime">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
+            </button>
+            <button type="button" data-grouping="workspace" aria-pressed="false" data-i18n-aria-label="conversationByWorkspace">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
+            </button>
+          </div>
+          <button id="conversationNew" class="conversation-new" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            <span data-i18n="newChat">New chat</span>
+          </button>
+        </div>
+        <div class="conversation-scroll">
+          <div id="conversationGroups"></div>
+          <p id="conversationStatus" class="conversation-status" role="status" hidden></p>
+          <button id="conversationMore" class="conversation-more" type="button" hidden></button>
+        </div>
+      </section>
       <div class="header-actions">
         <button
           id="panelScope"

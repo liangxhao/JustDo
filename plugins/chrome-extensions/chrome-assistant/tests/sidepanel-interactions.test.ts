@@ -79,13 +79,19 @@ const question = { requestId: 'ask_one', questions: [{ id: 'target', question: '
   options: [{ id: 'dev', label: 'Development' }, { id: 'prod', label: 'Production' }] }],
   waitPolicy: { mode: 'required' } };
 
-async function mount({ beforeThreadList }: { beforeThreadList?: () => Promise<void> } = {}) {
+async function mount({ beforeThreadList, threadList }: {
+  beforeThreadList?: () => Promise<void>;
+  threadList?: (params: { cursor?: string; chrome?: { selectedThreadId?: string } }) => unknown;
+} = {}) {
   document.documentElement.innerHTML = fs.readFileSync(
     'plugins/chrome-extensions/chrome-assistant/conversation-overlay/sidepanel.html', 'utf8',
   );
-  mock.request.mockImplementation(async (method: string, params: { threadId?: string }) => {
+  mock.request.mockImplementation(async (method: string, params: {
+    threadId?: string; cursor?: string; chrome?: { selectedThreadId?: string };
+  }) => {
     if (method === 'thread/list') {
       if (beforeThreadList) await beforeThreadList();
+      if (threadList) return threadList(params);
       return { data: [{ id: 'one' }, { id: 'two' }, { id: 'created' }] };
     }
     if (method === 'thread/resume') return { thread: { id: params.threadId, turns: [],
@@ -171,6 +177,84 @@ describe('side panel interactions', () => {
     window.dispatchEvent(new Event('unload'));
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('groups conversations by time and workspace and keeps an older selection after refreshing', async () => {
+    const activity = (daysAgo: number) => {
+      const day = new Date();
+      day.setHours(12, 0, 0, 0);
+      day.setDate(day.getDate() - daysAgo);
+      return Math.floor(day.getTime() / 1000);
+    };
+    const today = { id: 'one', name: 'Recent notes', cwd: 'E:\\Work\\Reports', updatedAt: activity(0) };
+    const yesterday = { id: 'two', name: 'Draft outline', cwd: 'e:/work/reports/', updatedAt: activity(1) };
+    const older = { id: 'old', name: 'Archive', cwd: 'E:/other/Reports', updatedAt: activity(45) };
+    const writePreference = vi.fn();
+    vi.stubGlobal('chrome', { storage: { local: { get: async () => ({}), set: writePreference } } });
+    await mount({ threadList: ({ cursor, chrome }) => cursor
+      ? { data: [older], nextCursor: null }
+      : {
+        data: [today, yesterday], nextCursor: 'older-page',
+        chrome: { selectedThread: chrome?.selectedThreadId === older.id ? older : null },
+      } });
+
+    const toggle = element<HTMLButtonElement>('conversationToggle');
+    const panel = element('conversationPanel');
+    const groups = element('conversationGroups');
+    const sessionRow = (id: string) => groups.querySelector<HTMLButtonElement>(`[data-thread-id="${id}"]`)!;
+    toggle.click();
+    expect(panel.hidden).toBe(false);
+    expect([...groups.querySelectorAll('.conversation-group-label')].map(label => label.textContent))
+      .toEqual(['Today', 'Yesterday']);
+
+    element<HTMLButtonElement>('conversationMore').click();
+    await vi.waitFor(() => expect(sessionRow('old')).toBeTruthy());
+    expect(mock.request).toHaveBeenCalledWith('thread/list', {
+      sortKey: 'updated_at', chrome: { excludePendingFirstSend: true }, cursor: 'older-page',
+    });
+    expect(mock.request).not.toHaveBeenCalledWith('thread/resume', expect.anything());
+    expect(groups.querySelector('[data-group="time:conversationEarlier"] .conversation-group-label')?.textContent)
+      .toBe('Earlier');
+
+    const workspaceMode = panel.querySelector<HTMLButtonElement>('[data-grouping="workspace"]')!;
+    expect(workspaceMode.getAttribute('aria-label')).toBe('By workspace');
+    expect(workspaceMode.textContent?.trim()).toBe('');
+    workspaceMode.click();
+    expect(writePreference).toHaveBeenCalledWith({ sidePanelConversationGrouping: 'workspace' });
+    const workspaces = [...groups.querySelectorAll<HTMLDetailsElement>('details')];
+    expect(workspaces.map(group => group.querySelector('summary')?.title)).toEqual([today.cwd, older.cwd]);
+    expect(workspaces[0].querySelectorAll('.conversation-row')).toHaveLength(2);
+    workspaces[1].querySelector('summary')!.click();
+    expect(workspaces[1].open).toBe(true);
+    sessionRow('old').click();
+    await vi.waitFor(() => expect(element<HTMLSelectElement>('model').disabled).toBe(false));
+    expect(element<HTMLSelectElement>('session').value).toBe('old');
+    expect(toggle.textContent?.trim()).toBe('Archive');
+    expect(mock.request).toHaveBeenCalledWith('thread/list', {
+      sortKey: 'updated_at', chrome: { excludePendingFirstSend: true, selectedThreadId: 'old' },
+    });
+    expect(mock.request.mock.calls.filter(([method, params]) => method === 'thread/list' && params.cursor))
+      .toHaveLength(1);
+    expect(mock.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: 'old' }));
+    expect(panel.hidden).toBe(true);
+
+    toggle.click();
+    expect(sessionRow('old').getAttribute('aria-current')).toBe('true');
+    const loadMore = element<HTMLButtonElement>('conversationMore');
+    loadMore.focus();
+    loadMore.click();
+    await vi.waitFor(() => expect(loadMore.hidden).toBe(true));
+    expect(groups.querySelectorAll('[data-thread-id="old"]')).toHaveLength(1);
+    expect(document.activeElement).toBe(panel.querySelector('[data-grouping="workspace"]'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+    toggle.click();
+    const newChat = element<HTMLButtonElement>('conversationNew');
+    expect(newChat.querySelector('span')?.textContent).toBe('New chat');
+    newChat.click();
+    await vi.waitFor(() => expect(element<HTMLSelectElement>('model').disabled).toBe(false));
+    expect(toggle.textContent?.trim()).toBe('New chat');
   });
 
   it('boots the actual entry point and suspends questions until authoritative pending refresh succeeds', async () => {
@@ -507,6 +591,12 @@ describe('side panel interactions', () => {
     expect(select.value).toBe(threadId);
     expect(select.selectedOptions[0].textContent).toBe('New chat');
     expect(visibleConversations()).not.toContain(threadId);
+    const picker = element<HTMLButtonElement>('conversationToggle');
+    expect(picker.textContent?.trim()).toBe('New chat');
+    picker.click();
+    expect(element('conversationPanel').hidden).toBe(false);
+    expect(element('conversationGroups').querySelector(`[data-thread-id="${threadId}"]`)).toBeNull();
+    picker.click();
     expect(document.getElementById('webLaunchCard')).toBeNull();
     expect(permission.value).toBe('full');
     expect(send.getAttribute('aria-label')).toBe('Send');

@@ -26,6 +26,7 @@ import { createApprovalPanel } from './modules/sidepanel-approvals.js';
 import { createQuestionPanel } from './modules/sidepanel-questions.js';
 import { createWorkspacePicker } from './modules/sidepanel-workspace.js';
 import { createComposerAddMenu } from './modules/sidepanel-add-menu.js';
+import { conversationTitle, createConversationPicker } from './modules/sidepanel-conversations.js';
 import {
   localizeSidePanel,
   sidePanelConnectionError,
@@ -42,6 +43,7 @@ const contextTabs = globalThis.chrome?.tabs;
 const browserActions = createSidePanelBrowserClient();
 const scopeButton = document.getElementById('panelScope');
 const sessionSelect = document.getElementById('session');
+const conversationPicker = createConversationPicker(sessionSelect, { onLoadMore: loadMoreSessions });
 const messages = document.getElementById('messages');
 const prompt = document.getElementById('prompt');
 const send = document.getElementById('send');
@@ -99,6 +101,7 @@ let attachmentReadsInFlight = 0;
 let composerReady = false;
 let lastPermissionMode = '';
 let refreshGeneration = 0;
+let sessionDirectory = { entries: [], selected: null, nextCursor: null, cursors: new Set(), loading: true, error: null };
 let currentEntries = [];
 let renderedThreadId = '';
 let lastPushedDisplay;
@@ -182,7 +185,10 @@ function syncQuestionVisibility() {
   decisionDialog.dataset.owner = hasApproval ? 'approval' : 'website';
   decisionDialog.setAttribute('aria-label', t(hasApproval ? 'approvalRegion' : 'webConnectionTitle'));
   const opening = !decisionDialog.open;
-  if (opening) decisionDialog.showModal();
+  if (opening) {
+    conversationPicker.close();
+    decisionDialog.showModal();
+  }
   if (opening || !section.contains(document.activeElement)) section.focus({ preventScroll: true });
 }
 
@@ -445,6 +451,7 @@ function updateComposerDisabledState() {
     pendingSubmissions.get(sessionSelect.value)?.uncertain === true ||
     knownTurns.get(sessionSelect.value)?.uncertain === true;
   sessionSelect.disabled = inputLocked || choosingWorkspace;
+  conversationPicker.syncSelection();
   prompt.readOnly = scopeLocked;
   const externalInput = webLaunchPanel?.inputAssociated() === true;
   const webAction = selectedWebAction();
@@ -529,33 +536,114 @@ function clearPendingUserMessage() {
   renderMessages(currentEntries);
 }
 
-async function refreshSessions(preferredSessionId, generation) {
-  const result = await client.request('thread/list', { chrome: { excludePendingFirstSend: true } });
-  if (generation !== refreshGeneration) return false;
-  const continuation = scopeContinuation && !hasPanelWorkToKeep() ? scopeContinuation : undefined;
-  scopeContinuation = undefined;
-  acceptingScopeContinuation = false;
-  const previousSelection = sessionSelect.value;
-  const current = preferredSessionId ?? (previousSelection || continuation?.selection || '');
-  if (continuation && !pageContextChoiceChanged) includePage.checked = continuation.includePage === true;
-  const conversations = result.data ?? [];
-  const selectedThread = conversations.find(entry => entry.id === current);
-  const draftOption = sessionSelect.querySelector('option[hidden]');
-  const keepDraft = !selectedThread && draftOption?.value === current;
-  // Keep the native select's compact label while refreshing its choices.
-  sessionSelect.options.length = 0;
-  const createOption = document.createElement('option');
-  createOption.value = '';
-  createOption.textContent = t('newChat');
-  sessionSelect.append(createOption);
-  for (const entry of conversations) {
-    const option = document.createElement('option');
-    option.value = entry.id;
-    option.textContent = entry.name ?? entry.preview ?? t('untitled');
-    sessionSelect.append(option);
+function updateSessionDirectory(next) {
+  sessionDirectory = next;
+  conversationPicker.update(next);
+  return next;
+}
+
+async function readSessionPage({ entries, nextCursor, cursors, selected }, selectedThreadId) {
+  const result = await client.request('thread/list', {
+    sortKey: 'updated_at',
+    chrome: { excludePendingFirstSend: true, ...(selectedThreadId ? { selectedThreadId } : {}) },
+    ...(nextCursor ? { cursor: nextCursor } : {}),
+  });
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  for (const entry of result.data ?? []) {
+    if (!byId.has(entry.id)) byId.set(entry.id, entry);
   }
+  const cursor = typeof result.nextCursor === 'string' && !cursors.has(result.nextCursor)
+    ? result.nextCursor || null : null;
+  return {
+    entries: [...byId.values()],
+    selected: selected && !byId.has(selected.id) ? selected : null,
+    lookup: result.chrome?.selectedThread,
+    nextCursor: cursor,
+    cursors: cursor ? new Set(cursors).add(cursor) : cursors,
+    loading: false,
+    error: null,
+  };
+}
+
+function sessionOption(id, label) {
+  const option = document.createElement('option');
+  option.value = id;
+  option.textContent = label;
+  return option;
+}
+
+async function loadMoreSessions() {
+  const previous = sessionDirectory;
+  if (previous.loading || !previous.nextCursor) return;
+  const pending = updateSessionDirectory({ ...previous, loading: true, error: null });
+  try {
+    const page = await readSessionPage(previous);
+    if (sessionDirectory !== pending) return;
+    const knownIds = new Set(previous.entries.map(entry => entry.id));
+    if (previous.selected) knownIds.add(previous.selected.id);
+    for (const entry of page.entries) {
+      if (!knownIds.has(entry.id)) sessionSelect.append(sessionOption(entry.id, conversationTitle(entry)));
+    }
+    updateSessionDirectory(page);
+  } catch {
+    if (sessionDirectory === pending) updateSessionDirectory({ ...previous, loading: false, error: 'more' });
+  }
+}
+
+async function refreshSessions(preferredSessionId, generation) {
+  const previous = sessionDirectory;
+  const pending = updateSessionDirectory({ ...previous, loading: true, error: null });
+  let page;
+  let current;
+  let selectedThread;
+  let draftOption;
+  try {
+    const firstPage = { entries: [], selected: null, nextCursor: null, cursors: new Set() };
+    const requestedSelection = preferredSessionId ?? (sessionSelect.value || scopeContinuation?.selection);
+    page = await readSessionPage(firstPage, requestedSelection);
+    if (generation !== refreshGeneration) return false;
+    const continuation = scopeContinuation && !hasPanelWorkToKeep() ? scopeContinuation : undefined;
+    scopeContinuation = undefined;
+    acceptingScopeContinuation = false;
+    current = preferredSessionId ?? (sessionSelect.value || continuation?.selection || '');
+    if (continuation && !pageContextChoiceChanged) includePage.checked = continuation.includePage === true;
+    draftOption = sessionSelect.querySelector('option[hidden]');
+    selectedThread = page.entries.find(entry => entry.id === current);
+    if (current && !selectedThread && draftOption?.value !== current) {
+      // A scope handoff can arrive during the original directory request.
+      if (current !== requestedSelection) {
+        page = await readSessionPage(firstPage, current);
+        if (generation !== refreshGeneration) return false;
+        selectedThread = page.entries.find(entry => entry.id === current);
+      }
+      if (!selectedThread) {
+        const lookup = page.lookup === undefined && page.nextCursor
+          // Previous hosts omit the optional lookup. Resume still checks the cached choice's exact ID.
+          ? [previous.selected, ...previous.entries].find(entry => entry?.id === current)
+          : page.lookup;
+        if (lookup?.id === current) {
+          page.selected = lookup;
+          selectedThread = lookup;
+        }
+      }
+    }
+  } catch (error) {
+    if (sessionDirectory === pending) updateSessionDirectory({ ...previous, loading: false, error: 'refresh' });
+    throw error;
+  } finally {
+    if (generation !== refreshGeneration && sessionDirectory === pending)
+      updateSessionDirectory({ ...previous, loading: false });
+  }
+  const previousSelection = sessionSelect.value;
+  const keepDraft = !selectedThread && draftOption?.value === current;
+  sessionSelect.options.length = 0;
+  sessionSelect.append(sessionOption('', t('newChat')));
+  for (const entry of page.entries) sessionSelect.append(sessionOption(entry.id, conversationTitle(entry)));
+  if (page.selected) sessionSelect.append(sessionOption(page.selected.id, conversationTitle(page.selected)));
   if (keepDraft) sessionSelect.append(draftOption);
   sessionSelect.value = selectedThread || keepDraft ? current : '';
+  conversationPicker.syncSelection();
+  updateSessionDirectory(page);
   renderSelectedThread();
   if (previousSelection !== sessionSelect.value) {
     draftPermissionSelection = null;
@@ -1089,6 +1177,7 @@ async function submit() {
       option.textContent = started.thread.name || message.split(/\r?\n/u)[0] || t('untitled');
       sessionSelect.append(option);
       sessionSelect.value = threadId;
+      conversationPicker.syncSelection();
       pendingUserMessage.threadId = threadId;
       renderThreadMessages(projectThreadMessages(streamView(threadId).project()), threadId);
       webLaunchPanel?.updateSelection();
@@ -1217,6 +1306,7 @@ async function stopCurrentTurn() {
 }
 
 sessionSelect.addEventListener('change', () => {
+  conversationPicker.syncSelection();
   approvals.cancelAll();
   clearQuestions();
   workspace.invalidate();
@@ -1527,6 +1617,7 @@ window.addEventListener('unload', () => {
     contextTabs?.onRemoved?.removeListener(invalidatePageContext);
   }
   addMenu.dispose();
+  conversationPicker.dispose();
   decisionObserver.disconnect();
   if (decisionDialog.open) decisionDialog.close();
   workspace.dispose();
@@ -1584,6 +1675,7 @@ webLaunchPanel = createWebLaunchPanel({
     }
     if (input.threadId !== undefined) {
       sessionSelect.value = input.threadId;
+      conversationPicker.syncSelection();
       webLaunchPanel?.updateSelection();
     }
     prompt.style.height = 'auto';

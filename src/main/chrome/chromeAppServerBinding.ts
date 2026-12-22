@@ -684,16 +684,25 @@ export class ChromeAppServerHub {
 
   private async listThreads(_peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {
     // Older side panels rely on the list to retain their selected draft.
-    const excludePendingFirstSend = optionalBoolean(this.chromeParams(params), 'excludePendingFirstSend');
+    const chrome = this.chromeParams(params);
+    const excludePendingFirstSend = optionalBoolean(chrome, 'excludePendingFirstSend');
+    const selectedThreadId = optionalString(chrome, 'selectedThreadId');
     const threads = await this.api.listSessions({ excludePendingFirstSend });
     this.assertPeerActive(_peer);
+    const metadata = threads.map(thread => toAppServerMetadata(this.selectedThread(_peer, thread)));
     const page = paginateThreads(
-      threads.map(thread => toAppServerMetadata(this.selectedThread(_peer, thread))),
+      metadata,
       params,
       excludePendingFirstSend ? 'chrome-exclude-pending-first-send' : undefined,
     );
     const loaded = new Set(this.loadedIds());
-    return { ...page, data: page.data.map(metadata => codexThread(metadata, loaded.has(metadata.id))) };
+    const present = (entry: (typeof metadata)[number]) => codexThread(entry, loaded.has(entry.id));
+    const selection = selectedThreadId ? metadata.find(entry => entry.id === selectedThreadId) : undefined;
+    return {
+      ...page,
+      data: page.data.map(present),
+      ...(selectedThreadId ? { chrome: { selectedThread: selection ? present(selection) : null } } : {}),
+    };
   }
 
   private async readImage(_peer: ChromePeer, params: AppServerParams): Promise<AppServerResult> {

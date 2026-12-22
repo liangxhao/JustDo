@@ -82,6 +82,8 @@ const CONVERSATION_OVERLAY_FILES = [
   'modules/sidepanel-rich-content.js',
   'modules/sidepanel-rich-content.css',
   'modules/sidepanel-state.js',
+  'modules/sidepanel-conversations.js',
+  'modules/sidepanel-conversations.css',
   'modules/sidepanel-i18n.js',
   'modules/sidepanel-messages.js',
   'modules/sidepanel-copy.js',

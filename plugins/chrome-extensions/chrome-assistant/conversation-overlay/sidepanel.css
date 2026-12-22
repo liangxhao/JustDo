@@ -92,7 +92,6 @@ header {
 }
 .brand,
 .header-actions,
-.conversation-picker,
 .composer-toolbar,
 .select-control,
 .context-toggle,
@@ -108,119 +107,10 @@ header {
   border-radius: 50%;
   background: light-dark(#fff, #e9edf5);
 }
-.conversation-picker {
-  position: relative;
-  justify-self: start;
-  min-width: 0;
-  max-width: 100%;
-  color: var(--chat-muted);
-}
-#session {
-  appearance: none;
-  field-sizing: content;
-  max-width: 100%;
-  min-width: 0;
-  height: 30px;
-  border: 0;
-  border-radius: 5px;
-  padding-block: 0;
-  padding-inline: 5px 22px;
-  color: var(--chat-text);
-  background: transparent;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
-  text-align: start;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#session:not(:disabled):is(:hover, :open) {
-  background: var(--chat-hover);
-}
-#session:focus-visible {
-  outline: 2px solid var(--chat-link);
-  outline-offset: 2px;
-}
-.conversation-picker:has(#session:disabled) {
-  opacity: .55;
-}
-#session:disabled { cursor: default; }
-.conversation-chevron {
-  position: absolute;
-  inset-inline-end: 6px;
-  width: 12px;
-  height: 12px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
-}
-.conversation-picker:has(#session:open) .conversation-chevron {
-  transform: rotate(180deg);
-}
-#session option,
 #permission option,
 #model option {
   color: var(--chat-text);
   background: var(--chat-surface);
-}
-@supports (appearance: base-select) {
-  #session,
-  #session::picker(select) {
-    appearance: base-select;
-  }
-  #session { align-items: center; }
-  #session > button,
-  #session selectedcontent {
-    min-width: 0;
-    overflow: hidden;
-  }
-  #session selectedcontent {
-    display: block;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  #session::picker-icon { display: none; }
-  #session::picker(select) {
-    min-width: min(236px, calc(100vw - 56px));
-    max-width: min(420px, calc(100vw - 56px));
-    max-height: min(340px, calc(100vh - 72px));
-    margin-block: 6px;
-    overflow: auto;
-    scrollbar-width: thin;
-    padding: 4px;
-    border: 1px solid var(--chat-border);
-    border-radius: 12px;
-    color: var(--chat-text);
-    background: var(--chat-bg);
-    box-shadow: 0 8px 24px #0002;
-    font-size: 13px;
-    font-weight: 400;
-  }
-  #session option {
-    min-height: 34px;
-    padding: 7px 9px;
-    border-radius: 7px;
-    background: transparent;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  #session option:checked {
-    background: var(--chat-surface);
-    font-weight: 600;
-  }
-  #session option:hover,
-  #session option:focus-visible {
-    background: var(--chat-hover);
-  }
-  #session option::checkmark {
-    order: 1;
-    margin-inline-start: auto;
-    color: var(--chat-link);
-  }
 }
 .header-actions {
   position: relative;
@@ -281,7 +171,7 @@ header {
 .header-actions .icon:hover {
   background: var(--chat-hover);
 }
-.header-actions .icon[aria-label]::after {
+:is(.header-actions .icon, .conversation-modes button)[aria-label]::after {
   content: attr(aria-label) / '';
   position: absolute;
   inset-block-start: calc(100% + 4px);
@@ -304,11 +194,12 @@ header {
 .header-actions .icon[aria-description]::after {
   content: attr(aria-description) / '';
 }
-.header-actions .icon[aria-label]:hover::after {
+:is(.header-actions .icon, .conversation-modes button)[aria-label]:hover::after {
   visibility: visible;
   transition-delay: 300ms;
 }
-.header-actions:not(:has(.icon:hover)) .icon[aria-label]:focus-visible::after {
+.header-actions:not(:has(.icon:hover)) .icon[aria-label]:focus-visible::after,
+.conversation-modes:not(:has(button:hover)) button[aria-label]:focus-visible::after {
   visibility: visible;
 }
 #panelScope[aria-pressed='true'] {

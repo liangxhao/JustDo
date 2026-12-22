@@ -78,7 +78,7 @@ function fixture() {
     };
   };
   const createDailyTarget = vi.fn(() => ({ execute: vi.fn() }));
-  return { api, hub, turn, connect, createDailyTarget };
+  return { api, hub, thread, turn, connect, createDailyTarget };
 }
 
 const pendingOperation = async (
@@ -116,6 +116,27 @@ const pendingOperation = async (
 };
 
 describe('browser app-server observation lifecycle', () => {
+  it('resolves a selected Chrome conversation independently of its page while respecting the draft filter', async () => {
+    const f = fixture();
+    const older = { ...f.thread, id: 'older', title: 'Archive', updatedAt: 1000 };
+    const recent = { ...f.thread, id: 'recent', updatedAt: 2000 };
+    const draft = { ...f.thread, id: 'draft' };
+    vi.mocked(f.api.listSessions).mockImplementation(options => options?.excludePendingFirstSend
+      ? [older, recent] : [older, recent, draft]);
+    const { binding } = f.connect();
+    const list = (selectedThreadId: string) => binding.threads.list!({
+      limit: 1, sortKey: 'updated_at', chrome: { excludePendingFirstSend: true, selectedThreadId },
+    });
+
+    await expect(list(older.id)).resolves.toMatchObject({
+      data: [{ id: recent.id }], nextCursor: expect.any(String),
+      chrome: { selectedThread: { id: older.id, name: older.title, cwd: older.cwd } },
+    });
+    await expect(list(draft.id)).resolves.toMatchObject({ chrome: { selectedThread: null } });
+    await expect(list('other-source-or-deleted')).resolves.toMatchObject({ chrome: { selectedThread: null } });
+    expect(f.api.getMessages).not.toHaveBeenCalled();
+  });
+
   it('waits for the exact side-panel send receipt and sends browser actions only to its sending peer', async () => {
     const f = fixture();
     const native = {

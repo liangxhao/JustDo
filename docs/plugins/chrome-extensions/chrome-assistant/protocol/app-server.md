@@ -46,7 +46,7 @@ ws://127.0.0.1:<dynamic-port>/app-server?token=<64 hex chars>
 | 方法                                     | Chrome 范围与行为                                                                      |
 | ---------------------------------------- | -------------------------------------------------------------------------------------- |
 | `model/list`                             | 当前真实模型目录，使用公共模型字段与 cursor／limit；不把过时的 UI 选择冒充可用模型     |
-| `thread/list`                            | 公共分页、排序及已支持筛选，只列浏览器来源会话；侧栏传入 `chrome.excludePendingFirstSend: true` 过滤待首发网页草稿；wire source 为 `appServer` |
+| `thread/list`                            | 公共分页、排序及已支持筛选，只列浏览器来源会话。侧栏传入 `chrome.excludePendingFirstSend: true` 过滤待首发草稿。可传 `chrome.selectedThreadId` 同时查找当前会话。wire source 为 `appServer` |
 | `thread/start`                           | 公共创建结果；支持已校验模型及目录。浏览器目录由宿主管理，不能通过请求任意切换         |
 | `thread/read`                            | 默认读取元数据，不隐式订阅；`includeTurns: true` 读取经身份校验的原生历史              |
 | `thread/resume`                          | 显式绑定观察，默认包含标准历史；`excludeTurns: true` 跳过标准正文                      |
@@ -56,6 +56,9 @@ ws://127.0.0.1:<dynamic-port>/app-server?token=<64 hex chars>
 | `thread/unsubscribe`                     | 撤回本连接观察，不取消已接纳工作                                                       |
 | `turn/start`                             | 标准文本／data URL 图片 `input`、`threadId` 和逐轮 `model`；允许纯图片，响应仅表示准入 |
 | `turn/interrupt`                         | 两个 ID 必须对应可控制的精确运行；返回 `{}`，ACK 不证明结算                            |
+
+传入 `chrome.selectedThreadId` 时，`thread/list` 在同一批 Chrome 来源元数据中按 ID 查找，
+同时应用 `excludePendingFirstSend`。`chrome.selectedThread` 返回摘要或 `null`，独立于 `data` 的搜索、筛选和分页游标。
 
 沙盒、reasoning、service tier、output schema 等未适配覆盖项明确拒绝，不静默忽略。
 读取、发送、停止、图片和网页关联始终复核浏览器来源，不开放桌面或 CLI 来源会话。
