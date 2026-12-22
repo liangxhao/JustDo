@@ -11,10 +11,12 @@ export function useViewportMenuPosition(
   direction: 'up' | 'down',
   align: 'left' | 'right',
   maxHeightRem = Infinity,
+  scrollAreaRef?: RefObject<HTMLElement | null>,
 ) {
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
     const menu = menuRef.current;
+    const scrollArea = scrollAreaRef?.current;
     const ownerWindow = trigger?.ownerDocument.defaultView;
     if (!open || !trigger || !menu || !ownerWindow) return;
 
@@ -31,9 +33,10 @@ export function useViewportMenuPosition(
           ownerWindow.getComputedStyle(trigger.ownerDocument.documentElement).fontSize,
         ) || 16;
       const maxHeight = maxHeightRem * rootFontSize;
+      const hiddenRows = scrollArea ? scrollArea.scrollHeight - scrollArea.clientHeight : 0;
       const desiredHeight = Math.min(
         maxHeight,
-        menu.scrollHeight + menu.offsetHeight - menu.clientHeight,
+        menu.scrollHeight + menu.offsetHeight - menu.clientHeight + Math.max(0, hiddenRows),
       );
       const opensUp =
         direction === 'up'
@@ -45,6 +48,11 @@ export function useViewportMenuPosition(
       menu.style.bottom = opensUp ? `${viewportHeight - anchor.top + ANCHOR_GAP}px` : 'auto';
       menu.style.maxHeight = `${Math.min(maxHeight, opensUp ? above : below)}px`;
     };
+    const onScroll = (event: Event) => {
+      // Scrolling within the popup leaves the anchor's viewport bounds stable.
+      if (event.target instanceof ownerWindow.Node && menu.contains(event.target)) return;
+      place();
+    };
 
     place();
     // Observe content as well as the trigger because loading and confirmation can change menu size.
@@ -52,6 +60,14 @@ export function useViewportMenuPosition(
     observer?.observe(trigger);
     observer?.observe(menu);
     if (menu.firstElementChild) observer?.observe(menu.firstElementChild);
+    // A constrained result list can gain rows without resizing its viewport.
+    const contentObserver = scrollArea && ownerWindow.MutationObserver
+      ? new ownerWindow.MutationObserver(place)
+      : null;
+    if (scrollArea) {
+      observer?.observe(scrollArea);
+      contentObserver?.observe(scrollArea, { childList: true, characterData: true, subtree: true });
+    }
     const visibilityObserver = ownerWindow.IntersectionObserver
       ? new ownerWindow.IntersectionObserver(([entry]) => {
           menu.style.visibility = entry.isIntersecting ? '' : 'hidden';
@@ -60,12 +76,13 @@ export function useViewportMenuPosition(
       : null;
     visibilityObserver?.observe(trigger);
     ownerWindow.addEventListener('resize', place);
-    ownerWindow.addEventListener('scroll', place, true);
+    ownerWindow.addEventListener('scroll', onScroll, true);
     return () => {
       observer?.disconnect();
+      contentObserver?.disconnect();
       visibilityObserver?.disconnect();
       ownerWindow.removeEventListener('resize', place);
-      ownerWindow.removeEventListener('scroll', place, true);
+      ownerWindow.removeEventListener('scroll', onScroll, true);
     };
-  }, [align, direction, maxHeightRem, menuRef, open, triggerRef]);
+  }, [align, direction, maxHeightRem, menuRef, open, scrollAreaRef, triggerRef]);
 }

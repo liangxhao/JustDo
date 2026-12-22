@@ -229,6 +229,14 @@ export const SlashCommandTier = {
 
 export type SlashCommandTier = (typeof SlashCommandTier)[keyof typeof SlashCommandTier];
 
+export const SlashCommandSource = {
+  Native: 'native',
+  Skill: 'skill',
+  Plugin: 'plugin',
+} as const;
+
+export type SlashCommandSource = (typeof SlashCommandSource)[keyof typeof SlashCommandSource];
+
 export interface SlashCommand {
   key: string;
   name: string;
@@ -239,11 +247,15 @@ export interface SlashCommand {
   executeLocal?: boolean;
   argOptions?: string[];
   tier?: SlashCommandTier;
+  source?: SlashCommandSource;
+  skillDisplayName?: string;
+  acceptsArgs?: boolean;
 }
 
 export interface ListSlashCommandsOptions {
   agentId?: string | null;
   sessionKey?: string | null;
+  projectId?: string | null;
 }
 
 export interface ListSlashCommandsResult {

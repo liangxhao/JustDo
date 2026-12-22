@@ -163,7 +163,7 @@ import {
   SessionWorkspaceIpc,
   type SetSessionWorkspaceInput,
 } from '../../shared/cowork/sessionWorkspace';
-import { SlashCommandIpc } from '../../shared/cowork/slashCommands';
+import { type ListSlashCommandsOptions, SlashCommandIpc } from '../../shared/cowork/slashCommands';
 import {
   type CoworkSubagentAction,
   type CoworkSubagentConversationIdentity,
@@ -484,8 +484,8 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.invoke(HookIpc.SetEnabled, options, context),
   },
   slashCommands: {
-    list: (options?: { agentId?: string | null }) =>
-      ipcRenderer.invoke(SlashCommandIpc.List, options || {}),
+    list: (options?: ListSlashCommandsOptions) =>
+      ipcRenderer.invoke(SlashCommandIpc.List, options),
   },
   mcp: {
     list: () => ipcRenderer.invoke('mcp:list'),

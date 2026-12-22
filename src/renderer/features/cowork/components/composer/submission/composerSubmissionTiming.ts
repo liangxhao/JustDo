@@ -10,6 +10,8 @@ export interface ComposerSubmissionMetadata {
   sendMotionOrigin?: SendMotionOrigin;
   /** Recheck ordinary composer followup eligibility after asynchronous admission. */
   canQueueFollowup?: () => boolean;
+  /** A catalog choice must still match its draft immediately before native dispatch. */
+  canDispatchCatalog?: () => boolean;
   isDraftCurrent?: () => boolean;
   editableQueueText?: string;
 }

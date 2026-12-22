@@ -83,6 +83,26 @@ test('ArrowUp opens on the last enabled capability and Escape returns focus', ()
   expect(screen.queryByRole('menu')).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
+
+test('keeps the popup placement independent of scrolling its own list', () => {
+  render(
+    <div aria-label="Chat area" role="region">
+      <ComposerFeatureMenu items={[item('First'), item('Last')]} label="Features" viewportPlacement />
+    </div>,
+  );
+  const trigger = screen.getByRole('button', { name: 'Features' });
+  const readAnchor = vi.spyOn(trigger, 'getBoundingClientRect');
+  fireEvent.click(trigger);
+  readAnchor.mockClear();
+
+  fireEvent.scroll(screen.getByRole('menu'));
+  expect(readAnchor).not.toHaveBeenCalled();
+
+  fireEvent.scroll(screen.getByRole('region', { name: 'Chat area' }));
+  expect(readAnchor).toHaveBeenCalled();
+  readAnchor.mockRestore();
+});
+
 test('a running composer disables an already open menu without reopening it later', () => {
   const items = [item('Feature')];
   const view = render(<ComposerFeatureMenu items={items} label="Features" />);
@@ -106,6 +126,26 @@ test('focus leaving the module closes the menu without selecting anything', () =
   });
   expect(screen.queryByRole('menu')).toBeNull();
   expect(feature.onSelect).not.toHaveBeenCalled();
+});
+test('does not reopen a withdrawn child page when it becomes available again', () => {
+  const feature = (childDisabled: boolean) => ({
+    ...item('Catalog'),
+    children: [{ ...item('Details', childDisabled), children: [item('Apply')] }],
+  });
+  const menu = (childDisabled: boolean) => (
+    <ComposerFeatureMenu label="Features" items={[feature(childDisabled)]} />
+  );
+  const view = render(menu(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Features' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Catalog' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Details' }));
+  expect(screen.getByRole('menuitem', { name: 'Apply' })).toBeTruthy();
+
+  view.rerender(menu(true));
+  expect(screen.getByRole('menu', { name: 'Catalog' })).toBeTruthy();
+  view.rerender(menu(false));
+  expect(screen.getByRole('menuitem', { name: 'Details' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: 'Apply' })).toBeNull();
 });
 test('Swarm registers its own label, selection and action without changing menu mechanics', () => {
   i18nService.setLanguage('en', { persist: false });

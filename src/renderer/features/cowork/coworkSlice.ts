@@ -28,6 +28,7 @@ import type {
 } from '@/features/cowork/coworkTypes';
 import type { Model } from '@/features/models/modelSlice';
 
+import type { DraftCatalogSelection } from './components/composer/draft/composerCatalogSelection';
 import type { MessageQuote } from './components/composer/draft/messageQuote';
 import { MESSAGE_QUOTE_KIND } from './components/composer/draft/messageQuote';
 
@@ -48,6 +49,7 @@ interface CoworkState {
   currentSessionId: string | null;
   currentSession: CoworkSession | null;
   draftPrompts: Record<string, string>;
+  draftCatalogSelections: Record<string, DraftCatalogSelection>;
   draftMessageQuotes: Record<string, MessageQuote[]>;
   /** Keyed by draftKey (sessionId or '__home__'), stores pending attachments */
   draftAttachments: Record<string, DraftAttachment[]>;
@@ -85,6 +87,7 @@ const initialState: CoworkState = {
   currentSessionId: null,
   currentSession: null,
   draftPrompts: {},
+  draftCatalogSelections: {},
   draftMessageQuotes: {},
   draftAttachments: {},
   draftBrowserAnnotations: {},
@@ -472,6 +475,22 @@ const coworkSlice = createSlice({
       } else {
         delete state.draftPrompts[sessionId];
       }
+    },
+    setDraftCatalogSelection(
+      state,
+      action: PayloadAction<{
+        draftKey: string;
+        selection?: DraftCatalogSelection;
+        consumeSearchText?: string;
+      }>,
+    ) {
+      const { draftKey, selection, consumeSearchText } = action.payload;
+      if (consumeSearchText !== undefined) {
+        if (state.draftPrompts[draftKey] !== consumeSearchText) return;
+        delete state.draftPrompts[draftKey];
+      }
+      if (selection) state.draftCatalogSelections[draftKey] = selection;
+      else delete state.draftCatalogSelections[draftKey];
     },
 
     addSession(state, action: PayloadAction<{ session: CoworkSession; select: boolean }>) {
@@ -1043,6 +1062,7 @@ export const {
   upsertSessionRunTiming,
   setSessionRuntimeActivities,
   setDraftPrompt,
+  setDraftCatalogSelection,
   addDraftMessageQuote,
   removeDraftMessageQuotes,
   setDraftAttachments,

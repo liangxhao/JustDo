@@ -4,13 +4,6 @@ import { shouldSuggestSlashCommand } from '@shared/cowork/slashCommands';
 export type { SlashCommandCategory, SlashCommandTier };
 export type SlashCommandDef = import('@shared/cowork/slashCommands').SlashCommand;
 
-export const SlashCommandCategoryLabels: Record<SlashCommandCategory, string> = {
-  session: 'Session',
-  model: 'Model',
-  agents: 'Agents',
-  tools: 'Tools',
-};
-
 const TIER_ORDER: Record<SlashCommandTier, number> = {
   essential: 0,
   standard: 1,
@@ -451,7 +444,11 @@ function normalizeLowercaseStringOrEmpty(value: string): string {
 
 export function getSlashCommandCompletions(
   filter: string,
-  options?: { showAll?: boolean; commands?: SlashCommandDef[] },
+  options?: {
+    showAll?: boolean;
+    commands?: SlashCommandDef[];
+    additionalSearchText?: (command: SlashCommandDef) => string;
+  },
 ): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter);
   const showAll = options?.showAll ?? false;
@@ -461,7 +458,8 @@ export function getSlashCommandCompletions(
         cmd =>
           cmd.name.startsWith(lower) ||
           cmd.aliases?.some(alias => normalizeLowercaseStringOrEmpty(alias).startsWith(lower)) ||
-          normalizeLowercaseStringOrEmpty(cmd.description).includes(lower),
+          normalizeLowercaseStringOrEmpty(cmd.description).includes(lower) ||
+          normalizeLowercaseStringOrEmpty(options?.additionalSearchText?.(cmd) ?? '').includes(lower),
       )
     : sourceCommands;
 

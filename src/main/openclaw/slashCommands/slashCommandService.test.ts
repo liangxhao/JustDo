@@ -69,6 +69,7 @@ describe('mapGatewaySlashCommand', () => {
       mapGatewaySlashCommand({
         key: 'compact',
         name: 'compact',
+        acceptsArgs: true,
         args: [{ name: 'instructions', required: false, choices: ['keep decisions'] }],
       }),
     ).toEqual(
@@ -76,8 +77,26 @@ describe('mapGatewaySlashCommand', () => {
         name: 'compact',
         args: undefined,
         argOptions: undefined,
+        acceptsArgs: false,
       }),
     );
+  });
+
+  test('preserves the native skill display name and command alias', () => {
+    const command = {
+      name: 'draft-report',
+      textAliases: ['/draft_report'],
+      skillDisplayName: 'Draft report',
+      acceptsArgs: true,
+    };
+    expect(mapGatewaySlashCommand({ ...command, source: 'skill' })).toMatchObject({
+      source: 'skill',
+      name: 'draft_report',
+      skillDisplayName: 'Draft report',
+      acceptsArgs: true,
+    });
+    const unproven = mapGatewaySlashCommand(command);
+    expect(unproven).not.toHaveProperty('skillDisplayName');
   });
 });
 

@@ -17,6 +17,8 @@ export const selectIsCoworkActive = (state: RootState) => state.cowork.isCoworkA
 export const selectRemoteManaged = (state: RootState) => state.cowork.remoteManaged;
 export const selectCoworkConfig = (state: RootState) => state.cowork.config;
 export const selectDraftPrompts = (state: RootState) => state.cowork.draftPrompts;
+export const selectDraftCatalogSelection = (state: RootState, draftKey: string) =>
+  state.cowork.draftCatalogSelections[draftKey];
 export const selectPendingInteractions = (state: RootState) => state.cowork.pendingInteractions;
 export const selectUnreadSessionIds = (state: RootState) => state.cowork.unreadSessionIds;
 export const selectThinkingExpanded = (state: RootState) => state.cowork.thinkingExpanded;

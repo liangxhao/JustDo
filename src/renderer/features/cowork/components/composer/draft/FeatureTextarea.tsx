@@ -15,6 +15,7 @@ const FeatureTextarea = forwardRef<
   TextareaHTMLAttributes<HTMLTextAreaElement> & {
     featureLabel?: string;
     featureIcon?: ReactNode;
+    featureAppearance?: 'catalog';
     containerClassName?: string;
     removeLabel: string;
     onRemoveFeature: () => void;
@@ -24,6 +25,7 @@ const FeatureTextarea = forwardRef<
   {
     featureLabel,
     featureIcon,
+    featureAppearance,
     containerClassName = '',
     removeLabel,
     onRemoveFeature,
@@ -198,7 +200,11 @@ const FeatureTextarea = forwardRef<
           disabled={props.disabled || props.readOnly}
           aria-label={removeLabel}
           title={removeLabel}
-          className="absolute inline-flex select-none items-center gap-1 whitespace-nowrap rounded text-sm font-medium text-primary focus:bg-primary/15 focus:outline-none"
+          className={`absolute inline-flex select-none items-center gap-1 whitespace-nowrap rounded text-sm font-medium focus:outline-none ${
+            featureAppearance === 'catalog'
+              ? 'bg-blue-100 px-1.5 text-blue-800 hover:bg-blue-200 focus:ring-2 focus:ring-blue-500 dark:bg-blue-950 dark:text-blue-200 dark:hover:bg-blue-900'
+              : 'text-primary focus:bg-primary/15'
+          }`}
           style={{ left: layout.left, top: layout.top - scrollTop, height: layout.lineHeight }}
           onClick={remove}
           onKeyDown={event => {
@@ -218,6 +224,7 @@ const FeatureTextarea = forwardRef<
             </span>
           )}
           {featureLabel}
+          {featureAppearance === 'catalog' && <span aria-hidden="true">×</span>}
         </button>
       )}
     </div>

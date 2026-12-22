@@ -24,6 +24,7 @@ import {
   setConfig,
   setCurrentSession,
   setDraftBrowserRecording,
+  setDraftCatalogSelection,
   setDraftPrompt,
 } from '@/features/cowork/coworkSlice';
 import { setAvailableModels, setSelectedModel } from '@/features/models/modelSlice';
@@ -111,6 +112,9 @@ afterEach(() => {
   cleanup();
   for (const sessionId of Object.keys(store.getState().cowork.draftPrompts)) {
     store.dispatch(setDraftPrompt({ sessionId, draft: '' }));
+  }
+  for (const draftKey of Object.keys(store.getState().cowork.draftCatalogSelections)) {
+    store.dispatch(setDraftCatalogSelection({ draftKey }));
   }
   voice.instances.length = 0;
   desktop.modes = [];
@@ -255,10 +259,6 @@ test('offers Stop during automatic retry before a native run starts, even with a
 });
 
 test('switching the home assistant to an external runtime removes unavailable actions and preserves ordinary sends', async () => {
-  if (!HTMLElement.prototype.scrollIntoView) {
-    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
-    onTestFinished(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
-  }
   const assistant = {
     id: 'main',
     name: 'Main',
@@ -309,7 +309,7 @@ test('switching the home assistant to an external runtime removes unavailable ac
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value: '/goal' } });
   await waitFor(() => expect(listCommands).toHaveBeenCalledOnce());
-  expect(screen.getByRole('option', { name: /\/goal/ })).toBeTruthy();
+  expect(await screen.findByRole('option', { name: '/goal' })).toBeTruthy();
 
   act(() => {
     store.dispatch(setAgents([{
@@ -319,8 +319,9 @@ test('switching the home assistant to an external runtime removes unavailable ac
   });
   expect(screen.getByText(/Claude/)).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: worktreeLabel })).toBeNull();
-  expect(screen.queryByRole('option', { name: /\/goal/ })).toBeNull();
-  expect(screen.queryByRole('button', { name: i18nService.t('slashCommandButton') })).toBeNull();
+  expect(screen.queryByRole('listbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('composerFeatures') }));
+  expect(screen.queryByRole('menuitem', { name: '/goal' })).toBeNull();
   listCommands.mockClear();
 
   const quote = { id: 'command-quote', text: 'Selected project context', sessionKey: 'native-project' };
@@ -340,6 +341,187 @@ test('switching the home assistant to an external runtime removes unavailable ac
   expect(listCommands).not.toHaveBeenCalled();
   expect(listModels).not.toHaveBeenCalled();
   expect(captureHomeComposerModelSelection(store.getState(), 'main', 'team/default')).toEqual({});
+});
+
+test.each(['large', 'normal'] as const)(
+  'shows Goal once in the expanded command section and adds an atomic label in the %s composer',
+  async size => {
+    const listCommands = vi.fn().mockResolvedValue({ success: true, commands: [getSlashCommandByName('goal')] });
+    vi.stubGlobal('electron', {
+      extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+      localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+      localSpeechModels: { onChanged: () => () => {} },
+      slashCommands: { list: listCommands },
+    });
+    const model = { id: 'test', name: 'Test', provider: 'Acme', providerKey: 'custom_0' };
+    store.dispatch(setAvailableModels([model]));
+    store.dispatch(setSelectedModel(model));
+    const onSubmit = vi.fn(() => true);
+    const composer = (draftKey: string, workingDirectory?: string) => (
+      <Provider store={store}>
+        <CoworkPromptInput size={size} draftKeyOverride={draftKey} workingDirectory={workingDirectory} onSubmit={onSubmit} />
+      </Provider>
+    );
+    const { rerender } = render(composer('goal-composer'));
+    const removalLabel = i18nService.t('composerRemoveSelection').replace('{label}', '/goal');
+    const openFeatures = () => {
+      fireEvent.click(screen.getByRole('button', { name: i18nService.t('composerFeatures') }));
+      expect(screen.getAllByRole('menuitem')[0].getAttribute('aria-label')).toBe(i18nService.t('coworkFilesAndFolders'));
+      expect(screen.getByText(i18nService.t('composerCommands'))).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: i18nService.t('composerCommands') })).toBeNull();
+    };
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    openFeatures();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '/goal' }));
+    expect(screen.getByRole('button', { name: removalLabel }).textContent).toContain('/goal');
+    expect(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') })).toHaveProperty('disabled', true);
+    fireEvent.change(input, { target: { value: 'clear the test backlog' } });
+    input.setSelectionRange(0, 0);
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(screen.queryByRole('button', { name: removalLabel })).toBeNull();
+    expect(input.value).toBe('clear the test backlog');
+    openFeatures();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '/goal' }));
+
+    rerender(composer('other-goal-composer'));
+    expect(screen.queryByRole('button', { name: removalLabel })).toBeNull();
+    rerender(composer('goal-composer', 'E:/workspace'));
+    expect(screen.getByRole('button', { name: removalLabel })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
+      '/goal start clear the test backlog', undefined, undefined, false, undefined, expect.any(Object),
+    ));
+    expect(screen.queryByRole('button', { name: removalLabel })).toBeNull();
+    expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+  },
+);
+
+test('lets a typed slash query be ignored, sent normally, or explicitly converted to a command label', async () => {
+  const list = vi.fn().mockResolvedValue({ success: true, commands: [
+    getSlashCommandByName('goal'), getSlashCommandByName('compact'),
+  ] });
+  vi.stubGlobal('electron', {
+    platform: 'win32',
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    slashCommands: { list },
+  });
+  const config = configService.getConfig();
+  vi.spyOn(configService, 'getConfig').mockReturnValue({ ...config, shortcuts: { ...config.shortcuts, sendMessage: 'Enter' } });
+  const model = { id: 'test', name: 'Test', provider: 'Acme', providerKey: 'custom_0' };
+  store.dispatch(setAvailableModels([model]));
+  store.dispatch(setSelectedModel(model));
+  const onSubmit = vi.fn(() => false);
+  const composer = (draftKey: string) => (
+    <Provider store={store}>
+      <CoworkPromptInput draftKeyOverride={draftKey} onSubmit={onSubmit} />
+    </Provider>
+  );
+  const { rerender } = render(composer('inline-command-draft'));
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  const name = '/goal';
+  const removalLabel = i18nService.t('composerRemoveSelection').replace('{label}', '/goal');
+  input.focus();
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: '/' } });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  fireEvent.compositionEnd(input, { data: '/' });
+  expect(await screen.findByRole('option', { name: /\/compact/u })).toBeTruthy();
+  fireEvent.change(input, { target: { value: '/goal' } });
+  expect(screen.queryByRole('option', { name: /\/compact/u })).toBeNull();
+  expect(screen.getByRole('option', { name })).toBeTruthy();
+  expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(list).toHaveBeenCalledOnce();
+
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(input.value).toBe('/goal');
+  input.setSelectionRange(5, 5);
+  expect(fireEvent.keyDown(input, { key: 'Backspace' })).toBe(true);
+  fireEvent.change(input, { target: { value: '/goa' } });
+  fireEvent.change(input, { target: { value: '/goal' } });
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(input.getAttribute('aria-activedescendant')).toBeTruthy();
+  fireEvent.change(input, { target: { value: '/goa' } });
+  fireEvent.change(input, { target: { value: '/goal' } });
+  expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(
+    '/goal', undefined, undefined, false, undefined, expect.any(Object),
+  ));
+  expect(screen.queryByRole('button', { name: removalLabel })).toBeNull();
+
+  fireEvent.change(input, { target: { value: '/go' } });
+  expect(await screen.findByRole('option', { name })).toBeTruthy();
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(input.getAttribute('aria-activedescendant')).toBeTruthy();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(screen.getByRole('button', { name: removalLabel })).toBeTruthy();
+  expect(input.value).toBe('');
+  expect(onSubmit).toHaveBeenCalledOnce();
+
+  fireEvent.compositionStart(input);
+  rerender(composer('other-inline-command-draft'));
+  const otherInput = screen.getByRole('textbox');
+  otherInput.focus();
+  fireEvent.change(otherInput, { target: { value: '/go' } });
+  expect(await screen.findByRole('option', { name })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: removalLabel })).toBeNull();
+
+  const previousReads = list.mock.calls.length;
+  const plus = screen.getByRole('button', { name: i18nService.t('composerFeatures') });
+  expect(fireEvent(plus, new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))).toBe(false);
+  fireEvent.click(plus);
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(screen.getByRole('menuitem', { name })).toBeTruthy();
+  expect(list).toHaveBeenCalledTimes(previousReads);
+});
+
+test('does not submit an earlier Goal selection if the same label is removed and reselected while preparing the model', async () => {
+  const model = { id: 'current', name: 'Current', provider: 'Acme', providerKey: 'custom_0' };
+  store.dispatch(setAvailableModels([model]));
+  store.dispatch(setSelectedModel(model));
+  let finishModel!: (ready: boolean) => void;
+  const pendingModel = new Promise<boolean>(resolve => { finishModel = resolve; });
+  const waitForModel = vi.spyOn(composerModelSelection, 'waitForComposerModelSelection').mockReturnValue(pendingModel);
+  vi.stubGlobal('electron', {
+    extensions: { list: vi.fn().mockResolvedValue({ success: true, extensions: [] }), onChanged: () => () => {} },
+    cowork: {
+      getSessionGoal: vi.fn().mockResolvedValue({ success: true, goal: null }),
+      getGoalExecution: vi.fn().mockResolvedValue({ success: true }),
+      onSessionGoalChanged: () => () => {},
+      onGoalExecutionChanged: () => () => {},
+    },
+    localAsr: { getStatus: vi.fn().mockResolvedValue({ available: false }) },
+    localSpeechModels: { onChanged: () => () => {} },
+    slashCommands: { list: vi.fn().mockResolvedValue({ success: true, commands: [getSlashCommandByName('goal')] }) },
+  });
+  const onSubmit = vi.fn();
+  render(<Provider store={store}>
+    <CoworkPromptInput sessionId="goal-selection-wait" modelAgentId="main" onSubmit={onSubmit} />
+  </Provider>);
+  const selectGoal = async () => {
+    fireEvent.click(screen.getByRole('button', { name: i18nService.t('composerFeatures') }));
+    const goal = await screen.findByRole('menuitem', { name: '/goal' });
+    await waitFor(() => expect(goal).toHaveProperty('disabled', false));
+    fireEvent.click(goal);
+  };
+  const removalLabel = i18nService.t('composerRemoveSelection').replace('{label}', '/goal');
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Keep the current goal draft' } });
+  await selectGoal();
+  fireEvent.click(screen.getByRole('button', { name: i18nService.t('coworkSendMessage') }));
+  await waitFor(() => expect(waitForModel).toHaveBeenCalledOnce());
+
+  fireEvent.click(screen.getByRole('button', { name: removalLabel }));
+  await selectGoal();
+  await act(async () => finishModel(true));
+
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: removalLabel })).toBeTruthy();
+  expect(input).toHaveProperty('value', 'Keep the current goal draft');
 });
 
 test('reuses the current native catalog and submits a chosen or configured model', async () => {

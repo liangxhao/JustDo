@@ -16,6 +16,7 @@ type CoworkDeleteStateShape = {
   sessionSubagentRuntimeActivity?: Record<string, SessionSubagentActivity>;
   sessionRuntimeActivity?: Record<string, boolean>;
   sessionRunTimings?: Record<string, unknown[]>;
+  draftCatalogSelections?: Record<string, unknown>;
 };
 
 export const removeSessionFromState = (state: CoworkDeleteStateShape, sessionId: string): void => {
@@ -31,6 +32,7 @@ export const removeSessionFromState = (state: CoworkDeleteStateShape, sessionId:
     delete state.sessionRuntimeActivity[sessionId];
   }
   if (state.sessionRunTimings) delete state.sessionRunTimings[sessionId];
+  if (state.draftCatalogSelections) delete state.draftCatalogSelections[sessionId];
 
   if (state.currentSessionId === sessionId) {
     state.currentSessionId = null;
@@ -57,6 +59,7 @@ export const removeSessionsFromState = (
       delete state.sessionRuntimeActivity[sessionId];
     }
     if (state.sessionRunTimings) delete state.sessionRunTimings[sessionId];
+    if (state.draftCatalogSelections) delete state.draftCatalogSelections[sessionId];
   }
 
   if (state.currentSessionId && sessionIdSet.has(state.currentSessionId)) {

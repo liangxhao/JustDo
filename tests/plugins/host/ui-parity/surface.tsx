@@ -1,9 +1,10 @@
 import '@/theme/css/themes.css';
 
-import React, { useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import { flushSync } from 'react-dom';
 import { ShareIcon, UserGroupIcon } from '@heroicons/react/24/outline';
+import React, { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { buildAgentTeamFeature } from 'ui-baseline-menu';
 
 import ComposerFeatureMenu from '@/features/cowork/components/composer/ComposerFeatureMenu';
 import FeatureTextarea from '@/features/cowork/components/composer/draft/FeatureTextarea';
@@ -15,7 +16,6 @@ import { useAppWorkspace } from '@/features/plugins/app/useAppWorkspace';
 import { i18nService } from '@/services/i18n';
 
 import { appBrowserRegistry, source } from './runtime';
-import { buildAgentTeamFeature } from 'ui-baseline-menu';
 
 const t = (key: string) => i18nService.t(key);
 const results: Record<string, unknown> = {};
@@ -184,17 +184,21 @@ function Surface() {
 
 function menuState(kind: string) {
   const menu = document.querySelector(`[data-ui-menu="${kind}"] [role="menu"]`)!;
+  const popup = menu.closest('[data-composer-popup]')!;
+  const buttons = [...menu.querySelectorAll('button[role^="menuitem"]')];
   return {
-    labels: [...menu.querySelectorAll('button[role^="menuitem"]')].map(button =>
-      button.getAttribute('aria-label'),
-    ),
+    labels: buttons.map(button => button.getAttribute('aria-label')),
     descriptions: [...menu.querySelectorAll('[id$="-description"]')].map(node => node.textContent),
     sections: [...menu.querySelectorAll('[role="presentation"]')].map(node => node.textContent),
     back: menu.querySelector('button:not([role])')?.getAttribute('aria-label') ?? null,
-    icons: [...menu.querySelectorAll('button[role^="menuitem"]')].map(button =>
+    icons: buttons.map(button =>
       [...button.querySelectorAll('svg path')].map(path => path.getAttribute('d')),
     ),
-    shadow: getComputedStyle(menu).boxShadow,
+    iconSizes: buttons.map(button => {
+      const bounds = button.firstElementChild?.querySelector('svg, img')?.getBoundingClientRect();
+      return bounds ? [bounds.width, bounds.height] : null;
+    }),
+    shadow: getComputedStyle(popup).boxShadow,
   };
 }
 const state = window as any;

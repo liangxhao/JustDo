@@ -311,6 +311,7 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  await click(baselineTrigger);const baseline=await evaluate('window.uiParity.menuState("baseline")');fs.writeFileSync(${JSON.stringify(path.join(output, 'baseline-menu.png'))},(await win.webContents.capturePage()).toPNG());await click(baselineTrigger);
  await click(pluginTrigger);const plugin=await evaluate('window.uiParity.menuState("plugin")');
  assert.deepEqual(plugin,baseline,'Root menu labels, grouping and computed style match original');assert.equal(plugin.shadow,originalShadow,'Plugin CSS does not override host shadow');
+ assert.deepEqual(plugin.iconSizes, [[16, 16], [16, 16]], 'Plugin menu icons use a shared 16px box');
  const unlayeredShadow=await evaluate('(()=>{const style=document.createElement("style");style.textContent='+JSON.stringify(${JSON.stringify(shadowRule)})+';document.head.append(style);const value=window.uiParity.menuState("plugin").shadow;style.remove();return value;})()');assert.notEqual(unlayeredShadow,originalShadow,'The prior unlayered plugin rule reproduces the visual regression');
  fs.writeFileSync(${JSON.stringify(path.join(output, 'plugin-menu.png'))},(await win.webContents.capturePage()).toPNG());
  await click('[data-ui-menu="plugin"] [aria-label="Agent Team"]');const pluginChildren=await evaluate('window.uiParity.menuState("plugin")');await click('[data-ui-menu="plugin"] [role="menuitemradio"]');

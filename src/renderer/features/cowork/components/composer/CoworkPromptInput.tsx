@@ -9,7 +9,6 @@ import {
   selectComposerModel,
   waitForComposerModelSelection,
 } from './selection/selectComposerModel';
-import { SlashCommandMenu } from './SlashCommandMenu';
 import {
   captureComposerDraftLifetime,
   clearComposerDraftLifetime,
@@ -61,15 +60,6 @@ import FolderSelectorPopover, {
   areFolderPathsEqual,
 } from '@/features/cowork/components/composer/selection/FolderSelectorPopover';
 import PermissionModeSelector from '@/features/cowork/components/composer/selection/PermissionModeSelector';
-import {
-  getHiddenCommandCount,
-  getSlashCommandByName,
-  getSlashCommandCompletions,
-  mergeAppSlashCommands,
-  SLASH_COMMANDS,
-  type SlashCommandCategory,
-  type SlashCommandDef,
-} from '@/features/cowork/components/composer/slashCommands';
 import { SpeechInputControls } from '@/features/cowork/components/composer/speech/SpeechInputControls';
 import { useSpeechTranscriptionActivity } from '@/features/cowork/components/composer/speech/useSpeechTranscriptionActivity';
 import { RunControlButton } from '@/features/cowork/components/composer/submission/RunControlButton';
@@ -97,6 +87,7 @@ import {
 import {
   selectDraftAttachments,
   selectDraftBrowserAnnotations,
+  selectDraftCatalogSelection,
   selectDraftPrompts,
 } from '@/features/cowork/coworkSelectors';
 import { coworkService } from '@/features/cowork/coworkService';
@@ -108,6 +99,7 @@ import {
   hydrateDraftImageAttachment,
   removeDraftBrowserAnnotation,
   removeDraftBrowserRecording,
+  setDraftCatalogSelection,
   setDraftPrompt,
 } from '@/features/cowork/coworkSlice';
 import { CoworkAttachmentPayload } from '@/features/cowork/coworkTypes';
@@ -140,8 +132,14 @@ import { type RootState, store } from '@/store';
 import type { AppSubmission } from '../../../../../../plugins/sdk/app-plugin-sdk/contracts';
 import { isImagePath } from './attachments/composerAttachmentFiles';
 import { useComposerAttachments } from './attachments/useComposerAttachments';
-import ComposerFeatureMenu from './ComposerFeatureMenu';
+import ComposerFeatureMenu, { useComposerInlineMenu } from './ComposerFeatureMenu';
 import { buildComposerFeatures } from './composerFeatures';
+import {
+  composeCatalogPrompt,
+  ComposerCatalogKind,
+  type ComposerCatalogSelection,
+  type DraftCatalogSelection,
+} from './draft/composerCatalogSelection';
 import { hasComposerContent } from './draft/composerContent';
 import {
   COMPOSER_SURFACE_CLASS,
@@ -163,15 +161,14 @@ import {
 import { ConversationAgentSelector } from './selection/ConversationAgentSelector';
 import { isComposerSendShortcut } from './sendShortcut';
 import { useGoalReadiness } from './submission/useGoalReadiness';
+import { useComposerCatalogFeatures } from './useComposerCatalogFeatures';
 
 // CoworkAttachment is aliased from the Redux-persisted DraftAttachment type
 // so that attachment state survives view switches (cowork ↔ skills, etc.)
 type CoworkAttachment = DraftAttachment;
 
 const EMPTY_MODELS: Model[] = [];
-
-const isSlashMenuInput = (value: string): boolean =>
-  value === '/' || (value.startsWith('/') && resolveSlashInput(value).command !== null);
+const SLASH_SEARCH_QUERY = /^\/([^/\s]*)$/u;
 
 function readSideChatCommand(prompt: string): string | null {
   const prefix = /^\/(?:btw|side)(?::|\s|$)/i.exec(prompt);
@@ -253,6 +250,12 @@ interface GoalCompletionFeedbackState {
   preparedObjective?: string;
 }
 
+interface SubmittedComposerDraft {
+  body: string;
+  catalogSelection?: DraftCatalogSelection;
+  isCatalogDraftCurrent?: () => boolean;
+}
+
 const goalFeedbackStorageKey = (sessionId: string): string =>
   `justdo:goal-completion-feedback:${sessionId}`;
 
@@ -300,10 +303,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const dispatch = useDispatch();
     const draftKey = draftKeyOverride || sessionId || '__home__';
     const extensionEnablement = useExtensionEnablement();
+    const clearCatalogSelection = useCallback(() => {
+      dispatch(setDraftCatalogSelection({ draftKey }));
+    }, [dispatch, draftKey]);
     const appComposer = useAppComposer(
       draftKey,
       !remoteManaged && !isSideChat,
       selectedMode => {
+        clearCatalogSelection();
         ownerWindow.requestAnimationFrame(() => {
           if (currentDraftKeyRef.current !== draftKey) return;
           const input = textareaRef.current;
@@ -373,6 +380,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         queue = false,
         submission?: ComposerSubmissionMetadata,
         slashCommand = false,
+        isCatalogDraftCurrent?: () => boolean,
       ) => {
         const submit = queue ? queuePrompt : submitPrompt;
         if (!submit) return false;
@@ -381,7 +389,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           sendContext.active &&
           composerSendContext.current === sendContext &&
           currentDraftKeyRef.current === draftKey &&
-          appComposer.isCurrentSelection();
+          appComposer.isCurrentSelection() &&
+          isCatalogDraftCurrent?.() !== false;
         const quotes = submittedMessageQuotes(messageQuotes, slashCommand);
         const baseGateway = isTemporarySideChat
           ? prompt
@@ -448,7 +457,39 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const supportsAgentControls = !remoteManaged && !isSideChat;
     const supportsSpeechInput = !remoteManaged;
     const value = useSelector((state: RootState) => selectDraftPrompts(state)[draftKey] ?? '');
-    const hasSideChatCommand = Boolean(onSideChatCommand && readSideChatCommand(value.trim()) !== null);
+    const commandContextKey = JSON.stringify([draftKey, sessionId, slashCommandSessionKey, effectiveAgentId]);
+    const catalogContextKey = JSON.stringify([commandContextKey, workingDirectory]);
+    const slashSearchContextKey = JSON.stringify([catalogContextKey, size]);
+    const [slashSearch, setSlashSearch] = useState<{ contextKey: string; text: string; query: string }>();
+    const composingTextarea = useRef<HTMLTextAreaElement | null>(null);
+    const dismissSlashSearch = useCallback(() => setSlashSearch(undefined), []);
+    const activeCatalogContext = supportsSlashCommands ? catalogContextKey : null;
+    const activeCatalogContextRef = useRef(activeCatalogContext);
+    activeCatalogContextRef.current = activeCatalogContext;
+    const savedCatalogSelection = useSelector((state: RootState) =>
+      selectDraftCatalogSelection(state, draftKey),
+    );
+    const selectionContextKey = savedCatalogSelection?.kind === ComposerCatalogKind.Skill
+      ? catalogContextKey
+      : commandContextKey;
+    const catalogSelection = supportsSlashCommands && savedCatalogSelection?.contextKey === selectionContextKey
+      ? savedCatalogSelection
+      : undefined;
+    useEffect(() => {
+      if (savedCatalogSelection && !catalogSelection) clearCatalogSelection();
+    }, [savedCatalogSelection, catalogSelection, clearCatalogSelection]);
+    const getCatalogSelection = useCallback(
+      () => selectDraftCatalogSelection(store.getState(), draftKey),
+      [draftKey],
+    );
+    const catalogPrompt = composeCatalogPrompt(value, catalogSelection);
+    const hasSideChatCommand = Boolean(
+      !catalogSelection && onSideChatCommand && readSideChatCommand(value.trim()) !== null,
+    );
+    const removeComposerFeature = useCallback(() => {
+      if (getCatalogSelection()) clearCatalogSelection();
+      else appComposer.clear();
+    }, [appComposer, clearCatalogSelection, getCatalogSelection]);
     const getValue = useCallback(
       () => selectDraftPrompts(store.getState())[draftKey] ?? '',
       [draftKey],
@@ -649,13 +690,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const [isDraggingFiles, setIsDraggingFiles] = useState(false);
     const [isAddingFile, setIsAddingFile] = useState(false);
     const [imageVisionHint, setImageVisionHint] = useState(false);
-    const [slashMenuOpen, setSlashMenuOpen] = useState(false);
-    const [slashMenuItems, setSlashMenuItems] = useState<SlashCommandDef[]>([]);
-    const [slashMenuIndex, setSlashMenuIndex] = useState(0);
-    const [slashMenuMode, setSlashMenuMode] = useState<'command' | 'args'>('command');
-    const [slashMenuCommand, setSlashMenuCommand] = useState<SlashCommandDef | null>(null);
-    const [slashMenuArgItems, setSlashMenuArgItems] = useState<string[]>([]);
-    const [slashMenuExpanded, setSlashMenuExpanded] = useState(false);
     const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
     const [goalExecution, setGoalExecution] = useState<GoalExecutionSnapshot | null>(null);
     const [goalExecutionRead, setGoalExecutionRead] = useState<{
@@ -727,12 +761,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       goalReadReady && goalExecutionReadFailed && goalAutoRunning &&
       goalExecution?.goalId === sessionGoal?.id && !nativeRunActive && !isStopping;
     const isSubmissionRunActive = isRunActive && !canSendWithStaleGoalActivity;
+    const skillsBlocked = completionFeedback !== null ||
+      (hasSessionGoal && sessionGoal?.status !== SessionGoalStatus.Complete);
     const blocksOrdinarySubmission = goalSubmissionBlocked &&
       (hasSessionGoal || Boolean(appComposer.selected));
     const goalBlocksDraftSubmission = blocksOrdinarySubmission ||
       (goalSubmissionBlocked && completionFeedback !== null) ||
       ((goalSubmissionBlocked || canSendWithStaleGoalActivity) &&
-        resolveSlashInput(value.trim(), { interpretSlashCommands: supportsSlashCommands }).command?.name === 'goal');
+        resolveSlashInput(catalogPrompt ?? '', { interpretSlashCommands: supportsSlashCommands }).command?.name === 'goal');
     const transcriptionActivity = useSpeechTranscriptionActivity();
     const realtimeVoice = useRealtimeVoiceSession({
       sessionId,
@@ -747,20 +783,17 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       goalSubmissionBlocked,
       isSubmissionRunActive,
       canQueue,
+      skillsBlocked,
     };
     const submissionAvailabilityRef = useRef(submissionAvailability);
     submissionAvailabilityRef.current = submissionAvailability;
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
-    const slashMenuRef = useRef<HTMLDivElement>(null);
     const folderButtonRef = useRef<HTMLButtonElement>(null);
     const dragDepthRef = useRef(0);
     const warningTimerRef = useRef<ReturnType<typeof setTimeout>>();
     const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
-    const [slashCommands, setSlashCommands] = useState<SlashCommandDef[]>(SLASH_COMMANDS);
-    const slashCommandRefreshPendingRef = useRef(false);
-    const slashCommandRefreshSeqRef = useRef(0);
     const goalClearPendingRef = useRef(false);
     const goalClearTargetIdRef = useRef<string | null>(null);
     const submittedDraftsRef = useRef(new Set<string>());
@@ -891,140 +924,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       if (endingGoalId) goalEndCancelButtonRef.current?.focus();
     }, [endingGoalId]);
 
-    const resetSlashMenuState = useCallback(() => {
-      setSlashMenuOpen(false);
-      setSlashMenuItems([]);
-      setSlashMenuIndex(0);
-      setSlashMenuMode('command');
-      setSlashMenuCommand(null);
-      setSlashMenuArgItems([]);
-      setSlashMenuExpanded(false);
-    }, []);
-
     useEffect(() => {
       if (!disabled) return;
-      resetSlashMenuState();
       setShowFolderMenu(false);
       setContextMenuPos(null);
       setIsDraggingFiles(false);
       dragDepthRef.current = 0;
       setEndingGoalId(null);
-      slashCommandRefreshSeqRef.current += 1;
-      slashCommandRefreshPendingRef.current = false;
-    }, [disabled, resetSlashMenuState]);
-
-    useEffect(() => {
-      if (supportsSlashCommands) return;
-      slashCommandRefreshSeqRef.current += 1;
-      slashCommandRefreshPendingRef.current = false;
-      resetSlashMenuState();
-    }, [supportsSlashCommands, resetSlashMenuState]);
-
-    const updateSlashMenu = useCallback(
-      (
-        nextValue: string,
-        options?: { commandsOverride?: SlashCommandDef[]; keepExpanded?: boolean },
-      ) => {
-        if (!supportsSlashCommands || !isSlashMenuInput(nextValue)) {
-          resetSlashMenuState();
-          return;
-        }
-        const showAll = options?.keepExpanded ?? slashMenuExpanded;
-        const commands = options?.commandsOverride ?? slashCommands;
-        const argMatch = nextValue.match(/^\/(\S+)\s(.*)$/);
-        if (argMatch) {
-          const command = getSlashCommandByName(argMatch[1], commands);
-          const filter = argMatch[2].toLowerCase();
-          if (command?.argOptions?.length) {
-            const filtered = filter
-              ? command.argOptions.filter(option => option.toLowerCase().startsWith(filter))
-              : command.argOptions;
-            if (filtered.length > 0) {
-              setSlashMenuMode('args');
-              setSlashMenuCommand(command);
-              setSlashMenuArgItems(filtered);
-              setSlashMenuItems([]);
-              setSlashMenuIndex(0);
-              setSlashMenuOpen(true);
-              return;
-            }
-          }
-          resetSlashMenuState();
-          return;
-        }
-
-        const commandMatch = nextValue.match(/^\/(\S*)$/);
-        if (!commandMatch) {
-          resetSlashMenuState();
-          return;
-        }
-
-        const items = getSlashCommandCompletions(commandMatch[1], {
-          commands,
-          showAll,
-        });
-        setSlashMenuMode('command');
-        setSlashMenuCommand(null);
-        setSlashMenuArgItems([]);
-        setSlashMenuItems(items);
-        setSlashMenuIndex(0);
-        setSlashMenuOpen(items.length > 0);
-      },
-      [supportsSlashCommands, resetSlashMenuState, slashCommands, slashMenuExpanded],
-    );
-
-    const refreshSlashCommands = useCallback(
-      (nextValue: string) => {
-        if (!supportsSlashCommands || !isSlashMenuInput(nextValue) || slashCommandRefreshPendingRef.current) {
-          return;
-        }
-
-        const seq = ++slashCommandRefreshSeqRef.current;
-        const context = composerSendContext.current;
-        slashCommandRefreshPendingRef.current = true;
-        void window.electron.slashCommands
-          .list({
-            agentId: effectiveAgentId,
-            ...(slashCommandSessionKey ? { sessionKey: slashCommandSessionKey } : {}),
-          })
-          .then(result => {
-            if (seq !== slashCommandRefreshSeqRef.current || composerSendContext.current !== context || !context.active) return;
-            if (!result.success || !result.commands?.length) return;
-            const commands = mergeAppSlashCommands(result.commands);
-            setSlashCommands(commands);
-            updateSlashMenu(getValue(), {
-              commandsOverride: commands,
-              keepExpanded: slashMenuExpanded,
-            });
-          })
-          .finally(() => {
-            if (seq === slashCommandRefreshSeqRef.current) {
-              slashCommandRefreshPendingRef.current = false;
-            }
-          });
-      },
-      [effectiveAgentId, getValue, slashCommandSessionKey, slashMenuExpanded, supportsSlashCommands, updateSlashMenu],
-    );
-
-    const commitValue = useCallback(
-      (nextValue: string) => {
-        setValue(nextValue);
-        updateSlashMenu(nextValue);
-      },
-      [setValue, updateSlashMenu],
-    );
-
-    const focusInputAtEnd = useCallback(
-      (nextValue: string) => {
-        ownerWindow.requestAnimationFrame(() => {
-          const textarea = textareaRef.current;
-          if (!textarea) return;
-          textarea.focus();
-          textarea.setSelectionRange(nextValue.length, nextValue.length);
-        });
-      },
-      [ownerWindow],
-    );
+    }, [disabled]);
 
     const insertSpeechTranscript = useCallback(
       (transcript: string) => {
@@ -1039,14 +946,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         const insertion = `${prefix}${transcript.trim()}${suffix}`;
         const nextValue = `${left}${insertion}${right}`;
         const nextCaret = left.length + insertion.length;
-        commitValue(nextValue);
-        resetSlashMenuState();
+        setValue(nextValue);
         ownerWindow.requestAnimationFrame(() => {
           textareaRef.current?.focus();
           textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
         });
       },
-      [commitValue, getValue, resetSlashMenuState, ownerWindow],
+      [getValue, ownerWindow, setValue],
     );
 
     const canQueueFollowup = useCallback((afterWithdrawal = false) =>
@@ -1097,7 +1003,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
     useEffect(() => {
       const previous = draftPresenceRef.current;
-      const hasContent = hasComposerContent(
+      const hasContent = Boolean(catalogSelection) || hasComposerContent(
         value,
         attachments.length,
         browserAnnotations.length,
@@ -1109,10 +1015,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         clearComposerDraftLifetime(draftKey);
       }
       draftPresenceRef.current = { key: draftKey, hasContent };
-    }, [draftKey, value, attachments.length, browserAnnotations.length, browserRecording, messageQuotes.length]);
+    }, [draftKey, value, catalogSelection, attachments.length, browserAnnotations.length, browserRecording, messageQuotes.length]);
 
     const submitPreparedPrompt = useCallback(
-      async (promptValue: string, submission?: ComposerSubmissionMetadata) => {
+      async (promptValue: string, submission: ComposerSubmissionMetadata, draft: SubmittedComposerDraft) => {
         const trimmedValue = promptValue.trim();
         const { command } = resolveSlashInput(trimmedValue, { interpretSlashCommands: supportsSlashCommands });
         const rawSlashCommand = command !== null;
@@ -1169,7 +1075,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           );
           return;
         }
-        if (isRunActive && canQueue && rawSlashCommand) {
+        if (isRunActive && canQueue && (rawSlashCommand || draft.catalogSelection)) {
           window.dispatchEvent(
             new CustomEvent('app:showToast', {
               detail: i18nService.t('coworkQueueCommandUnsupported'),
@@ -1367,6 +1273,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           }
           if (
             !submissionIsCurrent() ||
+            draft.isCatalogDraftCurrent?.() === false ||
             submission?.isDraftCurrent?.() === false ||
             (browserRecording &&
               store.getState().cowork.draftBrowserRecordings[draftKey] !== browserRecording) ||
@@ -1378,10 +1285,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           )
             return;
           // Goal state can change while attachment preparation is in flight.
-          if (
-            (isSubmissionRunActive || submissionAvailabilityRef.current.isSubmissionRunActive) &&
-            !submissionAvailabilityRef.current.canQueue
-          )
+          if ((isSubmissionRunActive || submissionAvailabilityRef.current.isSubmissionRunActive) &&
+              (!submissionAvailabilityRef.current.canQueue || rawSlashCommand || draft.catalogSelection))
             return;
           const recordingIssue = recordingSubmissionIssue(
             preparedRecording,
@@ -1411,17 +1316,19 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           const clearSubmittedInput = () => {
             if (
               submission?.isDraftCurrent?.() === false ||
-              getValue() !== promptValue ||
+              getValue() !== draft.body ||
               selectDraftAttachments(store.getState(), draftKey) !== attachments
             )
               return;
+            const stillVisible = submissionIsCurrent();
             clearComposerDraftLifetime(draftKey);
+            if (draft.catalogSelection) clearCatalogSelection();
             setValue('');
             dispatch(clearDraftAttachments(draftKey));
             if (
               composerSendContext.current.active &&
               currentDraftKeyRef.current === draftKey &&
-              submissionIsCurrent()
+              stillVisible
             ) {
               setImageVisionHint(false);
             }
@@ -1569,7 +1476,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
           const clearBeforeSubmit =
             command?.clearComposerBeforeExecution && !command.argumentsText &&
-            !isRunActive && !(canSelectWorktree && useWorktree);
+            !draft.isCatalogDraftCurrent && !isRunActive && !(canSelectWorktree && useWorktree);
           if (clearBeforeSubmit) {
             clearSubmittedInput();
           }
@@ -1585,7 +1492,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
               externalHomeModelRef && submission
                 ? { ...submission, externalModelRef: externalHomeModelRef }
                 : submission && submissionAvailabilityRef.current.canQueue &&
-              !appComposer.selected && !rawSlashCommand
+              !appComposer.selected && !rawSlashCommand && !draft.catalogSelection
                 ? {
                     ...submission,
                     editableQueueText: trimmedValue,
@@ -1597,6 +1504,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                   }
                 : submission,
               rawSlashCommand,
+              draft.isCatalogDraftCurrent,
             );
           } catch (error) {
             if (goalClear) cancelGoalClear();
@@ -1681,16 +1589,39 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         runGoalAction,
         updateCompletionFeedback,
         isSideChat,
+        clearCatalogSelection,
       ],
     );
 
     const preparedSubmitRef = useRef(submitPreparedPrompt);
     preparedSubmitRef.current = submitPreparedPrompt;
+    const isCatalogActionDraftEmpty = useCallback(() => {
+      const state = store.getState();
+      return completionFeedbackRef.current === null &&
+        !getCatalogSelection() && !appComposer.selected && appComposer.isCurrentSelection() &&
+        !hasComposerContent(
+          getValue(),
+          selectDraftAttachments(state, draftKey).length,
+          selectDraftBrowserAnnotations(state, draftKey).length,
+          Boolean(state.cowork.draftBrowserRecordings?.[draftKey]),
+          false,
+          state.cowork.draftMessageQuotes?.[draftKey]?.length ?? 0,
+        );
+    }, [appComposer, draftKey, getCatalogSelection, getValue]);
     const handleSubmit = useCallback(
       async (promptOverride?: string) => {
+        dismissSlashSearch();
         if (workingDirectoryChangePending.current) return;
         if (sendPreparationRef.current?.contextKey === modelSelectionContextKey) return;
-        const prompt = promptOverride ?? getValue();
+        const body = getValue();
+        const selected = getCatalogSelection();
+        const quickAction = promptOverride !== undefined;
+        if (
+          (selected && selected !== catalogSelection) ||
+          (quickAction && (!activeCatalogContextRef.current || !isCatalogActionDraftEmpty()))
+        ) return;
+        const prompt = promptOverride ?? composeCatalogPrompt(body, selected);
+        if (prompt === null) return;
         const sideQuestion = onSideChatCommand ? readSideChatCommand(prompt.trim()) : null;
         if (onSideChatCommand && sideQuestion !== null) {
           if (!disabled && onSideChatCommand(sideQuestion) && getValue() === prompt) {
@@ -1700,10 +1631,22 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
           return;
         }
 
+        const draftLifetimeIsCurrent = captureComposerDraftLifetime(draftKey);
+        const catalogDraftMatches = () => getCatalogSelection() === selected &&
+          (!(selected || quickAction) || getValue() === body) &&
+          (!quickAction || isCatalogActionDraftEmpty());
+        const catalogScope = activeCatalogContextRef.current;
+        const isCatalogDraftCurrent = selected || quickAction
+          ? () => activeCatalogContextRef.current === catalogScope && catalogDraftMatches() &&
+              !submissionAvailabilityRef.current.isSubmissionRunActive &&
+              !submissionAvailabilityRef.current.disabled && !isStopPending() &&
+              (selected?.kind !== ComposerCatalogKind.Skill || !submissionAvailabilityRef.current.skillsBlocked)
+          : undefined;
         const submission: ComposerSubmissionMetadata = {
           startedAt: Date.now(),
           sendMotionOrigin: captureSendMotionOrigin(textareaRef.current),
-          isDraftCurrent: captureComposerDraftLifetime(currentDraftKeyRef.current),
+          isDraftCurrent: () => draftLifetimeIsCurrent() && catalogDraftMatches(),
+          ...(isCatalogDraftCurrent ? { canDispatchCatalog: catalogDraftMatches } : {}),
           ...(homeRuntimeId && homeRuntimeModelId
             ? { externalRuntimeModel: { runtimeId: homeRuntimeId, modelId: homeRuntimeModelId } }
             : {}),
@@ -1746,10 +1689,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             (!isTemporarySideChat && renderedModelContextRef.current !== modelContext) ||
             composerSendContext.current !== sendContext ||
             !sendContext.active ||
-            !isCurrentSelection()
+            !isCurrentSelection() ||
+            !catalogDraftMatches() ||
+            isCatalogDraftCurrent?.() === false
           )
             return;
-          await preparedSubmitRef.current(prompt, submission);
+          await preparedSubmitRef.current(prompt, submission, {
+            body,
+            catalogSelection: selected,
+            isCatalogDraftCurrent,
+          });
         } finally {
           if (sendPreparationRef.current === owner) {
             sendPreparationRef.current = null;
@@ -1758,180 +1707,30 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         }
       },
       [modelSelectionContextKey, sessionId, appComposer, getValue, isTemporarySideChat,
-        onSideChatCommand, disabled, draftKey, setValue, homeRuntimeId, homeRuntimeModelId],
+        onSideChatCommand, disabled, draftKey, setValue, homeRuntimeId, homeRuntimeModelId,
+        catalogSelection, getCatalogSelection, isCatalogActionDraftEmpty, isStopPending, dismissSlashSearch],
     );
 
-    const handleSlashCommandSelect = useCallback(
-      (command: SlashCommandDef, executeInstant = true) => {
-        if (command.argOptions?.length) {
-          const nextValue = `/${command.name} `;
-          commitValue(nextValue);
-          setSlashMenuMode('args');
-          setSlashMenuCommand(command);
-          setSlashMenuArgItems(command.argOptions);
-          setSlashMenuItems([]);
-          setSlashMenuIndex(0);
-          setSlashMenuOpen(true);
-          focusInputAtEnd(nextValue);
-          return;
-        }
-
-        const nextValue = command.args ? `/${command.name} ` : `/${command.name}`;
-        commitValue(nextValue);
-        resetSlashMenuState();
-        focusInputAtEnd(nextValue);
-
-        if (executeInstant && command.executeLocal && !command.args) {
-          ownerWindow.requestAnimationFrame(() => {
-            void handleSubmit(nextValue);
-          });
-        }
-      },
-      [commitValue, focusInputAtEnd, handleSubmit, resetSlashMenuState, ownerWindow],
-    );
-
-    const handleSlashArgSelect = useCallback(
-      (arg: string, execute = true) => {
-        const commandName = slashMenuCommand?.name ?? '';
-        if (!commandName) return;
-        const nextValue = `/${commandName} ${arg}`;
-        commitValue(nextValue);
-        resetSlashMenuState();
-        focusInputAtEnd(nextValue);
-        if (execute) {
-          ownerWindow.requestAnimationFrame(() => {
-            void handleSubmit(nextValue);
-          });
-        }
-      },
-      [
-        commitValue,
-        focusInputAtEnd,
-        handleSubmit,
-        resetSlashMenuState,
-        slashMenuCommand?.name,
-        ownerWindow,
-      ],
-    );
-
-    const handleSlashButtonClick = useCallback(() => {
-      if (!supportsSlashCommands) return;
-      const textarea = textareaRef.current;
-      if (!textarea) {
-        const nextValue = value ? `${value}/` : '/';
-        commitValue(nextValue);
-        if (!value) {
-          refreshSlashCommands(nextValue);
-        }
-        return;
+    const updateSlashSearch = (text: string) => {
+      const match = supportsSlashCommands && !disabled && !isRunActive && !preparingSend &&
+        !getCatalogSelection() && !appComposer.selected && SLASH_SEARCH_QUERY.exec(text);
+      setSlashSearch(match ? { contextKey: slashSearchContextKey, text, query: match[1] } : undefined);
+    };
+    const handleInputChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const text = event.currentTarget.value;
+      setValue(text);
+      if (composingTextarea.current !== event.currentTarget && !(event.nativeEvent as InputEvent).isComposing) {
+        updateSlashSearch(text);
       }
-
-      textarea.focus();
-      const start = textarea.selectionStart ?? value.length;
-      const end = textarea.selectionEnd ?? value.length;
-      const nextValue = `${value.slice(0, start)}/${value.slice(end)}`;
-      const nextCaret = start + 1;
-      setValue(nextValue);
-      if (value.length === 0) {
-        updateSlashMenu(nextValue);
-        refreshSlashCommands(nextValue);
-      } else {
-        resetSlashMenuState();
-      }
-      ownerWindow.requestAnimationFrame(() => {
-        textarea.selectionStart = nextCaret;
-        textarea.selectionEnd = nextCaret;
-      });
-    }, [
-      commitValue,
-      setValue,
-      refreshSlashCommands,
-      resetSlashMenuState,
-      supportsSlashCommands,
-      updateSlashMenu,
-      value,
-      ownerWindow,
-    ]);
-
-    const handleInputChange = useCallback(
-      (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-        const nextValue = event.target.value;
-        setValue(nextValue);
-        if (supportsSlashCommands && !disabled) {
-          updateSlashMenu(nextValue);
-          refreshSlashCommands(nextValue);
-        } else {
-          resetSlashMenuState();
-        }
-      },
-      [
-        disabled,
-        setValue,
-        refreshSlashCommands,
-        resetSlashMenuState,
-        supportsSlashCommands,
-        updateSlashMenu,
-      ],
-    );
+    };
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       const isComposing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-      if (isComposing) return;
+      if (isComposing || composingTextarea.current === event.currentTarget) return;
       // Editable startup drafts keep normal text editing, including newlines,
       // without executing slash commands or the send shortcut.
       if (disabled) return;
-
-      if (supportsSlashCommands && slashMenuOpen && slashMenuMode === 'args' && slashMenuArgItems.length > 0) {
-        const len = slashMenuArgItems.length;
-        switch (event.key) {
-          case 'ArrowDown':
-            event.preventDefault();
-            setSlashMenuIndex(index => (index + 1) % len);
-            return;
-          case 'ArrowUp':
-            event.preventDefault();
-            setSlashMenuIndex(index => (index - 1 + len) % len);
-            return;
-          case 'Tab':
-            event.preventDefault();
-            handleSlashArgSelect(slashMenuArgItems[slashMenuIndex] ?? slashMenuArgItems[0], false);
-            return;
-          case 'Enter':
-            event.preventDefault();
-            handleSlashArgSelect(slashMenuArgItems[slashMenuIndex] ?? slashMenuArgItems[0], true);
-            return;
-          case 'Escape':
-            event.preventDefault();
-            resetSlashMenuState();
-            return;
-        }
-      }
-
-      if (supportsSlashCommands && slashMenuOpen && slashMenuItems.length > 0) {
-        const len = slashMenuItems.length;
-        switch (event.key) {
-          case 'ArrowDown':
-            event.preventDefault();
-            setSlashMenuIndex(index => (index + 1) % len);
-            return;
-          case 'ArrowUp':
-            event.preventDefault();
-            setSlashMenuIndex(index => (index - 1 + len) % len);
-            return;
-          case 'Tab':
-            event.preventDefault();
-            handleSlashCommandSelect(slashMenuItems[slashMenuIndex] ?? slashMenuItems[0], false);
-            return;
-          case 'Enter':
-            event.preventDefault();
-            handleSlashCommandSelect(slashMenuItems[slashMenuIndex] ?? slashMenuItems[0], true);
-            return;
-          case 'Escape':
-            event.preventDefault();
-            resetSlashMenuState();
-            return;
-        }
-      }
+      if (inlineCommandMenu.onKeyDown(event)) return;
 
       if (event.key !== 'Enter') return;
 
@@ -2127,26 +1926,129 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       dragDepthRef,
       setIsDraggingFiles,
     });
-    const composerFeatures = buildComposerFeatures(
-      [
-        ...(supportsAttachments
-          ? [
-              {
-                id: 'attachments',
-                label: i18nService.t('coworkFilesAndFolders'),
-                icon: <PaperClipIcon className="h-4 w-4" />,
-                disabled: disabled || (isRunActive && !canQueue) || isAddingFile,
-                onSelect: handleAddFile,
-              },
-            ]
-          : []),
-        ...appComposer.features.map(feature => ({
-          ...feature,
-          disabled: disabled || isRunActive,
-        })),
-      ],
+    const canStartGoal = !goalSubmissionBlocked && !canSendWithStaleGoalActivity &&
+      (!hasSessionGoal || sessionGoal?.status === SessionGoalStatus.Complete);
+    const catalogDisabled = disabled || isRunActive;
+    const activeSlashSearch = !catalogDisabled && !preparingSend && supportsSlashCommands &&
+      !catalogSelection && !appComposer.selected && slashSearch?.contextKey === slashSearchContextKey &&
+      slashSearch.text === value ? slashSearch : undefined;
+    useEffect(() => {
+      if (slashSearch && !activeSlashSearch) dismissSlashSearch();
+    }, [slashSearch, activeSlashSearch, dismissSlashSearch]);
+    const selectCatalogFeature = (selection: ComposerCatalogSelection, consumeSearchText?: string) => {
+      if (!supportsSlashCommands || catalogDisabled ||
+          currentDraftKeyRef.current !== draftKey || activeCatalogContextRef.current !== catalogContextKey ||
+          (selection.kind === ComposerCatalogKind.Goal && !canStartGoal) ||
+          (selection.kind === ComposerCatalogKind.Skill && skillsBlocked)) return;
+      const currentValue = getValue();
+      if (consumeSearchText !== undefined ? currentValue !== consumeSearchText :
+          !selection.acceptsBody && currentValue.trim()) return;
+      if (appComposer.selected) appComposer.clear();
+      const contextKey = selection.kind === ComposerCatalogKind.Skill ? catalogContextKey : commandContextKey;
+      const snapshot: DraftCatalogSelection = { ...selection, contextKey };
+      dispatch(setDraftCatalogSelection({ draftKey, selection: snapshot, consumeSearchText }));
+      dismissSlashSearch();
+      ownerWindow.requestAnimationFrame(() => {
+        if (currentDraftKeyRef.current !== draftKey || getCatalogSelection() !== snapshot) return;
+        const input = textareaRef.current;
+        if (!input) return;
+        const end = input.value.length;
+        input.focus();
+        input.setSelectionRange(end, end);
+      });
+    };
+    const catalog = useComposerCatalogFeatures({
+      contextKey: catalogContextKey,
+      enabled: supportsSlashCommands,
+      disabled: catalogDisabled,
+      agentId: effectiveAgentId,
+      sessionKey: slashCommandSessionKey,
+      selection: catalogSelection,
+      canStartGoal,
+      skillsBlocked,
+      canExecute: !preparingSend && isCatalogActionDraftEmpty(),
+      hasBody: Boolean(value.trim()),
+      onSelect: selectCatalogFeature,
+      onInlineSelect: selection => {
+        if (activeSlashSearch) selectCatalogFeature(selection, activeSlashSearch.text);
+      },
+      onExecute: prompt => void handleSubmit(prompt),
+    });
+    const inlineCommandMenu = useComposerInlineMenu({
+      open: Boolean(activeSlashSearch),
+      query: activeSlashSearch?.query ?? '',
+      items: activeSlashSearch ? catalog.inlineItems(activeSlashSearch.query) : [],
+      anchorRef: textareaRef,
+      onDismiss: dismissSlashSearch,
+      onOpen: catalog.onInlineOpen,
+      onClose: catalog.onInlineClose,
+    });
+    const slashSearchInputProps = {
+      'aria-controls': inlineCommandMenu.menu ? inlineCommandMenu.popupId : undefined,
+      'aria-autocomplete': inlineCommandMenu.menu ? 'list' as const : undefined,
+      'aria-activedescendant': inlineCommandMenu.activeItemId,
+      onBlur: (event: React.FocusEvent<HTMLTextAreaElement>) => {
+        if (composingTextarea.current === event.currentTarget) composingTextarea.current = null;
+        if (!inlineCommandMenu.contains(event.relatedTarget)) {
+          dismissSlashSearch();
+        }
+      },
+      onCompositionStart: (event: React.CompositionEvent<HTMLTextAreaElement>) => {
+        composingTextarea.current = event.currentTarget;
+        dismissSlashSearch();
+      },
+      onCompositionEnd: (event: React.CompositionEvent<HTMLTextAreaElement>) => {
+        const input = event.currentTarget;
+        if (composingTextarea.current === input) composingTextarea.current = null;
+        if (input === textareaRef.current && input === ownerDocument.activeElement) updateSlashSearch(input.value);
+      },
+    };
+    const featureToken = catalogSelection
+      ? {
+          label: catalogSelection.label,
+          icon: undefined,
+          removeLabel: i18nService.t('composerRemoveSelection').replace('{label}', catalogSelection.label),
+        }
+      : appComposer.token;
+    const attachmentFeatures = supportsAttachments
+      ? [
+          {
+            id: 'attachments',
+            label: i18nService.t('coworkFilesAndFolders'),
+            section: i18nService.t('composerAttachments'),
+            icon: <PaperClipIcon className="h-4 w-4" />,
+            disabled: disabled || (isRunActive && !canQueue) || isAddingFile,
+            onSelect: handleAddFile,
+          },
+        ]
+      : [];
+    const pluginFeatures = buildComposerFeatures(
+      appComposer.features.map(feature => ({
+        ...feature,
+        disabled: disabled || isRunActive,
+      })),
       extensionEnablement,
     );
+    const composerFeatures = [...attachmentFeatures, ...catalog.items, ...pluginFeatures];
+    const featureMenuSearch = supportsSlashCommands ? {
+      searchLabel: i18nService.t('composerSearchFeatures'),
+      emptyLabel: i18nService.t('composerCatalogNoMatches'),
+      filterItems: (query: string) => {
+        const match = query.trim().toLowerCase();
+        if (!match) return composerFeatures;
+        const includesQuery = (item: { label: string; description?: string }) =>
+          [item.label, item.description].some(text => text?.toLowerCase().includes(match));
+        return [
+          ...attachmentFeatures.filter(includesQuery),
+          ...catalog.searchItems(query),
+          ...pluginFeatures.filter(item => includesQuery(item) || item.children?.some(includesQuery)),
+        ];
+      },
+    } : undefined;
+    const openFeatureMenu = () => {
+      catalog.onOpen();
+      dismissSlashSearch();
+    };
 
     // Context menu handling for textarea
     const handleContextMenu = useCallback(
@@ -2224,11 +2126,13 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
         const replacesWholeDraft = hasSelection && start === 0 && end === value.length;
         const consumeSelectedFeature = () => {
           if (!replacesWholeDraft) return;
-          appComposer.clear();
+          removeComposerFeature();
         };
         const draftIsCurrent = () =>
           composerSendContext.current.active &&
           currentDraftKeyRef.current === draftKey &&
+          getCatalogSelection() === savedCatalogSelection &&
+          appComposer.isCurrentSelection() &&
           getValue() === value;
 
         switch (action) {
@@ -2280,7 +2184,8 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             break;
         }
       },
-      [value, getValue, setValue, closeContextMenu, appComposer, draftKey, ownerWindow],
+      [value, getValue, setValue, closeContextMenu, appComposer, draftKey, ownerWindow,
+        getCatalogSelection, savedCatalogSelection, removeComposerFeature],
     );
 
     const contextMenuItems = useMemo(() => {
@@ -2318,14 +2223,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       !disabled && !changingWorkingDirectory && !preparingSend &&
       (hasSideChatCommand || (
         !goalBlocksDraftSubmission &&
-        (!isSubmissionRunActive || canQueue) &&
+        (!isSubmissionRunActive || (canQueue && !catalogSelection)) &&
+        (catalogSelection?.kind !== ComposerCatalogKind.Skill || !skillsBlocked) &&
+        catalogPrompt !== null &&
         (isSideChat || !goalActionPending) &&
         !hasNoAvailableModels &&
         !hasUnavailableExternalHomeModel &&
         (isSideChat
           ? !!value.trim()
           : hasComposerContent(
-              value,
+              catalogPrompt,
               attachments.length,
               completionFeedback ? 0 : browserAnnotations.length,
               Boolean(browserRecording),
@@ -2336,6 +2243,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     const effectivePlaceholder =
       isRunActive && canQueue
         ? i18nService.t('coworkQueuePlaceholder')
+        : catalogSelection?.kind === ComposerCatalogKind.Goal
+          ? i18nService.t('composerGoalPlaceholder')
+        : catalogSelection && catalogPrompt === null && !catalogSelection.acceptsBody
+          ? i18nService.t('composerCommandNeedsEmptyDraft')
         : !isSideChat && completionFeedback
           ? i18nService.t('coworkGoalCompletionFeedbackPlaceholder')
           : placeholder;
@@ -2742,38 +2653,9 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       [goalActionPending, ownerDocument],
     );
 
-    const slashMenuVisible =
-      slashMenuOpen &&
-      (slashMenuMode === 'args'
-        ? !!slashMenuCommand && slashMenuArgItems.length > 0
-        : slashMenuItems.length > 0);
-
-    useEffect(() => {
-      if (!slashMenuVisible) return;
-
-      const selectedOption = slashMenuRef.current?.querySelector<HTMLElement>(
-        '[role="option"][aria-selected="true"]',
-      );
-      selectedOption?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }, [slashMenuArgItems, slashMenuIndex, slashMenuItems, slashMenuMode, slashMenuVisible]);
-
-    const groupedSlashItems = useMemo(() => {
-      const grouped = new Map<
-        SlashCommandCategory,
-        Array<{ command: SlashCommandDef; index: number }>
-      >();
-      slashMenuItems.forEach((command, index) => {
-        const category = command.category ?? 'session';
-        const existing = grouped.get(category) ?? [];
-        existing.push({ command, index });
-        grouped.set(category, existing);
-      });
-      return Array.from(grouped.entries());
-    }, [slashMenuItems]);
-    const hiddenCommandCount = slashMenuExpanded ? 0 : getHiddenCommandCount(slashCommands);
-
     return (
       <div className="relative">
+        {inlineCommandMenu.menu}
         {!isSideChat && (sessionGoal || pendingGoalObjective) && (
           <GoalStatusCard
             goal={sessionGoal}
@@ -2924,24 +2806,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             </button>
           </div>
         )}
-        {supportsSlashCommands && slashMenuVisible && (
-          <SlashCommandMenu
-            menuRef={slashMenuRef}
-            mode={slashMenuMode}
-            command={slashMenuCommand}
-            argItems={slashMenuArgItems}
-            selectedIndex={slashMenuIndex}
-            groupedItems={groupedSlashItems}
-            hiddenCommandCount={hiddenCommandCount}
-            onSelectArgument={handleSlashArgSelect}
-            onSelectCommand={handleSlashCommandSelect}
-            onHighlight={setSlashMenuIndex}
-            onExpand={() => {
-              setSlashMenuExpanded(true);
-              updateSlashMenu(value, { keepExpanded: true });
-            }}
-          />
-        )}
         <div
           className={
             isLarge && showFolderSelector && !remoteManaged
@@ -3049,14 +2913,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             {isLarge ? (
               <>
                 <FeatureTextarea
+                  {...slashSearchInputProps}
                   containerClassName={isLarge ? undefined : 'basis-full'}
                   key={draftKey}
-                  featureLabel={appComposer.token?.label}
-                  featureIcon={appComposer.token?.icon}
+                  featureLabel={featureToken?.label}
+                  featureIcon={featureToken?.icon}
+                  featureAppearance={catalogSelection ? 'catalog' : undefined}
                   removeLabel={
-                    appComposer.token?.removeLabel ?? i18nService.t('appPluginRemoveMode')
+                    featureToken?.removeLabel ?? i18nService.t('appPluginRemoveMode')
                   }
-                  onRemoveFeature={appComposer.clear}
+                  onRemoveFeature={removeComposerFeature}
                   onLayoutChange={resizeTextarea}
                   ref={textareaRef}
                   value={value}
@@ -3075,9 +2941,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {appComposer.options}
                     {supportsAgentControls && (
                       <ComposerFeatureMenu
-                        key={`features:${draftKey}`}
+                        key={catalogContextKey}
                         backLabel={i18nService.t('back')}
                         items={composerFeatures}
+                        rootSearch={featureMenuSearch}
+                        viewportPlacement
+                        preventTriggerPointerFocus={Boolean(activeSlashSearch)}
+                        onOpen={openFeatureMenu}
+                        onClose={catalog.onClose}
                         label={i18nService.t('composerFeatures')}
                         disabled={composerFeatures.every(item => item.disabled)}
                       />
@@ -3090,18 +2961,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                         disabled={(disabled && !allowDraftWhileDisabled) || isRunActive}
                         onTranscript={insertSpeechTranscript}
                       />
-                    )}
-                    {supportsSlashCommands && (
-                      <button
-                        type="button"
-                        onClick={handleSlashButtonClick}
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-secondary hover:bg-surface-raised hover:text-foreground transition-colors font-mono font-semibold"
-                        title={i18nService.t('slashCommandButton')}
-                        aria-label={i18nService.t('slashCommandButton')}
-                        disabled={disabled || isRunActive}
-                      >
-                        /
-                      </button>
                     )}
                     {supportsAgentControls && <PermissionModeSelector disabled={disabled} />}
                   </div>
@@ -3205,14 +3064,16 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             ) : (
               <>
                 <FeatureTextarea
+                  {...slashSearchInputProps}
                   containerClassName={isLarge ? undefined : 'basis-full'}
                   key={draftKey}
-                  featureLabel={appComposer.token?.label}
-                  featureIcon={appComposer.token?.icon}
+                  featureLabel={featureToken?.label}
+                  featureIcon={featureToken?.icon}
+                  featureAppearance={catalogSelection ? 'catalog' : undefined}
                   removeLabel={
-                    appComposer.token?.removeLabel ?? i18nService.t('appPluginRemoveMode')
+                    featureToken?.removeLabel ?? i18nService.t('appPluginRemoveMode')
                   }
-                  onRemoveFeature={appComposer.clear}
+                  onRemoveFeature={removeComposerFeature}
                   onLayoutChange={resizeTextarea}
                   ref={textareaRef}
                   value={value}
@@ -3231,9 +3092,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     {appComposer.options}
                     {supportsAgentControls && (
                       <ComposerFeatureMenu
-                        key={`features:${draftKey}`}
+                        key={catalogContextKey}
                         backLabel={i18nService.t('back')}
                         items={composerFeatures}
+                        rootSearch={featureMenuSearch}
+                        viewportPlacement
+                        preventTriggerPointerFocus={Boolean(activeSlashSearch)}
+                        onOpen={openFeatureMenu}
+                        onClose={catalog.onClose}
                         label={i18nService.t('composerFeatures')}
                         disabled={composerFeatures.every(item => item.disabled)}
                       />
@@ -3246,18 +3112,6 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                         disabled={(disabled && !allowDraftWhileDisabled) || isRunActive}
                         onTranscript={insertSpeechTranscript}
                       />
-                    )}
-                    {supportsSlashCommands && (
-                      <button
-                        type="button"
-                        onClick={handleSlashButtonClick}
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-secondary hover:bg-surface-raised hover:text-foreground transition-colors font-mono font-semibold"
-                        title={i18nService.t('slashCommandButton')}
-                        aria-label={i18nService.t('slashCommandButton')}
-                        disabled={disabled || isRunActive}
-                      >
-                        /
-                      </button>
                     )}
                     {supportsAgentControls && (
                       <>

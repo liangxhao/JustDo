@@ -1145,6 +1145,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       const pending = pendingStartRef.current;
       return !pending || pending.requestId !== requestId || pending.cancelled;
     };
+    const catalogDispatchCancelled = () => submission?.canDispatchCatalog?.() === false;
     const getPendingCancellationAction = () => {
       const pending = pendingStartRef.current;
       if (!pending || pending.requestId !== requestId || !pending.cancelled) {
@@ -1193,7 +1194,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
         console.error('Failed to check cowork API config:', error);
       }
 
-      if (isPendingStartCancelled() || !isHomeStartCurrent()) return false;
+      if (isPendingStartCancelled() || catalogDispatchCancelled() || !isHomeStartCurrent()) return false;
       const homeAppContext = mcpAppTabs.readWorkspaceContext();
       if (homeAppContext?.isCurrent() && worktree) {
         window.dispatchEvent(
@@ -1301,7 +1302,9 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               worktree: worktree === true,
             },
             {
-              ...(worktree ? { isCurrent: () => !isPendingStartCancelled() } : {}),
+              ...(worktree || submission?.canDispatchCatalog
+                ? { isCurrent: () => !isPendingStartCancelled() && !catalogDispatchCancelled() }
+                : {}),
               onInitialDispatchPendingChange: deferInitialSubtaskReads
                 ? (sessionId, pending) => {
                     if (pendingStartRef.current !== pendingStart) return;
@@ -1315,6 +1318,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 if (
                   isPendingStartCancelled() ||
                   isTransportCancelled() ||
+                  catalogDispatchCancelled() ||
                   request.clientTurnId !== attemptId
                 ) {
                   throw Object.assign(new Error(i18nService.t('coworkInitialDispatchCancelled')), {
@@ -1323,7 +1327,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                 }
                 const deadline = Date.now() + 10_000;
                 while (Date.now() < deadline) {
-                  if (isPendingStartCancelled() || isTransportCancelled())
+                  if (isPendingStartCancelled() || isTransportCancelled() || catalogDispatchCancelled())
                     throw Object.assign(
                       new Error(i18nService.t('coworkInitialDispatchCancelled')),
                       {
@@ -1335,7 +1339,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     const canonicalDraftIsCurrent = originalDraftIsCurrent && captureComposerDraftLifetime(request.sessionId);
                     return chatWrapperRef.current!.dispatchInitialTurn(
                       request.params,
-                      () => isPendingStartCancelled() || isTransportCancelled(),
+                      () => isPendingStartCancelled() || isTransportCancelled() || catalogDispatchCancelled(),
                       nativeSessionId => {
                         unconfirmedInitialSessionId = request.sessionId;
                         const wireMessage = typeof request.params.message === 'string'
@@ -1460,7 +1464,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           pendingStartRef.current.clientTurnId = undefined;
         const committed = await requestWorktreeInitialCommit(startResult.worktreeInitialCommit);
         if (!committed && !isPendingStartCancelled()) promptInputRef.current?.focus();
-        if (!committed || isPendingStartCancelled()) return false;
+        if (!committed || isPendingStartCancelled() || catalogDispatchCancelled()) return false;
         clientTurnId = newClientTurnId();
         startResult = await attemptStart(clientTurnId);
         if (startResult.worktreeInitialCommit) {
@@ -2709,7 +2713,8 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       let nativeSendIssued = false;
       const ensureSubmissionCurrent = () => {
         if (typeof submission === 'object') submission.assertCurrent?.();
-        if (operation.cancelled || currentGatewaySessionKeyRef.current !== targetSessionKey) {
+        if (operation.cancelled || currentGatewaySessionKeyRef.current !== targetSessionKey ||
+            (!nativeSendIssued && composerSubmission?.canDispatchCatalog?.() === false)) {
           throw new Error('The message submission context changed');
         }
       };

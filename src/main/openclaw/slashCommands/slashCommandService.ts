@@ -3,6 +3,7 @@ import {
   type SlashCommand,
   SlashCommandCategory,
   type SlashCommandCategory as SlashCommandCategoryValue,
+  SlashCommandSource,
   SlashCommandTier,
   type SlashCommandTier as SlashCommandTierValue,
 } from '../../../shared/cowork/slashCommands';
@@ -22,6 +23,9 @@ export type GatewayCommandEntry = {
   args?: unknown;
   category?: unknown;
   tier?: unknown;
+  source?: unknown;
+  skillDisplayName?: unknown;
+  acceptsArgs?: unknown;
 };
 
 export interface SlashCommandPolicyContext {
@@ -169,6 +173,9 @@ export const mapGatewaySlashCommand = (entry: GatewayCommandEntry): SlashCommand
   // Native /compact advertises instructions, but the manual RPC cannot forward
   // them. Hide the hint; the Renderer explicitly rejects typed arguments.
   const exposeArgs = key !== 'compact';
+  const { source, skillDisplayName, acceptsArgs } = entry;
+  const knownSource = source === SlashCommandSource.Native ||
+    source === SlashCommandSource.Skill || source === SlashCommandSource.Plugin;
 
   return {
     key,
@@ -180,6 +187,11 @@ export const mapGatewaySlashCommand = (entry: GatewayCommandEntry): SlashCommand
     executeLocal: LOCAL_COMMANDS.has(key),
     argOptions: exposeArgs ? getArgOptions(args) : undefined,
     tier: mapTier(entry, key),
+    ...(knownSource ? { source } : {}),
+    ...(source === SlashCommandSource.Skill && typeof skillDisplayName === 'string' && skillDisplayName.trim()
+      ? { skillDisplayName: skillDisplayName.trim() }
+      : {}),
+    ...(typeof acceptsArgs === 'boolean' ? { acceptsArgs: exposeArgs && acceptsArgs } : {}),
   };
 };
 
@@ -203,6 +215,7 @@ export class SlashCommandService {
       {
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.sessionKey ? { sessionKey: options.sessionKey } : {}),
+        ...(!options.sessionKey && options.projectId ? { projectId: options.projectId } : {}),
         includeArgs: true,
         scope: 'text',
       },

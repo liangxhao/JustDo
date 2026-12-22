@@ -9,7 +9,9 @@ Main 的 GoalContinuationCoordinator 只协调续跑、等待和停止，不保�
 在工具调用时核对受管会话的权限，Runtime Services 的内部存储会话由原生锁定 harness
 保护。见[应用插件宿主](../../plugins/sdk/app-plugin-runtime.md)。
 
-桌面输入框在内置 OpenClaw 会话中提供 `/goal` 命令补全，也支持手动输入命令。
+内置 OpenClaw 的桌面输入框在「+」的命令分组和键入 `/` 后的搜索结果中显示 `/goal`。
+显式选中时为本次草稿添加原子的 `/goal` 标签。
+正文是目标，发送时使用 `/goal start <目标>`。手动输入的命令保持普通文本编辑和原有发送语义。
 确认没有原生 Goal 的普通会话无需读取执行状态快照即可发送消息。
 固定为外部运行时的桌面会话直接按通用斜杠规则发送普通消息，包括 `/goal`，无需读取 Goal 状态。
 详见[斜杠输入](../../architecture/15-chat-rendering.md#斜杠输入)。
