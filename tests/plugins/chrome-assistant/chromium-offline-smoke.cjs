@@ -437,7 +437,10 @@ async function main() {
         assert.deepEqual(errors, [], 'Sidepanel failed during startup');
         throw error;
       });
-    await page.selectOption('#session', 'one');
+    const conversationToggle = page.locator('#conversationToggle');
+    const archivedConversation = page.locator('#conversationGroups [data-thread-id="one"]');
+    await conversationToggle.click();
+    await archivedConversation.click();
     const question = page.locator('.message.user p').getByText('Existing offline question', { exact: true });
     await question.waitFor();
     const bubbleLayout = await question.evaluate(paragraph => {
@@ -487,12 +490,11 @@ async function main() {
       }
     }
     const archivedHistory = page.locator('.completed-process');
+    const archivedSummary = archivedHistory.locator(':scope > summary');
+    const archivedProcessLabel = archivedSummary.locator(':scope > span').first();
     assert.equal(await archivedHistory.evaluate(element => element.open), false);
-    assert.equal(
-      await archivedHistory.locator(':scope > summary').getAttribute('aria-label'),
-      'Expand process history',
-    );
-    assert.doesNotMatch(await archivedHistory.locator(':scope > summary').innerText(), /×/);
+    assert.equal(await archivedProcessLabel.innerText(), 'Process details');
+    assert.equal(await archivedSummary.getAttribute('aria-expanded'), 'false');
     assert.equal(await archivedHistory.locator('.process-summary-group').count(), 0);
     const archivedAnswer = page.getByText('Archived final answer', { exact: true });
     await archivedAnswer.waitFor();
@@ -508,6 +510,8 @@ async function main() {
     );
     assert.equal(await processDetails.getAttribute('aria-label'), 'Collapse all process details');
     assert.equal(await archivedHistory.evaluate(element => element.open), true);
+    assert.equal(await archivedProcessLabel.innerText(), 'Process details');
+    assert.equal(await archivedSummary.getAttribute('aria-expanded'), 'true');
     await archivedHistory.getByText('12,000 → 4,000 tokens', { exact: false }).waitFor();
     const compactionReader = archivedHistory.locator('.chat-divider__details');
     await compactionReader.locator(':scope > summary').click();
@@ -575,11 +579,13 @@ async function main() {
     await page.waitForTimeout(250);
     assert.equal(await archivedReader.evaluate(element => element.scrollTop), archivedScroll);
     // Changing conversation resets only the bulk mode, never dispatches work.
-    await page.selectOption('#session', '');
+    await conversationToggle.click();
+    await page.locator('#conversationNew').click();
     await page.waitForFunction(
       () => document.getElementById('processDetails')?.getAttribute('aria-pressed') === 'false',
     );
-    await page.selectOption('#session', 'one');
+    await conversationToggle.click();
+    await archivedConversation.click();
     await page.getByText('Existing offline question', { exact: true }).waitFor();
     assert.equal(await processDetails.getAttribute('aria-pressed'), 'false');
     // Outer disclosures are independent. Inner summaries are a single-open

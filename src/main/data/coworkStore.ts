@@ -49,6 +49,7 @@ import {
 import { buildCoworkSessionKey } from '../../shared/cowork/sessionKey';
 import type {
   BeginSessionRunInput,
+  RunExecutionOutcome,
   RunExecutionTiming,
   SessionRunState,
   SessionRunTiming,
@@ -229,6 +230,7 @@ interface SessionRunRow {
   started_at: number;
   accepted_at: number | null;
   ended_at: number | null;
+  execution_outcome: RunExecutionOutcome | null;
   execution_started_at: number | null;
   execution_ended_at: number | null;
 }
@@ -255,6 +257,7 @@ const mapSessionRun = (row: SessionRunRow): SessionRunTiming => ({
   startedAt: row.started_at,
   ...(row.accepted_at === null ? {} : { acceptedAt: row.accepted_at }),
   ...(row.ended_at === null ? {} : { endedAt: row.ended_at }),
+  ...(row.execution_outcome != null ? { executionOutcome: row.execution_outcome } : {}),
   ...(row.execution_started_at != null && row.execution_ended_at != null
     ? { executionTiming: { startedAt: row.execution_started_at, endedAt: row.execution_ended_at } }
     : {}),
@@ -408,9 +411,9 @@ export class CoworkStore {
     const insert = this.db.prepare(
       `INSERT INTO cowork_session_runs
         (id, session_id, client_turn_id, root_run_id, model_ref, state,
-         started_at, accepted_at, ended_at, execution_started_at, execution_ended_at,
+         started_at, accepted_at, ended_at, execution_outcome, execution_started_at, execution_ended_at,
          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const copy = this.db.transaction(() => {
       const now = Date.now();
@@ -426,6 +429,7 @@ export class CoworkStore {
           run.started_at,
           run.accepted_at,
           run.ended_at,
+          run.execution_outcome,
           run.execution_started_at,
           run.execution_ended_at,
           now,
@@ -442,7 +446,8 @@ export class CoworkStore {
     this.db
       .prepare(
         `UPDATE cowork_session_runs
-         SET execution_started_at = CASE WHEN root_run_id = @rootRunId THEN execution_started_at END,
+         SET execution_outcome = CASE WHEN root_run_id = @rootRunId THEN execution_outcome END,
+             execution_started_at = CASE WHEN root_run_id = @rootRunId THEN execution_started_at END,
              execution_ended_at = CASE WHEN root_run_id = @rootRunId THEN execution_ended_at END,
              root_run_id = @rootRunId, accepted_at = COALESCE(accepted_at, @now), updated_at = @now
          WHERE id = @id`,
@@ -451,18 +456,27 @@ export class CoworkStore {
     return this.getSessionRun(id);
   }
 
-  recordSessionRunExecutionTiming(
+  recordSessionRunExecutionResult(
     sessionId: string,
     rootRunId: string,
-    timing: RunExecutionTiming,
+    outcome: RunExecutionOutcome | undefined,
+    timing?: RunExecutionTiming,
   ): void {
+    // Keep wait timing separate from any outcome confirmed by the native lifecycle.
     this.db.prepare(
       `UPDATE cowork_session_runs
-       SET execution_started_at = @startedAt, execution_ended_at = @endedAt
-       WHERE session_id = @sessionId AND root_run_id = @rootRunId AND execution_ended_at IS NULL
+       SET execution_outcome = @outcome,
+           execution_started_at = @startedAt,
+           execution_ended_at = @endedAt
+       WHERE session_id = @sessionId AND root_run_id = @rootRunId
+         AND ((@outcome IS NOT NULL AND execution_outcome IS NOT @outcome) OR
+              (execution_outcome IS @outcome AND execution_ended_at IS NULL AND @endedAt IS NOT NULL))
          AND (SELECT COUNT(*) FROM cowork_session_runs
               WHERE session_id = @sessionId AND root_run_id = @rootRunId) = 1`,
-    ).run({ sessionId, rootRunId, ...timing });
+    ).run({
+      sessionId, rootRunId, outcome: outcome ?? null,
+      startedAt: timing?.startedAt ?? null, endedAt: timing?.endedAt ?? null,
+    });
   }
 
   finishSessionRun(

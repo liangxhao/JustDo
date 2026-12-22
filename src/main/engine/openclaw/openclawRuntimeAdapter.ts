@@ -73,7 +73,7 @@ import {
   type SessionGoalMutationResult,
   SessionGoalStatus,
 } from '../../../shared/cowork/sessionGoal';
-import { readRunExecutionTiming } from '../../../shared/cowork/sessionRun';
+import { readRunExecutionTiming, type RunExecutionOutcome } from '../../../shared/cowork/sessionRun';
 import { isSourceGroupedSession } from '../../../shared/cowork/sessionSource';
 import {
   parseGoalStartObjective,
@@ -2706,7 +2706,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     const sessionId = this.resolveSessionIdBySessionKey(binding.sessionKey);
     const receipt = this.runTerminalReceipts.get(event.runId)!;
     if (sessionId && !admitted) this.confirmRetiredUnknownAdmission(sessionId, event.runId);
-    if (sessionId) this.recordNativeExecutionTiming(sessionId, binding, event.data);
+    if (sessionId) this.recordNativeExecutionResult(sessionId, binding, event.data, receipt.status);
     if (sessionId) this.automaticErrorRetryHost.observeSettled(sessionId, receipt);
     else this.automaticErrorRetryHost.coordinator.observeSettled(receipt);
     while (this.runTerminalReceipts.size > 100) {
@@ -2714,10 +2714,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
     }
   }
 
-  private recordNativeExecutionTiming(
+  private recordNativeExecutionResult(
     sessionId: string,
     binding: Pick<SessionTurn, 'runId' | 'gatewaySessionId' | 'executionStart'>,
     result: { startedAt?: unknown; endedAt?: unknown },
+    outcome?: RunExecutionOutcome,
   ): void {
     const { runId, gatewaySessionId, executionStart } = binding;
     const terminalTiming = readRunExecutionTiming(result.startedAt, result.endedAt);
@@ -2728,11 +2729,11 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       : undefined;
     const executionTiming = observedTiming && (!terminalTiming || observedTiming.startedAt < terminalTiming.startedAt)
       ? observedTiming : terminalTiming;
-    if (!executionTiming) return;
+    if (!outcome && !executionTiming) return;
     try {
-      this.store.recordSessionRunExecutionTiming(sessionId, runId, executionTiming);
+      this.store.recordSessionRunExecutionResult(sessionId, runId, outcome, executionTiming);
     } catch {
-      coworkLog('WARN', 'OpenClawRuntime', 'Failed to persist run execution timing', { sessionId, runId });
+      coworkLog('WARN', 'OpenClawRuntime', 'Failed to persist native run result', { sessionId, runId });
     }
   }
 
@@ -3380,7 +3381,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       log({ stage, outcome: 'verified',
         providerStarted: typeof result.providerStarted === 'boolean' ? result.providerStarted : undefined,
       });
-      this.recordNativeExecutionTiming(sessionId, {
+      this.recordNativeExecutionResult(sessionId, {
         runId, gatewaySessionId: binding.nativeSessionId, executionStart: turn?.executionStart,
       }, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
@@ -3520,7 +3521,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         (result.stopReason === 'stop' && result.status !== 'ok');
       const status = aborted ? 'interrupted' : result.status === 'ok' ? 'completed' : 'failed';
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
-      this.recordNativeExecutionTiming(sessionId, verifiedRetired, result);
+      this.recordNativeExecutionResult(sessionId, verifiedRetired, result);
       await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({
         runId, sessionKey: binding.sessionKey, sessionId: binding.nativeSessionId,
         lifecycleGeneration, executionSettled: true,
@@ -3834,7 +3835,7 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const stopReason = !aborted && (result.status === 'timeout' || result.timeoutPhase) ? 'timeout' : result.stopReason;
       this.confirmUnknownSessionRunAdmission(sessionId, turn);
       if (verifiedRetryIdentity && result.yielded !== true && isFinishedWait(result, turn.runId))
-        this.recordNativeExecutionTiming(sessionId, turn, result);
+        this.recordNativeExecutionResult(sessionId, turn, result);
       if (this.unknownSessionRuns.get(sessionId)?.runId === turn.runId) {
         this.unknownSessionRuns.delete(sessionId);
       }

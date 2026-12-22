@@ -100,8 +100,7 @@ test('groups commentary and one tool disclosure across two HTML history pages', 
   });
 
   const exported = await fs.readFile(destination, 'utf8');
-  expect(exported).toContain('展开处理过程');
-  expect(exported).toContain('收起处理过程');
+  expect(exported).toContain('<span class="process-trigger"><span>处理过程</span>');
   expect(exported.match(/<details class="process-item">/gu)).toHaveLength(1);
   expect(exported).toMatch(/class="process-commentary"[\s\S]*先检查输入[\s\S]*匹配的工具参数[\s\S]*匹配的工具结果[\s\S]*最终答复/u);
   expect(exported).toContain('aria-label="错误"');

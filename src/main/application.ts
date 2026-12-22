@@ -2412,6 +2412,7 @@ if (agentBridgeArgv) {
       event.sender === mainWindow.webContents &&
       event.senderFrame === event.sender.mainFrame,
     getSession: sessionId => getCoworkStore().getSession(sessionId),
+    getSessionRuns: sessionId => getCoworkStore().getSessionRuns(sessionId),
     getRuntime: getOpenClawRuntimeAdapter,
     getAppPluginSnapshots: () => getAppPlugins().snapshot(),
     getHostedCanvas: () => captureWebpageEmbedConnection(getOpenClawRuntimeAdapter, getOpenClawEngineManager()),

@@ -73,7 +73,7 @@ function fixture(options: { bound?: boolean; customAgent?: boolean; checkpoint?:
     CREATE TABLE cowork_session_runs(
       id TEXT PRIMARY KEY,session_id TEXT NOT NULL,client_turn_id TEXT UNIQUE NOT NULL,root_run_id TEXT,
       model_ref TEXT,state TEXT NOT NULL,started_at INTEGER NOT NULL,accepted_at INTEGER,ended_at INTEGER,
-      execution_started_at INTEGER,execution_ended_at INTEGER,
+      execution_outcome TEXT,execution_started_at INTEGER,execution_ended_at INTEGER,
       created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL
     );
     CREATE TABLE agents(
@@ -166,7 +166,7 @@ describe('ordinary submission while a prior receipt is open', () => {
     async precedingRunId => {
       const f = fixture({ bound: true });
       const sessionId = f.product.id;
-      f.store.recordSessionRunExecutionTiming(sessionId, 'previous-native-run', { startedAt: 1, endedAt: 2 });
+      f.store.recordSessionRunExecutionResult(sessionId, 'previous-native-run', undefined, { startedAt: 1, endedAt: 2 });
       const followUp = f.store.beginSessionRun({ sessionId, clientTurnId: 'next-input', startedAt: 10 });
       f.store.bindSessionRunRootRun(followUp.id, 'next-input');
       f.setRead((_index, row) => ({

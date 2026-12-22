@@ -13,6 +13,7 @@ import {
   CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
 import type { SessionExportHtmlResource } from '../../../shared/cowork/sessionExportHtmlPreview';
+import type { SessionRunTiming } from '../../../shared/cowork/sessionRun';
 import { ArtifactRpcMethod } from '../../../shared/openclaw/artifacts';
 import type { WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import { createSessionExportGatewayAttachmentReader } from '../../cowork/sessionExport/html/readGatewayAttachment';
@@ -83,6 +84,7 @@ function register(
   let generation = 1;
   const getAppPluginSnapshots = vi.fn<() => readonly AppPluginSnapshot[]>(() => []);
   const getSession = vi.fn(() => session);
+  const getSessionRuns = vi.fn<(sessionId: string) => readonly SessionRunTiming[]>(() => []);
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === ArtifactRpcMethod.DOWNLOAD && downloadArtifact) return downloadArtifact(params);
     if (method !== 'chat.history') throw new Error('Unexpected method');
@@ -111,6 +113,7 @@ function register(
   const isAllowedSender = vi.fn(() => true);
   registerCoworkSessionExport({
     getSession,
+    getSessionRuns,
     isAllowedSender,
     getRuntime: (() => runtime) as Parameters<typeof registerCoworkSessionExport>[0]['getRuntime'],
     getAppPluginSnapshots,
@@ -127,7 +130,7 @@ function register(
   const invoke = (input: unknown = { sessionId: session.id, includeRawData: true }) =>
     mocks.handle.mock.calls[0][1](event, input);
   return {
-    invoke, isAllowedSender, getSession, getAppPluginSnapshots, request, sendProgress,
+    invoke, isAllowedSender, getSession, getSessionRuns, getAppPluginSnapshots, request, sendProgress,
     changeGeneration: () => generation++,
   };
 }
@@ -302,6 +305,36 @@ test('offers an HTML filename and saves a standalone document through the same I
   expect(sendProgress).toHaveBeenLastCalledWith(CoworkSessionExportIpc.Progress, {
     requestId, stage: CoworkSessionExportStage.WritingFile, completed: 4, total: 4,
   });
+});
+
+test('exports the selected session’s verified process duration across history pages', async () => {
+  const rootRunId = 'native-run-for-export';
+  const { invoke, getSessionRuns } = register([
+    [{ role: 'assistant', content: 'Final response', __openclaw: { id: 'reply', runId: rootRunId } }],
+    [
+      { role: 'user', content: 'Review the report' },
+      { role: 'assistant', phase: 'commentary', content: 'Checking the report',
+        __openclaw: { id: 'process', runId: rootRunId } },
+    ],
+  ]);
+  getSessionRuns.mockReturnValue([{
+    id: 'run-receipt', sessionId: session.id, clientTurnId: 'client-run', rootRunId,
+    startedAt: 500, endedAt: 31_500, state: 'completed', executionOutcome: 'completed',
+    executionTiming: { startedAt: 1_000, endedAt: 31_000 },
+  }]);
+  mocks.save.mockResolvedValue({ canceled: false, filePath: destination });
+
+  expect(await invoke({ sessionId: session.id, format: CoworkSessionExportFormat.Html }))
+    .toEqual({ success: true, canceled: false });
+  expect(getSessionRuns).toHaveBeenCalledExactlyOnceWith(session.id);
+  const exported = await fs.readFile(destination, 'utf8');
+  expect(exported).toContain('Completed in 30 s');
+  expect(exported).toContain('Final response');
+  expect(exported).not.toContain(rootRunId);
+
+  expect(await invoke()).toEqual({ success: true, canceled: false });
+  expect(getSessionRuns).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(await fs.readFile(destination, 'utf8')).messages).toHaveLength(3);
 });
 
 test('embeds a published Canvas page and its local assets through the normal HTML export only', async () => {

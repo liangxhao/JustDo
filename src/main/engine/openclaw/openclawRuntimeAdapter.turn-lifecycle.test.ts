@@ -95,8 +95,8 @@ type StopTestAdapter = {
 
 test('records only a matching whole-run terminal after chat final retires its binding', () => {
   const { store } = createEmptyStore();
-  const recordSessionRunExecutionTiming = vi.fn();
-  const adapter = new OpenClawRuntimeAdapter({ ...store, recordSessionRunExecutionTiming }, {});
+  const recordSessionRunExecutionResult = vi.fn();
+  const adapter = new OpenClawRuntimeAdapter({ ...store, recordSessionRunExecutionResult }, {});
   const internals = adapter as unknown as {
     activeTurns: Map<string, SessionTurn>;
     sessionIdBySessionKey: Map<string, string>;
@@ -128,9 +128,9 @@ test('records only a matching whole-run terminal after chat final retires its bi
     internals.handleGatewayEvent({ event: 'agent', seq: 90, payload: { ...terminal, ...changed } });
     expect(adapter.getRunTerminalReceipt(turn.runId)).toBeNull();
   }
-  expect(recordSessionRunExecutionTiming).not.toHaveBeenCalled();
+  expect(recordSessionRunExecutionResult).not.toHaveBeenCalled();
   internals.handleGatewayEvent({ event: 'agent', payload: terminal });
-  expect(recordSessionRunExecutionTiming).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, {
+  expect(recordSessionRunExecutionResult).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, 'completed', {
     startedAt: 1000, endedAt: 1234,
   });
   expect(adapter.getRunTerminalReceipt(turn.runId)).toEqual({
@@ -146,6 +146,7 @@ test('records only a matching whole-run terminal after chat final retires its bi
   internals.handleGatewayEvent({ event: 'agent', payload: { ...terminal, seq: 3 } });
   expect(adapter.getRunTerminalReceipt(turn.runId)?.status).toBe('failed');
   expect(adapter.getRunTerminalReceipt(turn.runId)?.agentSeq).toBe(4);
+  expect(recordSessionRunExecutionResult).toHaveBeenLastCalledWith(turn.sessionId, turn.runId, 'failed', undefined);
 });
 
 test.each([
@@ -153,9 +154,9 @@ test.each([
   { connectionChange: 'Gateway restart', gatewayRestarted: true, startedAt: 4_000 },
 ])('counts native retry time after $connectionChange', async ({ gatewayRestarted, startedAt }) => {
   const { store } = createEmptyStore();
-  const recordSessionRunExecutionTiming = vi.fn();
+  const recordSessionRunExecutionResult = vi.fn();
   const getGatewayLifecycleGeneration = vi.fn(() => 1);
-  const adapter = new OpenClawRuntimeAdapter({ ...store, recordSessionRunExecutionTiming }, { getGatewayLifecycleGeneration });
+  const adapter = new OpenClawRuntimeAdapter({ ...store, recordSessionRunExecutionResult }, { getGatewayLifecycleGeneration });
   const internals = adapter as unknown as {
     activeTurns: Map<string, SessionTurn>;
     sessionIdBySessionKey: Map<string, string>;
@@ -197,11 +198,11 @@ test.each([
   expect(request).not.toHaveBeenCalled();
   internals.handleGatewayEvent({ event: 'chat', payload: { ...identity, state: 'final' } });
   expect(internals.activeTurns.has(turn.sessionId)).toBe(false);
-  expect(recordSessionRunExecutionTiming).not.toHaveBeenCalled();
+  expect(recordSessionRunExecutionResult).not.toHaveBeenCalled();
 
   lifecycle(7, { phase: 'end', executionSettled: true, startedAt: 4_000, endedAt: 7_000 });
 
-  expect(recordSessionRunExecutionTiming).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, {
+  expect(recordSessionRunExecutionResult).toHaveBeenCalledExactlyOnceWith(turn.sessionId, turn.runId, 'completed', {
     startedAt, endedAt: 7_000,
   });
 });

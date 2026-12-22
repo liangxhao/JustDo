@@ -330,6 +330,59 @@ function createChat(state: 'running' | 'completed' | 'failed' | 'aborted' = 'com
 }
 
 describe('completed chat process history', () => {
+  test('moves verified elapsed time to the main chat disclosure without replacing its summary or answer', async () => {
+    const chat = createChat();
+    chat.showProcessTurnStatus = true;
+    const timing = {
+      ...chat.runTimings[0],
+      executionTiming: { startedAt: 1_000, endedAt: 31_000 },
+    };
+    chat.runTimings = [timing];
+    await inspectProcessHistory(chat);
+
+    const root = chat.shadowRoot!;
+    const details = root.querySelector<HTMLDetailsElement>('.completed-process')!;
+    const trigger = details.querySelector<HTMLElement>('summary')!;
+    const label = () => trigger.querySelector('.completed-process__trigger')!.textContent!.trim();
+    const answer = root.querySelector('[data-entry-id="final"]')!;
+    expect(label()).toBe('处理过程');
+    expect(answer.closest('.completed-process')).toBeNull();
+
+    chat.runTimings = [{ ...timing, executionOutcome: 'completed', executionTiming: undefined }];
+    await inspectProcessHistory(chat);
+    expect(label()).toBe('已完成');
+
+    chat.runTimings = [{ ...timing, executionOutcome: 'completed' }];
+    await inspectProcessHistory(chat);
+    expect(details.open).toBe(false);
+    expect(label()).toBe('已完成，用时 30 秒');
+    expect(root.textContent).not.toContain('Worked for 30s');
+
+    trigger.click();
+    await inspectProcessHistory(chat);
+    expect(details.open).toBe(true);
+    expect(label()).toBe('已完成，用时 30 秒');
+    expect(details.textContent).toContain('Intermediate explanation');
+    expect(root.querySelector('[data-entry-id="final"]')).toBe(answer);
+  });
+
+  test('does not attach a reply outcome to a disclosure containing process from a different native run', async () => {
+    const chat = createChat();
+    chat.showProcessTurnStatus = true;
+    chat.messages = [chat.messages[0], {
+      role: 'assistant',
+      __openclaw: { id: 'other-reasoning', runId: 'other-run' },
+      content: [{ type: 'thinking', thinking: 'A different run.' }],
+    }, ...chat.messages.slice(1)];
+    chat.runTimings = [{ ...chat.runTimings[0], executionOutcome: 'completed' }];
+    await inspectProcessHistory(chat);
+
+    const root = chat.shadowRoot!;
+    const headers = [...root.querySelectorAll('.completed-process__trigger')];
+    expect(headers.map(header => header.textContent?.trim())).toEqual(['处理过程']);
+    expect(root.querySelector('[data-entry-id="final"]')?.closest('.completed-process')).toBeNull();
+  });
+
   test.each([false, true])(
     'shows the member reply once when expanding process history (controller: %s)',
     async withController => {
@@ -492,6 +545,7 @@ describe('completed chat process history', () => {
         ],
       };
       chat.activeTurn = turn;
+      chat.showProcessTurnStatus = true;
       chat.isStreaming = phase === 'sending';
       chat.runTimings = [
         ...chat.runTimings,
@@ -503,6 +557,10 @@ describe('completed chat process history', () => {
           startedAt: 4_000,
           state: phase === 'receipt' ? 'running' : 'completed',
           ...(phase === 'receipt' ? {} : { endedAt: 5_000 }),
+          ...(phase === 'settled' ? {
+            executionOutcome: 'completed',
+            executionTiming: { startedAt: 4_000, endedAt: 5_000 },
+          } : {}),
         },
       ];
       await inspectProcessHistory(chat);
@@ -510,6 +568,8 @@ describe('completed chat process history', () => {
       const disclosures = chat.shadowRoot!.querySelectorAll('.completed-process');
       expect(disclosures).toHaveLength(phase === 'settled' ? 2 : 1);
       if (phase === 'settled') {
+        expect(disclosures[1].querySelector('.completed-process__trigger')?.textContent?.trim()).toBe('已完成，用时 1 秒');
+        expect(chat.shadowRoot!.querySelector('.active-turn__footer')?.textContent).not.toContain('Worked for 1s');
         expect(disclosures[1].querySelector('.process-summary__metric')?.textContent).toMatch(/Thinking\s+1/u);
         expect(disclosures[1].textContent).not.toContain('Second final answer');
         expect((disclosures[1] as HTMLDetailsElement).open).toBe(false);
@@ -536,7 +596,9 @@ describe('completed chat process history', () => {
         ];
         chat.activeTurn = null;
         await inspectProcessHistory(chat);
-        expect(chat.shadowRoot!.querySelectorAll('.completed-process')).toHaveLength(2);
+        const history = chat.shadowRoot!.querySelectorAll('.completed-process');
+        expect(history).toHaveLength(2);
+        expect(history[1].querySelector('.completed-process__trigger')?.textContent?.trim()).toBe('已完成，用时 1 秒');
         expect(chat.shadowRoot!.textContent!.match(/Second final answer/g)).toHaveLength(1);
       }
     },

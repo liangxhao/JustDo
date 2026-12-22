@@ -1,3 +1,4 @@
+import type { RunProcessSummary } from '@shared/cowork/runProcessSummary';
 import { isSettledCompactionMarker, readCompactionMarker } from '@shared/openclaw/compactionDisplay';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
 
@@ -158,6 +159,8 @@ export interface ProcessFoldOptions {
   foldUnresolvedTools?: boolean;
   /** Retain live steering messages until the display turn hands off to native history. */
   activeRunId?: string | null;
+  showProcessTurnStatus?: boolean;
+  liveRunExecution?: RunProcessSummary;
 }
 
 function steerTarget(item: VisibleTimelineItem): string | null {
@@ -186,6 +189,51 @@ function adjacentProcessRunId(item: VisibleTimelineItem): string | null {
   if (item.kind !== 'completed-process') return processRunId(item);
   const id = item.items[0] && processRunId(item.items[0], true);
   return id && item.items.every(child => processRunId(child, true) === id) ? id : null;
+}
+
+function belongsToRun(item: SourceTimelineItem, runId: string): boolean {
+  switch (item.kind) {
+    case 'history-message':
+      return (steerTarget(item) ?? item.nativeRunId) === runId;
+    case 'content':
+      return item.nativeRunId === runId;
+    case 'process-summary':
+      return item.items.length > 0 && item.items.every(process => process.nativeRunId === runId);
+    case 'live-process':
+    case 'progress-receipt':
+    case 'question-presentation':
+      return item.item.nativeRunId === runId;
+    default:
+      return false;
+  }
+}
+
+export function attachProcessExecutions(rows: VisibleTimelineRow[], live?: RunProcessSummary): void {
+  for (let index = rows.length - 1; index > 0; index -= 1) {
+    const { item } = rows[index];
+    const execution = item.kind === 'history-message' && item.runExecution && ordinaryAssistantText(item)
+      ? item.runExecution
+      : item.kind === 'content' && item.nativeRunId === live?.runId ? live : undefined;
+    if (!execution) continue;
+    const source = nativeAnswerSource(item);
+    if (item.kind === 'content' && !source) continue;
+
+    // One native answer can have several visible text segments. Only those
+    // segments may sit between the process disclosure and the receipt owner.
+    let preceding = index - 1;
+    while (source && preceding >= 0) {
+      const sibling = rows[preceding].item;
+      if ((sibling.kind !== 'history-message' && sibling.kind !== 'content') ||
+          sibling.nativeRunId !== execution.runId || nativeAnswerSource(sibling)?.key !== source.key) break;
+      preceding -= 1;
+    }
+    const group = rows[preceding];
+    if (group?.item.kind !== 'completed-process' || group.item.execution ||
+        !group.item.items.every(child => belongsToRun(child, execution.runId))) continue;
+
+    rows[preceding] = { ...group, item: { ...group.item, execution } };
+    if (item.kind === 'content') live = undefined;
+  }
 }
 
 /** Fold only within the persisted order. A foreign run or a delivered answer stays a boundary. */
@@ -461,6 +509,7 @@ export function foldCompletedProcessRows(
       start = next;
     }
   }
+  if (options.showProcessTurnStatus) attachProcessExecutions(folded, options.liveRunExecution);
   return folded;
 }
 

@@ -16,6 +16,7 @@ interface ChatMessageDisplayProps {
   className?: string;
   controller?: ChatController | null;
   showHistoryEmptyState?: boolean;
+  showProcessTurnStatus?: boolean;
   pendingSteersInComposer?: boolean;
   gatewayMessages?: GatewayMessage[];
   isStreaming?: boolean;
@@ -63,6 +64,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
   className,
   controller = null,
   showHistoryEmptyState = false,
+  showProcessTurnStatus = false,
   pendingSteersInComposer = false,
   gatewayMessages,
   isStreaming = false,
@@ -141,6 +143,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     if (!chat) return;
     chat.controller = controller;
     chat.showHistoryEmptyState = showHistoryEmptyState;
+    chat.showProcessTurnStatus = showProcessTurnStatus;
     chat.pendingSteersInComposer = pendingSteersInComposer;
     chat.directReply = controller ? undefined : directReply;
     if (!controller) {
@@ -178,6 +181,7 @@ const ChatMessageDisplay: React.FC<ChatMessageDisplayProps> = ({
     subagentTaskEntryId,
     controller,
     showHistoryEmptyState,
+    showProcessTurnStatus,
     pendingSteersInComposer,
     gatewayMessages,
     isStreaming,

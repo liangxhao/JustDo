@@ -3,6 +3,8 @@ import type { AutomaticErrorRetryRunMetadata } from './automaticErrorRetry';
 
 export type SessionRunState = 'running' | 'completed' | 'failed' | 'aborted';
 
+export type RunExecutionOutcome = 'completed' | 'failed' | 'interrupted';
+
 export interface RunExecutionTiming {
   startedAt: number;
   endedAt: number;
@@ -34,6 +36,8 @@ export interface SessionRunTiming {
   acceptedAt?: number;
   endedAt?: number;
   state: SessionRunState;
+  /** Verified outcome of the bound native run, independent of product activity state. */
+  executionOutcome?: RunExecutionOutcome;
   /** Measured whole-run timestamps. For main chat they come from the native terminal. */
   executionTiming?: RunExecutionTiming;
   /** Content-free presentation association; never used to resume execution. */

@@ -827,7 +827,7 @@ describe('justdo-chat direct-property streaming', () => {
     expect(footers()).toEqual([expect.stringContaining('Worked for 1s'), expect.stringContaining('Worked for 6s')]);
   });
 
-  test.each(['completed', 'failed'] as const)('keeps the standalone model and duration footer for %s turns', async state => {
+  test.each(['completed', 'failed'] as const)('shows footer duration only in the standalone view for %s turns', async state => {
     const frames = createAnimationFrameHarness();
     const startedAt = new Date(2026, 8, 17, 9, 30, 0).getTime();
     const endedAt = startedAt + 2_500;
@@ -869,6 +869,15 @@ describe('justdo-chat direct-property streaming', () => {
     expect(footer?.textContent).toContain('openai/gpt-5.6');
     expect(footer?.textContent).toContain('2026-09-17 09:30');
     expect(footer?.textContent).toContain('Worked for 2s');
+
+    chat.showProcessTurnStatus = true;
+    await chat.updateComplete;
+    await frames.drain(chat);
+
+    const mainFooter = chat.shadowRoot?.querySelector('.chat-group--assistant .chat-group__footer');
+    expect(mainFooter?.textContent).toContain('openai/gpt-5.6');
+    expect(mainFooter?.querySelector('time')?.textContent).toContain('2026-09-17 09:30');
+    expect(mainFooter?.textContent).not.toContain('Worked for 2s');
   });
 
   test('shows and announces when a native chat turn is waiting for subtasks', async () => {

@@ -1,3 +1,5 @@
+import type { RunProcessSummary } from '@shared/cowork/runProcessSummary';
+
 import { readTranscriptIdentity } from '../history/transcript-identity';
 import {
   type ChatMinimapEntry,
@@ -5,7 +7,7 @@ import {
   projectChatMinimapTailEntry,
 } from './chat-minimap';
 import { coalesceAdjacentProcessSummaries } from './coalesce-process-summaries';
-import { foldCompletedProcessRows, type ProcessFoldOptions } from './completed-process';
+import { attachProcessExecutions, foldCompletedProcessRows, type ProcessFoldOptions } from './completed-process';
 import type { PersistedTimelineItem } from './project-history-timeline';
 import type { ActiveTurnTimelineItem } from './project-turn-items';
 import {
@@ -56,6 +58,7 @@ function projectSteeringTimeline(
   activeTimeline: readonly ActiveTurnTimelineItem[],
   options: ProcessFoldOptions,
 ) {
+  const { showProcessTurnStatus, liveRunExecution, ...foldOptions } = options;
   let history = steeringHistory.get(persistedRows);
   if (!history) {
     const messageIndices = new Map<string, number>();
@@ -101,7 +104,7 @@ function projectSteeringTimeline(
     const segment = activeTimeline.slice(nextActive, end).filter(item => item.kind !== 'history-message');
     const initialAssistantTurnOpen = position === historyEnd
       ? prefix.assistantTurnOpen : endsWithOpenAssistantTurn(persistedRows, position);
-    activeRows.push(...foldCompletedProcessRows(prepareVisibleTimelineRows(segment, { initialAssistantTurnOpen }), options));
+    activeRows.push(...foldCompletedProcessRows(prepareVisibleTimelineRows(segment, { initialAssistantTurnOpen }), foldOptions));
     nextActive = end + 1;
   };
   for (const [activeIndex, historyIndex] of [...placements].reverse()) {
@@ -111,6 +114,7 @@ function projectSteeringTimeline(
   }
   appendHistory(persistedRows.length);
   appendLive(activeTimeline.length, persistedRows.length);
+  if (showProcessTurnStatus && liveRunExecution) attachProcessExecutions(activeRows, liveRunExecution);
   return { persistedRows: prefix.rows, activeRows, activeHistoryKeys };
 }
 
@@ -155,6 +159,7 @@ export class PersistedTimelineRenderCache {
   private source: readonly PersistedTimelineItem[] | null = null;
   private protectTrailingTurn = false;
   private foldUnresolvedTools = false;
+  private showProcessTurnStatus = false;
   private activeRunId: string | null = null;
   private activeBeforeMessageId: string | null = null;
   private cached: PersistedTimelineView | null = null;
@@ -167,8 +172,10 @@ export class PersistedTimelineRenderCache {
     const protectTrailingTurn = options.protectTrailingTurn ?? false;
     const foldUnresolvedTools = options.foldUnresolvedTools ?? false;
     const activeRunId = options.activeRunId ?? null;
+    const showProcessTurnStatus = options.showProcessTurnStatus ?? false;
     if (this.source === timeline && this.protectTrailingTurn === protectTrailingTurn &&
       this.foldUnresolvedTools === foldUnresolvedTools && this.activeRunId === activeRunId &&
+      this.showProcessTurnStatus === showProcessTurnStatus &&
       this.activeBeforeMessageId === activeBeforeMessageId && this.cached)
       return this.cached;
 
@@ -189,6 +196,7 @@ export class PersistedTimelineRenderCache {
     this.source = timeline;
     this.protectTrailingTurn = protectTrailingTurn;
     this.foldUnresolvedTools = foldUnresolvedTools;
+    this.showProcessTurnStatus = showProcessTurnStatus;
     this.activeRunId = activeRunId;
     this.activeBeforeMessageId = activeBeforeMessageId;
     this.cached = {
@@ -215,6 +223,7 @@ export class PersistedTimelineRenderCache {
     this.source = null;
     this.protectTrailingTurn = false;
     this.foldUnresolvedTools = false;
+    this.showProcessTurnStatus = false;
     this.activeRunId = null;
     this.activeBeforeMessageId = null;
     this.cached = null;
@@ -227,6 +236,8 @@ export function projectIncrementalTimelineView(params: {
   suppressTrailingAssistantFooter: boolean;
   foldSettledTurn?: boolean;
   foldUnresolvedTools?: boolean;
+  showProcessTurnStatus?: boolean;
+  liveRunExecution?: RunProcessSummary;
 }): IncrementalTimelineView {
   const { persisted, suppressTrailingAssistantFooter } = params;
   let activeTimeline = coalesceAdjacentProcessSummaries(params.activeTimeline);
@@ -239,6 +250,8 @@ export function projectIncrementalTimelineView(params: {
       activeRunId: persisted.activeRunId,
       protectTrailingTurn: !params.foldSettledTurn,
       foldUnresolvedTools: params.foldSettledTurn ? params.foldUnresolvedTools : undefined,
+      showProcessTurnStatus: params.showProcessTurnStatus,
+      liveRunExecution: params.liveRunExecution,
     });
     if (steering) {
       return {
@@ -260,6 +273,8 @@ export function projectIncrementalTimelineView(params: {
       activeRows: foldCompletedProcessRows(activeRows, {
         protectTrailingTurn: !params.foldSettledTurn,
         foldUnresolvedTools: params.foldSettledTurn ? params.foldUnresolvedTools : undefined,
+        showProcessTurnStatus: params.showProcessTurnStatus,
+        liveRunExecution: params.liveRunExecution,
       }),
       followingRows,
       minimapPrefix: persisted.minimapPrefix,
@@ -297,7 +312,12 @@ export function projectIncrementalTimelineView(params: {
       ...prefix,
       ...(seamRow ? [seamRow] : []),
       ...activeRows,
-    ], { foldUnresolvedTools: params.foldUnresolvedTools, activeRunId: persisted.activeRunId });
+    ], {
+      foldUnresolvedTools: params.foldUnresolvedTools,
+      activeRunId: persisted.activeRunId,
+      showProcessTurnStatus: params.showProcessTurnStatus,
+      liveRunExecution: params.liveRunExecution,
+    });
     // Unfolded live rows must stay in their existing keyed render lane (for
     // example, an expanded compaction divider awaiting native history).
     const prefixRows = new Set(prefix);

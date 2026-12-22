@@ -57,7 +57,7 @@ async function fixture(
     disconnectedSessionIds: new Set(['app']), unknownSessionRuns, disconnectedRecoveryPromises: new Map(),
     retiredRunBindings,
     runTerminalReceipts: new Map(), stoppedSessions: new Set(),
-    store: { getSession: () => ({ id: source.sessionId, source: sessionSource }), recordSessionRunExecutionTiming: recordTiming },
+    store: { getSession: () => ({ id: source.sessionId, source: sessionSource }), recordSessionRunExecutionResult: recordTiming },
     automaticErrorRetryHost: { coordinator },
     goalContinuationCoordinator: { reconcileSettledRun: reconcile },
     confirmUnknownSessionRunAdmission: vi.fn(), handleChatEvent: displayFinal,
@@ -108,7 +108,7 @@ describe('exact agent.wait recovery through automatic error retry', () => {
     expect(f.request.mock.calls.map(([method]) => method)).toEqual(['agent.wait', 'agent.wait', 'sessions.describe']);
     expect(f.request.mock.calls[1]?.[1]).toEqual({ runId: source.runId, timeoutMs: AUTOMATIC_ERROR_RETRY_SETTLEMENT_WAIT_MS });
     expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 2 });
-    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 2 });
+    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, undefined, { startedAt: 1, endedAt: 2 });
   });
 
   it.each([undefined, { runId: source.runId, sessionId: 'replaced' }])(
@@ -150,7 +150,7 @@ describe('exact agent.wait recovery through automatic error retry', () => {
       expect.objectContaining({ runId: source.runId, endedAt: 3, errorFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
       expect.any(Object)]);
     expect(f.coordinator.getSettledReceipt(source.runId)).toMatchObject({ source: 'agent.wait', endedAt: 3 });
-    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, { startedAt: 1, endedAt: 3 });
+    expect(f.recordTiming).toHaveBeenCalledExactlyOnceWith('app', source.runId, undefined, { startedAt: 1, endedAt: 3 });
   });
 
   it('treats an already expired first error observation as unconfirmed without native terminal evidence', async () => {

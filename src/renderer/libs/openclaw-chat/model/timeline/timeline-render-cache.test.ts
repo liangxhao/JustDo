@@ -165,6 +165,37 @@ describe('PersistedTimelineRenderCache', () => {
     expect(projectLiveSteeringPlacement(turn, turn, { ...scope, clientGeneration: 2 }, history, owners)).toBeUndefined();
   });
 
+  test('shows the settled run duration once when a committed guide separates two live process rows', () => {
+    const timeline = projectPersistedTimeline([
+      { role: 'user', content: 'Original request' },
+      { role: 'user', content: 'Guide', __openclaw: {
+        id: 'guide', idempotencyKey: 'guide:user', steerTargetRunId: 'run-live',
+      } },
+    ]);
+    const persisted = new PersistedTimelineRenderCache().get(timeline, {
+      activeRunId: 'run-live', protectTrailingTurn: true, showProcessTurnStatus: true,
+    });
+    const active = (sequence: number): ActiveTurnTimelineItem[] => {
+      const reply = activeContent(`Reply ${sequence}`, sequence);
+      return [
+        { ...summary(`process-${sequence}`), runId: 'run-live', items: [{
+          type: 'thinking', id: `thinking-${sequence}`, runId: 'run-live', nativeRunId: 'run-live',
+          status: 'completed', text: `Thought ${sequence}`, firstSeq: sequence, lastSeq: sequence,
+          startedAt: sequence, updatedAt: sequence,
+        }] },
+        { ...reply, nativeRunId: 'run-live', item: { ...reply.item, status: 'completed' } },
+      ];
+    };
+    const execution = { runId: 'run-live', outcome: 'completed', durationMs: 30_000 } as const;
+    const view = projectIncrementalTimelineView({
+      persisted, activeTimeline: [...active(1), timeline[1] as ActiveTurnTimelineItem, ...active(2)],
+      suppressTrailingAssistantFooter: true, foldSettledTurn: true, showProcessTurnStatus: true,
+      liveRunExecution: execution,
+    });
+    const groups = view.activeRows.flatMap(({ item }) => item.kind === 'completed-process' ? [item] : []);
+    expect(groups.map(group => group.execution)).toEqual([undefined, execution]);
+  });
+
   test('places an earlier recovered Tool without taking later live output with it', () => {
     const turn = beginAssistantTurn(createChatTranscriptState('session'), { runId: 'run-live', sessionId: 'native' }, {
       now: () => 0, createId: prefix => `${prefix}-id`,

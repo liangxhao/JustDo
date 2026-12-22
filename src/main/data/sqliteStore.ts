@@ -129,6 +129,7 @@ export class SqliteStore {
         started_at INTEGER NOT NULL,
         accepted_at INTEGER,
         ended_at INTEGER,
+        execution_outcome TEXT,
         execution_started_at INTEGER,
         execution_ended_at INTEGER,
         created_at INTEGER NOT NULL,
@@ -148,6 +149,9 @@ export class SqliteStore {
     );
     if (!sessionRunColumns.has('automatic_error_retry')) {
       this.db.exec('ALTER TABLE cowork_session_runs ADD COLUMN automatic_error_retry TEXT');
+    }
+    if (!sessionRunColumns.has('execution_outcome')) {
+      this.db.exec('ALTER TABLE cowork_session_runs ADD COLUMN execution_outcome TEXT');
     }
     if (!sessionRunColumns.has('execution_started_at')) {
       this.db.exec('ALTER TABLE cowork_session_runs ADD COLUMN execution_started_at INTEGER');

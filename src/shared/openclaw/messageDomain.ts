@@ -41,6 +41,22 @@ export function messageSessionMatches(
   );
 }
 
+/** Keep conflicting native run markers visible to callers that need exact ownership. */
+export function readNativeMessageRunIds(
+  outer: Record<string, unknown>,
+  message: Record<string, unknown> = outer,
+): string[] {
+  const ids = new Set<string>();
+  for (const source of outer === message ? [message] : [message, outer]) {
+    for (const marker of [source, asRecord(source.__openclaw), asRecord(source.metadata)]) {
+      for (const value of [marker?.runId, marker?.run_id]) {
+        if (typeof value === 'string' && value.trim()) ids.add(value.trim());
+      }
+    }
+  }
+  return [...ids];
+}
+
 export function classifyAgentEvent(params: {
   selected: { sessionKey: string; sessionId: string | null };
   activeRun: MessageDomainRun | null;

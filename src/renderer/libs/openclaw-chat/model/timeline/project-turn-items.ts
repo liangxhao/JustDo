@@ -323,6 +323,9 @@ export function projectTurnItems(
     if (item.runId === turn.runId) foldBoundary = Math.max(foldBoundary, failed?.index ?? index);
   }
 
+  const withNativeOwner = <T extends ThinkingItem | ToolItem>(item: T): T =>
+    turn.status === 'final' && item.runId === turn.runId ? { ...item, nativeRunId: turn.runId } : item;
+
   const flushSummary = () => {
     if (archived.length === 0) return;
     const first = archived[0];
@@ -330,7 +333,7 @@ export function projectTurnItems(
       kind: 'process-summary',
       key: `process:${turn.runId}:${summarySegment}:${first.id}`,
       runId: turn.runId,
-      items: archived,
+      items: archived.map(withNativeOwner),
       thinkingCount: archived.filter(item => item.type === 'thinking').length,
       toolCount: archived.filter(item => item.type === 'tool').length,
       errorCount: archived.filter(item => item.status === 'failed').length,
@@ -399,7 +402,7 @@ export function projectTurnItems(
         if (isQuestionPresentationTool(item)) {
           flushProcesses();
           flushSummary();
-          projected.push({ kind: 'question-presentation', key: `question:${item.id}`, item });
+          projected.push({ kind: 'question-presentation', key: `question:${item.id}`, item: withNativeOwner(item) });
           summarySegment += 1;
           continue;
         }
@@ -432,7 +435,7 @@ export function projectTurnItems(
         if (normalizedName === 'progress_card') {
           flushProcesses();
           flushSummary();
-          projected.push({ kind: 'progress-receipt', key: `progress:${item.id}`, item });
+          projected.push({ kind: 'progress-receipt', key: `progress:${item.id}`, item: withNativeOwner(item) });
           summarySegment += 1;
           continue;
         }

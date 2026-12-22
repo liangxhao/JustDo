@@ -77,6 +77,7 @@ function setupDb(): void {
       started_at INTEGER NOT NULL,
       accepted_at INTEGER,
       ended_at INTEGER,
+      execution_outcome TEXT,
       execution_started_at INTEGER,
       execution_ended_at INTEGER,
       created_at INTEGER NOT NULL,
@@ -362,9 +363,20 @@ test('copies terminal run metadata with stable transcript run ids', () => {
   });
   store.bindSessionRunRootRun(completed.id, 'gateway-run-1');
   store.finishSessionRun(completed.id, 'completed', 1_700_000_002_000);
+  const waitTiming = { startedAt: 1_700_000_000_100, endedAt: 1_700_000_001_600 };
+  store.recordSessionRunExecutionResult(source.id, 'gateway-run-1', undefined, waitTiming);
+  expect(store.getSessionRun(completed.id)?.executionTiming).toEqual(waitTiming);
+
+  store.recordSessionRunExecutionResult(source.id, 'gateway-run-1', 'failed');
+  store.recordSessionRunExecutionResult(source.id, 'gateway-run-1', undefined, waitTiming);
+  expect(store.getSessionRun(completed.id)).toMatchObject({ state: 'completed', executionOutcome: 'failed' });
+  expect(store.getSessionRun(completed.id)?.executionTiming).toBeUndefined();
+
   const executionTiming = { startedAt: 1_700_000_000_100, endedAt: 1_700_000_001_800 };
-  store.recordSessionRunExecutionTiming(source.id, 'gateway-run-1', executionTiming);
-  expect(store.bindSessionRunRootRun(completed.id, 'gateway-run-1')?.executionTiming).toEqual(executionTiming);
+  store.recordSessionRunExecutionResult(source.id, 'gateway-run-1', 'failed', executionTiming);
+  expect(store.bindSessionRunRootRun(completed.id, 'gateway-run-1')).toMatchObject({
+    executionOutcome: 'failed', executionTiming,
+  });
 
   expect(store.copyTerminalSessionRuns(source.id, target.id)).toBe(1);
   expect(store.getSessionRuns(target.id)).toEqual([
@@ -375,11 +387,14 @@ test('copies terminal run metadata with stable transcript run ids', () => {
       state: 'completed',
       startedAt: 1_700_000_000_000,
       endedAt: 1_700_000_002_000,
+      executionOutcome: 'failed',
       executionTiming,
     }),
   ]);
   expect(store.getSessionRuns(target.id)[0]?.clientTurnId).not.toBe('justdo-1700000000000-source');
-  expect(store.bindSessionRunRootRun(completed.id, 'different-run')?.executionTiming).toBeUndefined();
+  const rebound = store.bindSessionRunRootRun(completed.id, 'different-run');
+  expect(rebound?.executionOutcome).toBeUndefined();
+  expect(rebound?.executionTiming).toBeUndefined();
 });
 
 test('copies branch timing only through the exact native cut run', () => {

@@ -7,6 +7,7 @@
  * 2. Via a ChatController reference (controller property)
  */
 import { AutomaticErrorRetryPhase } from '@shared/cowork/automaticErrorRetry';
+import { readRunProcessSummary } from '@shared/cowork/runProcessSummary';
 import type { SessionExecutionStart, SessionRunTiming, SessionSubagentActivity } from '@shared/cowork/sessionRun';
 import { ArtifactRpcMethod } from '@shared/openclaw/artifacts';
 import { EnginePhase, type OpenClawEngineStatus } from '@shared/openclaw/engineStatus';
@@ -366,6 +367,9 @@ export class JustDoChatElement extends LitElement {
   declare showHistoryEmptyState: boolean;
 
   @property({ type: Boolean, attribute: false })
+  declare showProcessTurnStatus: boolean;
+
+  @property({ type: Boolean, attribute: false })
   declare pendingSteersInComposer: boolean;
 
   /** Native parent from the selected child session's ancestry. */
@@ -591,6 +595,7 @@ export class JustDoChatElement extends LitElement {
     this.peerNames = {};
     this.peerPerspective = false;
     this.showHistoryEmptyState = false;
+    this.showProcessTurnStatus = false;
     this.pendingSteersInComposer = false;
     this.subagentParentSessionKey = '';
     this.subagentTaskEntryId = '';
@@ -1055,6 +1060,7 @@ export class JustDoChatElement extends LitElement {
       : latestRunTiming;
     const processFoldOptions = {
       foldUnresolvedTools: true,
+      showProcessTurnStatus: this.showProcessTurnStatus,
       activeRunId: sourceActiveTurn?.runId ??
         (currentRunTiming?.state === 'running' ? currentRunTiming.rootRunId : undefined),
       protectTrailingTurn: Boolean(
@@ -1064,7 +1070,7 @@ export class JustDoChatElement extends LitElement {
     const persistedRunTimings = displayRunTimings;
     const runTimingSignature = displayRunTimings
       .map(timing => JSON.stringify([timing.id, timing.rootRunId, timing.clientTurnId, timing.state,
-        timing.startedAt, timing.endedAt, timing.executionTiming, timing.modelRef]))
+        timing.startedAt, timing.endedAt, timing.executionTiming, timing.executionOutcome, timing.modelRef]))
       .join('|');
     const getHistoryTimeline = () =>
       this.persistedTimelineCache.get(
@@ -1164,6 +1170,8 @@ export class JustDoChatElement extends LitElement {
           ? projectActiveTurnFooter(activeFooterTiming, Date.now(), footerExecutionStartedAt)
           : null;
       const activeTurnFooter = historyOwnsFooter ? null : projectedFooter;
+      const liveRunExecution = this.showProcessTurnStatus && receipt && !historyOwnsFooter
+        ? readRunProcessSummary(receipt) : undefined;
       const acpProgress = suppressAlreadyPresentedAcpTools(
         ctrl?.getAcpRunProgress() ?? null, historyTimeline, activeTimeline,
       );
@@ -1186,6 +1194,8 @@ export class JustDoChatElement extends LitElement {
         foldSettledTurn:
           activeTurn?.status === 'final' && !isStreaming && currentRunTiming?.state !== 'running',
         foldUnresolvedTools: true,
+        showProcessTurnStatus: this.showProcessTurnStatus,
+        liveRunExecution,
       });
       const motionRows = timelineView.activeHistoryKeys ? timelineView.activeRows : undefined;
       const previousMotionKeys = this.steeringMotionKeys;
@@ -2948,12 +2958,13 @@ export class JustDoChatElement extends LitElement {
           ? 'coworkRunAbortedDuration'
           : 'coworkRunWorkedDuration';
     const durationLabel =
+      (details.running || !this.showProcessTurnStatus) &&
       typeof details.durationMs === 'number' && Number.isFinite(details.durationMs)
         ? i18nService
             .t(durationKey)
             .replace('{duration}', formatActiveTurnDuration(details.durationMs, compact))
         : '';
-    if (!model && !completedDate && !durationLabel) return nothing;
+    if (!model && !completedDate && !durationLabel && !details.forkPoint) return nothing;
     return html`
       ${renderChatFooterMetadata(
         model,
@@ -3120,6 +3131,7 @@ export class JustDoChatElement extends LitElement {
         this.renderedOpenProcessSummaryKey,
         this.renderedCollapsedProcessSummaryKeys,
         this.processSummariesExpanded,
+        this.showProcessTurnStatus,
       ],
       () =>
         this.renderHistoryViewport(
@@ -3133,6 +3145,7 @@ export class JustDoChatElement extends LitElement {
                   [
                     item.message,
                     item.durationMs,
+                    this.showProcessTurnStatus,
                     item.completedAt,
                     item.modelRef,
                     item.runState,
@@ -3281,6 +3294,7 @@ export class JustDoChatElement extends LitElement {
         sessionIdentity: this.processSummarySessionIdentity,
         showAvatar,
         expanded,
+        showTurnStatus: this.showProcessTurnStatus,
         onRender: this.completedProcessMotion.ref(item, expanded),
         assistantAvatar: this.assistantAvatar,
         renderItem: (child, childShowsAvatar) =>
@@ -3323,7 +3337,7 @@ export class JustDoChatElement extends LitElement {
         historyItem.role === 'assistant' && item.runState !== undefined
           ? {
               ...historyItem,
-              durationMs: item.durationMs,
+              durationMs: this.showProcessTurnStatus ? undefined : item.durationMs,
               runState: this._controller ? item.runState : undefined,
               ...(item.completedAt !== undefined ? { timestamp: item.completedAt } : {}),
             }

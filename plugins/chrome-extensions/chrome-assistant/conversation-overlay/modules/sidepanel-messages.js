@@ -576,29 +576,14 @@ export function createMessageRenderer(
     if (node.open || node.dataset.mounted === 'true') updateItems();
   }
 
-  function historyIcon() {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.classList.add('completed-process-icon');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', 'M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6M12 7v5l3 2');
-    svg.append(path);
-    return svg;
-  }
-
   function createCompletedProcess(key) {
     const node = createDisclosure('message completed-process', key, 'completed');
     node.dataset.completedProcessKey = key;
     const summary = node.firstElementChild;
     summary.className = 'completed-process-title';
-    const collapsed = document.createElement('span');
-    collapsed.className = 'completed-process-label-collapsed';
-    collapsed.textContent = t('expandProcessHistory');
-    const expanded = document.createElement('span');
-    expanded.className = 'completed-process-label-expanded';
-    expanded.textContent = t('collapseProcessHistory');
-    summary.prepend(historyIcon(), collapsed, expanded);
+    const label = document.createElement('span');
+    label.textContent = t('processDetails');
+    summary.prepend(label);
     const list = document.createElement('div');
     list.className = 'completed-process-items';
     node.append(list);
@@ -607,10 +592,6 @@ export function createMessageRenderer(
 
   function patchCompletedProcess(node, entry, key) {
     setDisclosureOpen(node, disclosureOpen(key, 'completed'));
-    node.firstElementChild.setAttribute(
-      'aria-label',
-      t(node.open ? 'collapseProcessHistory' : 'expandProcessHistory'),
-    );
     const updateItems = () => {
       reconcileChildren(
         node.lastElementChild,

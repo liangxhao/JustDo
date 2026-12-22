@@ -535,7 +535,7 @@ describe('side panel process presentation matches the desktop', () => {
     expect(outer.querySelector('.question-answer--system')?.textContent).toContain('React');
   });
 
-  it('uses the desktop history trigger and lazy nested summaries, keeping the complete final answer outside', () => {
+  it('keeps the process title stable while lazily expanding details above the visible answer', () => {
     const entries = [
       completed('history', [
         process('one'),
@@ -546,16 +546,15 @@ describe('side panel process presentation matches the desktop', () => {
     ];
     renderer.render(entries, 'one');
     const outer = history();
+    const trigger = outer.querySelector('summary')!;
     expect(outer.open).toBe(false);
-    expect(outer.firstElementChild?.getAttribute('aria-label')).toBe(t('expandProcessHistory'));
-    expect(outer.firstElementChild?.textContent).not.toContain('×');
-    expect(outer.querySelector('svg path')?.getAttribute('d')).toBe(
-      'M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6M12 7v5l3 2',
-    );
+    expect(trigger.firstElementChild?.textContent).toBe(t('processDetails'));
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(outer.querySelector('.process-summary-group')).toBeNull();
     expect(messages.querySelector('.assistant')?.textContent).toContain('Final answer');
-    outer.querySelector<HTMLElement>('summary')!.click();
-    expect(outer.firstElementChild?.getAttribute('aria-label')).toBe(t('collapseProcessHistory'));
+    trigger.click();
+    expect(trigger.firstElementChild?.textContent).toBe(t('processDetails'));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(outer.querySelectorAll('.process-summary-group')).toHaveLength(2);
     expect(outer.querySelector('.process-tool')).toBeNull();
     expect(outer.textContent).toContain('Intermediate explanation');

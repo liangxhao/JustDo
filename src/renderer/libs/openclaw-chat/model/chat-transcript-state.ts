@@ -11,6 +11,8 @@ export type HistorySource = 'gateway' | 'optimistic';
 export interface BaseTurnItem {
   id: string;
   runId: string;
+  /** Exact owner carried by a timeline projection, independent of fallback keys. */
+  nativeRunId?: string;
   firstSeq: number;
   lastSeq: number;
   startedAt: number;

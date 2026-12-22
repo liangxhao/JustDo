@@ -15,6 +15,7 @@ import {
 } from '../../../shared/cowork/sessionExport';
 import { readSessionExportMcpAppBranding } from '../../../shared/cowork/sessionExportMcpAppBranding';
 import { buildCoworkSessionKey } from '../../../shared/cowork/sessionKey';
+import type { SessionRunTiming } from '../../../shared/cowork/sessionRun';
 import type { WebpageEmbedConnection } from '../../chat/embed/webpageEmbedMounts';
 import { t } from '../../core/i18n';
 import { getWorkspaceDialogOwner } from '../../core/window/workspaceWindowManager';
@@ -30,6 +31,7 @@ import type { OpenClawRuntimeAdapter } from '../../engine';
 type Dependencies = {
   isAllowedSender: (event: IpcMainInvokeEvent) => boolean;
   getSession: (sessionId: string) => CoworkSession | undefined | null;
+  getSessionRuns: (sessionId: string) => readonly SessionRunTiming[];
   getRuntime: () => Pick<OpenClawRuntimeAdapter, 'getGatewayClient' | 'getGatewayClientGeneration' | 'getAutomaticErrorRetryActivity'> | null;
   getAppPluginSnapshots: () => readonly AppPluginSnapshot[];
   getHostedCanvas?: () => WebpageEmbedConnection | null;
@@ -67,6 +69,7 @@ function getBinding(session: CoworkSession) {
 export function registerCoworkSessionExport({
   isAllowedSender,
   getSession,
+  getSessionRuns,
   getRuntime,
   getAppPluginSnapshots,
   getHostedCanvas,
@@ -143,9 +146,16 @@ export function registerCoworkSessionExport({
       if (result.canceled || !result.filePath || controller.signal.aborted)
         return { success: true, canceled: true };
 
+      assertCurrent();
       const { signal } = controller;
       let hostedCanvas: WebpageEmbedConnection | undefined;
+      let runTimings: readonly SessionRunTiming[] | undefined;
       if (html) {
+        try {
+          runTimings = getSessionRuns(session.id);
+        } catch {
+          // The authorized history remains exportable without local run receipts.
+        }
         try {
           const candidate = getHostedCanvas?.();
           if (candidate?.client === client && candidate.canvas?.generation === generation && candidate.isCurrent()) {
@@ -168,6 +178,7 @@ export function registerCoworkSessionExport({
         session,
         input,
         binding,
+        runTimings,
         mcpAppBranding,
         request: (method, params) => client.request<unknown>(method, params, { timeoutMs: 30_000, signal }),
         assertCurrent,

@@ -1,5 +1,6 @@
+import { readRunProcessSummary, type RunProcessSummary } from '@shared/cowork/runProcessSummary';
 import type { SessionRunTiming } from '@shared/cowork/sessionRun';
-import { normalizeToolTerminalStatus } from '@shared/openclaw/messageDomain';
+import { normalizeToolTerminalStatus, readNativeMessageRunIds } from '@shared/openclaw/messageDomain';
 import { isHiddenNativeMessage } from '@shared/openclaw/messageVisibility';
 import type { McpAppDescriptor } from '@shared/plugins/mcpApps';
 import { isGatewayInjectedModelRef } from '@shared/providers/modelRef';
@@ -77,6 +78,8 @@ export interface HistoryMessageTimelineItem {
   modelRef?: string;
   runState?: SessionRunTiming['state'];
   runReceiptId?: string;
+  nativeRunId?: string;
+  runExecution?: RunProcessSummary;
   canForkWithoutReceipt?: true;
   steerTargetSettled?: true;
 }
@@ -165,48 +168,6 @@ function isGatewayInjectedAssistant(
     outerMetadata?.modelName,
     outerMetadata?.model,
   ].some(isGatewayInjectedModelRef);
-}
-
-function runIdsOf(
-  outer: Record<string, unknown>,
-  message: Record<string, unknown>,
-): string[] {
-  const outerMetadata =
-    outer.metadata && typeof outer.metadata === 'object' && !Array.isArray(outer.metadata)
-      ? (outer.metadata as Record<string, unknown>)
-      : null;
-  const messageMetadata =
-    message.metadata && typeof message.metadata === 'object' && !Array.isArray(message.metadata)
-      ? (message.metadata as Record<string, unknown>)
-      : null;
-  const outerOpenClaw =
-    outer.__openclaw && typeof outer.__openclaw === 'object' && !Array.isArray(outer.__openclaw)
-      ? (outer.__openclaw as Record<string, unknown>)
-      : null;
-  const messageOpenClaw =
-    message.__openclaw &&
-    typeof message.__openclaw === 'object' &&
-    !Array.isArray(message.__openclaw)
-      ? (message.__openclaw as Record<string, unknown>)
-      : null;
-  const ids = new Set<string>();
-  for (const value of [
-    message.runId,
-    message.run_id,
-    messageOpenClaw?.runId,
-    messageOpenClaw?.run_id,
-    messageMetadata?.runId,
-    messageMetadata?.run_id,
-    outer.runId,
-    outer.run_id,
-    outerOpenClaw?.runId,
-    outerOpenClaw?.run_id,
-    outerMetadata?.runId,
-    outerMetadata?.run_id,
-  ]) {
-    if (typeof value === 'string' && value.trim()) ids.add(value.trim());
-  }
-  return [...ids];
 }
 
 function clientTurnTimestampOf(timing: SessionRunTiming): number | null {
@@ -424,12 +385,14 @@ export function projectPersistedTimeline(
     key: string,
     timing?: SessionRunTiming | null,
     canForkWithoutReceipt = false,
+    nativeRunId?: string,
   ) => {
     flushSummary();
     const item: Extract<PersistedTimelineItem, { kind: 'history-message' }> = {
       kind: 'history-message',
       key,
       message,
+      ...(nativeRunId ? { nativeRunId } : {}),
     };
     if (canForkWithoutReceipt) item.canForkWithoutReceipt = true;
     const steerTarget = readCommittedSteerTargetRunId(message);
@@ -468,6 +431,7 @@ export function projectPersistedTimeline(
     runId: string,
     sequence: number,
     timestamp: number,
+    nativeRunId?: string,
   ): ToolItem => {
     const toolCallId = readToolCallId(source, fallbackId) ?? fallbackId;
     const existing = findToolForCall(toolCallId, runId);
@@ -487,6 +451,7 @@ export function projectPersistedTimeline(
     const tool: ToolItem = {
       id: fallbackId,
       runId,
+      ...(nativeRunId ? { nativeRunId } : {}),
       firstSeq: sequence,
       lastSeq: sequence,
       startedAt: timestamp,
@@ -524,6 +489,7 @@ export function projectPersistedTimeline(
     runId: string,
     sequence: number,
     timestamp: number,
+    nativeRunId?: string,
   ): ToolItem => {
     const explicitToolCallId = readToolCallId(source);
     const sourceName = readToolName(source);
@@ -551,6 +517,7 @@ export function projectPersistedTimeline(
       tool = {
         id: fallbackId,
         runId,
+        ...(nativeRunId ? { nativeRunId } : {}),
         firstSeq: sequence,
         lastSeq: sequence,
         startedAt: timestamp,
@@ -600,12 +567,13 @@ export function projectPersistedTimeline(
     runId: string,
     sequence: number,
     timestamp: number,
+    nativeRunId?: string,
   ): boolean => {
     const source = unwrapToolMessage(rawValue);
     if (!source) return false;
     const role = roleOf(source);
     if (TOOL_RESULT_ROLES.has(role)) {
-      const tool = applyToolResult(source, fallbackId, runId, sequence, timestamp);
+      const tool = applyToolResult(source, fallbackId, runId, sequence, timestamp, nativeRunId);
       const failedApp = readFailedNativeMcpAppHistoryDescriptor(
         source,
         readToolName(source),
@@ -684,7 +652,7 @@ export function projectPersistedTimeline(
       return true;
     }
     if (TOOL_CALL_ROLES.has(role)) {
-      applyToolCall(source, fallbackId, runId, sequence, timestamp);
+      applyToolCall(source, fallbackId, runId, sequence, timestamp, nativeRunId);
       return true;
     }
     const content = Array.isArray(source.content) ? source.content : [];
@@ -695,10 +663,10 @@ export function projectPersistedTimeline(
       const blockSource = withToolMessageContext(source, block);
       const blockId = `${fallbackId}:block:${index}`;
       if (isToolCallRecord(blockSource)) {
-        applyToolCall(blockSource, blockId, runId, sequence + index, timestamp);
+        applyToolCall(blockSource, blockId, runId, sequence + index, timestamp, nativeRunId);
         applied = true;
       } else if (isToolResultType(blockSource.type)) {
-        applyToolResult(blockSource, blockId, runId, sequence + index, timestamp);
+        applyToolResult(blockSource, blockId, runId, sequence + index, timestamp, nativeRunId);
         applied = true;
       }
     });
@@ -740,8 +708,9 @@ export function projectPersistedTimeline(
     messageOccurrences.set(projectionKey, occurrence + 1);
     const messageKey =
       occurrence === 0 ? projectionKey : `${projectionKey}:projection:${occurrence}`;
-    const runIds = runIdsOf(outer, message);
+    const runIds = readNativeMessageRunIds(outer, message);
     const runId = runIds[0] ?? nativeKey;
+    const nativeRunId = runIds.length === 1 ? runIds[0] : undefined;
     if (runIds.length === 0) syntheticRunIds.add(runId);
     const timestamp = timestampOf(outer, message);
     const role = roleOf(message);
@@ -823,7 +792,7 @@ export function projectPersistedTimeline(
       !isLocallyOptimisticHistoryTail(outerMessage) && readTranscriptIdentity(outerMessage)?.kind === 'openclaw-id' &&
       (runIds.length ? !runIds.some(id => timingByRunId.has(id)) : !turnTiming);
     const emitVisibleMessage = (visible: GatewayMessage, key: string) =>
-      emitMessage(visible, key, displayTiming, canForkWithoutReceipt);
+      emitMessage(visible, key, displayTiming, canForkWithoutReceipt, nativeRunId);
     const attachments = [
       ...attachedToolMessages(message),
       ...(message === outer ? [] : attachedToolMessages(outer)),
@@ -855,7 +824,7 @@ export function projectPersistedTimeline(
     };
 
     if (TOOL_RESULT_ROLES.has(role) || TOOL_CALL_ROLES.has(role)) {
-      applyToolOnlyMessage(message, `${messageKey}:tool`, runId, messageIndex, timestamp);
+      applyToolOnlyMessage(message, `${messageKey}:tool`, runId, messageIndex, timestamp, nativeRunId);
       return;
     }
 
@@ -887,6 +856,7 @@ export function projectPersistedTimeline(
           runId,
           messageIndex + index,
           timestamp,
+          nativeRunId,
         );
       }
       emitFailureDetail();
@@ -923,6 +893,7 @@ export function projectPersistedTimeline(
         archived.push({
           id: itemId,
           runId,
+          ...(nativeRunId ? { nativeRunId } : {}),
           firstSeq: blockIndex,
           lastSeq: blockIndex,
           startedAt: timestamp,
@@ -935,12 +906,12 @@ export function projectPersistedTimeline(
       }
       if (isToolCallRecord(toolSource)) {
         flushVisibleBlocks();
-        applyToolCall(toolSource, itemId, runId, blockIndex, timestamp);
+        applyToolCall(toolSource, itemId, runId, blockIndex, timestamp, nativeRunId);
         return;
       }
       if (isToolResultType(type)) {
         flushVisibleBlocks();
-        const tool = applyToolResult(toolSource, itemId, runId, blockIndex, timestamp);
+        const tool = applyToolResult(toolSource, itemId, runId, blockIndex, timestamp, nativeRunId);
         const failedApp = readFailedNativeNestedMcpAppHistoryDescriptor(message, block);
         if (failedApp) failedApps.set(failedApp.viewId, failedApp);
         const app =
@@ -974,6 +945,7 @@ export function projectPersistedTimeline(
         runId,
         content.length + index,
         timestamp,
+        nativeRunId,
       );
     }
     emitFailureDetail();
@@ -1151,6 +1123,8 @@ export function projectPersistedTimeline(
     }
     item.runReceiptId = timing.id;
     item.runState = timing.state;
+    const runExecution = readRunProcessSummary(timing);
+    if (runExecution) item.runExecution = runExecution;
     if (timing.modelRef) item.modelRef = timing.modelRef;
   }
   return visibleTimeline;

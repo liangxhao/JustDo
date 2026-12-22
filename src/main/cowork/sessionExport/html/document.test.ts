@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest';
 
+import type { SessionRunTiming } from '../../../../shared/cowork/sessionRun';
 import { PRODUCT_NAME } from '../../../../shared/productMetadata';
 import { allThemes } from '../../../../shared/theme/presets';
 import type { SessionExportAttachmentResolver } from './attachments';
@@ -8,10 +9,12 @@ import { sessionExportDisclosureScript, sessionExportDisclosureScriptHash } from
 import { renderSessionExportHtml } from './document';
 import { enrichSessionExportFailures } from './historyFailures';
 
-async function exportDocument(rows: readonly unknown[], resolveAttachment?: SessionExportAttachmentResolver) {
+async function exportDocument(
+  rows: readonly unknown[], resolveAttachment?: SessionExportAttachmentResolver, runTimings?: readonly SessionRunTiming[],
+) {
   async function* messages() { yield* rows; }
   const output = await Array.fromAsync(renderSessionExportHtml({
-    title: '分享 <会话>', createdAt: 1_736_218_400_000, language: 'zh', resolveAttachment,
+    title: '分享 <会话>', createdAt: 1_736_218_400_000, language: 'zh', resolveAttachment, runTimings,
   }, messages()));
   return new DOMParser().parseFromString(output.join(''), 'text/html');
 }
@@ -187,6 +190,7 @@ test('uses desktop tool labels and summaries while keeping input and result inde
   ]);
   const process = doc.querySelector<HTMLDetailsElement>('.process')!;
   expect(process.open).toBe(false);
+  expect(process.querySelector('.process-trigger')?.textContent).toBe('处理过程');
   const summary = process.querySelector<HTMLDetailsElement>('.process-summary-group')!;
   expect(summary.open).toBe(false);
   expect([...summary.querySelectorAll('.process-summary-metric')].map(metric => metric.textContent))
@@ -206,6 +210,60 @@ test('uses desktop tool labels and summaries while keeping input and result inde
   summary.open = true;
   rows[0].open = true;
   expect(rows[1].open).toBe(false);
+});
+
+test('keeps the confirmed run and elapsed time on the process title and the answer outside it', async () => {
+  const runId = 'run-1';
+  const receipt = {
+    id: 'receipt', sessionId: 'session', clientTurnId: 'input', rootRunId: runId,
+    startedAt: 1_000, endedAt: 31_000, state: 'completed', executionOutcome: 'completed',
+    executionTiming: { startedAt: 1_000, endedAt: 31_000 },
+  } satisfies SessionRunTiming;
+  const doc = await exportDocument([
+    { role: 'user', content: '请求' },
+    { role: 'assistant', __openclaw: { runId }, content: [
+      { type: 'thinking', thinking: '核对内容' },
+      { type: 'text', text: '先查看文件' },
+      { type: 'toolCall', id: 'read-1', name: 'read' },
+    ] },
+    { role: 'toolResult', runId, toolCallId: 'read-1', content: '工具结果' },
+    { role: 'assistant', runId, phase: 'final_answer', content: '核对完毕', timestamp: 31_000 },
+    { role: 'assistant', runId, content: [{ type: 'thinking', thinking: '同一运行的后续记录' }] },
+    { role: 'assistant', runId, content: '仍然是同一运行' },
+  ], undefined, [receipt]);
+
+  const processes = [...doc.querySelectorAll<HTMLDetailsElement>('.process')];
+  const title = (row: HTMLDetailsElement) => row.querySelector('.process-trigger')?.textContent;
+  expect(processes.map(title)).toEqual(['处理过程', '已完成，用时 30 秒', '处理过程']);
+  expect(processes[0].nextElementSibling?.querySelector('.bubble')?.textContent?.trim()).toBe('先查看文件');
+  const completedProcess = processes[1];
+  expect(completedProcess.open).toBe(false);
+  expect(completedProcess.nextElementSibling?.querySelector('.bubble')?.textContent?.trim()).toBe('核对完毕');
+  expect(completedProcess.nextElementSibling?.querySelector('footer')?.textContent).not.toContain('用时');
+  completedProcess.open = true;
+  expect(title(completedProcess)).toBe('已完成，用时 30 秒');
+  expect(completedProcess.textContent).toContain('工具结果');
+});
+
+test('exports ambiguous process groups and old timing-only receipts with the neutral title', async () => {
+  const runId = 'run-1';
+  const receipt = {
+    id: 'receipt', sessionId: 'session', clientTurnId: 'input', rootRunId: runId,
+    startedAt: 1_000, endedAt: 31_000, state: 'completed', executionOutcome: 'completed',
+    executionTiming: { startedAt: 1_000, endedAt: 31_000 },
+  } satisfies SessionRunTiming;
+  const thought = { role: 'assistant', runId, content: [{ type: 'thinking', thinking: '核对内容' }] };
+  const answer = { role: 'assistant', runId, content: '核对完毕' };
+  const data: Array<[unknown, SessionRunTiming[]]> = [
+    [{ ...thought, metadata: { runId: 'other-run' } }, [receipt]],
+    [{ ...thought, runId: 'other-run' }, [receipt]],
+    [thought, [{ ...receipt, executionOutcome: undefined }]],
+    [thought, [receipt, { ...receipt, id: 'duplicate', executionOutcome: undefined }]],
+  ];
+  for (const [process, runTimings] of data) {
+    const doc = await exportDocument([process, answer], undefined, runTimings);
+    expect(doc.querySelector('.process-trigger')?.textContent).toBe('处理过程');
+  }
 });
 
 test('uses the title bar to toggle process groups without changing their individual disclosures', async () => {

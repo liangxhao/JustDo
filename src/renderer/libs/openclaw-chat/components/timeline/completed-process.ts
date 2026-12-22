@@ -1,3 +1,4 @@
+import { formatRunProcessSummary } from '@shared/cowork/runProcessSummary';
 import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import { ref } from 'lit/directives/ref.js';
@@ -18,6 +19,7 @@ export function renderCompletedProcess(
     sessionIdentity: string | null;
     showAvatar: boolean;
     expanded?: boolean;
+    showTurnStatus?: boolean;
     assistantAvatar?: TemplateResult;
     onRender?: (element?: Element) => void;
     renderItem: (item: SourceTimelineItem, showAvatar: boolean) => TemplateResult | typeof nothing;
@@ -32,6 +34,7 @@ export function renderCompletedProcess(
           ${ref(options.onRender)}
           class="completed-process"
           ?open=${options.expanded ?? false}
+          ?data-process-status=${options.showTurnStatus ?? false}
           data-completed-process-key=${item.key}
           data-history-key=${item.key}
         >
@@ -43,15 +46,19 @@ export function renderCompletedProcess(
             </span>
             <span class="chat-group__content">
               <span class="completed-process__trigger">
-                <svg class="completed-process__icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6M12 7v5l3 2" />
-                </svg>
-                <span class="completed-process__label completed-process__label--collapsed"
-                  >${i18nService.t('coworkProcessExpandHistory')}</span
-                >
-                <span class="completed-process__label completed-process__label--expanded"
-                  >${i18nService.t('coworkProcessCollapseHistory')}</span
-                >
+                ${options.showTurnStatus
+                  ? html`<span>${formatRunProcessSummary(item.execution, i18nService.getLanguage())}</span>`
+                  : html`
+                      <svg class="completed-process__icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6M12 7v5l3 2" />
+                      </svg>
+                      <span class="completed-process__label completed-process__label--collapsed"
+                        >${i18nService.t('coworkProcessExpandHistory')}</span
+                      >
+                      <span class="completed-process__label completed-process__label--expanded"
+                        >${i18nService.t('coworkProcessCollapseHistory')}</span
+                      >
+                    `}
                 <svg class="completed-process__chevron" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="m9 6 6 6-6 6" />
                 </svg>

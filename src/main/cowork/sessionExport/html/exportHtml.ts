@@ -1,5 +1,6 @@
 import type { AppPluginSnapshot } from '../../../../../plugins/sdk/app-plugin-sdk/contracts';
 import type { SessionExportMcpAppBranding } from '../../../../shared/cowork/sessionExportMcpAppBranding';
+import type { SessionRunTiming } from '../../../../shared/cowork/sessionRun';
 import { getLanguage } from '../../../core/i18n';
 import type { SessionExportHistoryPage, SessionExportHistoryPageProjection, SessionExportSnapshotCheck } from '../history';
 import type { SessionExportManagedMediaReader, SessionExportToolImageReader } from './attachments';
@@ -15,6 +16,7 @@ export async function exportSessionHtml(options: {
   destination: string;
   session: { title: string; createdAt: number; cwd?: string };
   sessionKey: string;
+  runTimings?: readonly SessionRunTiming[];
   readHistory: (
     onPage: SessionExportHistoryPage,
     assertSource: () => void,
@@ -60,6 +62,7 @@ export async function exportSessionHtml(options: {
       destination,
       session,
       sessionKey: options.sessionKey,
+      runTimings: options.runTimings,
       language: getLanguage(),
       readHistory: onPage => readHistory(
         onPage,

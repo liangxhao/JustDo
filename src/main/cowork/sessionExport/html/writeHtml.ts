@@ -1,4 +1,5 @@
 import type { SessionExportMcpAppBranding } from '../../../../shared/cowork/sessionExportMcpAppBranding';
+import type { SessionRunTiming } from '../../../../shared/cowork/sessionRun';
 import type { LanguageType } from '../../../core/i18n';
 import type { SessionExportHistoryPage } from '../history';
 import { isRecord, projectSessionExportMessage } from '../messages';
@@ -55,6 +56,7 @@ export async function writeSessionExportHtmlFile(options: {
   destination: string;
   session: { title: string; createdAt: number; cwd?: string };
   sessionKey?: string;
+  runTimings?: readonly SessionRunTiming[];
   language: LanguageType;
   readHistory: (onPage: SessionExportHistoryPage) => Promise<unknown>;
   assertCurrent: () => void;
@@ -120,7 +122,7 @@ export async function writeSessionExportHtmlFile(options: {
           {
             ...session, language, renderDiagram, renderHtmlPreview: options.renderHtmlPreview,
             renderHostedPreview: options.renderHostedPreview,
-            resolveAttachment: attachments.resolve, presentation, mcpAppBranding,
+            resolveAttachment: attachments.resolve, presentation, mcpAppBranding, runTimings: options.runTimings,
           },
           onWritingProgress ? reportRenderedRows(messages, stagedRows - skip, onWritingProgress) : messages,
         );

@@ -1,14 +1,17 @@
+import { formatRunProcessSummary, readRunProcessSummary, type RunProcessSummary } from '../../../../shared/cowork/runProcessSummary';
 import type { SessionExportHtmlPreview } from '../../../../shared/cowork/sessionExportHtmlPreview';
 import {
   resolveSessionExportMcpAppIcons,
   type SessionExportMcpAppBranding,
 } from '../../../../shared/cowork/sessionExportMcpAppBranding';
+import type { SessionRunTiming } from '../../../../shared/cowork/sessionRun';
 import { escapeHtml } from '../../../../shared/markdown/escapeHtml';
 import { readCompactionDisplay } from '../../../../shared/openclaw/compactionDisplay';
 import { stripOpenClawLogHintText } from '../../../../shared/openclaw/errorDisplay';
 import {
   normalizeToolEvent,
   normalizeToolTerminalStatus,
+  readNativeMessageRunIds,
   readToolEventInvocation,
 } from '../../../../shared/openclaw/messageDomain';
 import { isNativeFailedRunMessage, projectProviderFailureText } from '../../../../shared/openclaw/runFailureDisplay';
@@ -96,7 +99,7 @@ const copy = {
   zh: {
     user: '用户', assistant: '助手', system: '系统',
     messageSender: { user: 'You', assistant: 'Assistant' },
-    expandProcess: '展开处理过程', collapseProcess: '收起处理过程', details: '查看详情',
+    details: '查看详情',
     expandAllProcessDetails: '展开所有过程详情', collapseAllProcessDetails: '折叠所有过程详情',
     themePicker: { label: '页面配色', light: '浅色主题', dark: '深色主题' },
     diagram: { image: 'Mermaid 图', source: '查看 Mermaid 源码' },
@@ -117,7 +120,7 @@ const copy = {
   en: {
     user: 'User', assistant: 'Assistant', system: 'System',
     messageSender: { user: 'You', assistant: 'Assistant' },
-    expandProcess: 'Expand process history', collapseProcess: 'Collapse process history', details: 'View details',
+    details: 'View details',
     expandAllProcessDetails: 'Expand all process details', collapseAllProcessDetails: 'Collapse all process details',
     themePicker: { label: 'Page theme', light: 'Light themes', dark: 'Dark themes' },
     diagram: { image: 'Mermaid diagram', source: 'View Mermaid source' },
@@ -139,7 +142,8 @@ const copy = {
 
 type Labels = (typeof copy)[keyof typeof copy];
 type RecordValue = Record<string, unknown>;
-type HtmlPart = { kind: 'message' | 'divider' | 'error'; html: string } | SessionExportProcessPart;
+type HtmlPart = { kind: 'message'; html: string; ordinaryReply: boolean }
+  | { kind: 'divider' | 'error'; html: string } | SessionExportProcessPart;
 type MessageSegment = ReturnType<typeof splitExportMedia>[number] | { type: 'embed'; embed: SessionExportWebEmbed };
 export type SessionExportDiagramRender = (source: string) => Promise<string | undefined>;
 
@@ -161,7 +165,6 @@ function attachmentPresentation(resolve?: SessionExportAttachmentResolver): Atta
 const toolCalls = new Set(['toolcall', 'tooluse', 'functioncall']);
 const toolResults = new Set(['tool', 'toolresult', 'toolresponse', 'function']);
 const chevron = '<svg class="process-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-const processIcon = '<svg class="process-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6M12 7v5l3 2"/></svg>';
 const assistantIcon = '<svg viewBox="0 0 24 24" fill="currentColor" width="19" height="19" aria-hidden="true">' +
   '<path d="M10.5 3C11.8 8.8 13.2 10.2 19 11.5C13.2 12.8 11.8 14.2 10.5 20C9.2 14.2 7.8 12.8 2 11.5C7.8 10.2 9.2 8.8 10.5 3Z"/>' +
   '<path d="M19 2L19.9 4.6L22.5 5.5L19.9 6.4L19 9L18.1 6.4L15.5 5.5L18.1 4.6Z" opacity="0.65"/></svg>';
@@ -534,6 +537,12 @@ async function* renderMessage(
     : '';
   const attachments = attachmentPresentation(resolveAttachment);
   const blocks = records(value.content);
+  const ordinaryReply = role === 'assistant' && !commentary && !failure?.restoredPartial &&
+    record(value.openclawStreamFallback)?.source !== 'segment' &&
+    stopReason !== 'tooluse' && stopReason !== 'error' && stopReason !== 'aborted' &&
+    value.endTurn !== false && value.channel !== 'commentary' && value.openclawDeliveryMirror === undefined &&
+    !runId?.startsWith('announce:v1:') && !isGatewayInjectedModelRef(modelName) &&
+    !blocks.some(block => toolCalls.has(kind(block.type)));
   const fallbackText = Array.isArray(value.content) ? '' : text(value.content, value.text);
   const mediaByBlock = new Map(blocks.flatMap(block => {
     const media = readSessionExportHtmlMedia(block, true);
@@ -619,6 +628,7 @@ async function* renderMessage(
   const pendingText: string[] = [];
   const thoughts: SessionExportProcessPart[] = [];
   let hasMedia = false;
+  let hasText = false;
   const appendMedia = async (media: ExportMedia, origin?: MediaOrigin, listMarker?: string) => {
     const key = mediaSourceKey(media.source);
     if (key && !listMarker && listedSources.has(key) && !media.inlineSource && !media.dataUrl) return;
@@ -668,6 +678,7 @@ async function* renderMessage(
         body.push(await renderWebEmbed(segment.embed, labels, renderHostedPreview));
       } else if (segment.text.trim()) {
         flushMedia();
+        hasText = true;
         body.push(await renderMarkdown(segment.text, labels, renderDiagram, failure?.restoredPartial ? undefined : attachments));
       }
     }
@@ -680,6 +691,8 @@ async function* renderMessage(
     if (!body.length) return parts;
     const contents = body.join('');
     body.length = 0;
+    const textReply = ordinaryReply && hasText && !hasMedia;
+    hasText = false;
     if (commentary && !hasMedia) {
       parts.push({ kind: 'process', html: `<div class="process-commentary">${contents}</div>\n` });
       return parts;
@@ -687,7 +700,7 @@ async function* renderMessage(
     const html = `<article class="message ${role}" aria-label="${labels[role]}">${avatar}` +
       `<div class="message-body"><div class="bubble">${contents}</div>${footer}</div></article>\n`;
     hasMedia = false;
-    parts.push({ kind: 'message', html });
+    parts.push({ kind: 'message', html, ordinaryReply: textReply });
     return parts;
   };
   if (fallbackText) pendingText.push(fallbackText);
@@ -738,7 +751,7 @@ async function* renderMessage(
 }
 
 export async function* renderSessionExportHtml(
-  { title, createdAt, language, renderDiagram, resolveAttachment, presentation, mcpAppBranding, renderHtmlPreview, renderHostedPreview }: {
+  { title, createdAt, language, renderDiagram, resolveAttachment, presentation, mcpAppBranding, renderHtmlPreview, renderHostedPreview, runTimings }: {
     title: string;
     createdAt: number;
     language: 'zh' | 'en';
@@ -748,6 +761,7 @@ export async function* renderSessionExportHtml(
     resolveAttachment?: SessionExportAttachmentResolver;
     presentation?: Awaited<ReturnType<typeof inspectSessionExportHtml>>;
     mcpAppBranding?: SessionExportMcpAppBranding;
+    runTimings?: readonly SessionRunTiming[];
   },
   messages: AsyncIterable<unknown>,
 ): AsyncGenerator<string> {
@@ -768,6 +782,15 @@ export async function* renderSessionExportHtml(
     `</div></div></header><main class="chat" id="chat-content">\n`;
   const processParts: SessionExportProcessPart[] = [];
   let processChars = 0;
+  let processRunId: string | undefined;
+  const summaries = new Map<string, RunProcessSummary | undefined>();
+  for (const receipt of runTimings ?? []) {
+    if (receipt.rootRunId) {
+      summaries.set(receipt.rootRunId, summaries.has(receipt.rootRunId) || receipt.state === 'running'
+        ? undefined : readRunProcessSummary(receipt));
+    }
+  }
+  for (const [runId, summary] of summaries) if (!summary) summaries.delete(runId);
   let openProcess = false;
   let hasContent = false;
   let hasDisclosureControls = false;
@@ -777,7 +800,12 @@ export async function* renderSessionExportHtml(
     openProcess = false;
     yield '</div></div></details>\n';
   }
-  async function* flushProcessItems() {
+  async function* flushProcessItems(replyRunId?: string) {
+    // A surface opens its own visible row. A long batch may already have
+    // streamed its heading before the next visible reply reaches the exporter.
+    const summary = !openProcess && replyRunId && replyRunId === processRunId &&
+      !processParts.some(part => part.kind === 'tool' && (part.surfaceResult || part.pairedWidget))
+      ? summaries.get(replyRunId) : undefined;
     for (const item of renderProcessItems(processParts, labels, markTextPreview)) {
       if (typeof item !== 'string') {
         yield* closeProcess();
@@ -789,10 +817,11 @@ export async function* renderSessionExportHtml(
       }
       if (!openProcess) {
         hasDisclosureControls = true;
+        if (summary) summaries.delete(summary.runId);
         yield '<details class="process"><summary class="process-toggle">' +
           `<span class="avatar process-avatar" aria-hidden="true">${assistantIcon}</span>` +
-          `<span class="process-trigger">${processIcon}<span class="process-label-closed">${labels.expandProcess}</span>` +
-          `<span class="process-label-open">${labels.collapseProcess}</span>${chevron}</span></summary>` +
+          `<span class="process-trigger"><span>${escapeHtml(formatRunProcessSummary(summary, language))}</span>` +
+          `${chevron}</span></summary>` +
           '<div class="disclosure-content"><div class="process-items">\n';
         openProcess = true;
       }
@@ -800,12 +829,18 @@ export async function* renderSessionExportHtml(
     }
     processParts.length = 0;
     processChars = 0;
+    processRunId = undefined;
   }
   let messageIndex = presentation?.skip ?? 0;
   for await (const message of messages) {
     const index = messageIndex++;
     const row = record(message);
     if (!row || isTrustedPeerInput(row)) continue;
+    const runIds = summaries.size ? readNativeMessageRunIds(row) : [];
+    const nativeRunId = runIds.length === 1 && summaries.get(runIds[0]) &&
+      [...records(row.content), ...records(row.__justdoAttachedToolMessages)].every(child =>
+        readNativeMessageRunIds(row, child).length === 1,
+      ) ? runIds[0] : undefined;
     const includeError = (diagnostic: string) => presentation?.errors?.includes(row, index, diagnostic) ?? true;
     const compaction = readCompactionDisplay(row.__openclaw);
     const parts: AsyncIterable<HtmlPart> | readonly HtmlPart[] = compaction
@@ -823,12 +858,13 @@ export async function* renderSessionExportHtml(
         const completesPair = full && completesBufferedToolPair(processParts, part);
         if (full && !completesPair)
           yield* flushProcessItems();
+        processRunId = !processParts.length || processRunId === nativeRunId ? nativeRunId : undefined;
         processParts.push(part);
         processChars += size;
         if (completesPair) yield* flushProcessItems();
         continue;
       }
-      yield* flushProcessItems();
+      yield* flushProcessItems(part.kind === 'message' && part.ordinaryReply ? nativeRunId : undefined);
       yield* closeProcess();
       yield part.html;
     }

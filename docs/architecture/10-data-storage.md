@@ -323,7 +323,9 @@ SqliteStore.create 打开当前目标库、设置 PRAGMA，使用完整当前 `C
 
 ## 4. 会话与运行回执
 
-`cowork_session_runs` 的可空 `execution_started_at`、`execution_ended_at` 保存匹配原生 run 的计时，供桌面页脚读取。Main 在核验整轮终态后一次性写入有效的原生起止时间。在同一 Gateway 生命周期内观察到同一 run 与物理会话更早的原生生命周期开始时，采用该时间。客户端重连可以继续使用该时间。旧回执缺少这对字段时省略耗时。运行协调、发送接纳和历史正文仍由原有时间及各自的所有者管理。复制已结算回执时保留该字段对，改绑原生 run 时清除它。
+`cowork_session_runs` 的可空 `execution_outcome` 保存同一原生 run 已核验的整轮终态，供桌面聊天的处理过程摘要读取。Main 收到已准入且带 `executionSettled: true` 的原生生命周期终态时写入该字段，包括缺少计时的情况。`state` 继续负责产品活动和接纳协调，旧回执缺少 `execution_outcome` 时界面保持中性。
+
+可空的 `execution_started_at`、`execution_ended_at` 保存原生起止时间，供桌面聊天读取。Main 在同一 Gateway 生命周期内观察到同一 run 与物理会话更早的原生生命周期开始时，采用该时间。整轮生命周期终态与它的计时同时写入，缺少有效起止时间时清除旧计时。wait 回查可以为尚无整轮生命周期终态的回执补充页脚计时。客户端重连可以继续使用这些字段。复制已结算回执时保留原生结果和计时，改绑原生 run 时清除这些字段。
 
 通用 CLI、ACP 与 Codex app-server 入站会话共用 `cowork_external_sessions`，新建一律
 使用 `source='cli'`。历史 `source='multica'` 仅保留已有映射、墓碑与原生身份，不转换

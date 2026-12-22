@@ -1294,6 +1294,7 @@ const JustDoChatWrapper = forwardRef<JustDoChatWrapperRef, JustDoChatWrapperProp
           className="flex-1 min-h-0"
           controller={controller}
           showHistoryEmptyState={Boolean(currentSessionId)}
+          showProcessTurnStatus
           pendingSteersInComposer={Boolean(onQueuedInputsChange && currentSession &&
             !currentSession.branchCreationPending && !currentSession.external?.readOnly)}
           executionStart={currentSession?.external?.readOnly ? undefined : executionStart ?? null}

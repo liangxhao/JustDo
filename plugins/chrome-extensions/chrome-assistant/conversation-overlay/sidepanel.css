@@ -525,10 +525,6 @@ main {
 .process-summary {
   display: flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 4px 0;
-  border-radius: 8px;
   cursor: pointer;
   color: var(--chat-muted);
   list-style: none;
@@ -539,9 +535,9 @@ main {
 }
 .completed-process-title:hover {
   color: var(--chat-text);
-  background: transparent;
 }
 .process-summary {
+  width: fit-content;
   min-height: 28px;
   max-width: 100%;
   gap: 8px;
@@ -580,27 +576,19 @@ main {
   padding-top: 2px;
 }
 .completed-process-title {
+  width: 100%;
   min-height: 32px;
-  padding-left: 0;
-  font-size: 1rem;
-  font-weight: 550;
+  gap: 4px;
+  padding: 2px 0 7px;
+  border-block-end: 1px solid var(--chat-border);
+  font-size: 13px;
+  font-weight: 400;
 }
-.completed-process-icon {
-  flex: 0 0 15px;
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.completed-process > summary > .disclosure-chevron {
+  transform: rotate(90deg);
 }
-.completed-process-label-expanded,
-.completed-process[open] > summary .completed-process-label-collapsed {
-  display: none;
-}
-.completed-process[open] > summary .completed-process-label-expanded {
-  display: inline;
+.completed-process[open] > summary > .disclosure-chevron {
+  transform: rotate(270deg);
 }
 .completed-process-items {
   min-width: 0;

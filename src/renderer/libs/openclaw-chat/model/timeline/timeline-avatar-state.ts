@@ -1,3 +1,5 @@
+import type { RunProcessSummary } from '@shared/cowork/runProcessSummary';
+
 import { isFailedRunMessage } from '../turn/failed-run-message';
 import type { PersistedTimelineItem } from './project-history-timeline';
 import type { ActiveTurnTimelineItem } from './project-turn-items';
@@ -8,6 +10,7 @@ export interface CompletedProcessTimelineItem {
   kind: 'completed-process';
   key: string;
   items: readonly SourceTimelineItem[];
+  execution?: RunProcessSummary;
 }
 
 export type VisibleTimelineItem = SourceTimelineItem | CompletedProcessTimelineItem;

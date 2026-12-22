@@ -490,5 +490,14 @@ describe('justdo-chat failed runs', () => {
     expect(chat.shadowRoot?.querySelector('.process-terminal__footer')?.textContent).not.toContain(
       i18nService.t('coworkRunWorkedDuration').replace('{duration}', '5s'),
     );
+
+    chat.showProcessTurnStatus = true;
+    await chat.updateComplete;
+    await chat.shadowRoot?.querySelector<TerminalErrorMessage>('chat-terminal-error')?.updateComplete;
+
+    const mainFooter = chat.shadowRoot?.querySelector('.process-terminal__footer');
+    expect(mainFooter?.textContent).toContain('zcode/glm-5.3-flash');
+    expect(mainFooter?.querySelector('time')?.getAttribute('datetime')).toBe(new Date(6_000).toISOString());
+    expect(mainFooter?.textContent).not.toContain(i18nService.t('coworkRunFailedDuration').replace('{duration}', '5s'));
   });
 });

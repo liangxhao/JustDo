@@ -6,6 +6,7 @@ import {
   CoworkSessionExportStage,
 } from '../../../shared/cowork/sessionExport';
 import type { SessionExportMcpAppBranding } from '../../../shared/cowork/sessionExportMcpAppBranding';
+import type { SessionRunTiming } from '../../../shared/cowork/sessionRun';
 import {
   ArtifactRpcMethod,
   readTranscriptImageArtifactDownload,
@@ -36,6 +37,7 @@ export async function exportSessionToFile(options: {
   input: CoworkSessionExportOptions;
   session: JsonExportOptions['session'] & { modelRef?: string };
   binding: { sessionKey: string; nativeSessionId?: string };
+  runTimings?: readonly SessionRunTiming[];
   mcpAppBranding?: SessionExportMcpAppBranding;
   request: SessionExportHistoryRequest;
   assertCurrent: () => void;
@@ -85,6 +87,7 @@ export async function exportSessionToFile(options: {
       destination,
       session: { title: session.title, createdAt: session.createdAt, cwd: session.cwd },
       sessionKey: binding.sessionKey,
+      runTimings: options.runTimings,
       mcpAppBranding: options.mcpAppBranding,
       readHistory,
       assertCurrent,

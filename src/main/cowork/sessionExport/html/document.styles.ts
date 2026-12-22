@@ -164,28 +164,20 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .process-toggle::-webkit-details-marker, .process-item-toggle::-webkit-details-marker { display: none; }
 .process-trigger {
-  display: inline-flex;
-  justify-self: start;
-  min-height: 38px;
+  display: flex;
+  min-height: 32px;
   align-items: center;
-  gap: 8px;
-  padding: 7px 11px;
-  border: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--secondary) 4%, transparent);
+  gap: 4px;
+  padding: 2px 0 7px;
+  border-block-end: 1px solid var(--border);
   color: var(--secondary);
   font-size: 13px;
-  font-weight: 550;
+  font-variant-numeric: tabular-nums;
   line-height: 20px;
-  transition: color 200ms ease, border-color 200ms ease, background-color 200ms ease;
+  transition: color 200ms ease;
 }
-.process-toggle:focus-visible .process-trigger {
+.process-toggle:is(:hover, :focus-visible) .process-trigger {
   color: var(--text);
-}
-.process-toggle:hover .process-trigger, .process[open] > .process-toggle .process-trigger {
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  color: var(--accent);
 }
 .process-toggle:focus-visible { outline: none; }
 .process-toggle:focus-visible .process-trigger {
@@ -193,32 +185,19 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
 }
-.process-icon, .process-chevron {
+.process-chevron {
   flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.process-icon {
-  box-sizing: content-box;
-  width: 15px;
-  height: 15px;
-  padding: 4px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--secondary) 9%, transparent);
-  transition: background-color 200ms ease, color 200ms ease;
-}
-.process[open] > .process-toggle .process-icon { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.process-label-open, .process[open] > .process-toggle .process-label-closed { display: none; }
-.process[open] > .process-toggle .process-label-open { display: inline; }
-.process-chevron {
   width: 13px;
   height: 13px;
   transition: transform 300ms cubic-bezier(0.22, 0.8, 0.25, 1);
 }
-.process[open] > .process-toggle .process-chevron { transform: rotate(90deg); }
+.process > .process-toggle .process-chevron { transform: rotate(90deg); }
+.process[open] > .process-toggle .process-chevron { transform: rotate(270deg); }
 .process-items {
   position: relative;
   display: grid;
