@@ -18,6 +18,9 @@ const state = vi.hoisted(() => ({
 const config = vi.hoisted(() => ({ developerMode: false, controlUiEnabled: false }));
 const exportSession = vi.hoisted(() => vi.fn());
 const exportSource = vi.hoisted(() => ({ id: 'target-chat', title: 'Target chat', status: 'idle' }));
+const assistantSession = vi.hoisted(() => ({
+  id: 'assistant-chat', title: 'Assistant chat', status: 'idle', agentId: 'reviewer',
+}));
 
 vi.mock('react-redux', () => ({
   useSelector: (selector: (value: typeof state) => unknown) => selector(state),
@@ -25,15 +28,21 @@ vi.mock('react-redux', () => ({
 vi.mock('@/store', () => ({ store: { getState: () => state } }));
 vi.mock('@/features/cowork/coworkSelectors', () => ({
   selectCoworkSessions: () => [exportSource],
-  selectSessionDirectory: () => [exportSource],
+  selectSessionDirectory: () => [exportSource, assistantSession],
   selectGroups: () => [],
   selectCurrentSessionId: () => 'existing-chat',
   selectIsOpenClawEngine: () => true,
 }));
 vi.mock('@/features/cowork/coworkService', () => ({ coworkService: {} }));
 vi.mock('@/features/cowork/components/sessions/CoworkSessionList', () => ({
-  default: ({ onExportSession }: { onExportSession: (sessionId: string) => void }) => (
-    <button type="button" onClick={() => onExportSession(exportSource.id)}>Export target</button>
+  default: ({ directory, onExportSession }: {
+    directory: Array<{ id: string; title: string }>;
+    onExportSession: (sessionId: string) => void;
+  }) => (
+    <>
+      {directory.map(session => <span key={session.id}>{session.title}</span>)}
+      <button type="button" onClick={() => onExportSession(exportSource.id)}>Export target</button>
+    </>
   ),
 }));
 vi.mock('@/services/config', () => ({
@@ -77,6 +86,13 @@ const createProps = () => ({
 });
 
 describe('Sidebar', () => {
+  it('shows conversations from a selected assistant alongside main conversations', () => {
+    render(<Sidebar {...createProps()} />);
+
+    expect(screen.getByText('Target chat')).toBeTruthy();
+    expect(screen.getByText('Assistant chat')).toBeTruthy();
+  });
+
   it('exports the selected row without opening its conversation and passes the raw data choice', async () => {
     exportSession.mockResolvedValue({ success: true, canceled: false });
     const props = { ...createProps(), readSessionExportBranding: vi.fn() };

@@ -1,4 +1,3 @@
-import { MAIN_USER_AGENT_ID } from '@shared/agents/agents';
 import type { SessionDirectoryEntry } from '@shared/cowork/sessionDirectory';
 
 import { coworkService } from '@/features/cowork/coworkService';
@@ -7,10 +6,7 @@ import { store } from '@/store';
 
 export function isShellSessionVisible(session: SessionDirectoryEntry): boolean {
   const anchor = appBrowserRegistry.sessionPresentation(session.id).anchorSessionId;
-  if (anchor && anchor !== session.id) return false;
-  return (
-    Boolean(session.external) || (session.agentId || MAIN_USER_AGENT_ID) === MAIN_USER_AGENT_ID
-  );
+  return !anchor || anchor === session.id;
 }
 
 export async function loadShellSession(
