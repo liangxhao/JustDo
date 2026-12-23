@@ -314,6 +314,17 @@ describe('exact agent.wait recovery through automatic error retry', () => {
     expect(f.launch).toHaveBeenCalledOnce();
   });
 
+  it('settles a retired run that timed out after yielding', async () => {
+    const f = await fixture({ ...yieldedWait, status: 'timeout', stopReason: 'timeout' });
+    f.activeTurns.delete('app');
+
+    await f.adapter.performDisconnectedTurnRecovery('app', 'technical-1');
+
+    expect(f.coordinator.getSettledReceipt('technical-1')).toMatchObject({
+      source: 'agent.wait', status: 'failed', endedAt: 2, stopReason: 'timeout',
+    });
+  });
+
   it('keeps cancelled unknown ownership when an exact retired execution only yielded', async () => {
     const f = await fixture(yieldedWait);
     f.activeTurns.delete('app');

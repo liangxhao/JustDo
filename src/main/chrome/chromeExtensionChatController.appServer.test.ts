@@ -27,9 +27,10 @@ function fixture() {
     startedAt: 1_000, endedAt: 2_000, state: 'completed',
   }];
   const messages = [{ role: 'user', content: 'Native input', idempotencyKey: 'logical-turn:user' }];
-  const request = vi.fn(async () => ({ session: {
+  const description = { session: {
     key: row.nativeSessionKey, sessionId: 'private-physical', lifecycleRevision: 'private-revision',
-  } }));
+  } };
+  const request = vi.fn(async () => description);
   const client = { request };
   let generation = 1;
   const runtime = Object.assign(new EventEmitter(), {
@@ -58,7 +59,7 @@ function fixture() {
     getRouter: () => ({ isSessionActive: () => false }) as never,
     ensureEngineRunning, onSessionsChanged, getDefaultModelRef: () => 'provider/model',
   });
-  return { controller, row, runs, messages, runtime, request, client, store, updateSession,
+  return { controller, row, runs, messages, runtime, request, description, client, store, updateSession,
     ensureEngineRunning, onSessionsChanged, changeGeneration: () => { generation += 1; } };
 }
 
@@ -220,6 +221,75 @@ describe('browser standard app-server data access', () => {
     f.changeGeneration();
     emit();
     expect(listener.mock.calls[3][0]).not.toHaveProperty('turnId');
+    dispose();
+  });
+
+  it.each([
+    { phase: 'end', status: 'completed' },
+    { phase: 'error', status: 'failed' },
+  ])('publishes a $status desktop turn to an idle browser without reading history', async ({ phase, status }) => {
+    const f = fixture();
+    const timing = f.runs[0];
+    const onHistoryChanged = vi.fn();
+    const dispose = await f.controller.subscribeThreadEvents(f.row.id, vi.fn(), onHistoryChanged);
+    const identity = {
+      runId: 'native-run', sessionKey: 'native-key', sessionId: 'private-physical',
+      lifecycleGeneration: 'run-generation',
+    };
+    const emit = (seq: number, data: object) => f.runtime.emit('gatewayEvent', {
+      event: 'agent', payload: { ...identity, seq, stream: 'lifecycle', data },
+    });
+
+    emit(1, { phase: 'progress', stage: 'waiting_model' });
+    emit(2, { phase: 'error', executionSettled: false });
+    await Promise.resolve();
+    expect(onHistoryChanged).not.toHaveBeenCalled();
+
+    emit(3, { phase, executionSettled: true });
+    // Main records the exact receipt after delivering the raw Gateway frame.
+    f.runtime.getRunTerminalReceipt.mockReturnValue({
+      ...identity, clientGeneration: 1, agentSeq: 3, executionSettled: true, status, endedAt: 3_000,
+    });
+    await vi.waitFor(() => expect(onHistoryChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: timing.clientTurnId, nativeRunId: identity.runId, executionSettled: true, status,
+    })));
+    expect(f.runtime.fetchSessionHistoryByKey).not.toHaveBeenCalled();
+    expect(f.request).toHaveBeenCalledTimes(2);
+    expect(f.request).toHaveBeenLastCalledWith('sessions.describe', { key: identity.sessionKey });
+    dispose();
+  });
+
+  it.each([
+    'obsolete Gateway', 'disposed subscription', 'newer desktop turn',
+  ])('does not publish a passive terminal when its lookup encounters %s', async retired => {
+    const f = fixture();
+    const reply = deferred<typeof f.description>();
+    f.request.mockReturnValueOnce(reply.promise);
+    const observeTurn = vi.spyOn(f.controller, 'getTurnState');
+    const onHistoryChanged = vi.fn();
+    const dispose = await f.controller.subscribeThreadEvents(f.row.id, vi.fn(), onHistoryChanged);
+    const identity = {
+      runId: 'native-run', sessionKey: 'native-key', sessionId: 'private-physical',
+      lifecycleGeneration: 'run-generation',
+    };
+    f.runtime.emit('gatewayEvent', { event: 'agent', payload: {
+      ...identity, seq: 1, stream: 'lifecycle', data: { phase: 'end', executionSettled: true },
+    } });
+    f.runtime.getRunTerminalReceipt.mockReturnValue({
+      ...identity, clientGeneration: 1, agentSeq: 1, executionSettled: true, status: 'completed', endedAt: 3_000,
+    });
+    await vi.waitFor(() => expect(f.request).toHaveBeenCalledOnce());
+    if (retired === 'obsolete Gateway') f.changeGeneration();
+    else if (retired === 'disposed subscription') dispose();
+    else f.runs.push({
+      id: 'successor-receipt', sessionId: f.row.id, clientTurnId: 'successor-turn', rootRunId: 'successor-run',
+      state: 'running', startedAt: 4_000,
+    });
+    reply.resolve(f.description);
+    await observeTurn.mock.results[0].value;
+    await Promise.resolve();
+    if (retired === 'newer desktop turn') expect(onHistoryChanged).toHaveBeenCalledExactlyOnceWith();
+    else expect(onHistoryChanged).not.toHaveBeenCalled();
     dispose();
   });
 

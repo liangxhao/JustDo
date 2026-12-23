@@ -346,6 +346,28 @@ describe('extension live projection', () => {
     expect(items(view).find(item => item.type === 'toolCall')?.progressText).toBeUndefined();
   });
 
+  it('keeps an idle passive viewer free for the next native run after unowned progress', () => {
+    const view = new ChromeExtensionStream('one');
+    const progress = { phase: 'progress', stage: 'waiting_model' };
+    const auxiliary = agent(1, 'lifecycle', progress);
+    auxiliary.event.runId = 'model-observation';
+
+    expect(view.accept(auxiliary)).toBe(false);
+    expect(view.project().activity).toBeUndefined();
+
+    expect(view.accept(agent(1, 'lifecycle', { phase: 'start' }))).toBe(true);
+    expect(view.accept(agent(2, 'lifecycle', progress))).toBe(true);
+    expect(view.project().activity).toMatchObject({ runId: 'run-1', stage: 'waiting-model' });
+    expect(view.accept(agent(3, 'assistant', { text: 'The first reply' }))).toBe(true);
+    expect(items(view)).toContainEqual(expect.objectContaining({ text: 'The first reply' }));
+  });
+
+  it('shows a native formatting retry as the first visible activity', () => {
+    const view = new ChromeExtensionStream('one');
+    view.accept(agent(1, 'lifecycle', { phase: 'progress', stage: 'retrying', reason: 'tool_call_format' }));
+    expect(view.project().activity).toMatchObject({ runId: 'run-1', stage: 'retrying' });
+  });
+
   it('keeps whole-run activity after a chat final and clears it only when explicitly finished', () => {
     const view = new ChromeExtensionStream('one');
     view.bindRun('run-1', 1);

@@ -2,6 +2,7 @@ import { isDefinitiveSessionGoalGatewayError } from '@shared/cowork/sessionGoal'
 import { isBenignCompactionNoopReason, isCompactionAbortReason } from '@shared/openclaw/compaction';
 import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 
+import type { AssistantTurn } from '@/libs/openclaw-chat/model/chat-transcript-state';
 import { ChunkedMessageHistory } from '@/libs/openclaw-chat/model/history/chunked-message-history';
 import {
   compactionEventId,
@@ -73,7 +74,7 @@ export interface ChatControllerCompactionContext {
   readonly chatMessagesBySession: Map<string, ChunkedMessageHistory>;
   readonly setCurrentSessionMessages: (
     messages: unknown[],
-    options?: { resetLoadedHistory?: boolean },
+    options?: { resetLoadedHistory?: boolean; preserveActiveTurn?: boolean },
   ) => void;
   readonly localCompactionStatusBySession: Map<string, LocalCompactionStatus>;
   readonly deferredHistoryReloadAttempts: Map<string, number>;
@@ -153,6 +154,7 @@ export function updateLocalCompactionMessage(
   sessionKey: string,
   statusId: string,
   replacement: unknown | null,
+  preserveActiveTurn = false,
 ): void {
   if (replacement) {
     const transcript = this.isSelectedSession(sessionKey)
@@ -179,7 +181,7 @@ export function updateLocalCompactionMessage(
       : [message],
   );
   if (selected) {
-    this.setCurrentSessionMessages(nextMessages);
+    this.setCurrentSessionMessages(nextMessages, { preserveActiveTurn });
     return;
   }
   this.chatMessagesBySession.get(sessionKey)?.replaceRecent(nextMessages);
@@ -408,6 +410,7 @@ export function updateLocalCompactionSummary(
 export function clearLocalCompactionStatus(
   this: ChatControllerCompactionContext,
   sessionKey: string,
+  preserveActiveTurn = false,
 ): void {
   const status = this.localCompactionStatusBySession.get(sessionKey);
   if (!status) return;
@@ -422,7 +425,33 @@ export function clearLocalCompactionStatus(
   }
   this.localCompactionStatusBySession.delete(sessionKey);
   this.deferredHistoryReloadAttempts.delete(sessionKey);
-  this.updateLocalCompactionMessage(sessionKey, status.id, null);
+  updateLocalCompactionMessage.call(this, sessionKey, status.id, null, preserveActiveTurn);
+}
+
+export function findRunCompaction(
+  turn: AssistantTurn | null | undefined,
+  status: LocalCompactionStatus | undefined,
+  runId: string,
+): LocalCompactionStatus | undefined {
+  if (turn?.runId !== runId || status?.message.__openclaw.phase !== 'in-progress') return;
+  if (turn.items.some(item => item.type === 'compaction' && item.runId === runId &&
+      item.message?.__openclaw?.id === status.id)) return status;
+}
+
+/** Release the unfinished projection owned by this chat turn. Native history keeps any commit. */
+export function retireRunCompaction(
+  this: ChatControllerCompactionContext,
+  sessionKey: string,
+  runId: string | null,
+): boolean {
+  const live = this.isSelectedSession(sessionKey)
+    ? this.state
+    : this.findLiveSessionState(sessionKey)?.[1];
+  const status = this.localCompactionStatusBySession.get(sessionKey);
+  if (!live || !runId || !findRunCompaction(live.transcript.activeTurn, status, runId)) return false;
+  live.compactionInFlight = false;
+  clearLocalCompactionStatus.call(this, sessionKey, true);
+  return true;
 }
 
 function ownsManualCompactionPresentation(

@@ -1,6 +1,6 @@
 import type { ChromeExtensionMessageDisplay } from '@shared/chrome/chromeExtensionDisplay';
 import type { ChromeExtensionStreamEvent } from '@shared/chrome/chromeExtensionStream';
-import { readTerminalGuardObservation } from '@shared/openclaw/agentEvent';
+import { isModelLifecycleProgress, readTerminalGuardObservation } from '@shared/openclaw/agentEvent';
 
 import {
   type AssistantTurn,
@@ -730,6 +730,10 @@ export class ChromeExtensionStream {
       this.completedRuns.has(event.runId) || event.runId === this.failedLiveRunId
     ))) return false;
     if (this.boundRunId && event.runId !== this.boundRunId) return false;
+    const activeTurn = this.state.activeTurn;
+    // Model observations update a run the viewer has already admitted.
+    if (value.kind === 'agent' && isModelLifecycleProgress(value.event) && this.boundRunId !== event.runId &&
+        !(activeTurn?.status === 'running' && activeTurn.runId === event.runId)) return false;
     if (!this.state.sessionKey) this.state.sessionKey = event.sessionKey;
     // Native Agent snapshots own the live text once available. Chat deltas are
     // a second delivery path, not another segment to append to the same reply.
@@ -738,8 +742,7 @@ export class ChromeExtensionStream {
     // Error notifications can describe a retry attempt. The app-server's
     // authoritative turn/completed decides whether the product run failed.
     if (value.kind === 'chat' && value.event.state === 'error') return false;
-    const previousHighWater =
-      this.state.activeTurn?.runId === event.runId ? this.state.activeTurn.lastAgentSeq : -1;
+    const previousHighWater = activeTurn?.runId === event.runId ? activeTurn.lastAgentSeq : -1;
     const result =
       value.kind === 'agent'
         ? reduceAgentEvent(this.state, value.event, this.dependencies, {

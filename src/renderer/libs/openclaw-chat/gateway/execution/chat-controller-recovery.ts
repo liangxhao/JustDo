@@ -1,5 +1,7 @@
 import type { SessionRunState } from '@shared/cowork/sessionRun';
 import {
+  isModelLifecycleProgress,
+  isNativeRunTimeout,
   normalizeAgentEvent,
   normalizeChatEvent,
   type NormalizedAgentEvent,
@@ -252,6 +254,7 @@ export interface ChatControllerRecoveryContext {
   readonly resetActiveToolHistoryCatchUpForRun: (sessionKey: string) => void;
   readonly scheduleChatLifecycleEndFallback: () => void;
   readonly clearLocalCompactionStatus: (sessionKey: string) => void;
+  readonly retireRunCompaction: (sessionKey: string, runId: string | null) => boolean;
 }
 
 export function clearPostFinalHistoryReload(this: ChatControllerRecoveryContext): void {
@@ -665,16 +668,17 @@ export function readRunWaitDisplayOutcome(
   { runId, sessionId }: { runId: string; sessionId: string },
 ): { state: Exclude<SessionRunState, 'running'>; endedAt: number; error?: string } | null {
   const terminal = asRecord(receipt?.terminalReceipt);
+  const timedOutAfterYield = receipt?.status === 'timeout' && receipt.stopReason === 'timeout';
   if (
     receipt?.runId !== runId || typeof receipt.endedAt !== 'number' ||
-    !Number.isFinite(receipt.endedAt) || receipt.yielded === true || receipt.pendingError ||
+    !Number.isFinite(receipt.endedAt) || (receipt.yielded === true && !timedOutAfterYield) || receipt.pendingError ||
     receipt.stopReason === 'restart' || receipt.stopReason === 'superseded' ||
     (receipt.terminalReceipt !== undefined &&
       (terminal?.runId !== runId || terminal.sessionId !== sessionId)) ||
     (receipt.status !== 'ok' && receipt.status !== 'error' && receipt.status !== 'timeout')
   ) return null;
 
-  const timedOut = receipt.status === 'timeout' || receipt.stopReason === 'timeout';
+  const timedOut = isNativeRunTimeout(receipt);
   if (!timedOut && (receipt.stopReason === 'aborted' || receipt.stopReason === 'rpc')) {
     return { state: 'aborted', endedAt: receipt.endedAt };
   }
@@ -682,7 +686,8 @@ export function readRunWaitDisplayOutcome(
     return {
       state: 'failed',
       endedAt: receipt.endedAt,
-      error: readErrorDisplayMessage(readNonBlankString(receipt.error)) ?? i18nService.t('coworkProgressCardFailed'),
+      error: readErrorDisplayMessage(readNonBlankString(receipt.error)) ??
+        i18nService.t(timedOut ? 'coworkRunTimedOut' : 'coworkProgressCardFailed'),
     };
   }
   return { state: 'completed', endedAt: receipt.endedAt };
@@ -1116,13 +1121,14 @@ export function handleTimelineEvent(
     if (sessionId && targetSessionId && sessionId !== targetSessionId) return;
     if (!sessionKey && (!sessionId || sessionId !== targetSessionId) &&
         runId !== eventActiveTurn?.runId && runId !== target.chatRunId) return;
-    if (stream === 'lifecycle' && data.phase === 'progress' && runId !== target.chatRunId &&
-        !(eventActiveTurn?.status === 'running' && eventActiveTurn.runId === runId)) {
-      const compaction = this.localCompactionStatusBySession.get(backgroundSession?.[0] ?? this.state.sessionKey);
-      // A manual compaction can make its own model call. Its progress cannot claim a chat turn.
-      if (compaction?.eventId?.startsWith('operation:') &&
-          compaction.message.__openclaw.phase === 'in-progress') return;
-    }
+    // Auxiliary model calls share the session key and publish lifecycle progress too.
+    // A progress observation can update its existing run, but cannot bind a chat turn.
+    if (isModelLifecycleProgress(normalized.event) && runId !== target.chatRunId &&
+        !(eventActiveTurn?.status === 'running' && eventActiveTurn.runId === runId)) return;
+    // A progress frame delivered after this exact chat terminal cannot defer its fallback.
+    if (stream === 'compaction' && (data.phase === 'start' || data.phase === 'update') &&
+        eventActiveTurn?.runId === runId &&
+        (backgroundSession?.[1].terminalLifecycleSeen ?? this.terminalLifecycleSeen)) return;
     if (
       isDormantAnnounceRun(normalized.event.runId, eventActiveTurn) &&
       readRunProgress(normalized.event.stream, normalized.event.data)
@@ -1561,6 +1567,7 @@ export function handleFinal(
   payload: NormalizedChatEvent,
 ): void {
   this.clearLifecycleEndFallback();
+  const retiredCompaction = this.retireRunCompaction(this.state.sessionKey, payload.runId);
   const persistedFinal = findPersistedChatFinal(
     payload, this.state.chatMessages, this.state.transcript.activeTurn,
   );
@@ -1657,6 +1664,7 @@ export function handleFinal(
   // reconciled. Complete that handoff through bounded history catch-up, while
   // ordinary visible finals wait for their subscribed native replacement.
   const needsPersistenceRecovery =
+    retiredCompaction ||
     persistedFinal !== null ||
     !willAppend ||
     terminalNeedsHydration ||
@@ -1678,6 +1686,7 @@ export function handleAborted(
 ): void {
   const abortedRunId = payload.runId?.trim() || null;
   this.clearLifecycleEndFallback();
+  this.retireRunCompaction(this.state.sessionKey, abortedRunId);
   this.finishCurrentTurnTiming('aborted', payload.runId);
   const liveThinkingText = collectActiveThinkingText(this.state.transcript.activeTurn);
   const interruptedMessage = resolveInterruptedTurnMessage(
@@ -1735,6 +1744,7 @@ export function handleError(
   payload: NormalizedChatEvent,
 ): void {
   this.clearLifecycleEndFallback();
+  this.retireRunCompaction(this.state.sessionKey, payload.runId);
   this.finishCurrentTurnTiming('error', payload.runId);
   this.state.lastError = payload.errorMessage ?? 'Unknown error';
   this.state.chatSending = false;
@@ -1750,6 +1760,13 @@ export function handleError(
   this.pendingHistoryReload = false;
   void this.loadHistory(true);
   this.notify();
+}
+
+export function readLifecycleError(data: Record<string, unknown>): string | null {
+  const timedOut = data.executionSettled === true && isNativeRunTimeout(data);
+  if (data.phase !== 'error' && !(data.phase === 'end' && timedOut)) return null;
+  return readErrorDisplayMessage(readNonBlankString(data.error), data.errorObservation) ??
+    (timedOut ? i18nService.t('coworkRunTimedOut') : 'Unknown error');
 }
 
 export function handleAgentEvent(
@@ -1904,6 +1921,7 @@ export function handleAgentEvent(
   // ── Lifecycle events ─────────────────────────────────────────────────
   if (stream === 'lifecycle') {
     const phase = typeof data.phase === 'string' ? data.phase : '';
+    const errorMessage = readLifecycleError(data);
     debugLog('[ChatCtrl] lifecycle:', phase, this.state.sessionKey, {
       chatSending: this.state.chatSending,
       pendingReload: this.pendingHistoryReload,
@@ -1934,7 +1952,7 @@ export function handleAgentEvent(
       }
       this.notifyStream();
     }
-    if (phase === 'end') {
+    if (phase === 'end' && !errorMessage) {
       if (data.aborted === true) {
         const abortedEvent: NormalizedChatEvent = {
           runId,
@@ -1953,6 +1971,9 @@ export function handleAgentEvent(
         return;
       }
       this.terminalLifecycleSeen = true;
+      if (data.executionSettled === true && this.retireRunCompaction(this.state.sessionKey, runId)) {
+        this.pendingHistoryReload = true;
+      }
       // Do not retire the canonical active turn here. chat.final is the
       // authoritative terminal event; lifecycle:end may arrive while more
       // visible deltas are still in flight. Use a short fallback for older
@@ -1964,9 +1985,7 @@ export function handleAgentEvent(
         this.scheduleChatLifecycleEndFallback();
       }
     }
-    if (phase === 'error') {
-      const errorMessage =
-        readErrorDisplayMessage(readNonBlankString(data.error), data.errorObservation) ?? 'Unknown error';
+    if (errorMessage) {
       this.persistRunFailure(this.state.sessionKey, payload.sessionId, runId, errorMessage);
       if (isInternalManagedSubagentHandoffError(errorMessage)) {
         const finalEvent: NormalizedChatEvent = {

@@ -515,6 +515,7 @@ test.each([
   { data: { status: 'error' }, expected: 'failed' },
   { data: { status: 'timeout', aborted: true }, expected: 'failed' },
   { data: { stopReason: 'timeout', aborted: true }, expected: 'failed' },
+  { data: { stopReason: 'timeout', aborted: true, yielded: true }, expected: 'failed' },
   { data: { stopReason: 'aborted', aborted: true }, expected: 'interrupted' },
   { data: { yielded: true }, expected: undefined },
 ])('preserves explicit end outcome and yield metadata: %j', ({ data, expected }) => {
@@ -1378,7 +1379,10 @@ test.each(['end', 'error'])('unsettled lifecycle %s cannot finish an active exec
   }
 });
 
-test('lifecycle end clears the active turn when chat final is missing', () => {
+test.each([
+  { outcome: 'completion', fields: {}, status: 'idle' },
+  { outcome: 'timeout after yield', fields: { yielded: true, aborted: true, stopReason: 'timeout' }, status: 'error' },
+])('lifecycle end applies $outcome when the chat terminal is missing', ({ fields, status }) => {
   vi.useFakeTimers();
   try {
     const { session, store } = createEmptyStore();
@@ -1399,7 +1403,7 @@ test('lifecycle end clears the active turn when chat final is missing', () => {
         runId: 'run-1',
         sessionKey: 'agent:main:justdo:session-1',
         stream: 'lifecycle',
-        data: { phase: 'end', executionSettled: true },
+        data: { phase: 'end', executionSettled: true, ...fields },
       },
     });
 
@@ -1408,9 +1412,9 @@ test('lifecycle end clears the active turn when chat final is missing', () => {
 
     vi.advanceTimersByTime(1);
     expect(adapter.isSessionActive('session-1')).toBe(false);
-    expect(session.status).toBe('idle');
+    expect(session.status).toBe(status);
     expect(complete).toHaveBeenCalledOnce();
-    expect(complete).toHaveBeenCalledWith('session-1', 'idle');
+    expect(complete).toHaveBeenCalledWith('session-1', status);
   } finally {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();

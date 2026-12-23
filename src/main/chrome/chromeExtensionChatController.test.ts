@@ -83,6 +83,7 @@ describe('browser exact wait receipt recovery', () => {
     { status: 'error', expected: 'failed' },
     { status: 'timeout', expected: 'failed' },
     { status: 'ok', stopReason: 'timeout', expected: 'failed' },
+    { status: 'timeout', stopReason: 'timeout', yielded: true, expected: 'failed' },
     { status: 'error', stopReason: 'aborted', expected: 'interrupted' },
     { status: 'timeout', stopReason: 'rpc', expected: 'failed' },
   ])('adopts only verified whole-run $status/$stopReason as $expected', async ({ expected, ...result }) => {
@@ -100,7 +101,8 @@ describe('browser exact wait receipt recovery', () => {
 
   it.each([
     { runId: 'other-run' }, { sessionId: 'other-physical' }, { sessionKey: 'other-key' },
-    { yielded: true }, { status: 'pending' }, { status: 'running' }, { status: ['ok'] },
+    { yielded: true }, { yielded: true, stopReason: 'timeout' },
+    { status: 'pending' }, { status: 'running' }, { status: ['ok'] },
     { status: 'timeout', endedAt: undefined }, { endedAt: Number.POSITIVE_INFINITY },
   ])('keeps incomplete or foreign wait evidence unknown: %j', async changed => {
     const f = waitStateFixture();

@@ -693,10 +693,12 @@ test('reports reconnecting when transport drops during pre-run preparation', () 
 test('only claims the run is active after a fresh sessions.describe confirmation', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(2_000_000);
+  const sessionKey = 'agent:main:justdo:session-1';
+  const sessionId = 'physical-session';
   const request = vi.fn().mockImplementation((method: string) => {
     if (method === 'chat.send') return Promise.resolve({ runId: 'run-1' });
     if (method === 'sessions.describe') {
-      return Promise.resolve({ session: { hasActiveRun: true } });
+      return Promise.resolve({ session: { key: sessionKey, sessionId, hasActiveRun: true, activeRunIds: ['run-1'] } });
     }
     return Promise.resolve({});
   });
@@ -704,7 +706,8 @@ test('only claims the run is active after a fresh sessions.describe confirmation
   controller.state.client = { request } as never;
   controller.state.connected = true;
   controller.state.transportStatus = 'connected';
-  controller.state.sessionKey = 'agent:main:justdo:session-1';
+  controller.state.sessionKey = sessionKey;
+  controller.state.currentSessionId = sessionId;
 
   await controller.sendMessage('very slow request');
   await vi.advanceTimersByTimeAsync(60_000);

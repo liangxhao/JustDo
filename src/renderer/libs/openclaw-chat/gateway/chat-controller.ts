@@ -1,5 +1,4 @@
 import { createPropertyContext } from '@shared/app/propertyContext';
-import { readErrorDisplayMessage } from '@shared/openclaw/errorDisplay';
 import { FAILED_RUN_MESSAGE_FLAG } from '@shared/openclaw/runFailureDisplay';
 import type { RealtimeVoiceTimelineUpdate } from '@shared/speech/realtimeVoice';
 
@@ -31,7 +30,6 @@ import {
   PostFinalHistoryRecovery,
   type PostFinalHistoryRequest,
   readChatContextUsageSnapshot,
-  readNonBlankString,
   readStringList,
   resolveInterruptedTurnMessage,
   RewindEditorDraft,
@@ -727,6 +725,9 @@ export class ChatController {
     const { activeTurn, historyGeneration } = transcript;
     const agentSeq = activeTurn?.lastAgentSeq;
     const lifecycleGeneration = activeTurn?.lifecycleGeneration;
+    const runCompaction = compactionInFlight
+      ? chatControllerCompaction.findRunCompaction(activeTurn, this.localCompactionStatusBySession.get(sessionKey), runId)
+      : undefined;
     const probeToken = Symbol('run-probe');
     const isCurrent = () =>
       this.runProbeToken === probeToken &&
@@ -737,6 +738,7 @@ export class ChatController {
       this.state.chatSending && this.state.chatRunId === chatRunId &&
       this.state.runActivity === activity && activity.runId === runId &&
       this.state.compactionInFlight === compactionInFlight && this.suspendedRunId === suspendedRunId &&
+      (!runCompaction || this.localCompactionStatusBySession.get(sessionKey) === runCompaction) &&
       transcript.activeTurn === activeTurn && activeTurn?.lastAgentSeq === agentSeq &&
       activeTurn?.lifecycleGeneration === lifecycleGeneration;
     const describe = async () => (await client.request<{ session?: Record<string, unknown> | null }>(
@@ -748,12 +750,44 @@ export class ChatController {
     try {
       const session = await describe();
       if (!isCurrent()) return;
-      const active = session?.hasActiveRun === true;
+      const sessionMatches = session?.key === sessionKey && session.sessionId === currentSessionId;
+      const active = sessionMatches && session.hasActiveRun === true;
       const matchedRun =
-        currentSessionId && session?.key === sessionKey && session.sessionId === currentSessionId &&
+        currentSessionId && sessionMatches &&
         chatRunId === runId && activeTurn?.runId === runId &&
         activeTurn.sessionId === currentSessionId && activeTurn.status === 'running' && !suspendedRunId;
-      if (matchedRun && session.hasActiveRun === false && !compactionInFlight) {
+      const activeRunIds = session?.activeRunIds;
+      let confirmedRun = active && Array.isArray(activeRunIds) && activeRunIds.includes(runId);
+      if (matchedRun && active && transcript.sessionId === currentSessionId) {
+        const needsConfirmation = this.getActiveNativeChatRunId() === null;
+        const mayHaveSuccessor = activeTurn.items.length === 0 && !confirmedRun &&
+          Array.isArray(activeRunIds) && activeRunIds.length > 0 &&
+          this.unconfirmedChatRunId(this.state) === runId;
+        // Read the scoped in-flight snapshot for an embedded run or a successor.
+        if (mayHaveSuccessor || (activeRunIds === undefined && needsConfirmation)) {
+          const history = await client.request<ChatHistorySnapshot>('chat.history', {
+            sessionKey, limit: 1,
+          }, { timeoutMs: RUN_PROBE_INTERVAL_MS });
+          if (!isCurrent()) return;
+          const snapshot = history?.inFlightRun;
+          if (history?.sessionId === currentSessionId && snapshot) {
+            if (mayHaveSuccessor && activeTurn.items.length === 0 && activeRunIds.includes(snapshot.runId)) {
+              this.applyInFlightRunSnapshot(snapshot, sessionKey, currentSessionId, runId, history.sessionInfo, true);
+              if (this.state.chatRunId !== runId) return;
+            }
+            confirmedRun = snapshot.runId === runId &&
+              matchesActiveHistoryRun(history.sessionInfo, sessionKey, currentSessionId, runId);
+          }
+        }
+        if (confirmedRun && needsConfirmation) {
+          this.acknowledgedChatTurns.set(activeTurn, { runId, sessionId: currentSessionId, client, generation });
+        }
+      }
+      const sessionIdle = sessionMatches && session.hasActiveRun === false;
+      // An omitted run list carries no negative evidence. A complete list can
+      // exclude this turn while another turn in the same session is active.
+      const activeRunExcluded = active && Array.isArray(activeRunIds) && !confirmedRun;
+      if (matchedRun && (sessionIdle || activeRunExcluded) && (!compactionInFlight || runCompaction)) {
         const receipt = asRecord(await client.request('agent.wait', { runId, timeoutMs: 0 }));
         if (!isCurrent()) return;
         const outcome = chatControllerRecovery.readRunWaitDisplayOutcome(receipt, {
@@ -764,69 +798,47 @@ export class ChatController {
           receipt.yielded !== true && !receipt.pendingError;
         const acknowledgement = this.acknowledgedChatTurns.get(activeTurn);
         const admitted = acknowledgement?.runId === runId && acknowledgement.sessionId === currentSessionId;
+        // Missing compaction and chat events can be recovered from a terminal
+        // receipt for this run. An idle observation alone keeps compaction fenced.
+        const needsIdleConfirmation = !compactionInFlight && sessionIdle && missingResult && admitted;
         let verifiedIdle = false;
-        if (outcome || (missingResult && admitted)) {
+        if (outcome || needsIdleConfirmation) {
           const confirmedSession = await describe();
           if (!isCurrent()) return;
-          if (
+          const sameLifecycle =
             confirmedSession?.key === sessionKey && confirmedSession.sessionId === currentSessionId &&
-            confirmedSession.lifecycleRevision === session.lifecycleRevision &&
-            confirmedSession.hasActiveRun === false
-          ) {
-            if (outcome) {
-              this.settleConfirmedRun(sessionKey, runId, outcome.state, outcome);
-              return;
-            }
+            confirmedSession.lifecycleRevision === session.lifecycleRevision;
+          const confirmedIdle = sameLifecycle && confirmedSession.hasActiveRun === false;
+          const confirmedActiveRunIds = confirmedSession?.activeRunIds;
+          const confirmedRunExcluded = sameLifecycle && confirmedSession.hasActiveRun === true &&
+            Array.isArray(confirmedActiveRunIds) && !confirmedActiveRunIds.includes(runId);
+          if (outcome && (confirmedIdle || confirmedRunExcluded)) {
+            this.settleConfirmedRun(sessionKey, runId, outcome.state, outcome);
+            return;
+          }
+          if (confirmedIdle && needsIdleConfirmation) {
             verifiedIdle = true;
             this.inactiveChatRuns.set(transcript, {
               runId, sessionKey, sessionId: currentSessionId, turn: activeTurn, activity, client, generation, historyGeneration,
               agentSeq: activeTurn.lastAgentSeq,
             });
           } else if (
-            confirmedSession?.key !== sessionKey || confirmedSession.sessionId !== currentSessionId ||
-            confirmedSession.lifecycleRevision !== session.lifecycleRevision ||
-            (Array.isArray(confirmedSession.activeRunIds) && confirmedSession.activeRunIds.includes(runId))
+            !sameLifecycle || (Array.isArray(confirmedActiveRunIds) && confirmedActiveRunIds.includes(runId))
           ) {
             this.inactiveChatRuns.delete(transcript);
           }
-        } else {
+        } else if (sessionIdle) {
           this.inactiveChatRuns.delete(transcript);
         }
-        activity.probeState = outcome || (missingResult && admitted && !verifiedIdle) ? 'failed' : 'inactive';
+        activity.probeState = activeRunExcluded || outcome || (needsIdleConfirmation && !verifiedIdle)
+          ? 'failed' : 'inactive';
         activity.activeRunConfirmedAt = null;
       } else {
-        const activeRunIds = session?.activeRunIds;
-        let confirmedRun = Array.isArray(activeRunIds) && activeRunIds.includes(runId);
-        if (matchedRun && active && transcript.sessionId === currentSessionId) {
-          const needsConfirmation = this.getActiveNativeChatRunId() === null;
-          const mayHaveSuccessor = activeTurn.items.length === 0 && !confirmedRun &&
-            Array.isArray(activeRunIds) && activeRunIds.length > 0 &&
-            this.unconfirmedChatRunId(this.state) === runId;
-          // Read the scoped in-flight snapshot for an embedded run or a successor.
-          if (mayHaveSuccessor || (activeRunIds === undefined && needsConfirmation)) {
-            const history = await client.request<ChatHistorySnapshot>('chat.history', {
-              sessionKey, limit: 1,
-            }, { timeoutMs: RUN_PROBE_INTERVAL_MS });
-            if (!isCurrent()) return;
-            const snapshot = history?.inFlightRun;
-            if (history?.sessionId === currentSessionId && snapshot) {
-              if (mayHaveSuccessor && activeTurn.items.length === 0 && activeRunIds.includes(snapshot.runId)) {
-                this.applyInFlightRunSnapshot(snapshot, sessionKey, currentSessionId, runId, history.sessionInfo, true);
-                if (this.state.chatRunId !== runId) return;
-              }
-              confirmedRun = snapshot.runId === runId &&
-                matchesActiveHistoryRun(history.sessionInfo, sessionKey, currentSessionId, runId);
-            }
-          }
-          if (confirmedRun && needsConfirmation) {
-            this.acknowledgedChatTurns.set(activeTurn, { runId, sessionId: currentSessionId, client, generation });
-          }
-        }
-        if (session?.key !== sessionKey || session.sessionId !== currentSessionId || confirmedRun) {
+        if (!sessionMatches || confirmedRun) {
           this.inactiveChatRuns.delete(transcript);
         }
-        activity.probeState = active ? 'active' : 'idle';
-        activity.activeRunConfirmedAt = active ? Date.now() : null;
+        activity.probeState = confirmedRun ? 'active' : 'idle';
+        activity.activeRunConfirmedAt = confirmedRun ? Date.now() : null;
       }
       this.notify();
     } catch {
@@ -1254,6 +1266,14 @@ export class ChatController {
     return chatControllerCompaction.clearLocalCompactionStatus.call(
       this.chatControllerCompactionContext,
       sessionKey,
+    );
+  }
+
+  private retireRunCompaction(sessionKey: string, runId: string | null): boolean {
+    return chatControllerCompaction.retireRunCompaction.call(
+      this.chatControllerCompactionContext,
+      sessionKey,
+      runId,
     );
   }
 
@@ -1714,6 +1734,7 @@ export class ChatController {
     const reduceResult = reduceChatEvent(cached.transcript, payload, this.transcriptDependencies, retainedContentItemId);
     if (reduceResult !== 'applied') return;
     if (payload.state === 'delta') return;
+    this.retireRunCompaction(sessionKey, payload.runId);
     const failedErrorMessage =
       suppressedErrorMessage ??
       (payload.state === 'error' ? (payload.errorMessage ?? 'Unknown error') : null);
@@ -1914,13 +1935,14 @@ export class ChatController {
     }
     if (event.stream !== 'lifecycle') return;
 
+    const errorMessage = chatControllerRecovery.readLifecycleError(event.data);
     if (phase === 'start') {
       cached.terminalLifecycleSeen = false;
       if (cached.runActivity?.runId !== event.runId) {
         cached.runActivity = createRunActivity(event.runId, event.timestamp);
       }
     }
-    if (phase === 'end' && event.data.aborted === true) {
+    if (phase === 'end' && !errorMessage && event.data.aborted === true) {
       this.applyBackgroundChatEvent({
         runId: event.runId,
         sessionKey,
@@ -1932,10 +1954,11 @@ export class ChatController {
       });
       return;
     }
-    if (phase === 'end') cached.terminalLifecycleSeen = true;
-    if (phase === 'error') {
-      const errorMessage =
-        readErrorDisplayMessage(readNonBlankString(event.data.error), event.data.errorObservation) ?? 'Unknown error';
+    if (phase === 'end' && !errorMessage) {
+      this.retireRunCompaction(sessionKey, event.runId);
+      cached.terminalLifecycleSeen = true;
+    }
+    if (errorMessage) {
       if (isInternalManagedSubagentHandoffError(errorMessage)) {
         this.applyBackgroundChatEvent(
           {
@@ -3497,6 +3520,7 @@ export class ChatController {
         get: () => this.scheduleChatLifecycleEndFallback.bind(this),
       },
       clearLocalCompactionStatus: { get: () => this.clearLocalCompactionStatus.bind(this) },
+      retireRunCompaction: { get: () => this.retireRunCompaction.bind(this) },
     });
 
   // Resolve dependencies at call time so cancellation, session changes, and teardown stay authoritative.

@@ -24,6 +24,16 @@ export interface NormalizedAgentEvent {
   data: Record<string, unknown>;
 }
 
+/** Preparation and model call observations may belong to auxiliary work in the same session. */
+export function isModelLifecycleProgress(event: NormalizedAgentEvent): boolean {
+  return event.stream === 'lifecycle' && event.data.phase === 'progress' &&
+    (event.data.stage === 'preparing' || event.data.stage === 'waiting_model');
+}
+
+export function isNativeRunTimeout(data: { status?: unknown; stopReason?: unknown }): boolean {
+  return data.stopReason === 'timeout' || data.status === 'timeout' || data.status === 'timed_out';
+}
+
 export const MESSAGE_COMMENTARY_SNAPSHOT = 'message' as const;
 
 /** Native model-message identity; a present ID set proves message completion. */

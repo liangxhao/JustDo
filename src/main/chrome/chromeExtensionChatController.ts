@@ -17,7 +17,7 @@ import type { SessionRunTiming } from '../../shared/cowork/sessionRun';
 import { CoworkSessionSource } from '../../shared/cowork/sessionSource';
 import { SessionWorkspaceFailure, type SetSessionWorkspaceInput } from '../../shared/cowork/sessionWorkspace';
 import { parseGoalStartObjective, supportsOpenClawSlashCommands } from '../../shared/cowork/slashCommands';
-import { normalizeAgentEvent, normalizeChatEvent } from '../../shared/openclaw/agentEvent';
+import { isNativeRunTimeout, normalizeAgentEvent, normalizeChatEvent } from '../../shared/openclaw/agentEvent';
 import { unwrapAssistantDeliverableSource } from '../../shared/openclaw/assistantDeliverables';
 import type {
   OpenClawAssistantMediaRequest,
@@ -837,7 +837,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
   async subscribeThreadEvents(
     sessionId: string,
     listener: (event: ChromeExtensionAppServerStreamEvent) => void,
-    onHistoryChanged?: () => void,
+    onHistoryChanged?: (activeTurn?: ChromeExtensionTurnState) => void,
   ): Promise<() => void> {
     this.requireChromeSession(sessionId);
     await this.deps.ensureEngineRunning();
@@ -850,6 +850,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
     const identities = new Set(keys.map(normalizeMessageSessionKey));
     let streamClient = runtime.getGatewayClient?.();
     let streamGeneration = runtime.getGatewayClientGeneration?.();
+    let disposed = false;
     const handle = (frame: GatewayEventFrame) => {
       if (!this.findChromeSession(sessionId)) return;
       if (frame.event === 'session.message') {
@@ -889,11 +890,8 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         value = { kind: 'chat', event };
       } else return;
       // Never infer ownership from a missing key or from a child session suffix.
-      if (
-        !value.event.sessionKey ||
-        !identities.has(normalizeMessageSessionKey(value.event.sessionKey))
-      )
-        return;
+      const eventSessionKey = value.event.sessionKey && normalizeMessageSessionKey(value.event.sessionKey);
+      if (!eventSessionKey || !identities.has(eventSessionKey)) return;
       const nativeRunId = value.event.runId;
       const candidates = (this.deps.getStore().getSessionRuns?.(sessionId) ?? []).filter(run =>
         (run.rootRunId || run.clientTurnId) === nativeRunId);
@@ -901,6 +899,46 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
       const tracked = this.activeTurns.get(sessionId);
       const receipt = nativeRunId ? runtime.getRunTerminalReceipt?.(nativeRunId) : undefined;
       const logicalTurnId = timing?.automaticErrorRetry?.chainId ?? timing?.clientTurnId;
+      if (onHistoryChanged && timing && tracked?.runId !== logicalTurnId &&
+          value.kind === 'agent' && value.event.deliveryEvent === 'agent' &&
+          value.event.stream === 'lifecycle' && value.event.data.executionSettled === true &&
+          (value.event.data.phase === 'end' || value.event.data.phase === 'error')) {
+        const event = value.event;
+        const client = streamClient;
+        const generation = streamGeneration;
+        const subscriptionCurrent = () => !disposed && client && streamClient === client &&
+          streamGeneration === generation && this.deps.getRuntime() === runtime &&
+          runtime.getGatewayClient() === client && runtime.getGatewayClientGeneration() === generation &&
+          this.findChromeSession(sessionId);
+        const matchesReceipt = () => {
+          const terminal = runtime.getRunTerminalReceipt(event.runId);
+          return terminal?.executionSettled === true && terminal.runId === event.runId &&
+            terminal.agentSeq === event.agentSeq && terminal.clientGeneration === generation &&
+            terminal.sessionId === event.sessionId && terminal.lifecycleGeneration === event.lifecycleGeneration &&
+            normalizeMessageSessionKey(terminal.sessionKey) === eventSessionKey;
+        };
+        const latestPassiveRun = () => {
+          if (this.activeTurns.has(sessionId)) return false;
+          const latest = this.deps.getStore().getLatestSessionRun(sessionId);
+          return latest?.id === timing.id && (latest.rootRunId || latest.clientTurnId) === event.runId;
+        };
+        // Main records the receipt after broadcasting the raw frame internally.
+        queueMicrotask(() => {
+          if (!subscriptionCurrent() || !matchesReceipt()) return;
+          if (!latestPassiveRun()) {
+            onHistoryChanged();
+            return;
+          }
+          // Publish the same verified state as the normal read before requesting display history.
+          void this.getTurnState(sessionId).catch((): null => null).then(activeTurn => {
+            if (!subscriptionCurrent()) return;
+            if (activeTurn?.executionSettled === true && activeTurn.id === logicalTurnId &&
+                activeTurn.nativeRunId === event.runId && latestPassiveRun() && matchesReceipt()) {
+              onHistoryChanged(activeTurn);
+            } else onHistoryChanged();
+          });
+        });
+      }
       const retry = logicalTurnId && runtime.getAutomaticErrorRetryTurn?.(sessionId, logicalTurnId);
       const attempt = retry && retry.presentation.runs.find(run => run.runId === nativeRunId);
       const retryError = (value.kind === 'chat' && value.event.state === 'error') ||
@@ -917,7 +955,7 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         typeof binding.clientGeneration === 'number' && Number.isSafeInteger(binding.clientGeneration) &&
         binding.clientGeneration > 0 && binding.clientGeneration === streamGeneration &&
         binding.clientGeneration === runtime.getGatewayClientGeneration() &&
-        normalizeMessageSessionKey(binding.sessionKey) === normalizeMessageSessionKey(value.event.sessionKey) &&
+        normalizeMessageSessionKey(binding.sessionKey) === eventSessionKey &&
         (value.event.sessionId === null || value.event.sessionId === expectedSessionId)) {
         if (retry && attempt) {
           if (attempt.sessionKey !== binding.sessionKey || attempt.nativeSessionId !== expectedSessionId) return;
@@ -935,7 +973,6 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         } else listener({ ...value, turnId: timing.clientTurnId, startedAt: timing.startedAt });
       } else if (!attempt && !timing?.automaticErrorRetry) listener(value);
     };
-    let disposed = false;
     const subscribe = async () => {
       const client = runtime.getGatewayClient?.();
       const generation = runtime.getGatewayClientGeneration?.();
@@ -1899,14 +1936,16 @@ export class ChromeExtensionChatController implements ChromeExtensionChatApi {
         const result = await client.request<unknown>('agent.wait', { runId: nativeRunId, timeoutMs: 0 });
         this.requireChromeSession(sessionId);
         if (!current()) return unconfirmed;
-        if (!isRecord(result) || result.runId !== nativeRunId || result.yielded === true || result.pendingError === true ||
+        if (!isRecord(result) || result.runId !== nativeRunId ||
+          (result.yielded === true && (result.status !== 'timeout' || result.stopReason !== 'timeout')) ||
+          result.pendingError === true ||
           result.stopReason === 'restart' || result.stopReason === 'superseded' ||
           (result.sessionId !== undefined && result.sessionId !== expectedSessionId) ||
           (result.sessionKey !== undefined && (typeof result.sessionKey !== 'string' ||
             normalizeMessageSessionKey(result.sessionKey) !== normalizeMessageSessionKey(sessionKey))) ||
           typeof result.endedAt !== 'number' || !Number.isFinite(result.endedAt) ||
           (result.status !== 'ok' && result.status !== 'error' && result.status !== 'timeout')) return pending();
-        const timedOut = result.status === 'timeout' || result.stopReason === 'timeout';
+        const timedOut = isNativeRunTimeout(result);
         const interrupted = !timedOut && (result.stopReason === 'aborted' || result.stopReason === 'rpc');
         const failed = !interrupted && (timedOut || result.status !== 'ok');
         receipt = {

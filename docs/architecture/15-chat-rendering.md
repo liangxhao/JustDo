@@ -103,7 +103,7 @@ ChatTranscriptState 包含 session key/id、persistedMessages、historySource、
 
 activeTurn 记录原生 run/session/lifecycle generation 与序列。最近 24 个 run 的详情保留 5 分钟，但 identity-only terminal fence 保留到当前 session projection reset；详情过期不能允许慢到 delta 重新创建已结束运行。
 
-Main 和 Renderer 只用带 `executionSettled:true` 的 lifecycle `end`／`error` 收敛整轮。单次尝试的结束继续等待同一运行。压缩期间暂停兜底计时；原生 `chat.final` 和 `chat.error` 继续负责各自的聊天展示。
+Main 和 Renderer 以带 `executionSettled:true` 的 lifecycle `end`／`error` 作为实时整轮终态。单次尝试的结束继续等待同一运行。自动压缩期间暂停可见回复的结束兜底，已核对的整轮终态可恢复该兜底。原生 `chat.final` 和 `chat.error` 继续负责各自的聊天展示。
 
 ### 主运行与后台活动投影
 
@@ -153,6 +153,8 @@ Main 核对原生会话身份后仅发布普通活动元数据，不据此切换
 实时 Agent 帧按会话 key 路由。没有 key 时，只有已核对的原生会话 ID 或该会话已绑定的精确 run ID 能接入；
 已知原生会话 ID 冲突时丢弃该帧。`session.message` 在追加消息或交接首条任务前也先核对会话归属。
 带匹配 key 的消息事件若报告了不同的原生会话 ID，则通过该会话的权威历史核对是否已发生原生会话轮换。
+
+Runtime Services 转发的准备与等待模型进度也可能来自同一会话中的辅助请求。只有已经绑定的同一运行可以接收这两类进度，避免诊断运行创建消息轮次或替换发送中的原生身份。原生运行开始、已准入的正文和工具更新仍可建立实时展示，原生格式纠正继续显示其重试进度。
 
 原生 Agent 事件与 Chat 持久消息事件可能交错。reducer 归一化 delta、累计 snapshot 和可替换段，不能把 snapshot 再 append 一遍，也不能用一个全局 latestSeq 拒绝另一个 owner 的缺口恢复。
 
@@ -772,9 +774,11 @@ stateDiagram-v2
 原生省略活动 ID 列表时，限时读取一条 `chat.history` 核对 `inFlightRun`，记录当前轮的原生活动证据。
 旧轮尚无实时内容且接收回执仍未确认时，同会话的活动 ID 列表和快照共同确认后继后，恢复后继展示并保留旧请求的身份。
 
-静默探测发现普通前台轮次的物理会话已空闲时，Renderer 用 `agent.wait({runId, timeoutMs:0})`
-补读该轮结果，并在读前、读后核对原生会话 key、sessionId、生命周期 revision 和本地活动归属。
-匹配且有明确结束时间的终态回执通过 `settleConfirmedRun` 解除发送占用并触发原生历史补读。
+静默探测发现当前物理会话已空闲，或原生完整的活动 ID 列表已排除该轮时，Renderer 用
+`agent.wait({runId, timeoutMs:0})` 补读该轮结果。补读前后核对原生会话 key、sessionId、
+生命周期 revision 和本地活动归属。匹配且有明确结束时间的终态回执通过 `settleConfirmedRun`
+收敛该轮正在等待的展示并触发原生历史补读。后继运行的活跃状态只更新后继本身的进度，不能证明前一轮仍在执行。
+已确认的超时优先于早先的 yield 或原生取消标志，界面显示失败或原生提供的原因。
 结果仍待确认时显示「上一轮结果未确认」，同会话的新输入沿用普通发送或原生 followup。普通前台轮次
 已有原生接收或活动证据，精确 `agent.wait` 返回无结果的超时，且同一物理会话再次确认空闲时，
 普通消息通过 Main 原有权限准备和发送准入后，可在当前会话提交一条新输入。准备完成并即将
@@ -782,6 +786,10 @@ stateDiagram-v2
 迟到的旧轮流事件不能接管后继轮次。旧轮结果仍待确认。Main 维护执行回执、发送准入和停止控制。
 上一条输入的接收状态待确认时，以匹配物理会话的原生 `inFlightRun` 和活动运行 ID 核对展示归属。
 原输入随后成为确切的当前执行时，同样按原生快照恢复显示。
+
+原生回复终帧或整轮终态到达时，Renderer 收起同一轮尚在显示的自动压缩进度。若相关实时终态均未送达，
+现有静默探测仍可为运行身份和压缩项均匹配的轮次补读确切结果，收起卡片须有终态回执。
+已提交的压缩记录由原生历史接管，迟到的进度不能延长已结束的等待。
 
 同一 run 已有原生 preamble 分段时，中止通知的整轮累计正文不能作为末尾答复。
 前台和后台均保留原有过程 owner 与顺序，仅将最后 preamble／Tool／compaction 边界之后的

@@ -69,6 +69,47 @@ describe('quiet foreground run recovery', () => {
     hasActiveRun: false,
   };
 
+  test.each(['terminal', 'unknown'] as const)(
+    'reads the previous run outcome when only the queued successor is active (%s)', async outcome => {
+      const previous = 'run-progress';
+      const successor = 'queued-successor';
+      const request = vi.fn(async (method: string) => {
+        if (method === 'sessions.describe') {
+          return { session: { ...nativeSession, hasActiveRun: true, activeRunIds: [successor] } };
+        }
+        if (method === 'agent.wait') {
+          return outcome === 'terminal'
+            ? { runId: previous, status: 'ok', endedAt: 2_000 }
+            : { runId: previous, status: 'timeout' };
+        }
+        return { sessionId: nativeSession.sessionId, messages: [] };
+      });
+      controller.state.client!.request = request;
+      emit('assistant', { text: 'Prior reply' });
+
+      await vi.advanceTimersByTimeAsync(RUN_STALL_NOTICE_MS);
+
+      expect(request).toHaveBeenCalledWith('agent.wait', { runId: previous, timeoutMs: 0 });
+      if (outcome === 'terminal') {
+        expect(controller.state.runActivity).toBeNull();
+        expect(controller.state.chatSending).toBe(false);
+        expect(controller.getCurrentTurnTiming()).toMatchObject({ status: 'final', endedAt: 2_000 });
+
+        emit('lifecycle', { phase: 'start' }, { runId: successor });
+        emit('assistant', { text: 'Successor reply' }, { runId: successor });
+        expect(controller.state.transcript.activeTurn?.items).toContainEqual(
+          expect.objectContaining({ runId: successor, text: 'Successor reply' }),
+        );
+      } else {
+        expect(projectWaitingStatus({ activity: controller.state.runActivity, transportStatus: 'connected' }))
+          .toMatchObject({ kind: 'probe-failed' });
+        expect(controller.state.chatSending).toBe(true);
+        await expect(controller.sendMessage('Next message')).rejects.toThrow();
+        expect(request.mock.calls.some(([method]) => method === 'chat.send')).toBe(false);
+      }
+    },
+  );
+
   test('publishes late parent metadata for a recovered running Tool', async () => {
     const runId = 'run-progress';
     const parent = { phase: 'start', toolCallId: 'parent', name: 'tool_call' };
@@ -720,6 +761,52 @@ describe('quiet foreground run recovery', () => {
 });
 
 describe('native run progress through the chat controller', () => {
+  test.each(['lifecycle', 'receipt'] as const)('reports an explicit timeout after yield via the %s', async source => {
+    const failure = { status: 'timeout', stopReason: 'timeout', yielded: true, endedAt: 2_000 };
+    if (source === 'lifecycle') {
+      emit('lifecycle', { ...failure, phase: 'end', executionSettled: true, aborted: true });
+    } else {
+      controller.state.client!.request = vi.fn(async method => {
+        if (method === 'sessions.describe') return {
+          session: { key: sessionKey, sessionId: 'physical-session', hasActiveRun: false },
+        };
+        if (method === 'agent.wait') return { ...failure, runId: 'run-progress' };
+        return { sessionId: 'physical-session', messages: [] };
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+
+    expect(controller.state.chatSending).toBe(false);
+    expect(controller.state.runActivity).toBeNull();
+    expect(controller.getCurrentTurnTiming()?.status).toBe('error');
+  });
+
+  test('keeps detached model progress from opening a turn or taking over an ordinary send', async () => {
+    controller.settleConfirmedRun(sessionKey, 'run-progress', 'completed');
+    const modelProgress = { phase: 'progress', stage: 'waiting_model' };
+    emit('lifecycle', modelProgress, { runId: 'detached-model-call' });
+    expect(controller.state.chatSending).toBe(false);
+    expect(controller.state.runActivity).toBeNull();
+
+    const clientTurnId = 'justdo-pending-ack';
+    let acknowledge!: (receipt: unknown) => void;
+    const ack = new Promise(resolve => { acknowledge = resolve; });
+    controller.state.client!.request = vi.fn().mockReturnValue(ack);
+    const sending = controller.sendMessage('A normal question', [], undefined, { clientTurnId });
+    emit('lifecycle', modelProgress, { runId: 'another-model-call' });
+    emit('lifecycle', modelProgress, { runId: clientTurnId });
+    expect(controller.state.runActivity).toMatchObject({ runId: clientTurnId, stage: 'waiting-model' });
+
+    acknowledge({ runId: clientTurnId, status: 'started' });
+    await sending;
+    handle({
+      event: 'chat',
+      payload: { sessionKey, runId: clientTurnId, state: 'final', message: { role: 'assistant', content: 'Done' } },
+    });
+    expect(controller.state.chatSending).toBe(false);
+    expect(controller.state.chatMessages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Done' }));
+  });
+
   const armedChild = { childSessionKey: 'agent:main:subagent:child', runId: 'child-run', state: 'running', wakeArmed: true };
   const childYield = { status: 'yielded', pendingChildren: [armedChild] };
 

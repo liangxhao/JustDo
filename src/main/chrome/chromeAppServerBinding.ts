@@ -595,10 +595,12 @@ export class ChromeAppServerHub {
             );
             this.projection(threadId).accept(event);
           }
-        }, () => {
+        }, activeTurn => {
           if (epoch === this.observationEpoch && stream && this.streamSubscriptions.get(threadId) === stream) {
             this.broadcast(
-              ChromeAppServerNotificationMethod.ThreadUpdated, { threadId, historyChanged: true }, threadId, peer.generation,
+              ChromeAppServerNotificationMethod.ThreadUpdated,
+              { threadId, historyChanged: true, ...(activeTurn ? { activeTurn } : {}) },
+              threadId, peer.generation,
             );
           }
         });

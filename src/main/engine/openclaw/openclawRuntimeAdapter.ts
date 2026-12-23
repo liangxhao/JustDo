@@ -80,7 +80,7 @@ import {
   resolveSlashInput,
   SlashCommandBeforeSendHook,
 } from '../../../shared/cowork/slashCommands';
-import { type NormalizedAgentEvent, type NormalizedChatEvent } from '../../../shared/openclaw/agentEvent';
+import { isNativeRunTimeout, type NormalizedAgentEvent, type NormalizedChatEvent } from '../../../shared/openclaw/agentEvent';
 import { isChatSendStopReceipt } from '../../../shared/openclaw/chatSendReceipt';
 import { isGatewayRequestOutcomeUnknown } from '../../../shared/openclaw/gatewayRequestOutcome';
 import { isInternalManagedSubagentHandoffError } from '../../../shared/openclaw/internalRunError';
@@ -2660,19 +2660,16 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
         lastAgentSeq: event.agentSeq,
       });
     }
+    const timedOut = isNativeRunTimeout(event.data);
     if (
       event.stream !== 'lifecycle' ||
       event.data.executionSettled !== true ||
-      event.data.yielded === true ||
+      (event.data.yielded === true && !timedOut) ||
       !['end', 'error'].includes(String(event.data.phase))
     )
       return;
     const previous = this.runTerminalReceipts.get(event.runId);
     if (previous && event.agentSeq <= previous.agentSeq) return;
-    const timedOut =
-      event.data.status === 'timeout' ||
-      event.data.status === 'timed_out' ||
-      event.data.stopReason === 'timeout';
     const interrupted =
       !timedOut &&
       (event.data.aborted === true ||
@@ -3492,9 +3489,10 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       if (!isCurrent()) return;
       const result = isFinishedWait(previousWait, runId) ? previousWait
         : await this.readRetrySettlementHint(client, runId, binding, isCurrent, true);
+      const yielded = result?.yielded === true && !(result.status === 'timeout' && result.stopReason === 'timeout');
       if (!isCurrent() || !isFinishedWait(result, runId) ||
           result.stopReason === 'restart' || result.stopReason === 'superseded' ||
-          (result.yielded === true && !isVerifiedPausedWait(result))) return;
+          (yielded && !isVerifiedPausedWait(result))) return;
       const { session } = await client.request<{ session?: Record<string, unknown> }>(
         'sessions.describe', { key: binding.sessionKey }, { timeoutMs: 3_000 },
       );
@@ -3504,9 +3502,9 @@ export class OpenClawRuntimeAdapter extends EventEmitter implements CoworkRuntim
       const { lifecycleGeneration } = verifiedRetired;
       // Stop retains custody of a yielded run until its original descendants
       // have been handled by the native stop path.
-      if (result.yielded === true && unknown?.cancelled) return;
+      if (yielded && unknown?.cancelled) return;
       this.confirmRetiredUnknownAdmission(sessionId, runId);
-      if (result.yielded === true) {
+      if (yielded) {
         const session = this.store.getSession(sessionId);
         const verifiedIdentity = isRetryRunCurrent() && session && !isSourceGroupedSession(session) ? binding : undefined;
         await this.automaticErrorRetryLifecycle.reconcileVerifiedWaitTerminal({

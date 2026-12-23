@@ -1,3 +1,5 @@
+import { isNativeRunTimeout } from '@shared/openclaw/agentEvent';
+
 import type { AssistantTurn, ToolItem } from '../chat-transcript-state';
 import { hasToolResultPayload, isSessionsYieldTool, isSubtaskYield, isWaitingSessionsYield } from '../tools/tool-lifecycle';
 import type { RunActivity, RunActivityOptions, RunContinuation, RunProgressStage } from './run-activity';
@@ -141,7 +143,7 @@ export function readRunProgress(
   if (
     stream === 'lifecycle' && phase === 'end' && data.yielded === true &&
     data.livenessState === 'paused' && data.stopReason === 'end_turn' && data.aborted !== true &&
-    data.status !== 'cancelled' && data.status !== 'timed_out' && data.timeoutPhase == null && data.error == null
+    data.status !== 'cancelled' && !isNativeRunTimeout(data) && data.timeoutPhase == null && data.error == null
   ) {
     return { stage: 'waiting-continuation', yielded: true };
   }

@@ -3,6 +3,7 @@ import { BrowserWindow } from 'electron';
 import { AskUserQuestionGateway } from '../../../shared/cowork/interactions/askUserQuestion';
 import { GoalExecutionPhase, SessionGoalIpc, SessionGoalStatus } from '../../../shared/cowork/sessionGoal';
 import {
+  isNativeRunTimeout,
   normalizeAgentEvent,
   normalizeChatEvent,
   type NormalizedAgentEvent,
@@ -442,23 +443,16 @@ export function handleAgentEvent(
   // Only the outer execution owner can establish completion. Attempt-level
   // terminals may be followed by retry/fallback work under the same run.
   if ((phase === 'end' || phase === 'error') && data.executionSettled !== true) return;
-  const internalManagedHandoffError =
-    phase === 'error' && isInternalManagedSubagentHandoffError(data.error);
   if (phase === 'end' || phase === 'error') {
     this.terminalLifecycleSessionIds.add(sessionId);
     // Whole-run settlement includes any run-owned compaction. Its individual
     // end event or chat final may be missing; neither may retain this turn.
     this.clearCompactionInFlight(sessionId);
-  }
-  if (phase === 'error') {
-    if (internalManagedHandoffError) {
-      this.terminalLifecycleErrorSessionIds.delete(sessionId);
-    } else {
+    if (isNativeRunTimeout(data) || (phase === 'error' && !isInternalManagedSubagentHandoffError(data.error))) {
       this.terminalLifecycleErrorSessionIds.add(sessionId);
+    } else {
+      this.terminalLifecycleErrorSessionIds.delete(sessionId);
     }
-    this.scheduleLifecycleEndFallback(sessionId, turn);
-  } else if (phase === 'end') {
-    this.terminalLifecycleErrorSessionIds.delete(sessionId);
     this.scheduleLifecycleEndFallback(sessionId, turn);
   }
 }

@@ -926,6 +926,43 @@ describe('browser app-server observation lifecycle', () => {
     expect(peer.notify).not.toHaveBeenCalled();
   });
 
+  it('publishes a passive desktop terminal while a browser history read stalls and fails', async () => {
+    const f = fixture();
+    f.thread.status = 'idle';
+    vi.mocked(f.api.getTurnState).mockResolvedValue(null);
+    vi.mocked(f.api.getThreadRuntimeStatus).mockResolvedValue({ known: true, running: false });
+    let onHistoryChanged: Parameters<ChromeExtensionChatApi['subscribeThreadEvents']>[2];
+    vi.mocked(f.api.subscribeThreadEvents).mockImplementation(async (_id, _listener, callback) => {
+      onHistoryChanged = callback;
+      return vi.fn();
+    });
+    const peer = f.connect();
+    await peer.binding.threads.resume!({ threadId: f.thread.id, excludeTurns: true });
+    await microtasks();
+    peer.notify.mockClear();
+    const history = deferred<void>();
+    vi.mocked(f.api.getMessages).mockReturnValueOnce(history.promise.then(() => {
+      throw new Error('Native history unavailable');
+    }));
+    const refreshing = peer.binding.threads.resume!({
+      threadId: f.thread.id, excludeTurns: true, chrome: { includeDisplay: true },
+    });
+    const failed = expect(refreshing).rejects.toThrow('Native history unavailable');
+    await microtasks();
+    expect(f.api.getMessages).toHaveBeenCalledOnce();
+
+    const activeTurn: ChromeExtensionTurnState = {
+      id: f.turn.id, nativeRunId: 'native-run', status: 'failed', executionSettled: true,
+    };
+    onHistoryChanged?.(activeTurn);
+
+    expect(peer.notify).toHaveBeenCalledExactlyOnceWith(ChromeAppServerNotificationMethod.ThreadUpdated, {
+      threadId: f.thread.id, historyChanged: true, activeTurn,
+    });
+    history.resolve();
+    await failed;
+  });
+
   it('rejects unsupported execution overrides and malformed browser input before dispatch with explicit proof', async () => {
     const f = fixture();
     const peer = f.connect();

@@ -82,6 +82,12 @@ function readAssistantTextScope(data) {
 function asRecord(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
 }
+function isModelLifecycleProgress(event) {
+  return event.stream === "lifecycle" && event.data.phase === "progress" && (event.data.stage === "preparing" || event.data.stage === "waiting_model");
+}
+function isNativeRunTimeout(data) {
+  return data.stopReason === "timeout" || data.status === "timeout" || data.status === "timed_out";
+}
 function readTerminalGuardObservation(data) {
   const value = asRecord(data[TERMINAL_GUARD_OBSERVATION_KEY]);
   const token = nonEmptyString(value?.token);
@@ -8080,7 +8086,7 @@ function readCommandOutputActivity(tools, data) {
 }
 function readRunProgress(stream, data) {
   const phase = typeof data.phase === "string" ? data.phase : "";
-  if (stream === "lifecycle" && phase === "end" && data.yielded === true && data.livenessState === "paused" && data.stopReason === "end_turn" && data.aborted !== true && data.status !== "cancelled" && data.status !== "timed_out" && data.timeoutPhase == null && data.error == null) {
+  if (stream === "lifecycle" && phase === "end" && data.yielded === true && data.livenessState === "paused" && data.stopReason === "end_turn" && data.aborted !== true && data.status !== "cancelled" && !isNativeRunTimeout(data) && data.timeoutPhase == null && data.error == null) {
     return { stage: "waiting-continuation", yielded: true };
   }
   if (stream === "lifecycle" && phase === "progress") {
@@ -23847,11 +23853,13 @@ var ChromeExtensionStream = class {
     const event = value.event;
     if (!event.sessionKey || event.runId && (this.completedRuns.has(event.runId) || event.runId === this.failedLiveRunId)) return false;
     if (this.boundRunId && event.runId !== this.boundRunId) return false;
+    const activeTurn = this.state.activeTurn;
+    if (value.kind === "agent" && isModelLifecycleProgress(value.event) && this.boundRunId !== event.runId && !(activeTurn?.status === "running" && activeTurn.runId === event.runId)) return false;
     if (!this.state.sessionKey) this.state.sessionKey = event.sessionKey;
     if (value.kind === "chat" && value.event.state === "delta" && this.agentTextRun === event.runId)
       return false;
     if (value.kind === "chat" && value.event.state === "error") return false;
-    const previousHighWater = this.state.activeTurn?.runId === event.runId ? this.state.activeTurn.lastAgentSeq : -1;
+    const previousHighWater = activeTurn?.runId === event.runId ? activeTurn.lastAgentSeq : -1;
     const result = value.kind === "agent" ? reduceAgentEvent(this.state, value.event, this.dependencies, {
       allowSequenceBackfill: value.event.deliveryEvent === "session.tool" || Number.isSafeInteger(value.event.data.progressSegmentFirstSeq)
     }) : reduceChatEvent(this.state, value.event, this.dependencies);
