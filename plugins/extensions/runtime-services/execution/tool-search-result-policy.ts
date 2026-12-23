@@ -1,14 +1,22 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
 
+// Resolve SDK dependencies while OpenClaw is loading the plugin in its resolver scope.
+import { truncateSanitizedExternalContent, wrapExternalContent } from 'openclaw/plugin-sdk/security-runtime';
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  estimateToolResultTextChars,
+  resolveLiveToolResultMaxChars,
+} from 'openclaw/plugin-sdk/text-utility-runtime';
+
 const TOOL_SEARCH = 'tool_search';
-const API_RESULT = /\n<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u;
+const API_ARRAY_FRAME = /\n<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n(\[[\s\S]*?)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
 const MAX_SUMMARY_BYTES = 8_000;
 const MAX_DESCRIPTION_CHARS = 100;
 const MAX_RECENT_CONTEXTS = 256;
 const RANK_GUIDANCE = 'Rank 1 is the top search match. ';
 const DESCRIBE_GUIDANCE = 'Descriptions may be excerpts. Use tool_describe with the exact id for the full description or input schema.';
-const RETRY_GUIDANCE = 'Tool Search reached its output limit. If the tool you need is missing, retry tool_search with a specific English query and a smaller limit.';
 
+type ToolSearchCandidate = { id: string };
 type ToolSummary = { id: string; rank: number; source?: 'mcp'; descriptionChars?: string[] };
 type McpGroup = { mcp: string; tools: ToolSummary[] };
 type RunIdentity = { runId?: string; sessionId?: string; sessionKey?: string };
@@ -43,19 +51,21 @@ function subtractSize(total: TextSize, size: TextSize): TextSize {
   };
 }
 
-async function summarizeCandidates(
-  details: unknown[],
+function isToolSearchCandidate(value: unknown): value is ToolSearchCandidate {
+  return value !== null && typeof value === 'object' && 'id' in value
+    && typeof value.id === 'string' && value.id.trim() !== '';
+}
+
+function summarizeCandidates(
+  candidates: ToolSearchCandidate[],
   nativeBudget: TextSize,
   measure: (text: string) => TextSize,
-): Promise<string | undefined> {
-  if (details.length === 0) return;
-  const { truncateSanitizedExternalContent, wrapExternalContent } = await import('openclaw/plugin-sdk/security-runtime');
+): string | undefined {
   const summaryBudget: TextSize = { ...nativeBudget, bytes: MAX_SUMMARY_BYTES };
   const rows: Array<ToolSummary | McpGroup> = [];
   const groups = new Map<string, McpGroup>();
   const flatTools: ToolSummary[] = [];
-  for (const value of details) {
-    if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !value.id) return;
+  for (const value of candidates) {
     const source = 'source' in value && value.source === 'mcp' ? value.source : undefined;
     const description = 'description' in value && typeof value.description === 'string'
       ? truncateSanitizedExternalContent(value.description, MAX_DESCRIPTION_CHARS).text.trim()
@@ -154,7 +164,7 @@ async function summarizeCandidates(
   const fitting: typeof ids = [];
   let partial: string | undefined;
   for (const candidate of ids) {
-    const next = wrapSummary([...fitting, candidate], RETRY_GUIDANCE);
+    const next = wrapSummary([...fitting, candidate]);
     if (!next) continue;
     fitting.push(candidate);
     partial = next;
@@ -166,6 +176,7 @@ async function summarizeCandidates(
 export function registerToolSearchResultPolicy(api: Pick<OpenClawPluginApi, 'on' | 'registerAgentToolResultMiddleware'>): void {
   const budgets = new Map<string, number>();
   const searchAttempts = new Map<string, string>();
+  let nativeApiPreamble: string | undefined;
   api.on('model_call_started', (event, ctx) => {
     const attempt = contextKey(ctx, ctx.trace?.traceId, ctx.trace?.parentSpanId);
     const tokens = event.contextTokenBudget;
@@ -180,57 +191,62 @@ export function registerToolSearchResultPolicy(api: Pick<OpenClawPluginApi, 'on'
     else searchAttempts.delete(search);
   }, { matcher: [TOOL_SEARCH] });
 
-  api.registerAgentToolResultMiddleware(async ({ isError, result, toolCallId }, ctx) => {
-    const search = contextKey(ctx, toolCallId);
-    const attempt = search ? searchAttempts.get(search) : undefined;
-    if (search) searchAttempts.delete(search);
-    const [block] = result.content;
-    if (isError || result.content.length !== 1 || block?.type !== 'text') return;
-    const payload = API_RESULT.exec(block.text)?.[2];
-    if (payload === undefined) return;
+  api.registerAgentToolResultMiddleware(({ isError, result, toolCallId }, ctx) => {
+    try {
+      const search = contextKey(ctx, toolCallId);
+      const attempt = search ? searchAttempts.get(search) : undefined;
+      if (search) searchAttempts.delete(search);
+      const [block] = result.content;
+      if (isError || result.content.length !== 1 || block?.type !== 'text' || typeof block.text !== 'string') return;
+      const frame = API_ARRAY_FRAME.exec(block.text);
+      if (!frame || frame.index + frame[0].length !== block.text.length) return;
+      if (frame.index !== 0) {
+        // A native result may start with the SDK warning. Other preceding content must stay intact.
+        nativeApiPreamble ??= wrapExternalContent('[]', { source: 'api' }).split(API_ARRAY_FRAME, 1)[0];
+        if (block.text.slice(0, frame.index) !== nativeApiPreamble) return;
+      }
 
-    const complete = !payload.endsWith('\n[truncated]');
-    if (complete && !payload.startsWith('[')) return;
-    const { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, estimateToolResultTextChars, resolveLiveToolResultMaxChars } =
-      await import('openclaw/plugin-sdk/text-utility-runtime');
-    const tokens = attempt ? budgets.get(attempt) : undefined;
-    const nativeBudget: TextSize = {
-      bytes: Infinity,
-      weightedChars: tokens === undefined ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS : resolveLiveToolResultMaxChars({ contextWindowTokens: tokens }),
-      // The native context guard applies a separate ceiling with minimum raw weight 2.
-      contextChars: tokens === undefined ? Infinity : Math.max(1_024, Math.floor(tokens)),
-    };
-    const measure = (text: string): TextSize => ({
-      bytes: Buffer.byteLength(text, 'utf8'),
-      weightedChars: estimateToolResultTextChars(text),
-      contextChars: estimateToolResultTextChars(text, { minimumRawWeight: 2 }),
-    });
-    let candidates: unknown = result.details;
-    let text: string | undefined;
-    if (complete) {
-      const originalSize = measure(block.text);
-      if (fitsBudget(originalSize, nativeBudget)) return;
-      // Repack the actual model-facing payload to preserve its complete sanitized fields.
-      try {
-        candidates = JSON.parse(payload);
-      } catch {
-        return;
+      const payload = frame[2];
+      const complete = !payload.endsWith('\n[truncated]');
+      const tokens = attempt ? budgets.get(attempt) : undefined;
+      const nativeBudget: TextSize = {
+        bytes: Infinity,
+        weightedChars: tokens === undefined ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS : resolveLiveToolResultMaxChars({ contextWindowTokens: tokens }),
+        // The native context guard applies a separate ceiling with minimum raw weight 2.
+        contextChars: tokens === undefined ? Infinity : Math.max(1_024, Math.floor(tokens)),
+      };
+      const measure = (text: string): TextSize => ({
+        bytes: Buffer.byteLength(text, 'utf8'),
+        weightedChars: estimateToolResultTextChars(text),
+        contextChars: estimateToolResultTextChars(text, { minimumRawWeight: 2 }),
+      });
+      const originalSize = complete ? measure(block.text) : undefined;
+      if (originalSize && fitsBudget(originalSize, nativeBudget)) return;
+      // The complete model-facing payload preserves fields already sanitized by OpenClaw.
+      const candidates: unknown = complete ? JSON.parse(payload) : result.details;
+      if (!Array.isArray(candidates) || candidates.length === 0 || !candidates.every(isToolSearchCandidate)) return;
+
+      let text: string | undefined;
+      if (originalSize) {
+        const packed = wrapExternalContent(JSON.stringify(candidates), { source: 'api' });
+        const packedSize = measure(packed);
+        if (tokens === undefined || fitsBudget(packedSize, nativeBudget)) {
+          if (packedSize.weightedChars >= originalSize.weightedChars) return;
+          text = packed;
+        }
       }
-      const { wrapExternalContent } = await import('openclaw/plugin-sdk/security-runtime');
-      const packed = wrapExternalContent(JSON.stringify(candidates), { source: 'api' });
-      const packedSize = measure(packed);
-      if (tokens === undefined || fitsBudget(packedSize, nativeBudget)) {
-        if (packedSize.weightedChars >= originalSize.weightedChars) return;
-        text = packed;
-      }
+      text ??= summarizeCandidates(candidates, nativeBudget, measure);
+      if (text === undefined) return;
+
+      return {
+        result: {
+          ...result,
+          content: [{ ...block, text }],
+        },
+      };
+    } catch {
+      // Leave the original result with OpenClaw when optional post-processing fails.
+      return;
     }
-    text ??= Array.isArray(candidates) ? await summarizeCandidates(candidates, nativeBudget, measure) : undefined;
-
-    return {
-      result: {
-        ...result,
-        content: [{ ...block, text: text ?? RETRY_GUIDANCE }],
-      },
-    };
   }, { matcher: [TOOL_SEARCH], runtimes: ['openclaw'] });
 }

@@ -3,24 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { beforeAll, describe, expect, test, vi } from 'vitest';
-
-import { registerToolSearchResultPolicy } from '../../execution/tool-search-result-policy';
-
-vi.mock('openclaw/plugin-sdk/security-runtime', async () => {
-  const { createRequire: createNativeRequire } = await import('node:module');
-  const { resolve } = await import('node:path');
-  return createNativeRequire(import.meta.url)(
-    resolve(process.env.OPENCLAW_NATIVE_PACKAGE_ROOT!, 'dist/plugin-sdk/security-runtime.js'),
-  );
-});
-vi.mock('openclaw/plugin-sdk/text-utility-runtime', async () => {
-  const { createRequire: createNativeRequire } = await import('node:module');
-  const { resolve } = await import('node:path');
-  return createNativeRequire(import.meta.url)(
-    resolve(process.env.OPENCLAW_NATIVE_PACKAGE_ROOT!, 'dist/plugin-sdk/text-utility-runtime.js'),
-  );
-});
+import { beforeAll, describe, expect, test } from 'vitest';
 
 const packageRoot = process.env.OPENCLAW_NATIVE_PACKAGE_ROOT;
 const requireNative = createRequire(import.meta.url);
@@ -30,6 +13,7 @@ const taskParameters = { type: 'object', properties: { taskNo: { type: 'string' 
 type Middleware = Parameters<OpenClawPluginApi['registerAgentToolResultMiddleware']>[0];
 type MiddlewareContext = Parameters<Middleware>[1];
 type Result = Parameters<Middleware>[0]['result'];
+type SearchPolicy = typeof import('../../execution/tool-search-result-policy');
 type SearchTool = {
   name: string;
   execute: (id: string, args: Record<string, unknown>) => Promise<Result>;
@@ -66,16 +50,32 @@ function visibleRows(result: Result, maxBytes = 8_000): Array<VisibleTool | { mc
 }
 
 describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
+  let registerToolSearchResultPolicy: SearchPolicy['registerToolSearchResultPolicy'];
   let createTools: (context: Record<string, unknown>) => SearchTool[];
   let createRunner: (context: MiddlewareContext, handlers: Middleware[]) => Runner;
   let resolveToolResultBudget: (tokens: number) => NativeResultBudget;
   let toolResultFitsBudget: (result: string, budget: NativeResultBudget) => boolean;
+  let wrapExternalContent: typeof import('openclaw/plugin-sdk/security-runtime').wrapExternalContent;
 
   beforeAll(() => {
+    const createPluginCache = loadNativeExport<() => object>('plugin-cache-', 'createPluginCache');
+    const withPluginCache = loadNativeExport<<T>(cache: object, run: () => T) => T>(
+      'plugin-cache-', 'withPluginCache',
+    );
+    const installSdkResolver = loadNativeExport<(options: { pluginModulePath: string; pluginSdkResolution: 'dist' }) => void>(
+      'plugin-module-loader-cache-', 'installOpenClawPluginSdkNativeResolver',
+    );
+    const policyPath = path.resolve(import.meta.dirname, '../../execution/tool-search-result-policy.ts');
+    // Resolve SDK imports in the loading scope, then deliver results after that scope ends.
+    ({ registerToolSearchResultPolicy } = withPluginCache(createPluginCache(), () => {
+      installSdkResolver({ pluginModulePath: policyPath, pluginSdkResolution: 'dist' });
+      return requireNative(policyPath) as SearchPolicy;
+    }));
     createTools = loadNativeExport('tool-search-', 'createToolSearchTools');
     createRunner = loadNativeExport('tool-result-middleware-', 'createAgentToolResultMiddlewareRunner');
     resolveToolResultBudget = loadNativeExport('tool-result-limits-', 'resolveToolResultBudget');
     toolResultFitsBudget = loadNativeExport('tool-result-limits-', 'toolResultFitsBudget');
+    ({ wrapExternalContent } = requireNative(path.resolve(packageRoot!, 'dist/plugin-sdk/security-runtime.js')));
   });
 
   function fixture(options: {
@@ -352,7 +352,7 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     expect(candidates[0].description!.length).toBeGreaterThan(candidates.at(-1)!.description!.length);
   });
 
-  test('keeps whole higher-ranked IDs and advises retry when all IDs cannot fit the model window', async () => {
+  test('returns whole higher-ranked IDs as an ordinary summary when only some fit', async () => {
     const { search, revise, observeModelCall } = fixture({ count: 50 });
     const tokens = 4_096;
     observeModelCall(tokens);
@@ -367,7 +367,12 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     expect(ids[0]).toBe(nativeIds[0]);
     expect(ids.length).toBeLessThan(nativeIds.length);
     expect(ids).toEqual(nativeIds.filter(id => ids.includes(id)));
-    expect(text(revised)).toContain('specific English query and a smaller limit');
+    const frameStart = '<<<EXTERNAL_UNTRUSTED_CONTENT';
+    const [nativePreamble] = wrapExternalContent('[]', { source: 'api' }).split(frameStart, 1);
+    const [preamble] = text(revised).split(frameStart, 1);
+    expect(preamble).toBe(
+      `Descriptions may be excerpts. Use tool_describe with the exact id for the full description or input schema.\n\n${nativePreamble}`,
+    );
     expect(revised.details).toEqual(original.details);
   });
 
@@ -385,16 +390,74 @@ describe.skipIf(!packageRoot)('native Tool Search result compaction', () => {
     expect(ids.toSorted()).toEqual((original.details as VisibleTool[]).map(tool => tool.id).toSorted());
   });
 
-  test('advises a narrower search when an older incomplete payload has only a details summary', async () => {
+  test.each([
+    { issue: 'candidate details are missing', details: { truncated: true } },
+    { issue: 'a candidate has no callable ID', details: [{ name: 'lookup' }] },
+    { issue: 'the payload is an object', payload: '{"results":\n[truncated]', details: [{ id: 'mcp:fixture:lookup' }] },
+    {
+      issue: 'a candidate description cannot be read',
+      details: [{
+        id: 'mcp:fixture:lookup',
+        get description(): string {
+          throw new Error('Fixture description is unavailable');
+        },
+      }],
+    },
+  ])('retains the original truncated result when $issue', async ({ details, payload = '[{"id":\n[truncated]' }) => {
     const { revise } = fixture();
-    const { wrapExternalContent } = await import('openclaw/plugin-sdk/security-runtime');
-    const details = { truncated: true };
-    const projected = {
-      content: [{ type: 'text' as const, text: wrapExternalContent('[{"id":\n[truncated]', { source: 'api' }) }],
+    const originalText = wrapExternalContent(payload, { source: 'api' });
+    const original = {
+      content: [{ type: 'text' as const, text: originalText }],
       details,
     };
-    const revised = await revise({ query: 'mcp tools', limit: 40 }, projected);
-    expect(revised.details).toEqual(details);
-    expect(text(revised)).toContain('specific English query and a smaller limit');
+    const revised = await revise({ query: 'mcp tools', limit: 40 }, original);
+    expect(revised).toBe(original);
+    expect(text(revised)).toBe(originalText);
+  });
+
+  test.each([
+    { issue: 'the JSON cannot be decoded', payload: `["${'reference '.repeat(512)}` },
+    { issue: 'the array contains an unrecognized candidate', payload: `[${' '.repeat(5_120)}{"name":"lookup"}]` },
+  ])('retains the original over-budget result when $issue', async ({ payload }) => {
+    const { revise, observeModelCall } = fixture();
+    const tokens = 4_096;
+    observeModelCall(tokens);
+    const originalText = wrapExternalContent(payload, { source: 'api' });
+    const original: Result = {
+      content: [{ type: 'text', text: originalText }],
+      details: [{ id: 'mcp:fixture:lookup' }],
+    };
+    expect(toolResultFitsBudget(originalText, resolveToolResultBudget(tokens))).toBe(false);
+    const revised = await revise({ query: 'mcp tools' }, original);
+    expect(revised).toBe(original);
+    expect(text(revised)).toBe(originalText);
+  });
+
+  test('preserves additional text frames surrounding a native search result', async () => {
+    const { revise, search, observeModelCall } = fixture();
+    const tokens = 4_096;
+    observeModelCall(tokens);
+    const args = { query: 'mcp tools', limit: 40 };
+    const native = await search.execute('search-call', args);
+    const originalText = `${wrapExternalContent('Additional native text', { source: 'api' })}\n\n${text(native)}`;
+    const original: Result = { ...native, content: [{ type: 'text', text: originalText }] };
+    expect(toolResultFitsBudget(originalText, resolveToolResultBudget(tokens))).toBe(false);
+    const revised = await revise(args, original);
+    expect(revised).toBe(original);
+    expect(text(revised)).toBe(originalText);
+  });
+
+  test('recovers callable IDs from a recognized truncated array with native candidate details', async () => {
+    const { revise, search, entries } = fixture();
+    const id = entries.at(-1)!.id;
+    const args = { query: id, limit: 1 };
+    const native = await search.execute('search-call', args);
+    const original: Result = {
+      ...native,
+      content: [{ type: 'text', text: wrapExternalContent('[{"id":\n[truncated]', { source: 'api' }) }],
+    };
+    const revised = await revise(args, original);
+    expect(visibleRows(revised)).toEqual([{ mcp: taskServerName, tools: [{ id, description: taskDescription }] }]);
+    expect(revised.details).toBe(native.details);
   });
 });

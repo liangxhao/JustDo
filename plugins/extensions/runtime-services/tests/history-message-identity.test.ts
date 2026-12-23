@@ -27,6 +27,7 @@ vi.mock('../custody/service', () => ({ registerCustody: vi.fn() }));
 vi.mock('../sdk/owner-provider', () => ({ registerOwnerProvider: vi.fn() }));
 vi.mock('../sdk/provider', () => ({ registerRuntimeServicesProvider: vi.fn() }));
 vi.mock('../execution/prepared-profile', () => ({ readPreparedManagedExecutionDescriptor: vi.fn() }));
+vi.mock('../execution/tool-search-result-policy', () => ({ registerToolSearchResultPolicy: vi.fn() }));
 vi.mock('../external-mcp', () => ({ registerExternalMcp: vi.fn() }));
 vi.mock('../mcp-app-history', () => ({ registerMcpAppHistory: vi.fn() }));
 vi.mock('../model-transport/register', () => ({ registerModelTransport: vi.fn() }));

@@ -40,6 +40,9 @@ const sdk = vi.hoisted(() => ({
   ssrfPolicyFromHttpBaseUrlAllowedHostname: vi.fn(() => ({ allowedHostnames: ['example.test'] })),
 }));
 vi.mock('openclaw/plugin-sdk/plugin-runtime', () => ({}));
+vi.mock('../../../../plugins/extensions/runtime-services/execution/tool-search-result-policy', () => ({
+  registerToolSearchResultPolicy: vi.fn(),
+}));
 
 vi.mock('openclaw/plugin-sdk/codex-session-transcript-runtime', () => ({
   withCodexSessionTranscriptMirrorWriteLock: vi.fn(),
