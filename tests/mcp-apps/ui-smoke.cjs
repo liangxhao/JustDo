@@ -265,6 +265,28 @@ if (!process.versions.electron) {
         ),
       );
       if (readOnlyHistory) {
+        const pinnedLayout = await win.webContents.executeJavaScript(`(async () => {
+          const view = window.fixtureView;
+          const root = view.shadowRoot;
+          const frame = root.querySelector('iframe');
+          const lock = root.querySelector('header .read-only-icon');
+          const inlineNotice = Boolean(lock?.title && lock.getAttribute('aria-label') === lock.title && !lock.textContent.trim());
+          view.pinPresentation = () => {};
+          view.fillContainer = true;
+          await view.updateComplete;
+          const gap = root.querySelector('.mount').getBoundingClientRect().top - view.getBoundingClientRect().top;
+          const pinnedNotice = Boolean(root.querySelector('.notice'));
+          view.returnToMessage();
+          await view.updateComplete;
+          return {
+            inlineNotice, gap, pinnedNotice,
+            returnedNotice: Boolean(root.querySelector('header .read-only-icon')?.title),
+            sameFrame: frame === root.querySelector('iframe'),
+          };
+        })()`);
+        assert.deepEqual(pinnedLayout, {
+          inlineNotice: true, gap: 0, pinnedNotice: false, returnedNotice: true, sameFrame: true,
+        });
         const calls = await win.webContents.executeJavaScript('window.fixtureCalls');
         const scope = { viewId: 'mcp-app-fixture', sessionKey: 'agent:a:fixture', sessionId: 'incarnation', agentId: 'a' };
         assert.deepEqual(calls.slice(1), [

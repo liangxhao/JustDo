@@ -92,6 +92,7 @@ export function useMcpAppReferenceTabs(
       id: entry.id,
       label: manager.title(entry),
       reference: true,
+      readOnly: entry.view.showReadOnlyNotice,
       icon: (
         <McpAppTabIcon
           preview={entry.preview}

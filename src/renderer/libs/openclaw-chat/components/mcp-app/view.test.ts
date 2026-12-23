@@ -16,14 +16,39 @@ test('retains real read-only and confirmation notices in the compact header layo
   view.confirmation = { text: 'User confirmation is required', purpose: 'draft', respond };
   document.body.append(view);
   await view.updateComplete;
-  expect(view.shadowRoot!.querySelector('header .notice')?.textContent).toBe(
-    i18nService.t('mcpAppsReadOnly'),
-  );
+  const notice = view.shadowRoot!.querySelector('header .notice')!;
+  const lock = notice.querySelector('[role="img"]')!;
+  expect(notice.textContent).toBe('');
+  expect(lock.getAttribute('title')).toBe(i18nService.t('mcpAppsReadOnly'));
+  expect(lock.getAttribute('aria-label')).toBe(i18nService.t('mcpAppsReadOnly'));
   expect(view.shadowRoot!.querySelector('.confirmation')?.textContent).toContain(
     'User confirmation is required',
   );
   view.shadowRoot!.querySelector<HTMLButtonElement>('.confirmation button:last-child')!.click();
   expect(respond).toHaveBeenCalledWith(false);
+});
+
+test('pinned history leaves room for the App and restores its inline notice on return', async () => {
+  const view = new McpAppView();
+  view.inactive = true;
+  view.fillContainer = true;
+  document.body.append(view);
+  await view.updateComplete;
+  const root = view.shadowRoot!;
+  const mount = root.querySelector('.mount');
+  expect(root.querySelector('div.notice [role="img"]')?.getAttribute('title')).toBe(i18nService.t('mcpAppsReadOnly'));
+
+  view.pinPresentation = vi.fn();
+  view.requestUpdate();
+  await view.updateComplete;
+  expect(view.showReadOnlyNotice).toBe(true);
+  expect(root.querySelector('.notice')).toBeNull();
+  expect(root.querySelector('.mount')).toBe(mount);
+
+  view.returnToMessage();
+  await view.updateComplete;
+  expect(root.querySelector('header .notice [role="img"]')?.getAttribute('title')).toBe(i18nService.t('mcpAppsReadOnly'));
+  expect(root.querySelector('.mount')).toBe(mount);
 });
 
 function waitingFixture() {

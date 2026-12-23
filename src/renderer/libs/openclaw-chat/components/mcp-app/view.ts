@@ -117,13 +117,14 @@ const STYLE = `
   button{font:inherit;color:inherit;background:transparent;border:1px solid var(${TOKEN_CONTRACT.border},#ddd);border-radius:7px;padding:6px 10px;cursor:pointer;transition:background .15s}button:hover{background:var(${TOKEN_CONTRACT.surface},#f4f4f5)}button:focus-visible{outline:2px solid var(${TOKEN_CONTRACT.primary},#666);outline-offset:2px}button:disabled{opacity:.5;cursor:default}.icon-button{display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;color:var(${TOKEN_CONTRACT['text-secondary']},#666)}.primary{background:var(${TOKEN_CONTRACT.primary},#333);color:var(${TOKEN_CONTRACT['primary-foreground']},#fff);border-color:transparent}.primary:hover{background:var(${TOKEN_CONTRACT['primary-hover']},#555)}
   iframe{display:block;width:100%;border:0;min-height:160px}.status,.notice,.confirmation{padding:12px 14px;font-size:13px;overflow-wrap:anywhere}.status{display:flex;align-items:center;gap:10px}.status>span{flex:1}.notice{font-size:12px;color:var(${TOKEN_CONTRACT['text-secondary']},#666)}.confirmation{border-bottom:1px solid var(${TOKEN_CONTRACT.border},#ddd);background:var(${TOKEN_CONTRACT.surface},#fafafa)}.confirmation p{max-height:180px;overflow:auto;white-space:pre-wrap;margin:10px 0}.actions{display:flex;gap:8px}@media(prefers-reduced-motion:reduce){button{transition:none}}
   ${MCP_APP_LOADING_STYLE}
-  header[hidden]{display:none}header .notice{padding:0;flex-shrink:0;white-space:nowrap}
+  header[hidden]{display:none}header .notice{display:inline-flex;padding:0;flex-shrink:0}
+  .read-only-icon{display:inline-flex;vertical-align:middle}
   .branding{display:flex;align-items:center;gap:8px;flex:1;min-width:0}.app-icon{display:flex;flex-shrink:0;width:16px;height:16px}
   .host-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}.app-header-space{display:none}
   header[shared]{position:absolute;inset:0 0 auto;z-index:2;height:44px;min-height:44px;gap:4px;padding:6px 8px;border:0;pointer-events:none}
   header[shared] .app-header-space{display:block;flex:0 0 40%;height:100%}
   header[shared] .host-actions,header[shared] .branding,header[shared] .notice{pointer-events:auto;background:var(${TOKEN_CONTRACT.background},#fff)}
-  header[shared] .icon-button{width:26px;height:30px}header[shared] .notice{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+  header[shared] .icon-button{width:26px;height:30px}
   ${MCP_APP_ICON_STYLE}
   :host([expanded]){position:fixed;inset:36px 12px 130px;z-index:60;width:auto;max-width:none;margin:0;display:flex;flex-direction:column;background:var(${TOKEN_CONTRACT.background},#fff);box-shadow:0 16px 64px #0002}
   :host([expanded]) .mount{flex:1;min-height:0}:host([expanded]) iframe{height:100%!important}:host([fill-container]){height:100%;max-width:none;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}:host([fill-container]) .mount{flex:1;min-height:0}:host([fill-container]) iframe{height:100%!important}
@@ -1142,6 +1143,10 @@ export class McpAppView extends LitElement {
     );
   }
 
+  get showReadOnlyNotice(): boolean {
+    return this.inactive && !this.closed && !this.resources?.ownsReadOnlyNotice;
+  }
+
   /** Pin and navigation can occur before Lit's next update. Fence synchronously. */
   setPresentationRetention(retain: boolean): void {
     this.retainPresentation = retain;
@@ -1166,6 +1171,11 @@ export class McpAppView extends LitElement {
     const icons = identity
       ? resolveMcpAppIcons(this.context?.apps.iconCatalog, identity)
       : undefined;
+    // Pinned message views expose the notice in their tab; standalone views use this fallback.
+    const showStandaloneNotice = this.showReadOnlyNotice && this.fillContainer && !this.pinPresentation;
+    const readOnlyLabel = t('mcpAppsReadOnly');
+    const readOnlyIcon = html`<span class="read-only-icon" role="img" aria-label=${readOnlyLabel} title=${readOnlyLabel}
+      >${icon('M7 10V7a5 5 0 0 1 10 0v3 M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z M12 14v2')}</span>`;
     return html`
       <header
         ?shared=${this.sharedHeader}
@@ -1188,7 +1198,7 @@ export class McpAppView extends LitElement {
             >${this.contentTitle ?? this.preview?.title ?? t('mcpAppsTitle')}</span
           >
         </span>
-        ${this.inactive && !this.closed && !this.resources?.ownsReadOnlyNotice ? html`<span class="notice" title=${t('mcpAppsReadOnly')}>${t('mcpAppsReadOnly')}</span>` : nothing}
+        ${this.showReadOnlyNotice && !this.fillContainer ? html`<span class="notice">${readOnlyIcon}</span>` : nothing}
         <span class="app-header-space" aria-hidden="true"></span>
         <span class="host-actions">
           ${
@@ -1236,7 +1246,7 @@ export class McpAppView extends LitElement {
             </div>`
           : nothing
       }
-      ${this.inactive && !this.closed && this.fillContainer && !this.resources?.ownsReadOnlyNotice ? html`<div class="notice">${t('mcpAppsReadOnly')}</div>` : nothing}
+      ${showStandaloneNotice ? html`<div class="notice">${readOnlyIcon}</div>` : nothing}
       ${this.resources?.localExport?.connectionLost ? html`<div class="notice" role="status">${t('mcpAppsLocalExport')}</div>` : nothing}
       ${this.loading ? html`<div class="status" role="status">${renderMcpAppLoading(t('mcpAppsLoading'))}</div>` : nothing}
       ${

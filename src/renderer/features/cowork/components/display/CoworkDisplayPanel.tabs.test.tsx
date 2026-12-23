@@ -146,6 +146,24 @@ it('marks content from messages with a sidebar icon and explains how to return i
   expect(screen.getByRole('button', { name: `Move back to message: ${tab.label}` })).toBeTruthy();
 });
 
+it('shows the history status in the existing reference marker without adding tab text', () => {
+  const tab = { ...tabs(1)[0], reference: true, readOnly: true };
+  render(
+    <CoworkDisplayPanel activeTabId={tab.id} isOpen onClose={vi.fn()} tabs={[tab]}>
+      <div>Content</div>
+    </CoworkDisplayPanel>,
+  );
+  const tabButton = screen.getByRole('tab');
+  const status = i18nService.t('mcpAppsReadOnly');
+  const reference = i18nService.t('mcpAppsReferenceHint');
+  const marker = within(tabButton).getByLabelText(reference);
+  expect(tabButton.getAttribute('aria-description')).toBe(status);
+  expect(marker.title).toBe(`${status} · ${reference}`);
+  expect(marker.querySelectorAll('svg')).toHaveLength(1);
+  expect(marker.textContent).toBe('');
+  expect(screen.getByRole('button', { name: `Move back to message: ${tab.label}` })).toBeTruthy();
+});
+
 function tabWidths() {
   return screen.getAllByRole('tab').map(tab => parseFloat(tab.parentElement!.style.width));
 }

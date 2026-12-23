@@ -1,6 +1,6 @@
 import './CoworkDisplayPanel.css';
 
-import { ArrowTopRightOnSquareIcon, ChevronDownIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { ArrowTopRightOnSquareIcon, ChevronDownIcon, LockClosedIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { type McpAppDiscovery, McpAppEvent } from '@shared/plugins/mcpApps';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -41,6 +41,7 @@ export interface CoworkDisplayTab {
   label: string;
   icon: React.ReactNode;
   reference?: boolean;
+  readOnly?: boolean;
   contextMenuItems?: DisplayTabContextMenuItem[];
   onClose?: () => void | boolean | Promise<void | boolean>;
   onContextMenu?: (
@@ -638,6 +639,7 @@ const CoworkDisplayPanel: React.FC<CoworkDisplayPanelProps> = ({
                     type="button"
                     role="tab"
                     aria-selected={isActive}
+                    aria-description={tab.readOnly ? i18nService.t('mcpAppsReadOnly') : undefined}
                     tabIndex={isActive ? 0 : -1}
                     onClick={tab.onSelect}
                     onKeyDown={event => handleTabKeyDown(event, tabIndex)}
@@ -651,10 +653,14 @@ const CoworkDisplayPanel: React.FC<CoworkDisplayPanelProps> = ({
                     {tab.reference && (
                       <span
                         className="shrink-0 text-muted"
-                        title={i18nService.t('mcpAppsReferenceHint')}
+                        title={tab.readOnly
+                          ? `${i18nService.t('mcpAppsReadOnly')} · ${i18nService.t('mcpAppsReferenceHint')}`
+                          : i18nService.t('mcpAppsReferenceHint')}
                         aria-label={i18nService.t('mcpAppsReferenceHint')}
                       >
-                        <RightSidebarIcon className="h-3.5 w-3.5" />
+                        {tab.readOnly
+                          ? <LockClosedIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                          : <RightSidebarIcon className="h-3.5 w-3.5" />}
                       </span>
                     )}
                   </button>
