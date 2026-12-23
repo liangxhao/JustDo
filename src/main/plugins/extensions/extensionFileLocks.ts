@@ -22,6 +22,7 @@ export type ExtensionFileLockTarget = {
   device: bigint;
   inode: bigint;
   processes?: readonly WindowsLockingProcess[];
+  autoReleaseAttempted?: true;
 };
 
 /** Capture only an exact installed directory, before another mutation can replace it. */
@@ -44,6 +45,20 @@ export function isExtensionFileLockTargetCurrent(target: ExtensionFileLockTarget
   return current?.device === target.device && current.inode === target.inode;
 }
 
+const canTerminateLockOwner = (owner: WindowsLockingProcess, isProtectedProcess: (pid: number) => boolean) =>
+  Boolean(owner.path && owner.creationTime && !owner.serviceName && owner.pid !== process.pid &&
+    !isProtectedProcess(owner.pid));
+
+export async function releaseExtensionInstallBlockingProcesses(
+  target: ExtensionFileLockTarget,
+  isProtectedProcess: (pid: number) => boolean,
+): Promise<boolean> {
+  const owners = target.processes?.filter(owner => canTerminateLockOwner(owner, isProtectedProcess));
+  if (!owners?.length) return false;
+  const ended = await terminateWindowsBlockingProcesses(target.directory, owners, target, { ancestorRenameRefused: true });
+  return ended.size > 0;
+}
+
 type LockAction = {
   frame: NonNullable<IpcMainInvokeEvent['senderFrame']>;
   url: string;
@@ -61,9 +76,8 @@ export function createExtensionFileLockRecovery(deps: {
   isProtectedProcess: (pid: number) => boolean;
 }) {
   const pending = new Map<string, LockAction>();
-  const protectedProcess = (pid: number) => pid === process.pid || deps.isProtectedProcess(pid);
-  const canTerminate = (owner: WindowsLockingProcess): boolean =>
-    Boolean(owner.path && owner.creationTime && !owner.serviceName && !protectedProcess(owner.pid));
+  const terminating = new Set<number>();
+  const canTerminate = (owner: WindowsLockingProcess) => canTerminateLockOwner(owner, deps.isProtectedProcess);
 
   const recoverLocks = async (
     event: IpcMainInvokeEvent,
@@ -83,7 +97,7 @@ export function createExtensionFileLockRecovery(deps: {
     if (!processes.length) return;
 
     let terminated: ReadonlySet<number> | undefined;
-    const candidates = autoRelease ? processes.filter(canTerminate) : [];
+    const candidates = autoRelease && !target.autoReleaseAttempted ? processes.filter(canTerminate) : [];
     if (candidates.length) {
       try {
         terminated = await terminateWindowsBlockingProcesses(target.directory, candidates, target);
@@ -117,24 +131,35 @@ export function createExtensionFileLockRecovery(deps: {
     event: IpcMainInvokeEvent,
     token: unknown,
   ): Promise<ExtensionLockProcessTerminationResult> => {
-    if (typeof token !== 'string') return { success: false, error: t('extensionLockProcessUnavailable') };
+    const unavailable = () => ({ success: false, error: t('extensionLockProcessUnavailable') });
+    if (typeof token !== 'string') return unavailable();
     const action = pending.get(token);
     const frame = event.senderFrame;
-    if (!action || frame !== action.frame || frame.url !== action.url || !deps.isApplicationFrame(event)) {
-      return { success: false, error: t('extensionLockProcessUnavailable') };
-    }
-    pending.delete(token);
-    if (protectedProcess(action.process.pid) || !isExtensionFileLockTargetCurrent(action.target)) {
-      return { success: false, error: t('extensionLockProcessUnavailable') };
-    }
+    if (!action || frame !== action.frame || frame.detached || frame.url !== action.url ||
+        !deps.isApplicationFrame(event)) return unavailable();
+    const { process: owner, target } = action;
+    const isCurrent = () => pending.get(token) === action && event.senderFrame === frame && !frame.detached &&
+      frame.url === action.url && deps.isApplicationFrame(event) && canTerminate(owner) &&
+      isExtensionFileLockTargetCurrent(target);
+    const expire = () => {
+      pending.delete(token);
+      return unavailable();
+    };
+    if (!isCurrent()) return expire();
+    const retryable = { success: false, error: t('extensionLockProcessEndFailed'), retryable: true } as const;
+    if (terminating.has(owner.pid)) return retryable;
+    terminating.add(owner.pid);
     try {
-      if (await terminateWindowsLockingProcess(action.target.directory, action.process, action.target)) {
+      if (await terminateWindowsLockingProcess(target.directory, owner, target)) {
+        pending.delete(token);
         return { success: true };
       }
     } catch {
       // The helper can lose access or time out as an external process exits.
+    } finally {
+      terminating.delete(owner.pid);
     }
-    return { success: false, error: t('extensionLockProcessEndFailed') };
+    return isCurrent() ? retryable : expire();
   };
 
   // Optional diagnostics never replace the original package operation result.

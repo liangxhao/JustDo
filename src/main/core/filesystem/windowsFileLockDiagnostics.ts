@@ -381,7 +381,7 @@ public static class JustDoHandleScanner {
     }
   }
 
-  private static bool ConfirmsUniqueDeleteBlocker(string observed, FileInformation identity, int pid) {
+  private static bool ConfirmsDeleteBlocker(string observed, FileInformation identity, int pid, bool holdsDescendant) {
     if (observed.Length < 3 || observed[1] != ':') return false;
     string absolute = @"\\?\" + observed;
     IntPtr metadata = CreateFile(absolute, 0, ShareReadWriteDelete, IntPtr.Zero, OpenExisting,
@@ -391,7 +391,9 @@ public static class JustDoHandleScanner {
       FileInformation current;
       if (!GetFileInformationByHandle(metadata, out current) || !IsSameFile(identity, current) ||
           !String.Equals(ReadFilePath(metadata), observed, StringComparison.Ordinal) ||
-          !IsLocalNtfs(metadata, absolute) || !HasSoleOwner(metadata, pid)) return false;
+          !IsLocalNtfs(metadata, absolute)) return false;
+      if (holdsDescendant) return true;
+      if (!HasSoleOwner(metadata, pid)) return false;
       // Reopen files by handle. Windows requires a pathname open for directory sharing checks.
       bool directory = (current.Attributes & FileAttributeDirectory) != 0;
       IntPtr delete = directory
@@ -516,7 +518,8 @@ public static class JustDoHandleScanner {
   }
 
   public static string Terminate(string targetPath, string directory, uint device, ulong inode,
-    string observedPath, int pid, string creationTime, int applicationPid, bool automatic) {
+    string observedPath, int pid, string creationTime, int applicationPid, bool automatic,
+    bool ancestorRenameRefused) {
     if (pid <= 4 || pid == applicationPid || pid == Process.GetCurrentProcess().Id) return null;
     string target = NormalizePath(Path.GetFullPath(targetPath));
     string observed = NormalizePath(Path.GetFullPath(observedPath));
@@ -531,7 +534,6 @@ public static class JustDoHandleScanner {
       IntPtr buffer = ReadHandleTable();
       if (buffer == IntPtr.Zero) return null;
       try {
-        var testedPaths = automatic ? new HashSet<string>(StringComparer.Ordinal) : null;
         long handleCount = Marshal.ReadIntPtr(buffer).ToInt64();
         int entrySize = Marshal.SizeOf(typeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
         long offset = IntPtr.Size * 2L;
@@ -541,11 +543,13 @@ public static class JustDoHandleScanner {
           if (entry.UniqueProcessId.ToInt64() != pid) continue;
           FileInformation identity;
           string heldPath = ReadHandlePath(process, entry.HandleValue, automatic, out identity);
-          if (heldPath == null) continue;
+          if (heldPath == null || !IsWithinTarget(heldPath, target, false, StringComparison.Ordinal)) continue;
           if (automatic) {
-            if (!IsWithinTarget(heldPath, target, false, StringComparison.Ordinal) || !testedPaths.Add(heldPath) ||
-                !ConfirmsUniqueDeleteBlocker(heldPath, identity, pid)) continue;
-          } else if (!String.Equals(heldPath, observed, StringComparison.Ordinal)) continue;
+            // The scan reports one handle per PID. A different descendant held by the
+            // same process can block the rename even when its reported root allows it.
+            bool holdsDescendant = ancestorRenameRefused && !String.Equals(heldPath, target, StringComparison.Ordinal);
+            if (!ConfirmsDeleteBlocker(heldPath, identity, pid, holdsDescendant)) continue;
+          }
           return WaitForSingleObject(process, 0) == WaitTimeout &&
             HasExpectedDirectoryIdentity(directory, target, device, inode) && TerminateProcess(process, 1) &&
             WaitForSingleObject(process, 5000) == WaitSignaled ? heldPath : null;
@@ -568,7 +572,8 @@ if ($env:FILE_LOCK_OPERATION -eq 'terminate-blockers') {
   $owners = ConvertFrom-Json $env:FILE_LOCK_PROCESS_OWNERS
   foreach ($owner in $owners) {
     $blocked = [JustDoHandleScanner]::Terminate($env:JUSTDO_LOCK_TARGET, $env:FILE_LOCK_DIRECTORY, $device, $inode,
-      $owner.path, $owner.pid, $owner.creationTime, [int]$env:FILE_LOCK_PRIORITY_PID, $true)
+      $owner.path, $owner.pid, $owner.creationTime, [int]$env:FILE_LOCK_PRIORITY_PID, $true,
+      ($env:FILE_LOCK_ANCESTOR_RENAME_REFUSED -eq '1'))
     if ($blocked) {
       [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ pid = $owner.pid; path = $blocked } -Compress))
       [Console]::Out.Flush()
@@ -582,7 +587,7 @@ if ($env:FILE_LOCK_OPERATION -eq 'terminate') {
   $terminated = [JustDoHandleScanner]::Terminate($env:JUSTDO_LOCK_TARGET, $env:FILE_LOCK_DIRECTORY,
     [uint32]::Parse($env:FILE_LOCK_DIRECTORY_DEVICE, $culture),
     [uint64]::Parse($env:FILE_LOCK_DIRECTORY_INODE, $culture), $env:FILE_LOCK_OBSERVED_PATH,
-    [int]$env:FILE_LOCK_OWNER_PID, $env:FILE_LOCK_CREATION_TIME, [int]$env:FILE_LOCK_PRIORITY_PID, $false)
+    [int]$env:FILE_LOCK_OWNER_PID, $env:FILE_LOCK_CREATION_TIME, [int]$env:FILE_LOCK_PRIORITY_PID, $false, $false)
   if ($terminated) { [Console]::Out.WriteLine('{"terminated":true}') }
   return
 }
@@ -822,11 +827,12 @@ export const terminateWindowsLockingProcess = async (
   return !result.error && result.stdout.trim() === '{"terminated":true}';
 };
 
-/** End only current-logon process instances proven to be sole delete blockers. */
+/** End current-logon delete blockers, or confirmed descendant holders after a refused ancestor rename. */
 export const terminateWindowsBlockingProcesses = async (
   targetPath: string,
   owners: readonly WindowsLockingProcess[],
   expectedDirectory: DirectoryIdentity,
+  options?: { ancestorRenameRefused: true },
 ): Promise<Set<number>> => {
   const ended = new Set<number>();
   if (!owners.length) return ended;
@@ -843,6 +849,7 @@ export const terminateWindowsBlockingProcesses = async (
     ...target,
     FILE_LOCK_OPERATION: 'terminate-blockers',
     FILE_LOCK_PROCESS_OWNERS: JSON.stringify([...selected.values()]),
+    FILE_LOCK_ANCESTOR_RENAME_REFUSED: options?.ancestorRenameRefused ? '1' : '0',
   });
   // A timeout on a later candidate does not erase a completed exit receipt.
   for (const line of result.stdout.split(/\r?\n/u)) {

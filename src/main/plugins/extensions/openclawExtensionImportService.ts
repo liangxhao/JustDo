@@ -136,6 +136,27 @@ const reportsInstallPathFailure = (message: string, installPath: string): boolea
     return false;
   });
 
+const isUnpublishedBackupRefusal = (error: unknown, installPath: string): boolean => {
+  if (!(error instanceof Error) || !isRecord(error) || !isRecord(error.details) ||
+      error.gatewayCode !== 'UNAVAILABLE' || error.details.pluginInstallRejected !== true ||
+      hasNativePluginMutationOutcome(error)) return false;
+  // Match the native failure before backup publication. Any appended rollback
+  // diagnostic or other installation failure keeps the original outcome.
+  const match = /^failed to copy plugin: Error: Windows package plugin backup rename failed after [1-9]\d* attempts: (.+) -> (.+): (?:EPERM|EBUSY|EACCES): [^\r\n]+\. Close processes holding this installation and check its permissions before retrying\.(?:\. Files may be held by another process; stop the Gateway and retry this update\.)?$/u.exec(error.message);
+  if (!match) return false;
+  const [, from, to] = match;
+  if (!path.isAbsolute(from) || !path.isAbsolute(to)) return false;
+  // Native reports the physical path, including when the state root is a junction.
+  const installed = path.relative(installPath, from) === '' ? installPath : tryRealpath(installPath);
+  return installed !== undefined && path.relative(installed, from) === '' &&
+    path.relative(path.join(path.dirname(installed), '.openclaw-install-backups'), path.dirname(to)) === '';
+};
+
+function tryRealpath(directory: string): string | undefined {
+  try { return fs.realpathSync.native(directory); }
+  catch { return undefined; }
+}
+
 // The CLI can print "Installed plugin" before runtime application finishes.
 // Only its final lifecycle receipt is safe to treat as command completion.
 const createInstallSuccessPattern = (
@@ -221,6 +242,7 @@ type OpenClawExtensionImportServiceDeps = {
     message?: string;
   }>;
   directoryOperations?: ManagedDirectoryOperationCoordinator;
+  releaseInstallFileLocks?: ReleaseExtensionFileLocks;
   runCommand?: (
     executable: string,
     args: string[],
@@ -1097,11 +1119,12 @@ export class OpenClawExtensionImportService {
 
   private async runDirectoryCommand(
     targetPath: string,
-    command: () => Promise<CommandResult>,
+    command: (resumeTarget?: ExtensionFileLockTarget) => Promise<CommandResult>,
     options: {
       preflightLockCheck?: boolean;
       canOfferFileLock?: () => boolean;
       recoverUninstall?: { release: ReleaseExtensionFileLocks; ownsOperation: () => boolean };
+      recoverInstall?: { original: ExtensionFileLockTarget; release: ReleaseExtensionFileLocks; ownsOperation: () => boolean };
     } = {},
   ): Promise<{
     result: CommandResult;
@@ -1112,12 +1135,14 @@ export class OpenClawExtensionImportService {
     let commandInvoked = false;
     let nativeCommandError: string | undefined;
     let fileLockTarget: ExtensionFileLockTarget | undefined;
+    let unpublishedBackupRefusal = false;
     const rejectDirectoryCommand = (message: string) => {
       const failure = managedDirectoryFailureFromMessage(message, targetPath);
       if (failure.reason === 'locked' && !lastResult?.timedOut &&
-          (options.preflightLockCheck !== false || reportsInstallPathFailure(message, targetPath))) {
-        // Pin the rejected directory before the diagnostic or other lifecycle work awaits.
-        fileLockTarget = captureExtensionFileLockTarget(targetPath);
+          (options.preflightLockCheck !== false || unpublishedBackupRefusal || reportsInstallPathFailure(message, targetPath))) {
+        // Keep the update bound to the directory from before dispatch. Diagnostics
+        // on a replacement directory cannot authorize automatic or manual release.
+        fileLockTarget = options.recoverInstall?.original ?? captureExtensionFileLockTarget(targetPath);
       }
       return managedDirectoryFailure(failure);
     };
@@ -1130,15 +1155,18 @@ export class OpenClawExtensionImportService {
       preflightLockCheck: options.preflightLockCheck ?? true,
       includeProcessIdentity: true,
       operation: async () => {
-        if (resumeTarget && (!options.recoverUninstall?.ownsOperation() ||
+        if (resumeTarget && options.recoverUninstall && (!options.recoverUninstall.ownsOperation() ||
             !isExtensionFileLockTargetCurrent(resumeTarget))) {
           return managedDirectoryFailure({
             reason: 'filesystem', message: t('extensionPackageOwnershipUnconfirmed'), targetPath,
           });
         }
         commandInvoked = true;
+        nativeCommandError = undefined;
+        fileLockTarget = undefined;
+        lastResult = null;
         try {
-          lastResult = await command();
+          lastResult = await command(resumeTarget);
         } catch (error) {
           const rawMessage = error instanceof Error ? error.message : String(error);
           const message = sanitizeCommandOutput(rawMessage);
@@ -1147,6 +1175,7 @@ export class OpenClawExtensionImportService {
           if (options.preflightLockCheck !== false || !isRecord(error) ||
               typeof error.gatewayCode !== 'string' || !isDirectoryLockError({ message, cause: error }) ||
               !/\b(?:EACCES|EPERM|EBUSY|rename|rmdir|unlink)\b/i.test(message)) throw error;
+          unpublishedBackupRefusal = isUnpublishedBackupRefusal(error, targetPath);
           nativeCommandError = sanitizeInstallationFailureReason(rawMessage, [], { preserveLocalPaths: true }) ??
             t('extensionFollowupFailureReasonUnavailable');
           lastResult = { exitCode: 1, stdout: '', stderr: nativeCommandError };
@@ -1167,14 +1196,20 @@ export class OpenClawExtensionImportService {
 
     let operation = await execute();
     let lockTarget = 'failure' in operation ? readLockTarget(operation.failure) : undefined;
-    const recovery = options.recoverUninstall;
-    // Only the original CLI uninstall preflight can defer a command that has not been invoked.
-    if (recovery && !commandInvoked && lockTarget &&
-        await releaseCurrentExtensionLocks(lockTarget, recovery.release, recovery.ownsOperation)) {
-      const originalTarget = lockTarget;
-      operation = await execute(originalTarget);
-      lockTarget = 'failure' in operation ? readLockTarget(operation.failure, originalTarget) : undefined;
+    const installRecovery = options.recoverInstall;
+    const recovery = commandInvoked
+      ? (unpublishedBackupRefusal ? installRecovery : undefined)
+      : options.recoverUninstall;
+    // An update can be attempted again only after the old tree's backup was explicitly refused.
+    if (recovery && lockTarget) {
+      if (await releaseCurrentExtensionLocks(lockTarget, recovery.release, recovery.ownsOperation)) {
+        const originalTarget = lockTarget;
+        operation = await execute(originalTarget);
+        lockTarget = 'failure' in operation ? readLockTarget(operation.failure, originalTarget) : undefined;
+      }
+      if (lockTarget && recovery === installRecovery) lockTarget = { ...lockTarget, autoReleaseAttempted: true };
     }
+    if (lockTarget && installRecovery && !isExtensionFileLockTargetCurrent(lockTarget)) lockTarget = undefined;
     if (!('failure' in operation)) {
       return { result: operation.value };
     }
@@ -2944,7 +2979,10 @@ export class OpenClawExtensionImportService {
             }
           }
           installationAttempted = true;
-          const command = await this.runDirectoryCommand(targetPath, async () => {
+          const releaseInstallFileLocks = this.deps.releaseInstallFileLocks;
+          const original = releaseInstallFileLocks && onlineReplacement && installedPath === targetPath
+            ? captureExtensionFileLockTarget(targetPath) : undefined;
+          const command = await this.runDirectoryCommand(targetPath, async resumeTarget => {
             installSourceInFlight = true;
             if (requestGateway) {
               try {
@@ -2965,7 +3003,14 @@ export class OpenClawExtensionImportService {
                     mode: 'update',
                     ...(preserveActivation || appCompanion ? { enable: false } : {}),
                   },
-                  { timeoutMs: GATEWAY_PACKAGE_MUTATION_TIMEOUT_MS },
+                  {
+                    timeoutMs: GATEWAY_PACKAGE_MUTATION_TIMEOUT_MS,
+                    ...(resumeTarget ? { assertBeforeSend: () => {
+                      if (!isExtensionFileLockTargetCurrent(resumeTarget)) {
+                        throw Object.assign(new Error(t('extensionPackageOwnershipUnconfirmed')), { requestSent: false });
+                      }
+                    } } : {}),
+                  },
                   {
                     onAdmissionWait: () => reportOperationProgress(PluginOperationStage.QUEUED),
                     onAdmissionResume: () => reportOperationProgress(PluginOperationStage.INSTALLING),
@@ -3082,6 +3127,13 @@ export class OpenClawExtensionImportService {
             preflightLockCheck: false,
             canOfferFileLock: () => !!requestGateway && !installationCommitted &&
               !installSourceInFlight && installedPath === targetPath,
+            ...(original && hotGateway && releaseInstallFileLocks ? {
+              recoverInstall: {
+                original,
+                ownsOperation: hotGateway.isCurrent,
+                release: releaseInstallFileLocks,
+              },
+            } : {}),
           });
           const result = command.result;
           if (result.exitCode !== 0) {

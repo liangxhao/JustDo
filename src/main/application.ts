@@ -356,7 +356,10 @@ import { AppPluginManager, discoverAppCandidates } from './plugins/app/manager';
 import { ensureAppPluginRuntimeReady } from './plugins/app/runtimeReadiness';
 import { appPluginStoragePaths } from './plugins/app/storage';
 import { ownedNativeMcpDataServerNames } from './plugins/data/nativeMcpData';
-import { createExtensionFileLockRecovery } from './plugins/extensions/extensionFileLocks';
+import {
+  createExtensionFileLockRecovery,
+  releaseExtensionInstallBlockingProcesses,
+} from './plugins/extensions/extensionFileLocks';
 import { discoverPackageStdioMcpServers } from './plugins/mcp/extensionMcpDiscovery';
 import { managedMcpFileProvider, resolveManagedMcpFile } from './plugins/mcp/managedMcpFile';
 import { WorkspaceAppSessions } from './plugins/mcp/workspaceAppSession';
@@ -860,6 +863,10 @@ const getApplicationManagedPluginIds = (): string[] => {
   ];
 };
 
+const isProtectedExtensionLockProcess = (pid: number): boolean =>
+  getOpenClawEngineManager().getGatewayProcessId() === pid ||
+  app.getAppMetrics().some(metric => metric.pid === pid);
+
 const getOpenClawExtensionImportService = (): OpenClawExtensionImportService => {
   openClawExtensionImportService ??= new OpenClawExtensionImportService({
     getOpenClawEngineManager,
@@ -883,6 +890,7 @@ const getOpenClawExtensionImportService = (): OpenClawExtensionImportService => 
       getOpenClawConfigSyncService().restartGatewayAfterExclusiveMutation(reason, options),
     getNativeSkillIds: id => getAppPlugins().registry.nativePolicy(id).skills ?? [],
     directoryOperations: getOpenClawDirectoryOperations(),
+    releaseInstallFileLocks: target => releaseExtensionInstallBlockingProcesses(target, isProtectedExtensionLockProcess),
     outboundHeaderPolicy: {
       inspectExtension: extensionRoot =>
         getOutboundHeaderPolicyService().inspectExtension(extensionRoot),
@@ -2103,9 +2111,7 @@ if (agentBridgeArgv) {
     isApplicationFrame: event =>
       !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents &&
       event.senderFrame === event.sender.mainFrame,
-    isProtectedProcess: pid =>
-      getOpenClawEngineManager().getGatewayProcessId() === pid ||
-      app.getAppMetrics().some(metric => metric.pid === pid),
+    isProtectedProcess: isProtectedExtensionLockProcess,
   });
   registerMarketplaceHandlers(pluginManager, fileLockRecovery);
   registerExtensionHandlers({

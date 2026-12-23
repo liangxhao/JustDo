@@ -93,6 +93,45 @@ describe.skipIf(process.platform !== 'win32')('extension file lock actions', () 
     expect(terminateWindowsLockingProcess).not.toHaveBeenCalled();
   });
 
+  it('keeps a failed action retryable for the same process without ending it concurrently', async () => {
+    const { recovery, event } = setup();
+    const owner = { ...verified, path: path.join(directory, 'skill.py') };
+    const target = { ...captureExtensionFileLockTarget(directory)!, processes: [owner] };
+    const token = (await recovery.offer(event, target, false))?.processes[0]?.token;
+    const first = Promise.withResolvers<boolean>();
+    vi.mocked(terminateWindowsLockingProcess).mockReturnValueOnce(first.promise).mockResolvedValueOnce(true);
+
+    const ending = recovery.terminate(event, token);
+    expect(await recovery.terminate(event, token)).toMatchObject({ success: false, retryable: true });
+    expect(terminateWindowsLockingProcess).toHaveBeenCalledTimes(1);
+    first.resolve(false);
+    expect(await ending).toMatchObject({ success: false, retryable: true });
+
+    expect(await recovery.terminate(event, token)).toEqual({ success: true });
+    expect(await recovery.terminate(event, token)).not.toHaveProperty('retryable');
+    expect(terminateWindowsLockingProcess).toHaveBeenCalledTimes(2);
+    expect(terminateWindowsLockingProcess).toHaveBeenLastCalledWith(directory, owner, target);
+    expect(findWindowsLockingProcesses).not.toHaveBeenCalled();
+  });
+
+  it('expires a failed action if the install directory changed while ending the process', async () => {
+    const { recovery, event } = setup();
+    const owner = { ...verified, path: path.join(directory, 'skill.py') };
+    const target = { ...captureExtensionFileLockTarget(directory)!, processes: [owner] };
+    const token = (await recovery.offer(event, target, false))?.processes[0]?.token;
+    const first = Promise.withResolvers<boolean>();
+    vi.mocked(terminateWindowsLockingProcess).mockReturnValueOnce(first.promise);
+    const ending = recovery.terminate(event, token);
+
+    fs.renameSync(directory, path.join(root, 'previous'));
+    fs.mkdirSync(directory);
+    first.resolve(false);
+
+    expect(await ending).not.toHaveProperty('retryable');
+    expect(await recovery.terminate(event, token)).toMatchObject({ success: false });
+    expect(terminateWindowsLockingProcess).toHaveBeenCalledTimes(1);
+  });
+
   it('runs automatic cleanup for eligible holders and only shows unresolved processes', async () => {
     const { recovery, event } = setup();
     const python = { ...verified, path: path.join(directory, 'skill.py') };
@@ -122,6 +161,17 @@ describe.skipIf(process.platform !== 'win32')('extension file lock actions', () 
     vi.mocked(terminateWindowsBlockingProcesses).mockResolvedValue(new Set([owner.pid]));
 
     expect(await recovery.recover(event, target)).toEqual({ released: true });
+  });
+
+  it('offers manual termination without another automatic attempt after update recovery', async () => {
+    const { recovery, event } = setup();
+    const owner = { ...verified, path: path.join(directory, 'skills') };
+    const target = { ...captureExtensionFileLockTarget(directory)!, processes: [owner], autoReleaseAttempted: true } as const;
+
+    expect((await recovery.offer(event, target))?.processes).toEqual([
+      { name: owner.name, pid: owner.pid, path: owner.path, token: expect.any(String) },
+    ]);
+    expect(terminateWindowsBlockingProcesses).not.toHaveBeenCalled();
   });
 
   it('keeps the manual action available if automatic recovery cannot be confirmed', async () => {

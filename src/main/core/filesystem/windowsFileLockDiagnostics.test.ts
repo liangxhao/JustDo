@@ -252,7 +252,7 @@ test('rejects PID-only, current process, service, and paths outside the target w
   expect(execFile).not.toHaveBeenCalled();
 });
 
-test('runs one blocking-process helper and retains only matching confirmed exits', async () => {
+test.each([false, true])('runs one blocking-process helper with ancestor rename refusal %s', async ancestorRenameRefused => {
   const target = 'C:\\extensions\\demo';
   const creationTime = '134416223400000001';
   const selected = { name: 'cmd', pid: 4321, path: `${target}\\script.cmd`, creationTime };
@@ -270,10 +270,12 @@ test('runs one blocking-process helper and retains only matching confirmed exits
     name: 'no identity', pid: 4323,
   }, {
     ...selected, name: 'service', pid: 4324, serviceName: 'scanner',
-  }], { device: 1n, inode: 2n })).resolves.toEqual(new Set([selected.pid]));
+  }], { device: 1n, inode: 2n }, ancestorRenameRefused ? { ancestorRenameRefused: true } : undefined))
+    .resolves.toEqual(new Set([selected.pid]));
   expect(execFile).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
     env: expect.objectContaining({
       FILE_LOCK_OPERATION: 'terminate-blockers',
+      FILE_LOCK_ANCESTOR_RENAME_REFUSED: ancestorRenameRefused ? '1' : '0',
       FILE_LOCK_PROCESS_OWNERS: JSON.stringify([
         { pid: selected.pid, path: selected.path, creationTime },
         { pid: possible.pid, path: possible.path, creationTime },

@@ -488,6 +488,7 @@ test('allows ending only a selected lock holder and preserves the original packa
   useActualTranslations('zh');
   const { bridge, owner } = setup();
   const terminateLockingProcess = vi.fn()
+    .mockResolvedValueOnce({ success: false, retryable: true, error: 'Try ending this process again' })
     .mockResolvedValueOnce({ success: false, error: 'Selection has expired' })
     .mockResolvedValueOnce({ success: true });
   const deleteExtension = vi.fn();
@@ -520,13 +521,15 @@ test('allows ending only a selected lock holder and preserves the original packa
   expect(terminateLockingProcess).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: /node.exe.*93/ }));
+  expect(await screen.findByText('Try ending this process again')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /node.exe.*93/ }));
   expect(await screen.findByText('Selection has expired')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /node.exe.*93/ })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /python.exe.*41/ }));
   expect(await screen.findByText(i18nService.t('extensionFileLockProcessEnded'))).toBeTruthy();
   expect(screen.getByText(i18nService.t('extensionFileLockRetry'))).toBeTruthy();
   expect(screen.queryByRole('button', { name: /python.exe.*41/ })).toBeNull();
-  expect(terminateLockingProcess.mock.calls).toEqual([['two'], ['one']]);
+  expect(terminateLockingProcess.mock.calls).toEqual([['two'], ['two'], ['one']]);
   expect(deleteExtension).not.toHaveBeenCalled();
   expect(importPath).not.toHaveBeenCalled();
   expect(owner.failureSnapshot()[0]).toBe(receipt);

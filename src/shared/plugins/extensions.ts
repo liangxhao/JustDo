@@ -30,7 +30,7 @@ export type ExtensionFileLockOffer = {
   }[];
 };
 
-export type ExtensionLockProcessTerminationResult = { success: boolean; error?: string };
+export type ExtensionLockProcessTerminationResult = { success: boolean; error?: string; retryable?: true };
 
 export type ExtensionChangedEvent = {
   extensionId: string;

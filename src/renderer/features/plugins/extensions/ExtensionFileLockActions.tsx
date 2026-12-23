@@ -17,11 +17,12 @@ export default function ExtensionFileLockActions({ offer }: { offer: ExtensionFi
     submitting.current = true;
     setPendingToken(token);
     setError(null);
-    let ended = false;
     try {
       const result = await window.electron.extensions.terminateLockingProcess(token);
-      ended = result.success;
-      if (!ended) {
+      if (result.success || !result.retryable) {
+        setAttempts(current => new Map(current).set(token, result.success));
+      }
+      if (!result.success) {
         setError(
           result.error
             ? pluginOperationErrorMessage(result.error)
@@ -31,7 +32,6 @@ export default function ExtensionFileLockActions({ offer }: { offer: ExtensionFi
     } catch {
       setError(i18nService.t('extensionFileLockProcessEndFailed'));
     } finally {
-      setAttempts(current => new Map(current).set(token, ended));
       submitting.current = false;
       setPendingToken(null);
     }

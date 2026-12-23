@@ -10,6 +10,7 @@ import { t } from '../../core/i18n';
 import type { OpenClawConfigMutationContext } from '../../openclaw/config/openclawConfigSyncService';
 import type { OpenClawEngineManager } from '../../openclaw/runtime/openclawEngineManager';
 import { publishNativeMcpDataReceipt, suspendNativeMcpDataServers } from '../data/nativeMcpData';
+import type { ExtensionFileLockTarget } from './extensionFileLocks';
 import {
   type ApplyExtensionPackageMutation,
   ExtensionPackageLifecycleMode,
@@ -349,6 +350,7 @@ function routedFixture(options: {
   nativeSkillIds?: string[];
   selectedEntry?: boolean;
   directoryOperations?: ManagedDirectoryOperationCoordinator;
+  releaseInstallFileLocks?: (target: ExtensionFileLockTarget) => Promise<boolean>;
   managedMcp?: Pick<OpenClawConfigMutationContext, 'suspendNativeMcpData' | 'restoreNativeMcpData'>;
 } = {}) {
   const source = path.join(fixtureRoot, 'managed-source');
@@ -461,6 +463,7 @@ function routedFixture(options: {
     runCommand,
     restartGatewayAfterMutation,
     ...(options.directoryOperations ? { directoryOperations: options.directoryOperations } : {}),
+    releaseInstallFileLocks: options.releaseInstallFileLocks,
     runConfigMutationExclusive: async operation => {
       expect(configMutation).toBe(false);
       configMutation = true;
@@ -695,6 +698,83 @@ test('diagnoses an explicit native update rejection after dispatch and keeps its
   expect(f.connectedRequest).toHaveBeenCalledOnce();
   expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.requestGateway).not.toHaveBeenCalled();
+  expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
+});
+
+test.skipIf(process.platform !== 'win32').each([
+  'released', 'junction', 'rollback incomplete', 'directory changed', 'changed before refusal',
+  'release failed', 'still locked', 'changed during admission',
+] as const)('handles a locked old package backup within the update (%s)', async outcome => {
+  const owner = { name: 'node', pid: 12996, creationTime: '134385000000000001' };
+  const releaseInstallFileLocks = vi.fn(async (_target: ExtensionFileLockTarget) => {
+    expect(f.inConfigMutation()).toBe(true);
+    return outcome !== 'release failed';
+  });
+  const findLockingProcesses = vi.fn(async () => {
+    if (outcome === 'directory changed') {
+      fs.renameSync(f.installed, `${f.installed}-original`);
+      fs.mkdirSync(f.installed);
+    }
+    return { available: true, processes: [{ ...owner, path: path.join(f.installed, 'skills') }] };
+  });
+  const f = routedFixture({
+    directoryOperations: new ManagedDirectoryOperationCoordinator({ findLockingProcesses }),
+    releaseInstallFileLocks,
+  });
+  fs.mkdirSync(f.installed, { recursive: true });
+  writeNativePackage(f.installed);
+  if (outcome === 'junction') {
+    const logicalState = path.dirname(path.dirname(f.installed));
+    const physicalState = path.join(fixtureRoot, "physical 'state'");
+    fs.renameSync(logicalState, physicalState);
+    fs.symlinkSync(physicalState, logicalState, 'junction');
+  }
+  const nativePath = fs.realpathSync.native(f.installed);
+  const backup = path.join(path.dirname(nativePath), '.openclaw-install-backups', 'package-plugin-fixture');
+  const message = `failed to copy plugin: Error: Windows package plugin backup rename failed after 16 attempts: ${nativePath} -> ${backup}: EPERM: operation not permitted, rename '${nativePath}' -> '${backup}'. Close processes holding this installation and check its permissions before retrying.. Files may be held by another process; stop the Gateway and retry this update.`;
+  const rejection = Object.assign(new Error(message + (outcome === 'rollback incomplete'
+    ? `; backup recovery path: ${backup}` : '')), {
+    gatewayCode: 'UNAVAILABLE', details: { pluginInstallRejected: true },
+  });
+  f.connectedRequest.mockImplementationOnce(async () => {
+    if (outcome === 'changed before refusal') {
+      fs.renameSync(f.installed, `${f.installed}-original`);
+      fs.mkdirSync(f.installed);
+    }
+    throw rejection;
+  });
+  if (outcome === 'still locked') f.connectedRequest.mockRejectedValueOnce(rejection);
+  if (outcome === 'changed during admission') f.connectedRequest.mockImplementationOnce(async () => {
+    fs.renameSync(f.installed, `${f.installed}-original`);
+    fs.mkdirSync(f.installed);
+    throw Object.assign(new Error('Another plugin or config operation is already running; retry when it completes.'), {
+      gatewayCode: 'UNAVAILABLE', retryable: true, retryAfterMs: 1,
+    });
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  const result = await f.service.importPath(f.source, undefined, {
+    preserveActivation: true,
+    applyPackageMutation: f.applyPackageMutation,
+  });
+
+  const success = outcome === 'released' || outcome === 'junction';
+  const retried = success || outcome === 'still locked' || outcome === 'changed during admission';
+  expect(result.success).toBe(success);
+  expect(f.connectedRequest).toHaveBeenCalledTimes(retried ? 2 : 1);
+  if (retried) expect(f.connectedRequest.mock.calls[0]).toEqual(f.connectedRequest.mock.calls[1]);
+  const canRelease = outcome !== 'rollback incomplete' && outcome !== 'directory changed' && outcome !== 'changed before refusal';
+  expect(releaseInstallFileLocks).toHaveBeenCalledTimes(canRelease ? 1 : 0);
+  if (canRelease) expect(releaseInstallFileLocks.mock.calls[0][0]).toMatchObject({
+    directory: f.installed, processes: [expect.objectContaining(owner)],
+  });
+  if (outcome === 'still locked') expect(result.fileLockTarget).toBeDefined();
+  if (outcome === 'directory changed' || outcome === 'changed before refusal') expect(result.fileLockTarget).toBeUndefined();
+  if (outcome === 'changed during admission') {
+    expect(result.error).toBe(t('extensionPackageOwnershipUnconfirmed'));
+    expect(result.installSourceInUse).toBeUndefined();
+  }
+  expect(f.runCommand).not.toHaveBeenCalled();
   expect(f.restartGatewayAfterMutation).not.toHaveBeenCalled();
 });
 
