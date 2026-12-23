@@ -1,12 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({ session: vi.fn(), transcript: vi.fn() }));
+const native = vi.hoisted(() => ({
+  session: vi.fn(), transcript: vi.fn(), events: vi.fn(), dispatch: vi.fn(),
+}));
+vi.mock('openclaw/plugin-sdk/gateway-method-runtime', () => ({
+  dispatchGatewayMethod: native.dispatch,
+}));
 vi.mock('openclaw/plugin-sdk/logging-core', () => ({
   redactSensitiveText: (value: string) => value,
+  redactToolPayloadText: (value: string) => value,
 }));
 vi.mock('openclaw/plugin-sdk/session-store-runtime', () => ({
   getSessionEntryAsync: native.session,
-  loadTranscriptEvents: vi.fn(),
+  loadTranscriptEvents: native.events,
 }));
 vi.mock('openclaw/plugin-sdk/session-transcript-runtime', () => ({
   readVisibleSessionTranscriptMessageEntries: native.transcript,
@@ -52,9 +58,9 @@ function fixture() {
     registerGatewayMethod: (name: string, handler: never) => handlers.set(name, handler),
     logger: { info: vi.fn() },
   } as never);
-  const call = async (params: Record<string, unknown>) => {
+  const call = async (params: Record<string, unknown>, method = 'runtimeServices.historyMessage') => {
     const respond = vi.fn();
-    await handlers.get('runtimeServices.historyMessage')!({ params, respond });
+    await handlers.get(method)!({ params, respond });
     return respond;
   };
   return Object.assign(call, { middleware, tools });
@@ -74,6 +80,30 @@ it('registers the native Goal result policy for direct and Tool Search completio
     runtimes: ['openclaw'], matcher: ['update_goal', 'finish_goal_turn'],
   });
   expect(registered.tools).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ contextVersion: 2 }), { name: 'finish_goal_turn' });
+});
+
+it.each(['denied', 'unavailable'])('withholds provider details when native session access is %s', async access => {
+  native.events.mockResolvedValue([{
+    type: 'custom_message', customType: 'run-failed-before-reply', display: true,
+    id: 'receipt', parentId: 'failed-attempt', details: { runId: 'run', cause: { provider: 'fixture' } },
+  }]);
+  native.transcript.mockResolvedValue([{
+    entryId: 'failed-attempt',
+    message: {
+      role: 'assistant', stopReason: 'error', provider: 'fixture', __openclaw: { runId: 'run' },
+      errorMessage: '500 Model unavailable', errorBody: '{"message":"Model unavailable"}',
+    },
+  }]);
+  if (access === 'denied') native.dispatch.mockResolvedValueOnce({ ok: true, payload: { session: null } });
+  else native.dispatch.mockRejectedValueOnce(new Error('Native session lookup unavailable'));
+  const respond = await fixture()({
+    sessionKey: 'key', sessionId: 'physical-original', failureReceiptIds: ['receipt'],
+  }, 'runtimeServices.historyDetails');
+
+  expect(native.dispatch).toHaveBeenCalledExactlyOnceWith('sessions.describe', { key: 'key' });
+  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({
+    sessionId: 'physical-original', failureReceiptDetails: {},
+  }));
 });
 
 it.each([null, 5, '', ' '])(

@@ -282,6 +282,64 @@ describe('justdo-chat failed runs', () => {
     expect(chat.shadowRoot?.querySelector('.chat-avatar.error')).not.toBeNull();
   });
 
+  test.each([
+    ['The AI service is having trouble. Please try again in a moment.',
+      'The AI service is having trouble. Please try again in a moment: HTTP 500\n'],
+    ['HTTP 500', 'HTTP 500: '],
+  ])('hands off a model HTTP failure to one historical error row with the provider reason (%s)', async (summary, renderedPrefix) => {
+    const sessionKey = 'session-1';
+    const sessionId = 'sid-1';
+    const runId = 'run-1';
+    const providerMessage = 'Backend worker could not load the model';
+    const state = createChatTranscriptState(sessionKey, sessionId);
+    const turn = beginAssistantTurn(state, { runId }, { now: () => 1, createId: prefix => prefix });
+    turn.status = 'error';
+    turn.items.push({
+      id: 'terminal', runId, firstSeq: 2, lastSeq: 2, startedAt: 1, updatedAt: 2,
+      type: 'terminal', status: 'error', message: summary === 'HTTP 500' ? '⚠️ HTTP 500' : `⚠️ ${summary}\nHTTP 500`,
+    });
+    const receipt = {
+      role: 'custom', customType: 'run-failed-before-reply', display: true, content: `⚠️ ${summary}`,
+      __openclaw: { id: 'receipt', runId },
+      openclawRunError: { runId, summary, cause: { provider: 'fixture' } },
+    };
+    const request = vi.fn().mockResolvedValue({
+      sessionId, failureReceiptDetails: { receipt: { runId, httpStatus: 500, providerMessage } },
+    });
+    const hydrated = await hydrateTruncatedHistoryMessages(
+      { request } as unknown as GatewayClient, [receipt], sessionKey, () => true, sessionId,
+    );
+    const messages = await normalizeGatewayHistoryForDisplay(hydrated, {
+      sessionKey, sessionId, includeFailedRunOverlays: false,
+    });
+    const result = reconcileHistory(state, {
+      request: { sessionKey, sessionId, historyGeneration: state.historyGeneration },
+      source: 'gateway', messages,
+    });
+    expect(request).toHaveBeenCalledWith('runtimeServices.historyDetails', {
+      sessionKey, sessionId, failureReceiptIds: ['receipt'],
+    });
+    expect(result.activeTurnTakeover).toBe('retired');
+    expect(receipt.content).toBe(`⚠️ ${summary}`);
+
+    const chat = document.createElement('justdo-chat') as JustDoChatElement;
+    chat.messages = result.messages as GatewayMessage[];
+    chat.activeTurn = state.activeTurn;
+    document.body.append(chat);
+    await chat.updateComplete;
+    const errors = chat.shadowRoot!.querySelectorAll<TerminalErrorMessage>('chat-terminal-error');
+    expect(errors).toHaveLength(1);
+    await errors[0].updateComplete;
+    expect(errors[0].querySelector('.process-terminal__error-text')?.textContent)
+      .toBe(`${renderedPrefix}${providerMessage}`);
+    chat.searchQuery = providerMessage;
+    await chat.updateComplete;
+    const navigate = vi.spyOn(ChatScrollController.prototype, 'navigateToElement').mockImplementation(() => {});
+    expect(chat.navigateSearch(1)).toEqual({ index: 0, total: 1 });
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(errors[0].querySelector('.chat-search-mark')?.textContent).toBe(providerMessage);
+  });
+
   test('shows a native receipt alongside a differing live error without replacing the live cause', async () => {
     const state = createChatTranscriptState('session-1', 'sid-1');
     const turn = beginAssistantTurn(

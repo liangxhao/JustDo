@@ -2,9 +2,10 @@ import {
   OPENCLAW_HISTORY_DETAIL_MAX_IDS,
   readHistoryFailurePartial,
 } from '@shared/openclaw/historyIpc';
+import { isNativeFailedRunMessage } from '@shared/openclaw/runFailureDisplay';
 
 import { isTruncatedHistoryMessage } from '../../model/history/transcript-identity';
-import { withNativeFailureSummary } from '../../model/turn/failed-run-message';
+import { withNativeFailureSummary, withProviderFailureDetail } from '../../model/turn/failed-run-message';
 import {
   isPersistedFailedAssistantMessage,
   readCollapsedDeliveryArtifacts,
@@ -139,12 +140,68 @@ function canRestoreFailureText(message: UnknownRecord): boolean {
   );
 }
 
+async function hydrateFailureReceiptDetails(
+  client: GatewayClient,
+  messages: unknown[],
+  sessionKey: string,
+  sessionId: string,
+  isCurrent: () => boolean,
+): Promise<unknown[]> {
+  const receipts = new Map<string, { index: number; message: UnknownRecord; runId: string }>();
+  messages.forEach((value, index) => {
+    const message = asRecord(value);
+    if (!message || !isNativeFailedRunMessage(message)) return;
+    const notice = asRecord(message.openclawRunError);
+    const id = readHistoryMessageId(message);
+    const runId = asRecord(message.__openclaw)?.runId;
+    if (
+      id && typeof runId === 'string' && runId.trim() && notice?.runId === runId &&
+      typeof asRecord(notice.cause)?.provider === 'string'
+    ) receipts.set(id, { index, message, runId });
+  });
+  if (receipts.size === 0) return messages;
+
+  const ids = [...receipts.keys()];
+  let hydrated: unknown[] | undefined;
+  for (let offset = 0; offset < ids.length; offset += OPENCLAW_HISTORY_DETAIL_MAX_IDS) {
+    if (!isCurrent()) return messages;
+    const batch = ids.slice(offset, offset + OPENCLAW_HISTORY_DETAIL_MAX_IDS);
+    try {
+      const response = asRecord(await client.request('runtimeServices.historyDetails', {
+        sessionKey, sessionId, failureReceiptIds: batch,
+      }));
+      if (!isCurrent()) return messages;
+      if (response?.sessionId !== sessionId) continue;
+      const details = asRecord(response.failureReceiptDetails);
+      for (const id of batch) {
+        const receipt = receipts.get(id)!;
+        const detail = asRecord(details?.[id]);
+        const { httpStatus, providerMessage } = detail ?? {};
+        if (
+          detail?.runId !== receipt.runId || typeof httpStatus !== 'number' ||
+          !Number.isInteger(httpStatus) || httpStatus < 400 || httpStatus > 599 ||
+          typeof providerMessage !== 'string' || !providerMessage.trim()
+        ) continue;
+
+        (hydrated ??= messages.slice())[receipt.index] = withProviderFailureDetail(receipt.message, {
+          httpStatus, providerMessage: providerMessage.trim(),
+        });
+      }
+    } catch {
+      // Keep the native receipt when optional detail retrieval fails.
+    }
+  }
+  return hydrated ?? messages;
+}
+
 async function hydrateFailureDetails(
   client: GatewayClient,
   messages: unknown[],
   sessionKey: string,
   isCurrent: () => boolean,
+  sessionId?: string | null,
 ): Promise<unknown[]> {
+  if (sessionId) messages = await hydrateFailureReceiptDetails(client, messages, sessionKey, sessionId, isCurrent);
   const ids = [
     ...new Set(
       messages
@@ -371,7 +428,7 @@ export async function hydrateTruncatedHistoryMessages(
     if (!messageId) return;
     candidates.get(messageId)?.push(index);
   });
-  if (candidates.size === 0) return hydrateFailureDetails(client, messages, sessionKey, isCurrent);
+  if (candidates.size === 0) return hydrateFailureDetails(client, messages, sessionKey, isCurrent, sessionId);
 
   const replacements = new Map<number, unknown>();
   const duplicateProjectionIndices = new Set<number>();
@@ -422,5 +479,5 @@ export async function hydrateTruncatedHistoryMessages(
       : messages.flatMap((message, index) =>
           duplicateProjectionIndices.has(index) ? [] : [replacements.get(index) ?? message],
         );
-  return hydrateFailureDetails(client, hydrated, sessionKey, isCurrent);
+  return hydrateFailureDetails(client, hydrated, sessionKey, isCurrent, sessionId);
 }

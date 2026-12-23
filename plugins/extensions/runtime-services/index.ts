@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/core';
-import { redactSensitiveText } from 'openclaw/plugin-sdk/logging-core';
+import { dispatchGatewayMethod } from 'openclaw/plugin-sdk/gateway-method-runtime';
+import { redactSensitiveText, redactToolPayloadText } from 'openclaw/plugin-sdk/logging-core';
 import {
   getSessionEntryAsync,
   loadTranscriptEvents,
@@ -33,6 +34,7 @@ import { registerModelCallObservations } from './model-call-observations';
 import { registerModelTransport } from './model-transport/register';
 import { registerModelRequestContextPolicy } from './model-transport/request-context-policy';
 import { registerProductDocumentation } from './product-documentation';
+import { collectProviderFailureReceiptDetails } from './provider-failure-receipt';
 import { registerReplayAdmissionObservations } from './replay-admission-observations';
 import { registerScheduledTaskHistory } from './scheduled-task-history';
 import { registerOwnerProvider } from './sdk/owner-provider';
@@ -357,17 +359,27 @@ const plugin = {
         const toolCallIds = boundedIds(params.toolCallIds);
         const compactionEntryIds = boundedIds(params.compactionEntryIds);
         const failureMessageIds = boundedIds(params.failureMessageIds);
+        const failureReceiptIds = expectedSessionId === undefined
+          ? new Set<string>()
+          : boundedIds(params.failureReceiptIds);
         const toolInputs: ToolInputLookup = {};
         const compactionDetails: CompactionDetailLookup = {};
         const failureDetails: FailureDetailLookup = Object.create(null);
         let partialContentBudget = HISTORY_FAILURE_PARTIAL_BATCH_MAX_CHARS;
         let hasPartialContent = false;
-        const needsVisibleMessages = toolCallIds.size > 0 || failureMessageIds.size > 0;
+        const needsVisibleMessages = toolCallIds.size > 0 || failureMessageIds.size > 0 || failureReceiptIds.size > 0;
+        const target = { sessionKey, sessionId: entry.sessionId };
+        const events = compactionEntryIds.size > 0 || failureReceiptIds.size > 0
+          ? await loadTranscriptEvents(target)
+          : [];
+        let failureReceiptDetails: ReturnType<typeof collectProviderFailureReceiptDetails> = {};
         if (needsVisibleMessages) {
-          const visibleMessages = await readVisibleSessionTranscriptMessageEntries({
-            sessionKey,
-            sessionId: entry.sessionId,
-          });
+          const visibleMessages = await readVisibleSessionTranscriptMessageEntries(target);
+          if (failureReceiptIds.size > 0) {
+            failureReceiptDetails = collectProviderFailureReceiptDetails(
+              events, visibleMessages, failureReceiptIds, redactToolPayloadText,
+            );
+          }
           const includePartialContent = params.includeFailurePartialContent === true;
           if (toolCallIds.size > 0) {
             collectHistoryDetails(
@@ -419,7 +431,7 @@ const plugin = {
         }
         if (compactionEntryIds.size > 0) {
           collectHistoryDetails(
-            await loadTranscriptEvents({ sessionKey, sessionId: entry.sessionId }),
+            events,
             new Set(),
             compactionEntryIds,
             toolInputs,
@@ -427,10 +439,20 @@ const plugin = {
           );
         }
         if (expectedSessionId !== undefined) {
+          if (Object.keys(failureReceiptDetails).length > 0) {
+            // The native description applies session sharing to this exact caller.
+            const access = await dispatchGatewayMethod('sessions.describe', { key: sessionKey }).catch(() => undefined);
+            const description = isRecord(access?.payload) ? access.payload.session : undefined;
+            if (!access?.ok || !isRecord(description) || description.sessionId !== expectedSessionId) {
+              failureReceiptDetails = {};
+            }
+          }
+          const current = needsVisibleMessages || compactionEntryIds.size > 0
+            ? await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' })
+            : entry;
           if (
-            (needsVisibleMessages || compactionEntryIds.size > 0) &&
-            (await getSessionEntryAsync({ sessionKey, readConsistency: 'latest' }))?.sessionId !==
-            expectedSessionId
+            current?.sessionId !== expectedSessionId ||
+            (failureReceiptIds.size > 0 && current.lifecycleRevision !== entry.lifecycleRevision)
           ) {
             respond(true, { status: 'changed' });
             return;
@@ -440,7 +462,7 @@ const plugin = {
           const maxBytes = 256 * 1024;
           let bytes = 1024;
           let truncated = false;
-          for (const lookup of [toolInputs, compactionDetails, failureDetails]) {
+          for (const lookup of [toolInputs, compactionDetails, failureDetails, failureReceiptDetails]) {
             for (const id of Object.keys(lookup)) {
               const recordBytes = Buffer.byteLength(JSON.stringify({ [id]: lookup[id] }));
               if (bytes + recordBytes > maxBytes) {
@@ -454,6 +476,7 @@ const plugin = {
             toolInputs,
             compactionDetails,
             failureDetails,
+            ...(failureReceiptIds.size > 0 ? { failureReceiptDetails } : {}),
             truncated,
           });
           return;

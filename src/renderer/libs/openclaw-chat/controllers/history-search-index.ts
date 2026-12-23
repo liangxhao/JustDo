@@ -1,3 +1,4 @@
+import { formatTerminalErrorText, readTerminalErrorDiagnostic } from '@shared/openclaw/errorDisplay';
 import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
 
@@ -19,6 +20,7 @@ import { buildEditDiffView, type EditDiffView } from '../model/tools/edit-tool-d
 import { fileToolCode } from '../model/tools/file-tool-presentation';
 import { projectProgressReceipt } from '../model/tools/progress-receipt';
 import { projectProcessNesting, toolOperation } from '../model/tools/tool-presentation';
+import { isFailedRunMessage, readFailedRunMessageText } from '../model/turn/failed-run-message';
 import { normalizeMessage } from '../pipeline/message-normalizer';
 
 export interface HistorySearchMatch {
@@ -86,6 +88,9 @@ function standardToolText(process: ToolItem): string {
 }
 
 function historyMessageText(message: unknown): string {
+  if (isFailedRunMessage(message)) {
+    return formatTerminalErrorText(readTerminalErrorDiagnostic(readFailedRunMessageText(message)));
+  }
   return normalizeMessage(message).content
     .flatMap(block => block.type === 'text' ? [markdownText(block.text ?? '')] : [])
     .join('\n');

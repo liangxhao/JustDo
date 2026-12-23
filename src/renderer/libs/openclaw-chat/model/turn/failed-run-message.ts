@@ -2,7 +2,7 @@ import { appendErrorDisplayDetail, cleanFailureDisplayText } from '@shared/openc
 import {
   isFailedRunMessage,
   readAssistantFailureDetail,
-  readFailedRunMessageText,
+  readFailedRunMessageText as readNativeFailedRunMessageText,
 } from '@shared/openclaw/runFailureDisplay';
 import { isGatewayInjectedModelRef, readModelRef } from '@shared/providers/modelRef';
 
@@ -13,7 +13,6 @@ export {
   FAILED_RUN_MESSAGE_ID,
   isFailedRunMessage,
   readAssistantFailureDetail,
-  readFailedRunMessageText,
 } from '@shared/openclaw/runFailureDisplay';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -31,6 +30,9 @@ function unwrapFailedRunMessage(value: unknown): {
 }
 
 const nativeFailureSummary = Symbol('native-failure-summary');
+const providerFailureDetail = Symbol('provider-failure-detail');
+
+type ProviderFailureDetail = { httpStatus: number; providerMessage: string };
 
 /** Preserve only Gateway display copy on this in-memory, source-owned projection. */
 export function withNativeFailureSummary<T extends object>(message: T, summary: string): T {
@@ -41,6 +43,19 @@ export function readNativeFailureSummary(value: unknown): string {
   const { message } = unwrapFailedRunMessage(value);
   const summary = (message as { [nativeFailureSummary]?: unknown } | null)?.[nativeFailureSummary];
   return typeof summary === 'string' ? summary : '';
+}
+
+export function withProviderFailureDetail<T extends object>(message: T, detail: ProviderFailureDetail): T {
+  return { ...message, [providerFailureDetail]: detail };
+}
+
+export function readFailedRunMessageText(value: unknown): string {
+  const native = readNativeFailedRunMessageText(value);
+  const { message } = unwrapFailedRunMessage(value);
+  const detail = (message as { [providerFailureDetail]?: ProviderFailureDetail } | null)?.[providerFailureDetail];
+  if (!detail) return native;
+  const summary = appendErrorDisplayDetail(native, `HTTP ${detail.httpStatus}`);
+  return summary.includes(detail.providerMessage) ? summary : `${summary}\n${detail.providerMessage}`;
 }
 
 function nativeFailureRunId(value: unknown): string | null {
