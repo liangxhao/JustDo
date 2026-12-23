@@ -20,6 +20,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { toSanitizedMarkdownHtml } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { i18nService } from '@/services/i18n';
+import { useOwnerDocument } from '@/shared/dom/ownerDocument';
 
 const PROGRESS_NOTE_PREVIEW_HEIGHT_PX = 279;
 const PROGRESS_CARD_ROUND_ENDED = 'round-ended';
@@ -81,6 +82,7 @@ function progressNoteHtml(markdown: string, fallbackLabel: string): string {
 }
 
 function ProgressCardNote({ html, id }: { html: string; id: string }) {
+  const ownerDocument = useOwnerDocument();
   const noteRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -90,11 +92,11 @@ function ProgressCardNote({ html, id }: { html: string; id: string }) {
     if (!note) return;
     const measure = () => setOverflows(note.scrollHeight > PROGRESS_NOTE_PREVIEW_HEIGHT_PX + 1);
     measure();
-    const ownerWindow = note.ownerDocument.defaultView;
+    const ownerWindow = ownerDocument.defaultView;
     const observer = ownerWindow?.ResizeObserver ? new ownerWindow.ResizeObserver(measure) : null;
     observer?.observe(note);
     return () => observer?.disconnect();
-  }, [html]);
+  }, [html, ownerDocument]);
 
   return (
     <div className="cowork-progress-card__note">

@@ -986,13 +986,15 @@ interface IElectronAPI {
     onStateChanged: (callback: (state: WindowState) => void) => () => void;
   };
   workspaceWindow: {
-    prepareSurface: () => Promise<
+    prepareSurface: (kind?: import('../../shared/cowork/workspaceWindow').WorkspaceSurfaceKind) => Promise<
       import('../../shared/cowork/workspaceWindow').WorkspaceSurfaceGrant | null
     >;
     updateSurface: (
       update: import('../../shared/cowork/workspaceWindow').WorkspaceSurfaceUpdate,
     ) => void;
+    focusPopup: (id: string) => void;
     closeSurface: (id: string) => void;
+    onSurfacePointerDown: (callback: () => void) => () => void;
     onSurfaceInvalidated: (
       callback: (
         state: import('../../shared/cowork/workspaceWindow').WorkspaceSurfaceInvalidated,

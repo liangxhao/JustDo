@@ -3,6 +3,7 @@ import { type BrowserWindow, View, WebContentsView } from 'electron';
 
 import {
   type WorkspaceSurfaceGrant,
+  WorkspaceSurfaceKind,
   WorkspaceSurfaceTarget,
   type WorkspaceSurfaceUpdate,
   WorkspaceWindowIpc,
@@ -11,12 +12,19 @@ import {
 type WorkspaceSurfaceOptions = {
   url: string;
   configureHost: (host: Electron.WebContents) => void;
-  workspace: () => { generation: string; root: View; window: BrowserWindow } | undefined;
+  openExternal: (url: string) => void;
+  workspace: () => {
+    generation: string;
+    root: View;
+    window: BrowserWindow;
+    expanded?: boolean;
+  } | undefined;
 };
 
 type Surface = {
   grant: WorkspaceSurfaceGrant;
   granted: boolean;
+  popup: boolean;
   group?: View;
   view?: WebContentsView;
   parent?: View;
@@ -64,20 +72,24 @@ const validBounds = (value: unknown): value is WorkspaceSurfaceUpdate['clip'] =>
 /** Stable documents whose native clipping groups can belong to the full workspace. */
 export class WorkspaceSurfaceManager {
   private readonly entries = new Map<string, Surface>();
+  private readonly popups = new Set<Surface>();
 
   constructor(
     private readonly owner: BrowserWindow,
     private readonly options: WorkspaceSurfaceOptions,
   ) {}
 
-  prepare(): WorkspaceSurfaceGrant | null {
+  prepare(kind?: unknown): WorkspaceSurfaceGrant | null {
+    if (kind !== undefined && kind !== WorkspaceSurfaceKind.Popup) return null;
     if (this.owner.isDestroyed() || this.entries.size >= 256) return null;
     const id = randomUUID();
     const url = new URL(this.options.url);
     url.search = '';
     url.searchParams.set('surface', id);
     const grant = { id, url: url.href, frameName: `workspace-surface-${id}` };
-    this.entries.set(id, { grant, granted: true });
+    const entry = { grant, granted: true, popup: kind === WorkspaceSurfaceKind.Popup };
+    this.entries.set(id, entry);
+    if (entry.popup) this.popups.add(entry);
     return { ...grant };
   }
 
@@ -100,7 +112,7 @@ export class WorkspaceSurfaceManager {
           contextIsolation: true,
           sandbox: true,
           webSecurity: true,
-          webviewTag: true,
+          webviewTag: !entry.popup,
           backgroundThrottling: false,
           navigateOnDragDrop: false,
           spellcheck: false,
@@ -117,8 +129,15 @@ export class WorkspaceSurfaceManager {
         group.addChildView(view);
         group.setVisible(false);
         contents.setBackgroundThrottling(false);
+        if (entry.popup) view.setBackgroundColor('#00000000');
+        else this.observeOutsidePointerDown(contents, () =>
+          this.presentationWindow(contents.id) === this.owner,
+        );
         guardDownloads(contents);
-        contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        contents.setWindowOpenHandler(details => {
+          if (entry.popup && !details.postBody) this.options.openExternal(details.url);
+          return { action: 'deny' };
+        });
         let initialNavigation = true;
         contents.once('did-finish-load', () => {
           initialNavigation = false;
@@ -135,8 +154,9 @@ export class WorkspaceSurfaceManager {
         });
         contents.once('render-process-gone', () => this.invalidate(entry));
         contents.once('destroyed', () => this.invalidate(entry));
-        this.options.configureHost(contents);
+        if (!entry.popup) this.options.configureHost(contents);
         this.apply(entry);
+        this.orderForeground();
         return contents;
       },
     };
@@ -152,19 +172,62 @@ export class WorkspaceSurfaceManager {
       !validBounds(update.clip) ||
       typeof update.visible !== 'boolean' ||
       typeof update.occluded !== 'boolean' ||
+      (update.expanded !== undefined && (update.expanded !== true || entry.popup)) ||
       !Object.values(WorkspaceSurfaceTarget).includes(update.target)
     )
       return;
     if (update.target === WorkspaceSurfaceTarget.Workspace) {
       const workspace = this.options.workspace();
-      if (!workspace || update.workspaceGeneration !== workspace.generation) return;
+      if (entry.popup || !workspace || update.workspaceGeneration !== workspace.generation) return;
     }
     entry.update = { ...update, clip: { ...update.clip } };
     this.apply(entry);
+    this.orderForeground();
   }
 
   applyLayout(): void {
     for (const entry of this.entries.values()) this.apply(entry);
+    this.orderForeground();
+  }
+
+  focusPopup(id: unknown): void {
+    if (typeof id !== 'string') return;
+    const entry = this.entries.get(id);
+    if (entry?.popup && entry.group?.getVisible() &&
+      this.owner.contentView.children.at(-1) === entry.group) entry.view?.webContents.focus();
+  }
+
+  observeOutsidePointerDown(contents: Electron.WebContents, inMainWindow: () => boolean): void {
+    contents.on('before-mouse-event', (_event, input) => {
+      if (
+        input.type === 'mouseDown' &&
+        [...this.popups].some(entry => entry.group?.getVisible()) &&
+        inMainWindow() &&
+        !this.owner.isDestroyed()
+      ) {
+        this.owner.webContents.send(WorkspaceWindowIpc.SurfacePointerDown);
+      }
+    });
+  }
+
+  private orderForeground(): void {
+    if (this.owner.isDestroyed()) return;
+    const parent = this.owner.contentView;
+    const layers: View[] = [];
+    for (const { group } of this.popups) {
+      if (group && parent.children.includes(group)) layers.push(group);
+    }
+    const workspace = this.options.workspace();
+    if (workspace?.window === this.owner && workspace.expanded && workspace.root.getVisible())
+      layers.push(workspace.root);
+    for (const { group, parent: currentParent, update } of this.entries.values()) {
+      if (currentParent === parent && update?.expanded && group?.getVisible()) layers.push(group);
+    }
+    if (!layers.length) return;
+    const children = parent.children;
+    if (layers.every((group, index) => children[children.length - layers.length + index] === group))
+      return;
+    for (const group of layers) parent.addChildView(group);
   }
 
   private apply(entry: Surface): void {
@@ -241,6 +304,7 @@ export class WorkspaceSurfaceManager {
     const entry = this.entries.get(id);
     if (!entry) return;
     this.entries.delete(id);
+    this.popups.delete(entry);
     if (entry.group) {
       entry.group.setVisible(false);
       entry.parent?.removeChildView(entry.group);

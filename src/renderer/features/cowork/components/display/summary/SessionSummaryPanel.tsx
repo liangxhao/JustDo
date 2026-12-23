@@ -3,14 +3,16 @@ import './SessionSummaryPanel.css';
 import { LinkIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import type { SubagentReadFailure } from '@shared/cowork/subagentDetails';
 import type { ProgressCard } from '@shared/openclaw/progressCard';
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import type {
   SessionSummaryResources,
   SummaryResource,
 } from '@/libs/openclaw-chat/model/timeline/session-summary-resources';
 import { i18nService } from '@/services/i18n';
-import { isDomNode, useOwnerDocument } from '@/shared/dom/ownerDocument';
+import { isDomHTMLElement, isDomNode, OwnerDocumentContext, useOwnerDocument } from '@/shared/dom/ownerDocument';
+import { readSurfaceOcclusion } from '@/shared/dom/surfaceOcclusion';
 
 import SessionProgressCard, { type ProgressCardRunState } from '../../status/SessionProgressCard';
 import SubagentIcon from '../../subagents/SubagentIcon';
@@ -19,6 +21,7 @@ import type { Subtask } from '../../subagents/subtaskPresentation';
 import { isActiveSubtask } from '../../subagents/subtaskPresentation';
 import type { SummaryResourceListKind } from '../tabs/displayTabIds';
 import { SessionSummaryResourceIcon } from './SessionSummaryResourceList';
+import { useSummaryPresentation } from './useSummaryPresentation';
 
 export function summarySubagentCounts(tasks: readonly Subtask[]) {
   return {
@@ -51,6 +54,7 @@ interface Props {
 
 const rowClass =
   'session-summary-panel__action flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+const expandedWorkspace = '.cowork-display-panel[data-workspace-fullscreen="true"][aria-hidden="false"]';
 
 function ResourceRows({
   items,
@@ -94,43 +98,158 @@ function ResourceRows({
 export default function SessionSummaryPanel(props: Props) {
   const { visible, anchorRef, onClose } = props;
   const ownerDocument = useOwnerDocument();
+  const workspace = ownerDocument.defaultView?.electron?.workspaceWindow;
   const panelRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const inlineHost = useRef<HTMLDivElement | null>(null);
+  const content = useMemo(() => {
+    const element = ownerDocument.createElement('div');
+    element.style.display = 'contents';
+    return element;
+  }, [ownerDocument]);
+  const beforeMove = useRef<{ focus?: HTMLElement; scrollTop: number } | undefined>(undefined);
+  const moveContent = useCallback((host: HTMLElement) => {
+    if (content.parentElement === host) return;
+    const source = content.ownerDocument;
+    const active = source.hasFocus() ? source.activeElement : null;
+    if (bodyRef.current) {
+      beforeMove.current = {
+        focus: isDomHTMLElement(active) && content.contains(active) ? active : undefined,
+        scrollTop: bodyRef.current.scrollTop,
+      };
+    }
+    host.append(content);
+  }, [content]);
+  const setInlineHost = useCallback((host: HTMLDivElement | null) => {
+    inlineHost.current = host;
+    if (host) moveContent(host);
+    else beforeMove.current = undefined;
+  }, [moveContent]);
+  const { native, pending, expanded } = useSummaryPresentation(
+    ownerDocument,
+    props.sessionId,
+    visible,
+    inlineHost,
+    moveContent,
+  );
+  const placementRef = useRef<HTMLSpanElement>(null);
+  const inlineSize = useRef<{ width: number; height: number } | null>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [limits, setLimits] = useState<{ maxWidth: number; maxHeight: number } | null>(null);
   const resizeStart = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   useLayoutEffect(() => {
     if (!visible) return;
     const panel = panelRef.current;
-    const view = panel?.ownerDocument.defaultView;
-    if (!panel || !view) return;
+    const placement = placementRef.current ?? panel;
+    const view = ownerDocument.defaultView;
+    if (!placement || !panel || !view) return;
+    const restoreContent = () => {
+      const previous = beforeMove.current;
+      if (!previous) return;
+      const hasViewport = !native || native.layer.ownerDocument.documentElement.clientHeight > 0;
+      const body = bodyRef.current;
+      // The carrier can acquire its viewport before copied styles establish a scroll area.
+      const hasScrollArea = body && hasViewport && (previous.scrollTop === 0 || body.scrollHeight > body.clientHeight);
+      beforeMove.current = hasScrollArea ? undefined : { scrollTop: previous.scrollTop };
+      if (hasScrollArea) body.scrollTop = previous.scrollTop;
+      if (previous.focus?.isConnected) {
+        previous.focus.focus({ preventScroll: true });
+        if (native) native.surface.focusPopup();
+        else workspace?.focusMain();
+      }
+    };
+    const clearPendingFocus = () => {
+      if (beforeMove.current?.focus) {
+        beforeMove.current = { scrollTop: beforeMove.current.scrollTop };
+      }
+    };
     const updateLimits = () => {
-      const bounds = panel.getBoundingClientRect();
+      const bounds = placement.getBoundingClientRect();
       const next = {
         maxWidth: Math.max(0, bounds.right - 16),
-        maxHeight: Math.max(0, panel.ownerDocument.documentElement.clientHeight - bounds.top - 16),
+        maxHeight: Math.max(0, ownerDocument.documentElement.clientHeight - bounds.top - 16),
       };
       setLimits(current =>
         current?.maxWidth === next.maxWidth && current.maxHeight === next.maxHeight
           ? current
           : next,
       );
+      const panelBounds = panel.getBoundingClientRect();
+      const expandedSurface = expanded || ownerDocument.querySelector(expandedWorkspace);
+      if (!native) {
+        if (panelBounds.width > 0 && panelBounds.height > 0) inlineSize.current = panelBounds;
+        if (expandedSurface) clearPendingFocus();
+        else restoreContent();
+        return;
+      }
+      if (
+        expandedSurface || !placement.getClientRects().length ||
+        next.maxWidth < 1 || next.maxHeight < 1
+      ) {
+        clearPendingFocus();
+        native.surface.hide();
+        return;
+      }
+      // Bootstrap from the inline panel when the native view has no viewport yet.
+      const measured = panelBounds.width > 0 && panelBounds.height > 0
+        ? panelBounds
+        : inlineSize.current;
+      if (!measured) return;
+      const width = Math.min(measured.width, next.maxWidth);
+      const height = Math.min(measured.height, next.maxHeight);
+      const rect = new DOMRect(bounds.right - width, bounds.top, width, height);
+      if (readSurfaceOcclusion(rect, ownerDocument).occluded) {
+        clearPendingFocus();
+        native.surface.hide();
+        return;
+      }
+      const clip = { x: rect.x, y: rect.y, width, height };
+      native.surface.present(placement, { ...clip, clip, visible: true, occluded: false });
+      restoreContent();
     };
     updateLimits();
     const observer = view.ResizeObserver ? new view.ResizeObserver(updateLimits) : null;
-    for (let ancestor = panel.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    for (let ancestor = placement.parentElement; ancestor; ancestor = ancestor.parentElement) {
       observer?.observe(ancestor);
     }
+    const nativeView = native?.layer.ownerDocument.defaultView;
+    const panelObserver = nativeView && new nativeView.ResizeObserver(updateLimits);
+    panelObserver?.observe(panel);
+    nativeView?.addEventListener('resize', updateLimits);
+    let frame: number | undefined;
+    const schedule = () => {
+      frame ??= view.requestAnimationFrame(() => {
+        frame = undefined;
+        updateLimits();
+      });
+    };
+    const mutation = native && new view.MutationObserver(schedule);
+    mutation?.observe(ownerDocument.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        'style', 'class', 'hidden', 'open', 'aria-hidden', 'data-workspace-fullscreen',
+        'data-workspace-overlay', 'data-workspace-occlusion',
+      ],
+    });
     view.addEventListener('resize', updateLimits);
+    if (native) ownerDocument.addEventListener('scroll', schedule, true);
     return () => {
       observer?.disconnect();
+      panelObserver?.disconnect();
+      nativeView?.removeEventListener('resize', updateLimits);
+      mutation?.disconnect();
+      if (frame !== undefined) view.cancelAnimationFrame(frame);
       view.removeEventListener('resize', updateLimits);
+      if (native) ownerDocument.removeEventListener('scroll', schedule, true);
     };
-  }, [visible, ownerDocument]);
+  }, [visible, ownerDocument, native, expanded, workspace]);
   const resizePanel = (width: number, height: number) => {
-    const panel = panelRef.current;
-    if (!panel) return;
-    const bounds = panel.getBoundingClientRect();
-    const viewport = panel.ownerDocument.documentElement;
+    const placement = placementRef.current ?? panelRef.current;
+    if (!placement) return;
+    const bounds = placement.getBoundingClientRect();
+    const viewport = ownerDocument.documentElement;
     const maxWidth = Math.max(0, bounds.right - 16);
     const maxHeight = Math.max(0, viewport.clientHeight - bounds.top - 16);
     setSize({
@@ -157,6 +276,11 @@ export default function SessionSummaryPanel(props: Props) {
   const visibleSubagentStatuses = subagentStatuses.some(status => status.count > 0)
     ? subagentStatuses.filter(status => status.count > 0)
     : subagentStatuses;
+  const closeAndRestoreFocus = useCallback(() => {
+    if (native?.surface.visible) workspace?.focusMain();
+    onClose();
+    anchorRef.current?.focus();
+  }, [anchorRef, native, onClose, workspace]);
   useEffect(() => {
     if (!visible) return;
     const onPointer = (event: PointerEvent) => {
@@ -166,30 +290,51 @@ export default function SessionSummaryPanel(props: Props) {
       onClose();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || expanded ||
+        ownerDocument.querySelector(expandedWorkspace) || (native && !native.surface.visible)) return;
       event.preventDefault();
-      onClose();
-      anchorRef.current?.focus();
+      closeAndRestoreFocus();
     };
     ownerDocument.addEventListener('pointerdown', onPointer);
     ownerDocument.addEventListener('keydown', onKey);
+    const stopPointerDown = native && workspace?.onSurfacePointerDown?.(onClose);
+    const anchor = anchorRef.current;
+    const onAnchorKey = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Tab' || event.shiftKey || event.defaultPrevented || expanded ||
+        ownerDocument.querySelector(expandedWorkspace) || !native?.surface.visible
+      ) return;
+      const button = panelRef.current?.querySelector('button');
+      if (!button) return;
+      event.preventDefault();
+      button.focus();
+      native.surface.focusPopup();
+    };
+    if (native) anchor?.addEventListener('keydown', onAnchorKey);
     return () => {
+      stopPointerDown?.();
+      anchor?.removeEventListener('keydown', onAnchorKey);
       ownerDocument.removeEventListener('pointerdown', onPointer);
       ownerDocument.removeEventListener('keydown', onKey);
     };
-  }, [visible, anchorRef, onClose, ownerDocument]);
+  }, [visible, anchorRef, native, expanded, onClose, ownerDocument, closeAndRestoreFocus, workspace]);
   if (!visible) return null;
   const heading = (key: string) => (
     <h3 className="px-2 pb-1 text-xs font-medium text-secondary">{i18nService.t(key)}</h3>
   );
-  return (
+  const placementClass = native
+    ? 'relative'
+    : 'absolute right-0 top-full z-[90] mt-2 max-h-[calc(100dvh-5rem)] max-w-[calc(100vw-2rem)] shadow-popover dark:shadow-[0_16px_48px_rgba(0,0,0,0.4)]';
+  const panel = (
     <aside
       ref={panelRef}
       id="cowork-session-summary"
       role="dialog"
       aria-label={i18nService.t('coworkSummaryTitle')}
+      data-workspace-occlusion={workspace?.prepareSurface && !native && !pending && !expanded ? 'true' : undefined}
+      aria-hidden={!native && expanded ? true : undefined}
       style={{ ...(size ? { width: size.width, height: size.height } : {}), ...limits }}
-      className={`session-summary-panel absolute right-0 top-full z-[90] mt-2 flex max-h-[calc(100dvh-5rem)] ${props.progress?.card.markdown?.trim() ? 'w-[26rem]' : 'w-80'} max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-border shadow-popover dark:shadow-[0_16px_48px_rgba(0,0,0,0.4)]`}
+      className={`session-summary-panel ${placementClass} ${!native && expanded ? 'invisible' : ''} flex ${props.progress?.card.markdown?.trim() ? 'w-[26rem]' : 'w-80'} flex-col overflow-hidden rounded-xl border border-border`}
     >
       <div className="session-summary-panel__header flex shrink-0 items-center justify-between border-b border-border px-4 py-2.5">
         <h2 className="text-sm font-semibold text-foreground">
@@ -199,12 +344,12 @@ export default function SessionSummaryPanel(props: Props) {
           type="button"
           aria-label={i18nService.t('close')}
           className="session-summary-panel__action flex h-7 w-7 items-center justify-center rounded-md text-secondary transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          onClick={onClose}
+          onClick={native ? closeAndRestoreFocus : onClose}
         >
           <XMarkIcon className="h-4 w-4" />
         </button>
       </div>
-      <div className="session-summary-panel__body grid min-h-0 flex-auto auto-rows-max grid-cols-1 content-start gap-4 overflow-y-auto p-3 pb-5">
+      <div ref={bodyRef} className="session-summary-panel__body grid min-h-0 flex-auto auto-rows-max grid-cols-1 content-start gap-4 overflow-y-auto p-3 pb-5">
         {props.objective && (
           <section>
             {heading('coworkSummaryGoal')}
@@ -305,8 +450,8 @@ export default function SessionSummaryPanel(props: Props) {
           event.preventDefault();
           event.currentTarget.setPointerCapture(event.pointerId);
           resizeStart.current = {
-            x: event.clientX,
-            y: event.clientY,
+            x: native ? event.screenX : event.clientX,
+            y: native ? event.screenY : event.clientY,
             width: bounds.width,
             height: bounds.height,
           };
@@ -315,8 +460,8 @@ export default function SessionSummaryPanel(props: Props) {
           const start = resizeStart.current;
           if (!start) return;
           resizePanel(
-            start.width + start.x - event.clientX,
-            start.height + event.clientY - start.y,
+            start.width + start.x - (native ? event.screenX : event.clientX),
+            start.height + (native ? event.screenY : event.clientY) - start.y,
           );
         }}
         onPointerUp={event => {
@@ -353,5 +498,19 @@ export default function SessionSummaryPanel(props: Props) {
         </svg>
       </button>
     </aside>
+  );
+  return (
+    <>
+      <div ref={setInlineHost} className="contents" />
+      {native && (
+        <span ref={placementRef} aria-hidden="true" className="pointer-events-none absolute right-0 top-full mt-2" />
+      )}
+      {createPortal(
+        <OwnerDocumentContext.Provider value={native?.layer.ownerDocument ?? ownerDocument}>
+          {panel}
+        </OwnerDocumentContext.Provider>,
+        content,
+      )}
+    </>
   );
 }

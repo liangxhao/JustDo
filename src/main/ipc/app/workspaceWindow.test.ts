@@ -45,19 +45,24 @@ it('denies subframes and unregistered contents without creating a workspace', ()
 it('admits surface ownership only from the registered current owner main frame', () => {
   const prepareSurface = vi.fn(() => ({ id: 'owned' }));
   const updateSurface = vi.fn();
+  const focusPopup = vi.fn();
   const closeSurface = vi.fn();
-  mocks.get.mockReturnValue({ prepareSurface, updateSurface, closeSurface });
+  mocks.get.mockReturnValue({ prepareSurface, updateSurface, focusPopup, closeSurface });
   const update = { id: 'owned', target: 'main' };
   expect(mocks.handlers.get(WorkspaceWindowIpc.PrepareSurface)!(event(10, 21))).toBeNull();
   mocks.handlers.get(WorkspaceWindowIpc.UpdateSurface)!(event(10, 21), update);
+  mocks.handlers.get(WorkspaceWindowIpc.FocusPopup)!(event(10, 21), 'owned');
   mocks.handlers.get(WorkspaceWindowIpc.CloseSurface)!(event(10, 21), 'owned');
   expect(prepareSurface).not.toHaveBeenCalled();
   expect(updateSurface).not.toHaveBeenCalled();
+  expect(focusPopup).not.toHaveBeenCalled();
   expect(closeSurface).not.toHaveBeenCalled();
   expect(mocks.handlers.get(WorkspaceWindowIpc.PrepareSurface)!(event())).toEqual({ id: 'owned' });
   mocks.handlers.get(WorkspaceWindowIpc.UpdateSurface)!(event(), update);
+  mocks.handlers.get(WorkspaceWindowIpc.FocusPopup)!(event(), 'owned');
   mocks.handlers.get(WorkspaceWindowIpc.CloseSurface)!(event(), 'owned');
   expect(updateSurface).toHaveBeenCalledExactlyOnceWith(update);
+  expect(focusPopup).toHaveBeenCalledExactlyOnceWith('owned');
   expect(closeSurface).toHaveBeenCalledExactlyOnceWith('owned');
   mocks.get.mockReturnValue(undefined);
   expect(mocks.handlers.get(WorkspaceWindowIpc.PrepareSurface)!(event(999))).toBeNull();

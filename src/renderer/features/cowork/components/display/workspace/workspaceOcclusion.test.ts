@@ -53,4 +53,6 @@ it('occludes overlapping menus without treating them as blocking dialogs', () =>
     blocked: false,
     occluded: false,
   });
+  menu.style.visibility = 'hidden';
+  expect(readWorkspaceOcclusion(bounds)).toEqual({ blocked: false, occluded: false });
 });

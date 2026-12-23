@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import {
+  WorkspaceSurfaceKind,
   WorkspaceSurfaceTarget,
   type WorkspaceSurfaceUpdate,
   WorkspaceWindowIpc,
@@ -16,11 +17,16 @@ vi.mock('electron', async () => {
     children: View[] = [];
     bounds = { x: 0, y: 0, width: 900, height: 700 };
     visible = true;
-    addChildView(view: View) { this.children.push(view); }
+    addChildView(view: View) {
+      this.removeChildView(view);
+      this.children.push(view);
+    }
     removeChildView(view: View) { this.children = this.children.filter(child => child !== view); }
     setBounds(bounds: typeof this.bounds) { this.bounds = bounds; }
     getBounds() { return this.bounds; }
+    getVisible() { return this.visible; }
     setVisible(visible: boolean) { this.visible = visible; }
+    setBackgroundColor() {}
   }
   class WebContentsView extends View {
     webContents = Object.assign(new EventEmitter(), {
@@ -29,6 +35,7 @@ vi.mock('electron', async () => {
       destroyed: false,
       setBackgroundThrottling: vi.fn(),
       setWindowOpenHandler: vi.fn(),
+      focus: vi.fn(),
       setZoomFactor: vi.fn(),
       isDestroyed() { return this.destroyed; },
       close: vi.fn(() => {
@@ -58,6 +65,7 @@ type Carrier = NativeView & {
     close: ReturnType<typeof vi.fn>;
     isDestroyed: () => boolean;
     setWindowOpenHandler: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
     session: EventEmitter;
   };
 };
@@ -73,15 +81,17 @@ function fixture() {
   };
   let workspace: { generation: string; root: View; window: typeof owner } | undefined;
   const configureHost = vi.fn();
+  const openExternal = vi.fn();
   const manager = new WorkspaceSurfaceManager(owner as never, {
     url: 'http://127.0.0.1:1234/workspace.html',
     configureHost,
+    openExternal,
     workspace: () => workspace as never,
   });
   const grant = manager.prepare()!;
   const details = { url: grant.url, frameName: grant.frameName };
-  const open = () => {
-    const response = manager.handleOpen(details as never)!;
+  const open = (initial = grant) => {
+    const response = manager.handleOpen({ url: initial.url, frameName: initial.frameName } as never)!;
     expect(response.action).toBe('allow');
     if (response.action !== 'allow' || !response.createWindow) throw new Error('Missing carrier');
     response.createWindow({});
@@ -94,9 +104,50 @@ function fixture() {
     clip: { x: 10, y: 40, width: 300, height: 320 },
     visible: true, occluded: false,
   };
-  return { owner, configureHost, manager, grant, details, open, update,
+  return { owner, configureHost, openExternal, manager, grant, details, open, update,
     setWorkspace: (next: typeof workspace) => { workspace = next; } };
 }
+
+it('keeps the passive popup above later content, and signals an outside click in its window', () => {
+  const f = fixture();
+  expect(f.manager.prepare('arbitrary')).toBeNull();
+  const workspace = { generation: 'detached', root: new View(), window: { ...f.owner } };
+  f.setWorkspace(workspace);
+  const grant = f.manager.prepare(WorkspaceSurfaceKind.Popup)!;
+  const popup = f.open(grant);
+  const popupLayout = { ...f.update, id: grant.id };
+  f.manager.update(popupLayout);
+  const group = f.owner.contentView.children.at(-1)!;
+  expect(group.children).toContain(popup);
+  expect(f.configureHost).not.toHaveBeenCalled();
+  f.manager.focusPopup(grant.id);
+  expect(popup.webContents.focus).toHaveBeenCalledOnce();
+  const url = 'https://example.test/report';
+  expect(popup.webContents.setWindowOpenHandler.mock.calls[0][0]({ url })).toEqual({ action: 'deny' });
+  expect(f.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+
+  const content = f.open();
+  f.manager.update(f.update);
+  f.manager.focusPopup(f.grant.id);
+  expect(content.webContents.focus).not.toHaveBeenCalled();
+  expect(f.owner.contentView.children.at(-1)).toBe(group);
+  f.manager.update({ ...f.update, expanded: true });
+  expect(f.owner.contentView.children.at(-1)?.children).toContain(content);
+  f.manager.update(f.update);
+  expect(f.owner.contentView.children.at(-1)).toBe(group);
+  content.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  expect(f.owner.webContents.send).toHaveBeenCalledExactlyOnceWith(WorkspaceWindowIpc.SurfacePointerDown);
+  const detachedLayout = {
+    target: WorkspaceSurfaceTarget.Workspace,
+    workspaceGeneration: workspace.generation,
+  } as const;
+  f.manager.update({ ...f.update, ...detachedLayout });
+  f.manager.update({ ...popupLayout, ...detachedLayout });
+  expect(workspace.root.children.flatMap(view => view.children)).toEqual([content]);
+  expect(f.owner.contentView.children).toEqual([group]);
+  content.webContents.emit('before-mouse-event', {}, { type: 'mouseDown' });
+  expect(f.owner.webContents.send).toHaveBeenCalledTimes(1);
+});
 
 it('requires the exact one-use passive document grant and never inherits a privileged preload', () => {
   const f = fixture();

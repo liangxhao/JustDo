@@ -332,6 +332,58 @@ if (!process.versions.electron) {
         assert.ok(entry.group.children.includes(entry.view));
         return entry;
       };
+      const summaryButton = 'document.querySelector("#summary-toggle")';
+      checkpoint('Summary transfers without remounting when an App arrives');
+      await until(() => evaluate(`!!${summaryButton} && typeof replaceHistory === 'function'`));
+      await until(() => workspace && findFrame(workspace, 'mcp-app-ordinary'));
+      await evaluate(summaryButton + '.click()');
+      await until(() => evaluate('!!document.querySelector(".cowork-progress-card__summary")'));
+      win.show();
+      win.focus();
+      win.webContents.focus();
+      await until(() => evaluate('document.hasFocus()'));
+      await evaluate('document.querySelector(".cowork-progress-card__summary").click()');
+      await until(() => evaluate(
+        'document.querySelector(".cowork-progress-card__summary").getAttribute("aria-expanded") === "false"',
+      ));
+      const originalFocus = await evaluate(`(() => {
+        const button = document.querySelector('.cowork-progress-card__summary');
+        button.focus({ preventScroll: true });
+        const body = document.querySelector('.session-summary-panel__body');
+        body.scrollTop = 96;
+        window.originalSummaryControl = button;
+        window.originalSummaryScroll = body.scrollTop;
+        const before = { document: document.hasFocus(), control: document.activeElement === button, scrollTop: body.scrollTop };
+        replaceHistory();
+        return before;
+      })()`);
+      assert.deepEqual(originalFocus, { document: true, control: true, scrollTop: 96 });
+      const promotedSummary = await until(() =>
+        [...manager.surfaces.entries.values()].find(entry => entry.popup && entry.group?.getVisible()),
+      );
+      try {
+        await until(() => promotedSummary.view.webContents.isFocused(), 'Summary retains native focus');
+      } catch (error) {
+        const after = await evaluate(`(() => {
+          const button = originalSummaryControl;
+          return { main: document.hasFocus(), popup: button.ownerDocument.hasFocus(),
+            control: button.ownerDocument.activeElement?.outerHTML.slice(0, 160) };
+        })()`);
+        throw new Error(`Summary focus transfer: ${JSON.stringify({ originalFocus, after })}`, { cause: error });
+      }
+      await until(() => evaluate(`originalSummaryScroll > 0 && originalSummaryControl
+        .closest('.session-summary-panel__body').scrollTop === originalSummaryScroll`));
+      assert.equal(await evaluate(`(() => {
+        const button = window.originalSummaryControl;
+        return button.isConnected && button.ownerDocument !== document &&
+          button.getAttribute('aria-expanded') === 'false' &&
+          button.ownerDocument.activeElement === button;
+      })()`), true);
+      await evaluate('window.originalSummaryControl.click()');
+      await until(() => evaluate('originalSummaryControl.getAttribute("aria-expanded") === "true"'));
+      const promotedContents = promotedSummary.view.webContents;
+      await evaluate('resetSummary()');
+      await until(() => promotedContents.isDestroyed());
       const inline = await until(() => findFrame(win.webContents, 'mcp-app-inline'));
       checkpoint('initial App carrier');
       const appSurface = await until(async () => {
@@ -346,8 +398,103 @@ if (!process.versions.electron) {
       assert.ok(appCarrier);
       assert.equal(await appCarrier.executeJavaScript('typeof window.electron'), 'undefined');
       assert.equal(appSurface.update.target, 'main');
-      await assertSurfaceParent(appSurfaceId, 'main', appCarrier);
+      const inlineSurface = await assertSurfaceParent(appSurfaceId, 'main', appCarrier);
       await evaluate('captureNativeIdentity("app")');
+      checkpoint('summary over inline MCP App');
+      const waitForSummary = async () => {
+        try {
+          return await until(
+            () => [...manager.surfaces.entries.values()].find(entry => entry.popup && entry.group?.getVisible()),
+            'Summary carrier becomes visible',
+          );
+        } catch (error) {
+          for (const entry of manager.surfaces.entries.values()) {
+            if (!entry.popup || !entry.view) continue;
+            console.error('Summary layout', entry.update, await entry.view.webContents.executeJavaScript(
+              'JSON.stringify({body:document.body.innerHTML.slice(0,500),viewport:[innerWidth,innerHeight],panel:document.getElementById("cowork-session-summary")?.getBoundingClientRect()})',
+            ));
+          }
+          throw error;
+        }
+      };
+      const openSummary = async () => {
+        await evaluate(summaryButton + '.click()');
+        return waitForSummary();
+      };
+      const clickAppAction = action => appCarrier.executeJavaScript(
+        `document.querySelector('mcp-app-view').shadowRoot.querySelector('[data-action="${action}"]').click()`,
+      );
+      await clickAppAction('display-mode');
+      await until(() => inlineSurface.update.expanded && inlineSurface.group.getVisible());
+      await evaluate(summaryButton + '.click()');
+      await until(() => [...manager.surfaces.entries.values()].some(entry => entry.popup && entry.view));
+      assert.equal(win.contentView.children.at(-1), inlineSurface.group);
+      await clickAppAction('dismiss');
+      const popup = await waitForSummary();
+      await assertSurfaceParent(appSurfaceId, 'main', appCarrier);
+      assert.equal(win.contentView.children.at(-1), popup.group, 'Summary must be topmost');
+      const popupBounds = popup.group.getBounds();
+      const inlineBounds = inlineSurface.group.getBounds();
+      assert.ok(popupBounds.x > inlineBounds.x && popupBounds.x < inlineBounds.x + inlineBounds.width);
+      assert.ok(popupBounds.y + popupBounds.height > inlineBounds.y);
+      assert.ok(popupBounds.y + popupBounds.height < inlineBounds.y + inlineBounds.height);
+      const summary = popup.view.webContents;
+      assert.deepEqual(
+        await summary.executeJavaScript(
+          '(()=>{const {x,y,width,height}=document.querySelector("#cowork-session-summary").getBoundingClientRect();return {x,y,width,height}})()',
+        ),
+        { x: 0, y: 0, width: popupBounds.width, height: popupBounds.height },
+      );
+      assert.equal(
+        await inline.executeJavaScript(
+          'fixtureApp.callServerTool({name:"echo",arguments:{}}).then(()=>"allowed",()=>"denied")',
+        ),
+        'allowed',
+      );
+      checkpoint('inline App maximize over Summary');
+      await clickAppAction('display-mode');
+      await until(() => inlineSurface.update.expanded && inlineSurface.group.getVisible());
+      assert.equal(win.contentView.children.at(-1), inlineSurface.group);
+      await until(() => !popup.group.getVisible(), 'Expanded App covers Summary');
+      await clickAppAction('dismiss');
+      await until(() => !inlineSurface.update.expanded && popup.group.getVisible());
+      assert.equal(win.contentView.children.at(-1), popup.group);
+      await evaluate('overlay("modal")');
+      await until(() => !popup.group.getVisible(), 'Main modal must cover the native summary');
+      await evaluate('overlay()');
+      await until(() => popup.group.getVisible());
+
+      checkpoint('native summary keyboard and outside click');
+      win.show();
+      win.focus();
+      win.webContents.focus();
+      await evaluate(
+        `(() => {
+          const trigger = ${summaryButton};
+          trigger.focus();
+          trigger.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', bubbles: true, cancelable: true}));
+        })()`,
+      );
+      await until(async () =>
+        summary.isFocused() &&
+        await summary.executeJavaScript('document.activeElement?.getAttribute("aria-label")==="Close"'),
+        'Tab moves real focus into the summary',
+      );
+      summary.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      await until(() => summary.isDestroyed());
+      await until(async () =>
+        win.webContents.isFocused() && await evaluate('document.activeElement === ' + summaryButton),
+        'Escape restores real focus to the summary trigger',
+      );
+
+      const reopened = await openSummary();
+      const reopenedContents = reopened.view.webContents;
+      appCarrier.focus();
+      appCarrier.sendInputEvent({ type: 'mouseDown', x: 25, y: 110, button: 'left', clickCount: 1 });
+      appCarrier.sendInputEvent({ type: 'mouseUp', x: 25, y: 110, button: 'left', clickCount: 1 });
+      await until(() => reopenedContents.isDestroyed(), 'Clicking the exposed App closes the summary');
+      await assertSurfaceParent(appSurfaceId, 'main', appCarrier);
+      assert.equal(await evaluate('verifyNativeIdentity("app").objects'), true);
       await until(
         async () =>
           !!workspace &&
@@ -390,6 +537,7 @@ if (!process.versions.electron) {
       );
       const calls = await evaluate('calls.length');
       const reads = await evaluate('calls.filter(c=>c.method==="mcp.app.view").length');
+      const toolCalls = await evaluate('calls.filter(c=>c.method==="mcp.app.callTool").length');
       const generation = manager.prepare().generation;
       // Independent equivalent captures must not cause Lit's context/update loop.
       await evaluate('addDuplicate()');
@@ -492,6 +640,8 @@ if (!process.versions.electron) {
           'manager.entries[0].view.fillContainer && !!manager.entries[0].sidebar?.getClientRects().length',
         ),
       );
+      checkpoint('docked App maximize over Summary');
+      const dockedSummary = await openSummary();
       assert.equal(
         (await inline.executeJavaScript('fixtureApp.requestDisplayMode({mode:"fullscreen"})')).mode,
         'fullscreen',
@@ -500,6 +650,16 @@ if (!process.versions.electron) {
         workspace.executeJavaScript(
           'document.querySelector("#cowork-display-panel")?.dataset.workspaceFullscreen==="true"',
         ),
+      );
+      await until(() => win.contentView.children.at(-1) === manager.root && manager.root.getVisible(),
+        'Fullscreen workspace is above Summary');
+      await until(() => !dockedSummary.group.getVisible(), 'Fullscreen workspace hides Summary');
+      assert.equal(
+        await appCarrier.executeJavaScript(
+          'document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))',
+        ),
+        true,
+        'The covered Summary leaves Escape with the workspace',
       );
       assert.equal(
         (await inline.executeJavaScript('fixtureApp.requestDisplayMode({mode:"inline"})')).mode,
@@ -510,6 +670,8 @@ if (!process.versions.electron) {
           'document.querySelector("#cowork-display-panel")?.dataset.workspaceFullscreen==="false"',
         ),
       );
+      await until(() => win.contentView.children.at(-1) === dockedSummary.group && dockedSummary.group.getVisible());
+      await evaluate(summaryButton + '.click()');
       // Modal/menu occlusion blocks standard tool RPC as well as pointer input.
       checkpoint('MCP occlusion and keyboard');
       for (const kind of ['modal', 'menu', 'listbox']) {
@@ -598,7 +760,7 @@ if (!process.versions.electron) {
       await new Promise(resolve => setTimeout(resolve, 100));
       await inline.executeJavaScript('document.querySelector("button").click()');
       await new Promise(resolve => setTimeout(resolve, 100));
-      assert.equal(await evaluate('calls.filter(c=>c.method==="mcp.app.callTool").length'), 0);
+      assert.equal(await evaluate('calls.filter(c=>c.method==="mcp.app.callTool").length'), toolCalls);
       await evaluate('switchSession(true)');
       await until(() => evaluate('manager.entries[0].view.context.isCurrent()'));
       await until(() =>

@@ -50,6 +50,7 @@ vi.mock('./workspaceSurfaceManager', () => ({
       return null;
     }
     applyLayout() {}
+    observeOutsidePointerDown() {}
     suspendWorkspace() {}
     closeAll() {}
   },

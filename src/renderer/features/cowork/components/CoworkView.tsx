@@ -3492,7 +3492,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     title={i18nService.t('coworkSummaryTitle')}
                     aria-label={i18nService.t('coworkSummaryTitle')}
                     aria-expanded={summaryVisibility.visible}
-                    aria-controls="cowork-session-summary"
+                    aria-haspopup="dialog"
                   >
                     <AdjustmentsHorizontalIcon className="h-[18px] w-[18px]" />
                   </button>

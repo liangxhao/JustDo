@@ -191,6 +191,7 @@ export function useWorkspacePortal(slot: RefObject<HTMLElement>, open: boolean, 
         height: rect.height,
         visible: latest.open && element.getClientRects().length > 0,
         occluded,
+        ...(element.dataset.workspaceFullscreen === 'true' ? { expanded: true } : {}),
       });
     };
     // Main's compositor can stop RAF while minimized even though the detached
@@ -208,7 +209,7 @@ export function useWorkspacePortal(slot: RefObject<HTMLElement>, open: boolean, 
       attributes: true,
       childList: true,
       subtree: true,
-      attributeFilter: ['class', 'style', 'data-workspace-overlay'],
+      attributeFilter: ['class', 'style', 'data-workspace-overlay', 'data-workspace-fullscreen'],
     });
     window.addEventListener('resize', schedule);
     const targetWindow = target.ownerDocument.defaultView;
@@ -243,6 +244,7 @@ export function useWorkspacePortal(slot: RefObject<HTMLElement>, open: boolean, 
       height: rect.height,
       visible: open && element.getClientRects().length > 0,
       occluded,
+      ...(element.dataset.workspaceFullscreen === 'true' ? { expanded: true } : {}),
     });
     setWorkspaceNotificationDocument(
       !currentBlocked && (detached || (!occluded && open && element.getClientRects().length > 0))

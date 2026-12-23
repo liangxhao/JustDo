@@ -36,9 +36,11 @@ contextBridge.exposeInMainWorld('electron', {
       ipcRenderer.send(prefix + 'control', generation, action, position),
     onInvalidated: listener => listen(prefix + 'invalidated', listener),
     prepare: () => ipcRenderer.invoke(prefix + 'prepare'),
-    prepareSurface: () => ipcRenderer.invoke(prefix + 'prepareSurface'),
+    prepareSurface: kind => ipcRenderer.invoke(prefix + 'prepareSurface', kind),
     updateSurface: value => ipcRenderer.send(prefix + 'updateSurface', value),
+    focusPopup: id => ipcRenderer.send(prefix + 'focusPopup', id),
     closeSurface: id => ipcRenderer.send(prefix + 'closeSurface', id),
+    onSurfacePointerDown: listener => listen(prefix + 'surfacePointerDown', listener),
     onSurfaceInvalidated: listener => listen(prefix + 'surfaceInvalidated', listener),
     update: value => ipcRenderer.send(prefix + 'update', value),
     setDetached: (generation, detached) =>

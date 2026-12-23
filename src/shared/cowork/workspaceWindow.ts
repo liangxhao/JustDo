@@ -10,8 +10,10 @@ export const WorkspaceWindowIpc = {
   Control: 'cowork:workspaceWindow:control',
   PrepareSurface: 'cowork:workspaceWindow:prepareSurface',
   UpdateSurface: 'cowork:workspaceWindow:updateSurface',
+  FocusPopup: 'cowork:workspaceWindow:focusPopup',
   CloseSurface: 'cowork:workspaceWindow:closeSurface',
   SurfaceInvalidated: 'cowork:workspaceWindow:surfaceInvalidated',
+  SurfacePointerDown: 'cowork:workspaceWindow:surfacePointerDown',
 } as const;
 
 export const WorkspaceWindowControl = {
@@ -58,11 +60,15 @@ export interface WorkspaceWindowUpdate extends WorkspaceWindowBounds {
   generation: string;
   visible: boolean;
   occluded: boolean;
+  expanded?: true;
 }
 
 export const WorkspaceSurfaceTarget = { Main: 'main', Workspace: 'workspace' } as const;
 export type WorkspaceSurfaceTarget =
   (typeof WorkspaceSurfaceTarget)[keyof typeof WorkspaceSurfaceTarget];
+
+export const WorkspaceSurfaceKind = { Popup: 'popup' } as const;
+export type WorkspaceSurfaceKind = (typeof WorkspaceSurfaceKind)[keyof typeof WorkspaceSurfaceKind];
 
 export interface WorkspaceSurfaceGrant {
   id: string;
@@ -77,6 +83,7 @@ export interface WorkspaceSurfaceUpdate extends WorkspaceWindowBounds {
   clip: WorkspaceWindowBounds;
   visible: boolean;
   occluded: boolean;
+  expanded?: true;
 }
 
 export interface WorkspaceSurfaceInvalidated {

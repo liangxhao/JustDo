@@ -75,8 +75,14 @@ export class WorkspaceWindowManager {
     this.surfaces = new WorkspaceSurfaceManager(owner, {
       url: options.url,
       configureHost: options.configureSurfaceHost ?? options.configureHost,
+      openExternal: options.openExternal,
       workspace: () => this.root
-        ? { generation: this.generation, root: this.root, window: this.shell ?? this.owner }
+        ? {
+            generation: this.generation,
+            root: this.root,
+            window: this.shell ?? this.owner,
+            expanded: this.update?.expanded === true,
+          }
         : undefined,
     });
     managers.set(this.ownerId, this);
@@ -146,12 +152,16 @@ export class WorkspaceWindowManager {
     return { ...this.grant, detached: this.shell !== null, existing: this.view !== null };
   }
 
-  prepareSurface(): WorkspaceSurfaceGrant | null {
-    return this.disposed ? null : this.surfaces.prepare();
+  prepareSurface(kind?: unknown): WorkspaceSurfaceGrant | null {
+    return this.disposed ? null : this.surfaces.prepare(kind);
   }
 
   updateSurface(update: unknown): void {
     if (!this.disposed) this.surfaces.update(update);
+  }
+
+  focusPopup(id: unknown): void {
+    if (!this.disposed) this.surfaces.focusPopup(id);
   }
 
   closeSurface(id: unknown): void {
@@ -193,6 +203,7 @@ export class WorkspaceWindowManager {
         // window.open supplies an existing WebContents, so constructor preferences
         // do not initialize its runtime scheduler flag. Keep frames alive on moves.
         contents.setBackgroundThrottling(false);
+        this.surfaces.observeOutsidePointerDown(contents, () => !this.shell);
         this.view = view;
         this.contents = contents;
         const root = new View();
@@ -234,6 +245,7 @@ export class WorkspaceWindowManager {
     if (
       update.generation !== this.generation ||
       typeof update.visible !== 'boolean' ||
+      (update.expanded !== undefined && update.expanded !== true) ||
       typeof update.occluded !== 'boolean' ||
       ![update.x, update.y, update.width, update.height].every(Number.isFinite) ||
       update.width < 0 ||
@@ -467,6 +479,7 @@ export class WorkspaceWindowManager {
     if (this.owner.isMinimized()) this.owner.restore();
     this.owner.show();
     this.owner.focus();
+    this.owner.webContents.focus();
   }
 
   focus(): void {

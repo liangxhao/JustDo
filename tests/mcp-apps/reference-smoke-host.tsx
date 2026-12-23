@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 
 import ChatMessageDisplay from '../../src/renderer/features/cowork/components/chat/ChatMessageDisplay';
 import CoworkDisplayPanel from '../../src/renderer/features/cowork/components/display/CoworkDisplayPanel';
+import SessionSummaryPanel from '../../src/renderer/features/cowork/components/display/summary/SessionSummaryPanel';
 import { useMcpAppReferenceTabs } from '../../src/renderer/features/cowork/components/display/tabs/useMcpAppReferenceTabs';
 import { useMcpAppTabs } from '../../src/renderer/features/cowork/components/display/tabs/useMcpAppTabs';
 import { useWidgetReferenceTabs } from '../../src/renderer/features/cowork/components/display/tabs/useWidgetReferenceTabs';
@@ -242,6 +243,13 @@ function Harness() {
   const [selected, select] = useState('ordinary');
   const [open, setOpen] = useState(true);
   const [showWidget, setShowWidget] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [verifySummaryTransfer, setVerifySummaryTransfer] = useState(true);
+  const summaryToggleRef = useRef<HTMLButtonElement>(null);
+  fixture.resetSummary = () => {
+    setSummaryOpen(false);
+    setVerifySummaryTransfer(false);
+  };
   fixture.currentSelected = selected;
   const ref = useRef<HTMLDivElement>(null);
   const refs = useMcpAppReferenceTabs(scope, select, () => setOpen(true));
@@ -321,7 +329,6 @@ function Harness() {
   };
   useLayoutEffect(() => {
     void apps.discover();
-    ref.current!.append(anchor());
     openWorkspaceApp({
       id: 'ordinary',
       sessionId: 'conversation',
@@ -332,6 +339,35 @@ function Harness() {
   }, []);
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
+      <div style={{ position: 'absolute', left: 12, top: 0, width: 400, textAlign: 'right' }}>
+        <button
+          type="button"
+          ref={summaryToggleRef}
+          id="summary-toggle"
+          aria-haspopup="dialog"
+          onClick={() => setSummaryOpen(value => !value)}
+        >
+          Summary
+        </button>
+        <SessionSummaryPanel
+          key={verifySummaryTransfer ? 'transfer' : 'overlap'}
+          sessionId={scope}
+          visible={summaryOpen}
+          anchorRef={summaryToggleRef}
+          pluginEntries={verifySummaryTransfer ? <div style={{ height: 900 }}>More progress</div> : null}
+          progress={verifySummaryTransfer ? {
+            card: { sessionKey: scope, revision: 1, updatedAt: 0, markdown: 'Progress before the App' },
+            runState: 'running',
+            onRefresh: async () => true,
+          } : undefined}
+          tasks={[]}
+          resources={null}
+          onClose={() => setSummaryOpen(false)}
+          onOpenResource={() => {}}
+          onOpenResourceList={() => {}}
+          onOpenSubagents={() => {}}
+        />
+      </div>
       <div
         ref={ref}
         style={{

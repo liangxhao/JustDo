@@ -173,6 +173,7 @@ import {
 import { SwarmIpc } from '../../shared/cowork/swarm';
 import {
   type WorkspaceSurfaceInvalidated,
+  type WorkspaceSurfaceKind,
   type WorkspaceSurfaceUpdate,
   type WorkspaceWindowControl,
   WorkspaceWindowIpc,
@@ -714,10 +715,17 @@ contextBridge.exposeInMainWorld('electron', {
     },
   },
   workspaceWindow: {
-    prepareSurface: () => ipcRenderer.invoke(WorkspaceWindowIpc.PrepareSurface),
+    prepareSurface: (kind?: WorkspaceSurfaceKind) =>
+      ipcRenderer.invoke(WorkspaceWindowIpc.PrepareSurface, kind),
     updateSurface: (update: WorkspaceSurfaceUpdate) =>
       ipcRenderer.send(WorkspaceWindowIpc.UpdateSurface, update),
+    focusPopup: (id: string) => ipcRenderer.send(WorkspaceWindowIpc.FocusPopup, id),
     closeSurface: (id: string) => ipcRenderer.send(WorkspaceWindowIpc.CloseSurface, id),
+    onSurfacePointerDown: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on(WorkspaceWindowIpc.SurfacePointerDown, listener);
+      return () => ipcRenderer.removeListener(WorkspaceWindowIpc.SurfacePointerDown, listener);
+    },
     onSurfaceInvalidated: (callback: (state: WorkspaceSurfaceInvalidated) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, state: WorkspaceSurfaceInvalidated) =>
         callback(state);

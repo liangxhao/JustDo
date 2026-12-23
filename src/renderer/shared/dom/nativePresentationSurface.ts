@@ -1,5 +1,6 @@
 import {
   type WorkspaceSurfaceGrant,
+  type WorkspaceSurfaceKind,
   WorkspaceSurfaceTarget,
   type WorkspaceSurfaceUpdate,
 } from '@shared/cowork/workspaceWindow';
@@ -26,16 +27,21 @@ export class NativePresentationSurface {
   private readonly api: Window['electron']['workspaceWindow'];
   private readonly owner: Window & typeof globalThis;
 
-  static create(layer: HTMLElement, changed: () => void): NativePresentationSurface | undefined {
+  static create(
+    layer: HTMLElement,
+    changed: () => void,
+    kind?: WorkspaceSurfaceKind,
+  ): NativePresentationSurface | undefined {
     const owner = layer.ownerDocument.defaultView as (Window & typeof globalThis) | null;
     if (typeof owner?.electron?.workspaceWindow?.prepareSurface !== 'function') return;
-    return new NativePresentationSurface(layer, owner, changed);
+    return new NativePresentationSurface(layer, owner, changed, kind);
   }
 
   private constructor(
     private readonly layer: HTMLElement,
     owner: Window & typeof globalThis,
     private readonly changed: () => void,
+    kind?: WorkspaceSurfaceKind,
   ) {
     this.owner = owner;
     this.api = owner.electron.workspaceWindow;
@@ -43,7 +49,7 @@ export class NativePresentationSurface {
       if (id === this.grant?.id) this.fail();
     });
     void this.api
-      .prepareSurface()
+      .prepareSurface(kind)
       .then(grant => {
         if (!grant) throw new Error('Presentation surface unavailable');
         this.grant = grant;
@@ -101,6 +107,14 @@ export class NativePresentationSurface {
     this.publish();
   }
 
+  get visible(): boolean {
+    return this.ready && this.layout?.visible === true;
+  }
+
+  focusPopup(): void {
+    if (this.grant) this.api.focusPopup(this.grant.id);
+  }
+
   hide(): void {
     this.setExpanded();
     if (this.layout) this.layout = { ...this.layout, visible: false };
@@ -129,6 +143,7 @@ export class NativePresentationSurface {
       ...this.layout,
       id: this.grant.id,
       target: workspace ? WorkspaceSurfaceTarget.Workspace : WorkspaceSurfaceTarget.Main,
+      ...(this.overlay?.ownerDocument === doc ? { expanded: true } : {}),
       ...(workspace
         ? { workspaceGeneration: new URL(doc.URL).searchParams.get('generation') ?? undefined }
         : {}),

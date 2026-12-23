@@ -386,6 +386,13 @@ Main 对已创建的 WebContents 显式设置后台调度策略，确保视图�
 消息、侧栏、独立窗口和返回停靠之间保留同一文档、输入、选择与本地运行状态。
 没有原生载体 API 的浏览器环境继续采用同 Document 的稳定容器。
 
+摘要需要覆盖原生 MCP App 时，源 Renderer 把原 React 面板 portal 到同类被动工作区文档，
+Main 把同面板大小的原生视图放在主窗口的内容视图上层。该授予只允许主窗口目标，
+关闭 webview 能力；位置和尺寸以源窗口的锚点与视口为准。原 App 继续在原载体渲染和接收输入，
+其它原生内容按下鼠标时沿窗口桥通知摘要关闭。
+消息 App 最大化时，Main 将展开的载体放到摘要上方；停靠侧栏最大化时提升整个侧栏组。
+恢复原尺寸后，仍打开的摘要回到普通内容上方。阻塞式弹层继续拥有原有优先级。
+
 ```mermaid
 flowchart LR
   Renderer[主 Renderer：React / Redux / bridge] -->|稳定 portal| Document[workspace.html：无应用 preload]

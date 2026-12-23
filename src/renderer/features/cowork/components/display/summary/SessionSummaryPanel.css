@@ -25,3 +25,8 @@
 .session-summary-panel__action:hover {
   background-color: var(--summary-panel-hover);
 }
+
+body:has(.cowork-display-panel[data-workspace-fullscreen='true'][aria-hidden='false'])
+  .session-summary-panel {
+  visibility: hidden;
+}

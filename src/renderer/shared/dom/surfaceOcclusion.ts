@@ -16,12 +16,14 @@ export function readSurfaceOcclusion(
     ).some(element => {
       if (!element.getClientRects().length) return false;
       const popup = element.getBoundingClientRect();
-      return (
+      if (!(
         popup.right > rect.left &&
         popup.left < rect.right &&
         popup.bottom > rect.top &&
         popup.top < rect.bottom
-      );
+      )) return false;
+      const visibility = doc.defaultView?.getComputedStyle(element).visibility;
+      return visibility !== 'hidden' && visibility !== 'collapse';
     });
   return { blocked, occluded };
 }
