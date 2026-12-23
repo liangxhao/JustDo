@@ -81,12 +81,44 @@ describe('native MCP App file save', () => {
     );
     expect(mocks.write).toHaveBeenCalledWith('D:/chosen/预算.xlsx', bytes);
   });
-  it.each(['../file.png', 'file.exe', 'NUL.png', 'trailing.png '])(
+  it.each([
+    '../file.png', 'file.png:Zone.Identifier', 'model.glb.EXE', 'link.lnk',
+    'NUL.png', 'COM¹ .glb', 'trailing.png ', 'model\u202eglb.png',
+  ])(
     'rejects unsafe file name %s',
     fileName => {
       expect(() => decodeMcpAppDownload({ ...input, fileName, mimeType: 'image/png' })).toThrow();
     },
   );
+  it('saves a GLB export to the exact native selection regardless of the declared format', async () => {
+    const bytes = Buffer.from('glTF\u0000\u0001');
+    mocks.choose.mockResolvedValue({ canceled: false, filePath: 'D:/chosen/model.glb' });
+    await expect(
+      saveMcpAppDownload({ sender: {} } as IpcMainInvokeEvent, {
+        fileName: '模型.glb',
+        mimeType: 'application/octet-stream',
+        dataBase64: bytes.toString('base64'),
+      }),
+    ).resolves.toEqual({ canceled: false });
+    expect(mocks.choose).toHaveBeenCalledWith(mocks.owner, expect.objectContaining({
+      defaultPath: '模型.glb',
+      filters: [{ name: 'GLB', extensions: ['glb'] }],
+    }));
+    expect(mocks.write).toHaveBeenCalledWith('D:/chosen/model.glb', bytes);
+  });
+  it('does not use a nonportable suffix as a native dialog filter', async () => {
+    mocks.choose.mockResolvedValue({ canceled: false, filePath: 'D:/chosen/模型.原稿' });
+    await expect(saveMcpAppDownload({ sender: {} } as IpcMainInvokeEvent, {
+      ...input, fileName: '模型.原稿',
+    })).resolves.toEqual({ canceled: false });
+    expect(mocks.choose).toHaveBeenCalledWith(mocks.owner, { defaultPath: '模型.原稿' });
+  });
+  it('checks the actual selection before writing bytes for a renamed download', async () => {
+    mocks.choose.mockResolvedValue({ canceled: false, filePath: 'D:/chosen/report.url' });
+    await expect(saveMcpAppDownload({ sender: {} } as IpcMainInvokeEvent, input))
+      .rejects.toThrow('Invalid App download file name');
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
   it('saves a generated HTML report only after the native path selection', async () => {
     const html = '<!doctype html><table><tr><th>Amount</th></tr></table>';
     mocks.choose.mockResolvedValue({ canceled: false, filePath: 'D:/chosen/report.html' });
@@ -108,7 +140,8 @@ describe('native MCP App file save', () => {
     expect(data.length).toBe(size);
     expect(data[size - 1]).toBe(0x41);
   });
-  it('rejects malformed and oversized bytes before opening any dialog', () => {
+  it('rejects malformed metadata and malformed or oversized bytes', () => {
+    expect(() => decodeMcpAppDownload({ ...input, mimeType: 'not a media type' })).toThrow();
     expect(() => decodeMcpAppDownload({ ...input, dataBase64: 'invalid!' })).toThrow();
     expect(() =>
       decodeMcpAppDownload({

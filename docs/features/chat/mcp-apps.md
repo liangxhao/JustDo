@@ -459,17 +459,11 @@ Chromium 将已运行 iframe 跨 Document 移动会重载。消息 App 因此在
 
 侧栏同时支持预览 App 已归档的只读资源。可交互的桌面视图公布 `experimental['ui/preview-resource'] = { version: 1 }`。App 请求同名方法，提供 `{name, mimeType, sha256, resources: [{uri, byteLength}]}`，最多四个按原文件顺序排列的 MCP 二进制资源，每段最多 8 MiB。宿主通过当前视图和原生连接逐段读取原件，核对 URI、MIME、长度和完整文件 SHA-256。预览字节保存在有界内存中，PDF、图片和音视频经受限的回环流交给现有查看器，文本直接只读展示。文件页签关闭、回收或所属窗口退出后释放资源。工作区切换期间拒绝迟到的打开请求。
 
-标准 `ui/download-file` 仅接收一个内嵌 text/blob 资源，不按资源链接下载网络内容。当前可见视图通过专用 preload 请求 Main。Main 再次校验 MIME、文件名、Base64 和 64 MiB 上限，并使用所属窗口的原生保存对话框选择路径。
-
-数据导出接受 TSV（`text/tab-separated-values`）、NDJSON（`application/x-ndjson`）和 Arrow（`application/vnd.apache.arrow.file`）与各自后缀的固定配对。
-
-静态 HTML 报告使用 `text/html` 与 `.html` 配对，经同一原生保存对话框写入用户选择的位置。
+标准 `ui/download-file` 接收一个内嵌 text/blob 资源。当前可见视图通过专用 preload 请求 Main。Main 再次校验 MIME 语法、文件名、Base64 和 64 MiB 上限。MIME 用于描述文件，新数据格式可以使用同一流程。资源 URI 只提供建议文件名，内容来自请求内的字节。
 
 保存与导出的默认位置由宿主在操作时读取：会话 App 使用当前会话工作目录，首页 App 使用所属工作区目录，转为正式会话后跟随该会话工作目录。Main 校验目录为有界绝对路径并与安全文件名组合；App 的资源 URI 或扩展字段不能指定目录。没有宿主目录的通用视图保留仅文件名的系统默认行为，实际写入位置始终以用户在保存对话框中的选择为准。
 
-App 无法指定写入路径，取消不写入文件。允许的数据格式由 `src/shared/plugins/mcpAppDownload.ts` 声明，沙箱不开放直接下载权限。
-其中 XLSX 导出须使用标准 spreadsheetml MIME 和 `.xlsx` 后缀，保留二进制原样；
-该许可不包含 `.xlsm`、可执行文件或不匹配的 MIME/后缀组合，也不绕过保存位置选择。
+原生保存对话框绑定当前 App 所属窗口。Main 校验用户最终选择的文件名，拒绝常见的可执行程序、启动脚本、安装程序、快捷方式及保留文件名。用户确认后才写入原始字节。取消即结束请求。
 
 工具审批复用现有 Plugin 审批；Main 连接明确公告 `exec-approvals` 与 `plugin-approvals`，让 Gateway 将对应请求投递到实际渲染审批的宿主，而不是仅依赖 operator scope。“允许当前应用内调用”仅在原生 `bundle-mcp` 记录明确提供对应 action 时出现，提交前重读记录与 Gateway 代次，授权范围和失效仍由原生 view 持有。
 

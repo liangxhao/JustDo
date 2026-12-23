@@ -2,6 +2,7 @@ import {
   MCP_APP_DOWNLOAD_MAX_BYTES,
   type McpAppDownloadInput,
   validMcpAppDownloadBase64,
+  validMcpAppDownloadMime,
   validMcpAppDownloadName,
 } from '@shared/plugins/mcpAppDownload';
 import { mcpAppRecord } from '@shared/plugins/mcpApps';
@@ -12,11 +13,11 @@ export function prepareMcpAppDownload(contents: unknown, cwd?: string): McpAppDo
   const wrapper = mcpAppRecord(contents[0]);
   if (wrapper?.type !== 'resource') throw new Error('Expected embedded App file');
   const content = mcpAppRecord(wrapper.resource);
-  if (!content || typeof content.uri !== 'string' || typeof content.mimeType !== 'string')
+  if (!content || typeof content.uri !== 'string' || !validMcpAppDownloadMime(content.mimeType))
     throw new Error('Invalid App file');
   const uri = new URL(content.uri);
   const fileName = decodeURIComponent(uri.pathname.split('/').pop() ?? '');
-  if (!validMcpAppDownloadName(fileName, content.mimeType)) throw new Error('Unsupported App file');
+  if (!validMcpAppDownloadName(fileName)) throw new Error('Invalid App file name');
   let dataBase64: string;
   if (typeof content.text === 'string' && content.blob === undefined) {
     const bytes = new TextEncoder().encode(content.text);

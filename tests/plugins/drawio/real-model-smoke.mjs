@@ -290,7 +290,8 @@ try {
       }
       if (route === 'download') {
         assert.ok(
-          contracts.validMcpAppDownloadName(input.fileName, input.mimeType) &&
+          contracts.validMcpAppDownloadName(input.fileName) &&
+            contracts.validMcpAppDownloadMime(input.mimeType) &&
             contracts.validMcpAppDownloadBase64(input.dataBase64),
         );
         const bytes = Buffer.from(input.dataBase64, 'base64');

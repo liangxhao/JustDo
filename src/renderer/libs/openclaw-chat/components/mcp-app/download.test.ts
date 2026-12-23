@@ -40,6 +40,7 @@ describe('MCP App download admission', () => {
       embedded({ uri: 'file:///%2e%2e%2fdiagram.png', mimeType: 'image/png', blob: 'aGVsbG8=' }),
       embedded({ uri: 'file:///diagram.exe', mimeType: 'image/png', blob: 'aGVsbG8=' }),
       embedded({ uri: 'file:///con.png', mimeType: 'image/png', blob: 'aGVsbG8=' }),
+      embedded({ uri: 'file:///diagram.png', mimeType: 'image/png\r\nX: injected', blob: 'aGVsbG8=' }),
       embedded({ uri: 'file:///diagram.png', mimeType: 'image/png', blob: 'not base64' }),
       [
         { type: 'resource', resource: { uri: 'file:///x.txt', mimeType: 'text/plain', text: 'x' } },
@@ -61,31 +62,19 @@ describe('MCP App download admission', () => {
     expect(file.fileName).toBe('预算.xlsx');
     expect(Buffer.from(file.dataBase64, 'base64')).toEqual(bytes);
   });
-  it.each(['xlsx.exe', 'book.xlsm', 'book.csv'])(
-    'rejects a spreadsheet MIME with the mismatched name %s',
-    name => {
-      expect(() =>
-        prepareMcpAppDownload(
-          embedded({
-            uri: `file:///${name}`,
-            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            blob: 'UEsDBA==',
-          }),
-        ),
-      ).toThrow();
-    },
-  );
   it.each([
     ['table.tsv', 'text/tab-separated-values', { text: '城市\t金额\n北京\t1' }],
     ['table.ndjson', 'application/x-ndjson', { text: '{"城市":"北京"}\n' }],
     ['table.arrow', 'application/vnd.apache.arrow.file', { blob: 'AP+A' }],
-  ])('preserves %s and rejects a mismatched extension', (fileName, mimeType, content) => {
+    ['model.glb', 'model/gltf-binary', { blob: 'Z2xURg==' }],
+    ['model.stl', 'model/stl', { blob: 'c29saWQ=' }],
+    ['model.sculta', 'text/plain', { text: 'shape = box(1, 2, 3)' }],
+    ['new-format.example', 'application/vnd.example+json', { text: '{"value":1}' }],
+  ])('preserves the embedded %s export and its media type', (fileName, mimeType, content) => {
     const download = prepareMcpAppDownload(embedded({ uri: `file:///${fileName}`, mimeType, ...content }));
     expect(download).toMatchObject({ fileName, mimeType });
     expect(download.dataBase64).toBe(
       typeof content.text === 'string' ? Buffer.from(content.text).toString('base64') : content.blob,
     );
-    expect(() => prepareMcpAppDownload(embedded({ uri: 'file:///table.txt', mimeType, ...content })))
-      .toThrow('Unsupported App file');
   });
 });

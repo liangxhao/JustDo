@@ -1,22 +1,14 @@
+import { isWorkspaceFileName } from '../preview/workspaceFiles';
+
 export const MCP_APP_DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024;
-export const MCP_APP_DOWNLOAD_TYPES: Readonly<Record<string, readonly string[]>> = {
-  'application/vnd.jgraph.mxfile': ['drawio'],
-  'application/xml': ['xml', 'drawio'],
-  'image/svg+xml': ['svg'],
-  'image/png': ['png'],
-  'image/jpeg': ['jpg', 'jpeg'],
-  'image/webp': ['webp'],
-  'application/pdf': ['pdf'],
-  'text/plain': ['txt'],
-  'text/csv': ['csv'],
-  'text/tab-separated-values': ['tsv'],
-  'application/x-ndjson': ['ndjson'],
-  'application/vnd.apache.arrow.file': ['arrow'],
-  'text/markdown': ['md'],
-  'text/html': ['html'],
-  'application/json': ['json'],
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['xlsx'],
-};
+
+// Directly launched programs, installers, scripts and shortcuts. The MIME is
+// App-provided metadata and cannot establish whether a filename can launch code.
+const APP_DOWNLOAD_LAUNCHER_SUFFIX =
+  /\.(?:app|appimage|application|appref-ms|appx|appxbundle|bat|cmd|com|command|cpl|desktop|dll|exe|hta|jar|js|jse|lnk|msc|msi|msix|msixbundle|msp|pif|pkg|ps1|reg|scf|scr|sh|sys|url|vbe|vbs|webloc|wsf|wsh)$/i;
+const APP_DOWNLOAD_MIME =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
+
 export interface McpAppDownloadInput {
   fileName: string;
   mimeType: string;
@@ -35,19 +27,13 @@ export function validMcpAppDownloadBase64(value: unknown): value is string {
   );
 }
 
-export function validMcpAppDownloadName(name: unknown, mime: unknown): boolean {
-  if (
-    typeof name !== 'string' ||
-    name.length > 200 ||
-    !name ||
-    /[<>:"/\\|?*\u0000-\u001f]/.test(name) ||
-    /[. ]$/.test(name)
-  )
-    return false;
-  const extension = name.split('.').pop()?.toLowerCase();
-  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) return false;
-  return (
-    typeof mime === 'string' &&
-    Boolean(extension && MCP_APP_DOWNLOAD_TYPES[mime]?.includes(extension))
-  );
+export function validMcpAppDownloadName(name: unknown): name is string {
+  return isWorkspaceFileName(name) &&
+    name.length <= 200 &&
+    !/[\u202a-\u202e\u2066-\u2069]/.test(name) &&
+    !APP_DOWNLOAD_LAUNCHER_SUFFIX.test(name);
+}
+
+export function validMcpAppDownloadMime(mime: unknown): mime is string {
+  return typeof mime === 'string' && mime.length <= 255 && APP_DOWNLOAD_MIME.test(mime);
 }

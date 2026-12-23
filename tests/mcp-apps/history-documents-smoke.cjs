@@ -30,7 +30,7 @@ async function prepareHistoryDocumentPlugins(config, state, archives) {
   const configured = [];
   config.plugins.entries ??= {};
   for (const [index, provider] of providers.entries()) {
-    const id = `${provider.name}-app`;
+    const id = provider.name;
     const directory = path.join(state, 'extensions', id);
     const dataDirectory = path.join(state, 'plugin-data', id);
     await fs.mkdir(directory, { recursive: true });
