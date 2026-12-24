@@ -22,11 +22,11 @@ In the managed chat, the `/mcp` configuration commands are disabled. Use **Plugi
 
 ## Read-only MCP inventory
 
-For an inventory question such as “What MCP servers do I have?”, use `openclaw mcp list --json` with the bundled OpenClaw CLI and the active managed config and state. If you cannot verify the managed CLI scope, use **Plugins → MCP**. [Managed MCP command reference](../cli/mcp.md)
+For an inventory question such as “What MCP servers do I have?”, first resolve the [active state and config paths](data-and-config.md). In an authorized shell, use `openclaw mcp list --json` only when `openclaw` resolves to the bundled shim in `<stateDir>/bin` and the command uses that app's managed state and config. Use **Plugins → MCP** when the managed CLI scope cannot be verified. The `<cli>` launcher for external tasks has its own commands.
 
-`mcp list`, `mcp show`, and `mcp status --verbose` include explicit `mcp.servers` entries and applicable declarations from enabled extensions. Explicit same-name entries win and explicit disabled entries stay visible. If stderr reports incomplete discovery, explain which scope you checked.
+`mcp list --json` returns redacted definitions keyed by server name. `mcp list`, `mcp show <name>`, and `mcp status --verbose` use the registry that merges explicit `mcp.servers` entries with applicable declarations from enabled extensions. Explicit same-name entries win and explicit disabled entries stay visible. Check stderr for incomplete discovery or a workspace scope warning before reporting the inventory.
 
-`mcp doctor` and `mcp probe` look up only explicit `mcp.servers` entries. Treat an empty result or unknown-name error as a result from that registry and recheck the merged inventory before reporting that an extension server is missing. Use the desktop connection test to check connectivity. For tools in the current conversation, use `session_status` with `capabilities=true` when available and check the tools exposed to that session.
+`mcp doctor` and `mcp probe` look up only explicit `mcp.servers` entries. Recheck the merged inventory before reporting that an extension server is missing. Use the desktop connection test to check reachability and `session_status` with `capabilities=true` when available to check the tools admitted to the current conversation. See the [MCP command reference](../cli/mcp.md) for additional output and maintenance details.
 
 ## MCP Apps and the workspace
 

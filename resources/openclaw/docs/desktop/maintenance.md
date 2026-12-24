@@ -13,13 +13,27 @@ The desktop app manages the installed runtime, Gateway lifecycle and database
 ownership. A separate global OpenClaw CLI, service install, updater, or reset
 command does not administer this installation.
 
+## Check or restart the AI engine
+
+When the title bar shows engine startup or recovery, wait for that operation.
+If it shows an engine failure, open the failure detail and follow the
+diagnostics below. The startup indicator is normally hidden once the engine
+is ready. Verify the affected feature or check the [desktop CLI status](cli-and-acp.md#cli)
+when you need a readiness check.
+
+For an authorized restart, use **Restart AI engine** beside **AI Engine Port**
+in the developer controls under **Settings → General**. Use the [settings guide](settings.md#network-and-developer-controls)
+to find those controls. When the engine is running, use this action to apply
+a saved port change. Wait for any pending restart before trying the affected
+operation again. Leave process and service management to the app.
+
 ## Diagnose and repair
 
-1. In the running app open **Settings → About & Help → Troubleshooting** and
-   start the diagnostic scan. The title bar's engine failure detail can take
-   the user there. When the app cannot open, use the native error dialog's
-   repair entry or, on a Windows installation, the **Repair Mode** shortcut in
-   the install directory.
+1. In the running app open **Settings → About & help** (关于与帮助) and select
+   **Run diagnostics** (运行诊断) when the button is available. The title bar's
+   engine failure detail can also open diagnostics. When the app cannot open,
+   use the native error dialog's repair entry or, on a Windows installation,
+   the **Repair Mode** shortcut in the install directory.
 2. Use the reported problem, impact and proposed action. The normal app scans
    read-only. Approved repair runs with the ordinary app closed. It backs up
    affected data, applies the scoped fix and verifies the written result.

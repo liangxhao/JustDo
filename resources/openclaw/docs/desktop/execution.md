@@ -14,7 +14,7 @@ The default permission choice applies to new conversations. A change to an activ
 
 - Use the currently admitted project directory for relative paths. An assistant's role workspace holds role files. A normal desktop conversation can change its task directory via its title bar when eligible and idle. Existing files and history stay where they were; already-open terminals keep their original directory. Agent commands can select an allowed per-command directory, and a new child session can have an explicitly admitted working directory.
 - Use the native approval prompt for the exact action. Closing a prompt or losing its connection grants nothing. A reusable approval is scoped to the original session and matching command/environment, and may be revoked on session reset or explicit clearing. An external client's approvals belong to the connection that actually sent the run.
-- On Windows, **Settings → Sandbox and Isolation** (沙箱与隔离) controls machine execution isolation. The default local mode runs through the Gateway. Sandbox mode uses the product's native Windows backend with session scope and read/write access to its mounted workspace. Sandbox networking is disabled by default and is a separate choice. Read the current ready state and report the observed diagnostic if backend initialization fails. Keep the user's selected isolation in effect.
+- On Windows, **Settings → Sandbox & isolation** (沙箱与隔离) controls machine execution isolation. The default local mode runs through the Gateway. Sandbox mode uses the product's native Windows backend with session scope and read/write access to its mounted workspace. Sandbox networking is disabled by default and is a separate choice. Read the current ready state and report the observed diagnostic if backend initialization fails. Keep the user's selected isolation in effect.
 - Computer Control requires its own settings, available adapter, and current tool authorization. Browser automation is documented in [Browser workspace](browser-workspace.md). For either interface, use the actual available tool and its current scope.
 
 ## Terminals and Worktree
@@ -25,17 +25,19 @@ Use the new conversation's **Worktree** choice when the user wants a managed che
 
 ## Run limits, retries, and Goal
 
-**Settings → Execution** is the desktop source for execution preferences. Examples of fresh defaults and their meanings:
+**Settings → Execution settings** (执行设置) is the desktop source for execution preferences. The table lists fresh defaults.
 
 | Setting | Default and effect |
 | --- | --- |
 | Main Agent turn time limit | `0` leaves the overall turn limit unset; provider time limits still apply. |
-| Structured question timeout | 10 minutes. A user who requires a reply can switch off the question timeout. Automation approvals have their own setting, 2 minutes by default. |
+| Structured question timeout | 10 minutes, configurable from 1 to 1440 minutes. Automation approvals have a separate timeout of 2 minutes by default. |
 | Error retry | 20 extra retries, range 0–50. `0` switches off extra retries. This controls eligible empty model responses and eligible app continuations. Check the actual policy and original result before proposing another action. |
 | Tool-call format recovery | 5 retries, range 0–10. This separate budget recovers only a complete malformed batch proven to have dispatched zero tools. `0` lets such an error settle as a failure. |
 | Goal automatic continuations | 25 automatic follow-up turns per goal, range 0–1000. `0` prevents automatic additions. Explicit user continuation remains available. |
 | Code Mode | Off. When available and enabled, use its advertised tool and schema. |
 | Native session visibility and delegation | Visibility is `tree`. Default subagent concurrency is 3, with 5 children per agent and spawn depth 1. Read admitted limits for the current run when deciding whether to delegate. |
+
+Set `timeoutEnabled: false` on an individual `ask_user_question` call only when an explicit answer is essential to proceeding safely. Other questions use the configured timeout.
 
 Use runtime progress and the exact completion evidence. A queued subagent has not started. A context-compaction step can be observed separately from the turn, and stopping a compaction does not establish the turn outcome. On reconnect, inspect the same session and compaction. Avoid sending a duplicate turn to force progress.
 

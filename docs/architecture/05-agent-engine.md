@@ -802,7 +802,7 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 ### 内置规则的精确匹配范围
 
 当前内置规则移除上游默认的公开 Docs、Source 和 Support 链接，并去掉本地 Docs 路径的公开镜像后缀。
-Documentation 段指引助手核对原生 `Docs` 路径，确认指向随包运行时文档后读取该路径下的 `desktop/index.md`。原生决定项目文档优先级与沙箱可读路径。原生 `session_status` 检查、`openclaw status` 诊断和本地 Docs/Source 路径继续可用。打包来源与验收见[随包 Agent 文档](runtime-documentation.md)。
+Documentation 段指引助手优先用 `product_docs` 查询产品行为。工具不可用时，若原生 `Docs` 路径指向随包运行时文档且当前可读，则从该位置读取 `desktop/index.md`。原生决定项目文档优先级与沙箱可读路径。会话能力查询使用当前已准入的 `session_status`，桌面故障按维护指南诊断。打包来源与验收见[随包 Agent 文档](runtime-documentation.md)。
 
 `Care`、`Authorized Senders`、`Control UI Side Chat` 和 `OpenClaw Control` 按原生标题及正文匹配，保留相邻的插件指导。
 身份声明说明核心能力由 `PRODUCT_NAME` 开发，OpenClaw 提供运行时。

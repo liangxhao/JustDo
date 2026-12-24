@@ -1,6 +1,6 @@
 # Managed desktop sandboxing
 
-Use **Settings → Sandbox and Isolation** (沙箱与隔离) for the desktop's Windows execution isolation. Local mode is the default. The Windows backend must pass its readiness probe to select sandbox mode. If the probe fails, use its observed error and available system preparation or diagnostic entry. An unavailable sandbox does not authorize a host fallback.
+Use **Settings → Sandbox & isolation** (沙箱与隔离) for the desktop's Windows execution isolation. Local mode is the default. The Windows backend must pass its readiness probe to select sandbox mode. If the probe fails, use its observed error and available system preparation or diagnostic entry. An unavailable sandbox does not authorize a host fallback.
 
 ## What gets sandboxed
 

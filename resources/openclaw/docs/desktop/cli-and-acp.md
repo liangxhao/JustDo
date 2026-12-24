@@ -4,7 +4,7 @@
 
 ## CLI
 
-The console launcher is named `{{cliName}}` (`{{cliName}}.exe` on Windows installations). Use the copied path as `<cli>`, quoted for your shell when needed. This app entry point serves external tasks. Use the [desktop maintenance flow](maintenance.md) for runtime diagnostics and the [managed MCP command reference](../cli/mcp.md) for its native registry command.
+The console launcher is named `{{cliName}}` (`{{cliName}}.exe` on Windows installations). Use the copied path as `<cli>`, quoted for your shell when needed. This app entry point serves external tasks. Use the [desktop maintenance flow](maintenance.md) for runtime diagnostics and [MCP inventory](plugins-and-mcp.md#read-only-mcp-inventory) for the native registry command.
 
 In PowerShell, invoke a quoted launcher path with `&`, for example `& "<copied path>" status --json`.
 

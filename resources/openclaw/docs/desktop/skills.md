@@ -8,10 +8,16 @@ read_when:
 
 # Skills in {{productName}}
 
-Use the skill advertised for the current turn when it matches the task. Read its
-`SKILL.md` and only the supporting files needed for the request. In a sandbox,
-use the read locations from the current turn, which may point to materialized
-copies. Skill availability and tool authorization are independent.
+## Find and read skills in the current turn
+
+Use the skill advertised for the current turn when it matches the task. If the
+prompt does not list it, use `skills_search` with a task or skill name as `query`
+when the tool is exposed. Load the selected skill by its exact `name` with
+`skills_read`, or use `skills.search` and `skills.read` when offered by Code Mode.
+Search results describe the current eligible catalog. Read the full `SKILL.md`
+before applying it and open only the supporting files needed for the request.
+In a sandbox, use the current turn's readable locations, which may point to
+materialized copies. Skill availability and tool authorization are independent.
 
 ## Choose where to install
 
@@ -20,15 +26,13 @@ copies. Skill availability and tool authorization are independent.
 | Import the user's skill into this desktop app for shared use | Plugins → Skills → local import. Select a folder or a supported archive (`.zip`, `.tar`, `.tar.gz`, `.tgz`). The app installs into `<stateDir>/skills/<skill-id>/` with the ID derived from `SKILL.md`. |
 | Keep the skill with the active project | Put it in `<project>/skills/<skill-folder>/` or follow the project's existing `<project>/.agents/skills/<skill-folder>/` convention. Confirm the session's selected project first. |
 | Use the same personal skill across local apps that recognize Agent Skills | Put it under the desktop app user's `~/.agents/skills/<skill-folder>/`. The managed runtime discovers this root by default. |
-| Author a versioned personal library skill | Use the authorized `skill_library` tool. The Gateway owns the library entry and its revisions. Use the returned skill ID. This workflow has its own storage and activation rules. |
-| Create or revise a live skill using the current assistant's Workshop | Follow the advertised `skill_workshop` schema and use the skill creator when available. For learning from a conversation, use the supported native `/learn` flow. |
+| Author a versioned personal library skill | Use the authorized Gateway [personal library](#use-workshop-or-personal-library) workflow. |
+| Create or revise an assistant-owned skill | Use the current assistant's authorized [Workshop](#use-workshop-or-personal-library). |
 | Install or update a skill supplied by an extension | Use the parent extension's installation or update entry. |
 
-A skill is a folder with `SKILL.md` and any supporting files. Include a valid
-`name` and `description` in frontmatter. An existing project's skill source can
-be edited under that project's normal workflow. For a live Workshop or
-personal-library skill, use its advertised editing capability, identity, and
-revision. The current schema determines which operations are available.
+A file-based skill is a folder with `SKILL.md` and any supporting files. Include
+a valid `name` and `description` in frontmatter. Edit a project-owned skill
+source through the project's normal workflow.
 
 Resolve `<stateDir>` using [Data and configuration](data-and-config.md).
 Extensions generate `<stateDir>/plugin-skills`. For a local install without a
@@ -43,6 +47,22 @@ them. A directory listing only proves the folder exists.
 Check the existing managed copy before import. Importing a skill with the same
 ID replaces that copy. Treat it as an update when the user intends to replace
 the managed version, then verify the winning source for the intended session.
+
+## Use Workshop or personal library
+
+- **Assistant Workshop.** Use the supported `/learn` flow when the user asks
+  to learn from a conversation, or the advertised `skill_workshop` actions for
+  authorized edits. Use the skill creator when available. An accepted direct
+  edit takes effect immediately and retains version history. Use the native
+  Workshop owner for archive and restore. **Plugins → Skills → Skill Workshop**
+  opens the main assistant's Workshop. Background learning is off by default.
+  When proposal mode is configured, users review background drafts there.
+- **Gateway personal library.** Use `skill_library` when the user requested a
+  library skill and the current turn exposes that capability. Resolve the skill
+  ID and read its current revision before updating. Pass the expected revision
+  when the advertised schema requires it. Use the returned ID and revision to
+  verify publication, then verify availability in the intended session. The
+  Gateway owns the library revisions and their activation rules.
 
 ## Resolve the winning file-backed skill
 
@@ -86,7 +106,10 @@ still govern visibility.
    per-assistant allowlist replaces the default list. An empty list selects no
    names by default. Skills from the `openclaw-workshop` source and explicit
    session overrides have separate selection rules. Check the current snapshot.
-   An `anyBins` requirement is met by one listed binary.
+   Prefer the enablement control in **Plugins → Skills** when offered. For
+   authorized native configuration, use `skills.entries.<skillKey>.enabled`
+   with the effective native key from status. An `anyBins` requirement is met
+   by one listed binary.
 3. In the intended assistant and project, verify the next admitted turn sees
    the expected copy. External filesystem changes can take time to appear.
    File creation on disk and successful discovery are separate observations.

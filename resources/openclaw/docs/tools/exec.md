@@ -11,7 +11,7 @@ Use the current turn's `exec` tool when exposed. The effective command scope com
 
 ## Config
 
-Choose session permissions and the working directory through their product controls. Check approved Windows isolation in **Settings → Sandbox and Isolation**. If a command cannot run in the admitted directory or host, report that concrete limitation. See [Execution and permissions](../desktop/execution.md#session-permissions).
+Choose session permissions and the working directory through their product controls. Check approved Windows isolation in **Settings → Sandbox & isolation**. If a command cannot run in the admitted directory or host, report that concrete limitation. See [Execution and permissions](../desktop/execution.md#session-permissions).
 
 ## Exec approvals
 

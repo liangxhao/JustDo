@@ -11,5 +11,9 @@ Use the active conversation's confirmed project directory for task files. The as
 ## Conversation identity and history
 
 - Use the selected conversation or an explicitly identified branch. Where the message menu offers a branch action, use it at the selected message, preserve the source conversation, and refer to the resulting branch by its actual ID. Managed Worktree conversations have no copy or fork action. If the user requests separate work, start a new conversation with a separately prepared Worktree.
-- Switching the assistant starts a new conversation. Keep role instructions, project rules, and historical messages scoped to their owners. Use the application's assistant editor for reusable role text and the relevant project file for project rules.
+- Switching the assistant starts a new conversation. Keep role instructions, project rules, and historical messages scoped to their owners.
 - For history and progress, use the authorized session view or native API for the current identity. Keep displayed commentary, reasoning, tool progress, and final answers distinct. Verify the exact run's terminal outcome before reporting completion. For native terminal attachment, see [Execution](execution.md).
+
+## Assistant role files
+
+Use **Settings → Assistants** to edit the selected assistant's reusable role text. On the first startup of each app version, the app replaces the main assistant's `AGENTS.md` with its bundled copy, including when the file contains custom rules. Keep project-specific rules in the project's `AGENTS.md`. Verify the selected assistant's actual role file and the instructions loaded for the current session before relying on a change.
