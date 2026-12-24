@@ -805,9 +805,10 @@ provider dispatch 前调用应用维护的 `runtime/native-support/final-system-
 Documentation 段指引助手优先用 `product_docs` 查询产品行为。工具不可用时，若原生 `Docs` 路径指向随包运行时文档且当前可读，则从该位置读取 `desktop/index.md`。原生决定项目文档优先级与沙箱可读路径。会话能力查询使用当前已准入的 `session_status`，桌面故障按维护指南诊断。打包来源与验收见[随包 Agent 文档](runtime-documentation.md)。
 
 `Care`、`Authorized Senders`、`Control UI Side Chat` 和 `OpenClaw Control` 按原生标题及正文匹配，保留相邻的插件指导。
-身份声明说明核心能力由 `PRODUCT_NAME` 开发，OpenClaw 提供运行时。
+身份声明说明助手在 `PRODUCT_NAME` 对应的产品中运行。
 
 内置规则压缩原生的执行、续办、运行上下文、工具调用和消息交付说明，合并 WebChat 中重复的附件提示。
+执行说明提示助手在 `progress_card` 可用时用它更新复杂任务的进度。
 保留审批用法、交付指令、托管和外链边界。技能目录和工具 schema 由各自的原生能力与配置生成。
 
 原生 Runtime 行位于可搬移标记中。Windows 本机的标准 WebChat 会话保留 `session`、可用时的

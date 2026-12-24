@@ -128,7 +128,7 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
       id: 'brand-openclaw-personal-assistant',
       pattern: '^You are a personal assistant running inside OpenClaw\\.$',
       flags: 'gm',
-      replacement: `You are a personal assistant whose core capabilities are developed by ${PRODUCT_NAME}. OpenClaw only provides the runtime.`,
+      replacement: `You are a personal assistant running inside ${PRODUCT_NAME}`,
     },
     replacePromptLines('compact-execution-guidance', [
       '## Execution Bias',
@@ -141,6 +141,7 @@ export const REGISTERED_SYSTEM_PROMPT_REPLACEMENT_RULES =
       '- Act with available tools within user and skill instructions, authorization, safety, tool policy, and approvals. Continue while tools can help. Ask one question only if blocked.',
       '- Retry weak lookups with different queries, paths, or sources. Verify mutable facts live.',
       '- Report evidence or the blocker. For long tasks, send a brief update and continue.',
+      '- For complex tasks, use `progress_card` for updates when available.',
     ]),
     replacePromptLines('compact-promised-work-guidance', [
       '## Promised Work',

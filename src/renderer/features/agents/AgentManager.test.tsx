@@ -669,13 +669,9 @@ it.each(presetCases)(
     const draft = (screen.getByRole('textbox', { name: 'AGENTS.md' }) as HTMLTextAreaElement).value;
     const baseline = dictionary.agentTemplateBaseRules;
     expect(baseline).not.toBe('');
-    expect(draft.startsWith(baseline)).toBe(true);
-    expect(draft.split(baseline)).toHaveLength(2);
-    expect(draft).toContain(dictionary[`agentTemplate${role}Rules`]);
-    expect(draft).toContain(dictionary.agentTemplatePeerRules);
-    for (const otherRole of presetRoles.filter(candidate => candidate !== role)) {
-      expect(draft).not.toContain(dictionary[`agentTemplate${otherRole}Rules`]);
-    }
+    const roleRules = dictionary[`agentTemplate${role}Rules`];
+    expect(roleRules).not.toBe('');
+    expect(draft).toBe(`${baseline}\n\n${roleRules}`);
     expect(draft).not.toMatch(/^---(?:\r?\n|$)/);
     expect(draft).not.toMatch(/^read_when:/m);
     expect(screen.getByRole('textbox', { name: dictionary.agentName })).toHaveProperty(

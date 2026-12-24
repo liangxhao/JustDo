@@ -597,7 +597,7 @@ export default function AgentManager({
                           name: t(`agentTemplate${preset.key}`),
                           description: t(`agentTemplate${preset.key}Description`),
                         },
-                        `${t('agentTemplateBaseRules')}\n\n${t(`agentTemplate${preset.key}Rules`)}\n\n${t('agentTemplatePeerRules')}`,
+                        `${t('agentTemplateBaseRules')}\n\n${t(`agentTemplate${preset.key}Rules`)}`,
                       )
                     }
                     className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground transition hover:border-primary/40"

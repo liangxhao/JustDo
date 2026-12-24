@@ -204,9 +204,25 @@ describe('registered system prompt replacements', () => {
     expect(compact).toContain('## Messaging\n- Current-session final text normally routes to source.');
   });
 
-  it('attributes core capabilities to the product and only the runtime to OpenClaw', () => {
+  it('names the product in the assistant identity', () => {
     expect(applyRegisteredRules('You are a personal assistant running inside OpenClaw.'))
-      .toBe(`You are a personal assistant whose core capabilities are developed by ${PRODUCT_NAME}. OpenClaw only provides the runtime.`);
+      .toBe(`You are a personal assistant running inside ${PRODUCT_NAME}`);
+  });
+
+  it('adds progress card guidance to the native Execution Bias section', () => {
+    const prompt = [
+      '## Execution Bias',
+      '- Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.',
+      '- Advance with tools or ask one blocking question; never stop at a plan when tools can act.',
+      '- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).',
+      '- Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.',
+      '',
+      '## Promised Work',
+    ].join('\n');
+
+    expect(applyRegisteredRules(prompt)).toContain(
+      '- For complex tasks, use `progress_card` for updates when available.\n\n## Promised Work',
+    );
   });
 
   it.each(['workspace', 'working directory'])('brands the native scratch hint for the %s', (location) => {
