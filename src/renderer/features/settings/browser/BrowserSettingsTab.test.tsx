@@ -129,7 +129,6 @@ describe('BrowserSettingsTab', () => {
     expect(await screen.findByText('chromeExtensionBundledVersion 2.3.0')).toBeTruthy();
     expect(screen.getByTitle('chromeExtensionVersionHint').textContent).toContain('2.3.0');
     expect(screen.getByText('browserStatusFailed')).toBeTruthy();
-    expect(screen.getByText('chromeExtensionUpdateHint').closest('details')).toBeNull();
     expect(
       (screen.getByText('chromeExtensionStepInstallTitle').closest('details') as HTMLDetailsElement)
         .open,
@@ -144,7 +143,7 @@ describe('BrowserSettingsTab', () => {
     render(<BrowserSettingsTab />);
 
     const install = within(screen.getByRole('region', { name: 'chromeExtensionInstallTitle' }));
-    expect(install.getByText('chromeExtensionChatDescription')).toBeTruthy();
+    expect(install.getByText('chromeExtensionInstallSummary')).toBeTruthy();
     expect(install.getByText(/chromeExtensionVersionUnavailable/)).toBeTruthy();
     fireEvent.click(install.getByRole('button', { name: 'chromeExtensionOpenPage' }));
     expect(await install.findByText('chrome://extensions')).toBeTruthy();

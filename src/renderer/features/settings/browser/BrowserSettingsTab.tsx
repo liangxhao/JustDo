@@ -618,8 +618,7 @@ const BrowserSettingsTab: React.FC<BrowserSettingsTabProps> = ({
               </code>
             </p>
           ) : null}
-          <p>{i18nService.t('chromeExtensionChatDescription')}</p>
-          <p>{i18nService.t('chromeExtensionUpdateHint')}</p>
+          <p>{i18nService.t('chromeExtensionInstallSummary')}</p>
           <details className="group/install">
             <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded py-1 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 [&::-webkit-details-marker]:hidden">
               <ChevronDownIcon
