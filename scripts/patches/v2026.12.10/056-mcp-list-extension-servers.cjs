@@ -1,10 +1,10 @@
 'use strict';
 
-// Capability: discover extension MCP servers in the native CLI list and show commands.
-// Target: openclaw@2026.12.10 limits list and show to explicit mcp.servers.
-// Scope: list and show in the pinned CLI module and its bundled copy.
+// Capability: discover extension MCP servers in the native CLI list, show and status commands.
+// Target: openclaw@2026.12.10 limits list, show and status to explicit mcp.servers.
+// Scope: list, show and status in the pinned CLI module and its bundled copy.
 // Safety: use metadata discovery, preserve explicit overrides and use native JSON redaction.
-// Remove when: native list and show discover extensions and preserve explicit disabled entries and overrides.
+// Remove when: native list, show and status discover extensions and preserve explicit overrides and disabled entries.
 
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -15,7 +15,8 @@ const { verifyBundledOwner } = require('./bundle-owner-equivalence.js');
 const TARGET = 'dist/mcp-cli-DzqbQq4a.mjs';
 const PRISTINE_SHA256 = 'ace5bd5fde06e4f29b96b6c8c242e0c6f1b215be225b79f0cf626c8c98c18e1d';
 const IMPORTS = 'import{n as resolvePluginControlPlaneWorkspace}from"./control-plane-workspace-CHLtYWj0.mjs";' +
-  'import{i as loadEnabledBundleMcpConfig}from"./bundle-mcp-BrOcmNT3.mjs";\n';
+  'import{i as loadEnabledBundleMcpConfig}from"./bundle-mcp-BrOcmNT3.mjs";' +
+  'import{i as normalizeMcpToolFilter}from"./mcp-tool-filter-BRX4KsHL.mjs";\n';
 const ORIGINAL_NOTE = 'const OPENCLAW_MCP_REGISTRY_SCOPE_NOTE=`Note: this command only shows OpenClaw-managed mcp.servers entries and does not include mcporter servers from config/mcporter.json.`;';
 const ORIGINAL_LIST = [
   't.command(`list`).description(`List OpenClaw-managed MCP servers from mcp.servers`).option(`--json`,`Print JSON`)',
@@ -38,6 +39,37 @@ const LIST_ROUTE = 't.command(`list`).description("List configured MCP servers a
   '.option(`--json`,`Print JSON`).action(listMcpCliServers)';
 const SHOW_ROUTE = 't.command(`show`).description("Show one MCP server or all configured and active extension servers")' +
   '.argument(`[name]`,`MCP server name`).option(`--json`,`Print JSON`).action(showMcpCliServer)';
+const STATUS_OPTIONS = '.option(`-v, --verbose`,`Show transport, auth, timeout, and filter details`,false)' +
+  '.option(`--json`,`Print JSON`).action(async e=>{const t=await loadMcpConfig(e);';
+const STATUS_EDITS = [
+  [
+    'async function countConnectedMcpPrincipals(e,t){const n=resolveMcpTransportConfig(e,t);',
+    'async function countConnectedMcpPrincipals(e,t,n=resolveMcpTransportConfig(e,t)){',
+  ],
+  [
+    'async function buildMcpStatusEntries(e){const t=Object.entries(e).toSorted(([e],[t])=>e.localeCompare(t));' +
+      'return Promise.all(t.map(async([e,t])=>{const n=resolveMcpTransportConfig(e,t);',
+    'async function buildMcpStatusEntries(e,configuredServers){const t=Object.entries(e).toSorted(([e],[t])=>e.localeCompare(t));' +
+      'return Promise.all(t.map(async([e,t])=>{const configured=Object.hasOwn(configuredServers,e);' +
+      'const n=resolveMcpTransportConfig(e,t,{logWarnings:configured});',
+  ],
+  // Extension declarations accept open-ended records. Only project fields understood by native status.
+  [
+    'toolFilter:t.toolFilter,codex:t.codex};if(t.auth)i.auth=t.auth;',
+    'toolFilter:configured?t.toolFilter:normalizeMcpToolFilter(t.toolFilter),codex:configured?t.codex:void 0};' +
+      'if(configured?t.auth:t.auth===`oauth`)i.auth=t.auth;',
+  ],
+  [
+    'else i.connectedPrincipals=await countConnectedMcpPrincipals(e,t);',
+    'else i.connectedPrincipals=await countConnectedMcpPrincipals(e,t,n);',
+  ],
+  [
+    't.command(`status`).description(`Show configured MCP server transport status without connecting`)' + STATUS_OPTIONS +
+      'const n=await buildMcpStatusEntries(t.mcpServers);',
+    't.command(`status`).description(`Show configured and extension MCP server transport status without connecting`)' + STATUS_OPTIONS +
+      'const n=await buildMcpStatusEntries(resolveMcpCliInventory(t).servers,t.mcpServers);',
+  ],
+];
 const HANDLERS = `
 function resolveMcpCliInventory(loaded) {
   const config = loaded.runtimeConfig ?? loaded.config;
@@ -95,6 +127,7 @@ async function showMcpCliServer(name, options) {
   defaultRuntime.writeJson(name ? shown[name] : shown);
 }
 `;
+const EDITS = [[ORIGINAL_NOTE, HANDLERS], [ORIGINAL_LIST, LIST_ROUTE], [ORIGINAL_SHOW, SHOW_ROUTE], ...STATUS_EDITS];
 
 function pristineSource(source) {
   return createHash('sha256').update(source).digest('hex') === PRISTINE_SHA256;
@@ -102,15 +135,12 @@ function pristineSource(source) {
 
 function transform(source) {
   if (pristineSource(source)) {
-    const withHandlers = replaceUnique(source, ORIGINAL_NOTE, HANDLERS, TARGET);
-    const withList = replaceUnique(withHandlers, ORIGINAL_LIST, LIST_ROUTE, TARGET);
-    return IMPORTS + replaceUnique(withList, ORIGINAL_SHOW, SHOW_ROUTE, TARGET);
+    return IMPORTS + EDITS.reduce((text, [original, patched]) => replaceUnique(text, original, patched, TARGET), source);
   }
   if (!source.startsWith(IMPORTS) || !source.includes(HANDLERS))
     throw new Error(`${TARGET}: unexpected MCP inventory source; rebuild from the locked package`);
-  const withNote = replaceUnique(source.slice(IMPORTS.length), HANDLERS, ORIGINAL_NOTE, TARGET);
-  const withList = replaceUnique(withNote, LIST_ROUTE, ORIGINAL_LIST, TARGET);
-  if (!pristineSource(replaceUnique(withList, SHOW_ROUTE, ORIGINAL_SHOW, TARGET))) {
+  const restored = EDITS.reduce((text, [original, patched]) => replaceUnique(text, patched, original, TARGET), source.slice(IMPORTS.length));
+  if (!pristineSource(restored)) {
     throw new Error(`${TARGET}: partial or changed MCP inventory patch`);
   }
   return source;
@@ -127,10 +157,14 @@ function processTargets(root, verify) {
     const bundle = readRuntimeTextFile(bundlePath);
     const list = /\.command\(`list`\)\.description\(["`]List configured MCP servers and active extension declarations["`]\)\.option\(`--json`,\s*`Print JSON`\)\.action\(listMcpCliServers\)/gu;
     const show = /\.command\(`show`\)\.description\(["`]Show one MCP server or all configured and active extension servers["`]\)\.argument\(`\[name\]`,\s*`MCP server name`\)\.option\(`--json`,\s*`Print JSON`\)\.action\(showMcpCliServer\)/gu;
-    for (const [name, route] of [['list', list], ['show', show]]) {
+    const status = /\.command\(`status`\)\.description\(`Show configured and extension MCP server transport status without connecting`\)\.option\(`-v, --verbose`,\s*`Show transport, auth, timeout, and filter details`,\s*false\)\.option\(`--json`,\s*`Print JSON`\)\.action\(async\s*\((\w+)\)\s*=>\s*\{\s*const (\w+) = await loadMcpConfig\(\1\);\s*const \w+ = await buildMcpStatusEntries\(resolveMcpCliInventory\(\2\)\.servers,\s*\2\.mcpServers\);/gu;
+    for (const [name, route] of [['list', list], ['show', show], ['status', status]]) {
       if ([...bundle.matchAll(route)].length !== 1) throw new Error(`Missing bundled MCP ${name} action`);
     }
-    for (const owner of ['resolveMcpCliInventory', 'listMcpCliServers', 'showMcpCliServer']) {
+    for (const owner of [
+      'resolveMcpCliInventory', 'listMcpCliServers', 'showMcpCliServer',
+      'buildMcpStatusEntries', 'countConnectedMcpPrincipals',
+    ]) {
       verifyBundledOwner(source, bundle, owner);
     }
   }

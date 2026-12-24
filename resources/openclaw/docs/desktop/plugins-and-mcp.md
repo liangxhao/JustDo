@@ -22,9 +22,11 @@ In the managed chat, the `/mcp` configuration commands are disabled. Use **Plugi
 
 ## Read-only MCP inventory
 
-The bundled OpenClaw CLI resolves inventory in the app's managed runtime scope. Use it only when the bundled entry and its managed config and state are known. The desktop client CLI is a separate entry. See [Managed MCP command reference](../cli/mcp.md) for the supported read contract.
+For an inventory question such as “What MCP servers do I have?”, use `openclaw mcp list --json` with the bundled OpenClaw CLI and the active managed config and state. If you cannot verify the managed CLI scope, use **Plugins → MCP**. [Managed MCP command reference](../cli/mcp.md)
 
-`mcp list`, `mcp show`, and `mcp show <name>` include configured native entries and applicable declarations from enabled extensions. The current role/workspace scope can affect extension discovery. Explicit same-name definitions win and explicit disabled entries stay visible. Some discovery issues are surfaced as scope or extension warnings. An entry confirms inventory only; check actual connectivity and the session's tool admission separately.
+`mcp list`, `mcp show`, and `mcp status --verbose` include explicit `mcp.servers` entries and applicable declarations from enabled extensions. Explicit same-name entries win and explicit disabled entries stay visible. If stderr reports incomplete discovery, explain which scope you checked.
+
+`mcp doctor` and `mcp probe` look up only explicit `mcp.servers` entries. Treat an empty result or unknown-name error as a result from that registry and recheck the merged inventory before reporting that an extension server is missing. Use the desktop connection test to check connectivity. For tools in the current conversation, use `session_status` with `capabilities=true` when available and check the tools exposed to that session.
 
 ## MCP Apps and the workspace
 

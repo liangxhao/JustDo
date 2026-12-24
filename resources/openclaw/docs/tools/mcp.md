@@ -8,9 +8,9 @@ Use **Plugins → MCP** to add, import, edit, or test a user-managed connection.
 
 Use **Plugins → MCP** for connection management. Managed conversations have `/mcp` configuration commands disabled. Use the admitted tool in the conversation after the connection is configured and enabled.
 
-## Add a server from the CLI
+## Inspect servers from the CLI
 
-The [bundled MCP registry](../cli/mcp.md) supports read-only inventory and native diagnostics within the verified managed scope. Its `list` and `show` include active extension declarations and explicit entries. Run a connection probe only when that check is wanted. Verify the actual session tool list separately.
+Use `openclaw mcp list --json` in the managed CLI scope to list MCP servers. `list`, `show`, and `status` include explicit entries and applicable declarations from enabled extensions. `doctor` and `probe` look up only explicit `mcp.servers` entries. [Managed MCP command reference](../cli/mcp.md)
 
 ## Interactive apps and plugin extensions
 

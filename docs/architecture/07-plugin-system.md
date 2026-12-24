@@ -493,7 +493,7 @@ Renderer 技能服务保留在途开关，同一技能的相同意图复用请�
 
 受管配置固定写入 `commands.mcp: false`，关闭聊天中的 `/mcp show|get|set|unset` 配置管理命令；此开关不禁用 MCP server 连接、工具调用或插件页的 MCP 管理功能。
 
-随包 CLI 的 `openclaw mcp list` 和 `openclaw mcp show [name]` 同时读取显式 `mcp.servers` 和原生发现的已启用扩展服务。显式同名配置优先，显式停用项保留。`--json` 沿用按服务名称索引的对象，`show <name> --json` 返回单个服务对象。两条命令复用原生脱敏。扩展发现沿用 OpenClaw 的工作区归属，无法确认工作区时仅查询共享来源，并在 stderr 说明范围。具名 `show` 可以直接读取已保存的显式配置。连接测试由各自入口执行。[原生兼容补丁](../../scripts/patches/v2026.12.10/056-mcp-list-extension-servers.cjs)
+随包 CLI 的 `openclaw mcp list`、`openclaw mcp show [name]` 和 `openclaw mcp status [--verbose]` 共用一份服务清单，读取显式 `mcp.servers` 和原生发现的已启用扩展服务。显式同名配置优先，显式停用项保留。`list --json` 和 `show --json` 返回按服务名称索引的对象，`show <name> --json` 返回单个脱敏服务对象。`status --json` 沿用原生 `{ path, servers }`，状态来自本地传输配置和已保存的认证状态。扩展发现沿用 OpenClaw 的工作区归属，无法确认工作区时仅查询共享来源，并在 stderr 说明范围。具名 `show` 可以直接读取已保存的显式配置。连接测试由各自入口执行。[原生兼容补丁](../../scripts/patches/v2026.12.10/056-mcp-list-extension-servers.cjs)
 
 新增、更新、删除与启停先使用受管配置热应用。同步失败恢复原记录（包括原 ID、时间戳和未建模的原生字段）并补偿同步。记录变更、原生应用、补偿、列表发现与手动同步共用全局配置队列。常规保存及批量导入保留尚未写入产品 Store 的独立原生连接，成功删除、改名及失败回滚按操作涉及的产品连接名称撤回。配置源可使用原生支持的 JSON5。
 

@@ -13,7 +13,7 @@ import { resolveNativeSmokeTarget } from './native-smoke-target.mjs';
 const exec = promisify(execFile);
 const { runtimeRoot, executable } = resolveNativeSmokeTarget();
 
-test('native MCP list and show share enabled extension declarations and preserve explicit overrides', async () => {
+test('native MCP list, show and status share extension declarations and preserve explicit overrides', async () => {
   const prefix = 'mcp-cli-list-';
   const state = mkdtempSync(path.join(os.tmpdir(), prefix));
   const workspace = path.join(state, 'workspace');
@@ -49,6 +49,7 @@ test('native MCP list and show share enabled extension declarations and preserve
       env: 'fixture-environment-secret',
       header: 'fixture-header-secret',
     };
+    const statusCanary = 'fixture-unrecognized-status-value';
     const stdio = { command: executable, args: ['./server.mjs'], cwd: '.' };
     function nativePlugin(root, id, mcpServers) {
       const directory = path.join(root, id);
@@ -65,8 +66,20 @@ test('native MCP list and show share enabled extension declarations and preserve
     }
 
     const native = nativePlugin(state, 'list-native-fixture', {
-      'native-only': { ...stdio, args: ['./server.mjs', '--api-key', canaries.argv], env: { MCP_TOKEN: canaries.env } },
-      'native-http': { url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${canaries.header}` } },
+      'native-only': {
+        ...stdio,
+        args: ['./server.mjs', '--api-key', canaries.argv],
+        env: { MCP_TOKEN: canaries.env },
+        auth: statusCanary,
+        toolFilter: { include: ['diagram_*'], unrecognized: statusCanary },
+        codex: { unrecognized: statusCanary },
+        requestTimeoutMs: 1250,
+      },
+      'native-http': {
+        url: `http://127.0.0.1:${port}/mcp`,
+        headers: { Authorization: `Bearer ${canaries.header}` },
+        auth: 'oauth',
+      },
       shadowed: stdio,
       'default-disabled': { ...stdio, enabled: false },
     });
@@ -130,12 +143,24 @@ test('native MCP list and show share enabled extension declarations and preserve
       assert.match(result.error.message, /No MCP server named "constructor"/u);
       return true;
     });
-    const status = await run(publicCli, 'status', '--json');
-    assert.deepEqual(JSON.parse(status.stdout).servers.map(server => server.name), ['configured', 'shadowed']);
-    for (const output of [plain, packaged, bundled, showAll, showNative, showBundle, showDisabled]) {
+    const statusVerbose = await run(publicCli, 'status', '--verbose');
+    assert.match(statusVerbose.stdout, /^- native-only: stdio tool-filtered\r?\n  launch: [^\r\n]+\r?\n  timeouts: [^\r\n]+ request=1250ms\r?\n  tools: \{"include":\["diagram_\*"\]\}$/mu);
+    assert.match(statusVerbose.stdout, /^- bundle-only: stdio$/mu);
+    assert.match(statusVerbose.stdout, /^- shadowed: disabled$/mu);
+    const statusJson = await run(bundleCli, 'status', '--json');
+    const status = JSON.parse(statusJson.stdout);
+    assert.equal(status.path, configPath);
+    assert.deepEqual(status.servers.map(server => server.name), Object.keys(listed).sort());
+    const statusByName = Object.fromEntries(status.servers.map(server => [server.name, server]));
+    assert.deepEqual(statusByName.shadowed, { name: 'shadowed', configured: true, enabled: false, ok: false });
+    assert.equal(statusByName['native-http'].authStatus.hasTokens, false);
+    for (const output of [plain, packaged, bundled, showAll, showNative, showBundle, showDisabled, statusVerbose, statusJson]) {
       for (const canary of Object.values(canaries)) {
         assert.equal((output.stdout + output.stderr).includes(canary), false);
       }
+    }
+    for (const output of [statusVerbose, statusJson]) {
+      assert.equal((output.stdout + output.stderr).includes(statusCanary), false);
     }
     assert.equal(readFileSync(configPath, 'utf8'), before);
 
@@ -148,6 +173,9 @@ test('native MCP list and show share enabled extension declarations and preserve
     const sharedShow = await run(bundleCli, 'show', '--json');
     assert.deepEqual(JSON.parse(sharedShow.stdout), JSON.parse(shared.stdout));
     assert.match(sharedShow.stderr, /Workspace plugin discovery was skipped/u);
+    const sharedStatus = await run(bundleCli, 'status', '--json');
+    assert.deepEqual(JSON.parse(sharedStatus.stdout).servers.map(server => server.name), Object.keys(JSON.parse(shared.stdout)).sort());
+    assert.match(sharedStatus.stderr, /Workspace plugin discovery was skipped/u);
     const explicitShow = await run(bundleCli, 'show', 'configured', '--json');
     assert.deepEqual(JSON.parse(explicitShow.stdout), config.mcp.servers.configured);
     assert.doesNotMatch(explicitShow.stderr, /Workspace plugin discovery was skipped/u);
