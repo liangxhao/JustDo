@@ -11,6 +11,7 @@ import { assistantTranslations } from '@/services/i18n/assistantTranslations';
 
 import AgentManager, { type AgentLeaveGuard } from './AgentManager';
 import agentReducer, { setAgents } from './agentSlice';
+import { getAssistantPresetRules } from './assistantPresetRules';
 const translationState = vi.hoisted(() => ({ language: null as 'zh' | 'en' | null }));
 vi.mock('@/services/i18n', () => ({
   i18nService: {
@@ -667,11 +668,7 @@ it.each(presetCases)(
       screen.getByRole('button', { name: new RegExp(`${dictionary[`agentTemplate${role}`]}$`) }),
     );
     const draft = (screen.getByRole('textbox', { name: 'AGENTS.md' }) as HTMLTextAreaElement).value;
-    const baseline = dictionary.agentTemplateBaseRules;
-    expect(baseline).not.toBe('');
-    const roleRules = dictionary[`agentTemplate${role}Rules`];
-    expect(roleRules).not.toBe('');
-    expect(draft).toBe(`${baseline}\n\n${roleRules}`);
+    expect(draft).toBe(getAssistantPresetRules(role));
     expect(draft).not.toMatch(/^---(?:\r?\n|$)/);
     expect(draft).not.toMatch(/^read_when:/m);
     expect(screen.getByRole('textbox', { name: dictionary.agentName })).toHaveProperty(

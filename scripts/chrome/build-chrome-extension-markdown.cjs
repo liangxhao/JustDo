@@ -41,7 +41,6 @@ esbuild.buildSync({
   bundle: true,
   format: 'esm',
   platform: 'browser',
-  loader: { '.md': 'text' },
   minify: true,
   tsconfig: path.join(repoRoot, 'tsconfig.json'),
   alias: { '@/services/i18n': path.join(repoRoot, 'src/renderer/chrome/chat/chrome-extension-i18n.ts') },

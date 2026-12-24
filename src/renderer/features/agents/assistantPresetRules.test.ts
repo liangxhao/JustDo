@@ -14,10 +14,9 @@ it.each([
 ])('keeps the role editor baseline identical across $name template checkouts', async ({ newline }) => {
   template.value = ['', '# Baseline', '', 'Keep existing work.', 'Finish.', ''].join(newline);
 
-  const { assistantTranslations } = await import('./assistantTranslations');
+  const { getAssistantPresetRules } = await import('./assistantPresetRules');
 
-  for (const language of ['zh', 'en'] as const) {
-    expect(assistantTranslations[language].agentTemplateBaseRules)
-      .toBe('# Baseline\n\nKeep existing work.\nFinish.');
-  }
+  expect(getAssistantPresetRules('Research')).toMatch(
+    /^# Baseline\n\nKeep existing work\.\nFinish\.\n\n## 你的专长：调研分析\n/,
+  );
 });

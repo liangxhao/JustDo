@@ -48,6 +48,7 @@ import { useDialogFocusTrap } from '@/shared/hooks/useDialogFocusTrap';
 import type { RootState } from '@/store';
 
 import { agentService } from './agentService';
+import { getAssistantPresetRules } from './assistantPresetRules';
 
 const emptyProfile = (): AgentProfileInput => ({
   name: '',
@@ -597,7 +598,7 @@ export default function AgentManager({
                           name: t(`agentTemplate${preset.key}`),
                           description: t(`agentTemplate${preset.key}Description`),
                         },
-                        `${t('agentTemplateBaseRules')}\n\n${t(`agentTemplate${preset.key}Rules`)}`,
+                        getAssistantPresetRules(preset.key),
                       )
                     }
                     className="rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground transition hover:border-primary/40"
@@ -1063,7 +1064,7 @@ const PRESETS = [
   { key: 'Product', icon: '🧭' },
   { key: 'Data', icon: '📊' },
   { key: 'Write', icon: '✍️' },
-];
+] as const;
 function AgentAvatar({ name, large = false }: { name: string; large?: boolean }) {
   const colors = [
     'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300',

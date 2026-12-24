@@ -118,7 +118,7 @@ Git 初始化由产品单独执行：普通会话通过原生工程根目录和�
 
 六类职责预设均由通用工作规则和所选专业职责组成。软件工程师负责完整实现和缺陷根因，代码审查员负责有触发证据的独立审查，调研分析师负责有来源的判断与方案比较，产品设计师负责可实现的流程和验收场景，数据分析师负责指标口径与可复算分析，文档作者负责有材料依据的成稿与编辑。每个角色按任务需要选用方法并说明交付标准。
 
-`assistantTranslations` 在构建时以 `?raw` 导入中文 `AGENTS.md` 正文供预设复用，并提供一份中文专业职责。界面名称、说明和帮助使用中英文翻译，两种界面语言生成相同的角色提示词。
+桌面的 `assistantPresetRules` 在构建时以 `?raw` 导入中文 `AGENTS.md`，与所选专业职责合成角色草稿。`assistantTranslations` 提供中英文界面名称、说明和帮助，两种界面语言生成相同的角色提示词。Chrome 侧栏通过共享字典读取界面文案。
 
 #### 上下文可见范围
 
@@ -161,7 +161,7 @@ Gateway 按原生配置同步索引。面板的「刷新」重新读取文档和
 ## 维护与验证边界
 
 - 档案原生创建与恢复：`src/main/openclaw/config/agents/nativeAssistantCreation.test.ts`。
-- 预设与角色规则：`src/renderer/services/i18n/assistantTranslations.test.ts`。
+- 预设与角色规则：`src/renderer/features/agents/assistantPresetRules.test.ts` 和同目录的 `AgentManager.test.tsx`。
 - 记忆选择与过期请求隔离：`src/renderer/features/memory/MemoryView.test.tsx`。
 
 上述是宿主能力的现有验证入口，不表示本次文档整理重新执行了测试。模板措辞、协议 fixture 或静态 UI 不证明真实模型质量和所有平台恢复都已验收。
