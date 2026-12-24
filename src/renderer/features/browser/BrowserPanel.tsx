@@ -250,7 +250,8 @@ const getLocalPreviewFilePath = (tab: BrowserPanelTab): string | null => {
   }
 };
 
-const isAtSourcePreview = (tab: BrowserPanelTab): boolean => getLocalPreviewFilePath(tab) !== null;
+export const isAtSourcePreview = (tab: BrowserPanelTab): boolean =>
+  getLocalPreviewFilePath(tab) !== null;
 
 export const getBrowserTabAddress = (tab: BrowserPanelTab | null | undefined): string => {
   if (!tab || tab.url === 'about:blank') return '';
@@ -315,7 +316,7 @@ export interface BrowserPanelHandle {
   closeTab: (
     targetId: string,
     options?: { preserveSelection?: boolean; preserveFocus?: boolean; resourceSessionId?: string },
-  ) => void;
+  ) => boolean | Promise<boolean>;
   openTabContextMenu: (
     targetId: string,
     x: number,
@@ -1215,7 +1216,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
       const closingGuest = webviewsRef.current.get(targetId);
       const closingIdentity = tabsRef.current.find(tab => tab.targetId === targetId);
       if (!closingIdentity || (options?.resourceSessionId &&
-        closingIdentity.resourceSessionId !== options.resourceSessionId)) return;
+        closingIdentity.resourceSessionId !== options.resourceSessionId)) return false;
       const performClose = () => {
         const currentTabs = tabsRef.current;
         const closingIndex = currentTabs.findIndex(tab => tab.targetId === targetId);
@@ -1223,13 +1224,13 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
           webviewsRef.current.get(targetId) !== closingGuest ||
           currentTabs[closingIndex]?.resourceSessionId !== closingIdentity?.resourceSessionId ||
           currentTabs[closingIndex]?.profile !== closingIdentity?.profile
-        ) return;
+        ) return false;
         if (
           options?.resourceSessionId &&
           currentTabs[closingIndex]?.resourceSessionId !== options.resourceSessionId
         )
-          return;
-        if (closingIndex < 0) return;
+          return false;
+        if (closingIndex < 0) return false;
         const closingTab = currentTabs[closingIndex]!;
         const closingWebview = webviewsRef.current.get(targetId);
         const closingUrl = readGuestUrl(closingWebview, closingTab.url);
@@ -1258,7 +1259,7 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
           next.delete(targetId);
           return next;
         });
-        if (activeTargetRef.current !== targetId) return;
+        if (activeTargetRef.current !== targetId) return true;
         replacedTargetRef.current = options?.preserveSelection ? targetId : null;
         clearAnnotations();
         const nextTab = nextTabs[Math.min(closingIndex, nextTabs.length - 1)] ?? null;
@@ -1274,12 +1275,14 @@ const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(function 
         ) {
           queuePageFocus(nextTab.targetId, () => webviewsRef.current.get(nextTab.targetId)?.focus());
         }
+        return true;
       };
       cancelStagedNavigation(targetId);
       if (recorderRef.current.session?.status === RecordingStatus.Recording) {
         recorderRef.current.closeNetworkTarget(targetId);
-        void recorderRef.current.drain().then(performClose);
-      } else performClose();
+        return recorderRef.current.drain().then(performClose);
+      }
+      return performClose();
     },
     [cancelStagedNavigation, clearAnnotations, commitTabs, queuePageFocus],
   );

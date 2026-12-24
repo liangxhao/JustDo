@@ -44,6 +44,7 @@ export interface CoworkDisplayTab {
   readOnly?: boolean;
   contextMenuItems?: DisplayTabContextMenuItem[];
   onClose?: () => void | boolean | Promise<void | boolean>;
+  onWorkspaceCleanup?: CoworkDisplayTab['onClose'];
   onContextMenu?: (
     position: { x: number; y: number },
     closeActions: CoworkDisplayTabCloseActions,

@@ -1129,6 +1129,10 @@ export class McpAppView extends LitElement {
     );
   }
 
+  get retainOnWorkspaceCleanup(): boolean {
+    return !this.closed && (this.resources?.preparingContext === true || this.retainOnNavigation);
+  }
+
   private shouldPreservePresentation(): boolean {
     return (
       (this.fillContainer || this.retainPresentation || this.retainOnNavigation) &&

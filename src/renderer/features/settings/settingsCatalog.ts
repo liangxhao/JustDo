@@ -15,6 +15,7 @@ export type SettingsTab =
   | 'im'
   | 'usage'
   | 'storage'
+  | 'memoryManagement'
   | 'help';
 
 export const SETTINGS_GROUPS = [
@@ -88,7 +89,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     label: 'agentRuntimeTab',
     description: 'settingsDescription_runtime',
     group: 'execution',
-    keywords: ['toolCallRecoveryMaxRetriesTitle'],
+    keywords: ['toolCallRecoveryMaxRetriesTitle', 'displayTabRetentionTitle'],
   },
   {
     id: 'security',
@@ -145,6 +146,13 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     description: 'settingsDescription_storage',
     group: 'application',
     keywords: ['storageDirectoryTitle', 'storageDirectoryUsage', 'storageManagement'],
+  },
+  {
+    id: 'memoryManagement',
+    label: 'memoryManagementTitle',
+    description: 'memoryManagementDescription',
+    group: 'application',
+    keywords: ['memoryManagementRelease', 'memoryManagementSidebarAction', 'memoryManagementMcpApps'],
   },
   {
     id: 'help',

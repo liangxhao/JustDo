@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
 
+import type { TextFilePreview } from './FilePreviewDrawer';
 import {
+  closeCurrentFilePreview,
   isCurrentFilePreviewRequest,
   isFilePreviewWithinPath,
   runGuardedFilePreviewNavigation,
@@ -12,6 +14,41 @@ test('matches only the moved file or its descendants, including Windows paths', 
   expect(isFilePreviewWithinPath('C:/work/src-other/a.txt', 'C:/work/src')).toBe(false);
   expect(isFilePreviewWithinPath('/work/Src/a.txt', '/work/src')).toBe(false);
   expect(isFilePreviewWithinPath('\\\\server\\share\\src\\a.txt', '//SERVER/share/src')).toBe(true);
+});
+
+test('a queued file close leaves a replacement editor at the same path open', async () => {
+  const saving: TextFilePreview = { filePath: 'first.md', content: '', editToken: 'first', version: '1' };
+  const queued: TextFilePreview = { ...saving, filePath: 'second.md', editToken: 'second' };
+  const reopened: TextFilePreview = { ...queued, editToken: 'reopened' };
+  const save = Promise.withResolvers<boolean>();
+  const confirmQueued = vi.fn().mockResolvedValue(true);
+  let openPreviews = [saving, queued];
+  const closePreview = (preview: TextFilePreview, confirm: () => Promise<boolean>) =>
+    closeCurrentFilePreview(preview, () => openPreviews, confirm, () => {
+      openPreviews = openPreviews.filter(opened => opened !== preview);
+    });
+  const cleanup = closePreview(saving, () => save.promise).then(() => closePreview(queued, confirmQueued));
+
+  openPreviews = [saving, reopened];
+  save.resolve(true);
+
+  await expect(cleanup).resolves.toBe(false);
+  expect(openPreviews).toEqual([reopened]);
+  expect(confirmQueued).not.toHaveBeenCalled();
+});
+
+test('confirmation does not close a file reopened while awaiting approval', async () => {
+  const preview: TextFilePreview = { filePath: 'notes.md', content: '', editToken: 'original', version: '1' };
+  const save = Promise.withResolvers<boolean>();
+  const remove = vi.fn();
+  let openPreviews = [preview];
+
+  const cleanup = closeCurrentFilePreview(preview, () => openPreviews, () => save.promise, remove);
+  openPreviews = [{ ...preview, editToken: 'replacement' }];
+  save.resolve(true);
+
+  await expect(cleanup).resolves.toBe(false);
+  expect(remove).not.toHaveBeenCalled();
 });
 
 describe('runGuardedFilePreviewNavigation', () => {

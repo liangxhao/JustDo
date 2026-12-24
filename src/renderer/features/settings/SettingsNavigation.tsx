@@ -48,6 +48,7 @@ const ICONS = {
   im: ChatBubbleLeftRightIcon,
   usage: ChartBarIcon,
   storage: CircleStackIcon,
+  memoryManagement: CpuChipIcon,
   help: InformationCircleIcon,
 };
 

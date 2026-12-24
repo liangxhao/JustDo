@@ -55,7 +55,7 @@ function ReferencePanel({ entry }: { entry: McpAppPresentation }) {
   );
 }
 
-/** References own no App and never use the normal closeApp or launch paths. */
+/** References share the App owned by the original message presentation. */
 export function useMcpAppReferenceTabs(
   scope: string,
   select: (id: string) => void,
@@ -103,6 +103,7 @@ export function useMcpAppReferenceTabs(
       ),
       onSelect: () => select(entry.id),
       onClose: () => manager.unpin(entry),
+      onWorkspaceCleanup: () => manager.closeSidebarApp(entry),
     };
   });
   return {

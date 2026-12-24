@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useRef, useState } from 'react';
+import { createRef, useRef, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { i18nService } from '@/services/i18n';
+import { OwnerDocumentContext } from '@/shared/dom/ownerDocument';
 
 import CoworkDisplayPanel from '../display/CoworkDisplayPanel';
 import { fileDisplayTabId, WORKSPACE_FILES_DISPLAY_TAB_ID } from '../display/tabs/displayTabIds';
@@ -328,6 +329,63 @@ it('preserves the unsaved confirmation when closing the tab and restores the wor
     editToken: 'text-grant',
     expectedVersion: 'v1',
   });
+});
+
+it('traps keyboard focus in the window that requested closure and preserves the save prompts', async () => {
+  const detached = document.createElement('iframe');
+  const cleanupButton = document.createElement('button');
+  cleanupButton.textContent = 'Clean up';
+  document.body.append(detached, cleanupButton);
+  const underlyingKeyDown = vi.fn();
+  document.addEventListener('keydown', underlyingKeyDown);
+  const drawer = createRef<FilePreviewDrawerHandle>();
+  try {
+    const { container } = render(
+      <OwnerDocumentContext.Provider value={detached.contentDocument}>
+        <FilePreviewDrawer
+          ref={drawer}
+          preview={{ filePath: 'E:/work/data.json', editToken: 'text-grant', version: 'v1', content: '{}' }}
+          onClose={vi.fn()}
+        />
+      </OwnerDocumentContext.Provider>,
+    );
+    const editor = await waitFor(() => {
+      const input = container.querySelector('.file-preview-editor-pane')?.shadowRoot?.querySelector('textarea');
+      expect(input).toBeTruthy();
+      return input!;
+    });
+    fireEvent.change(editor, { target: { value: '{' } });
+    container.hidden = true;
+    cleanupButton.focus();
+
+    let closing!: Promise<boolean>;
+    act(() => { closing = drawer.current!.requestTransition(document); });
+    const dialog = await screen.findByRole('dialog');
+    expect(container.contains(dialog)).toBe(false);
+    const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(save);
+    fireEvent.keyDown(save, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await expect(closing).resolves.toBe(false);
+    expect(underlyingKeyDown).not.toHaveBeenCalled();
+    expect(shell.writePreviewFile).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(cleanupButton));
+
+    act(() => { closing = drawer.current!.requestTransition(document); });
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save anyway' }));
+    await act(async () => { expect(await closing).toBe(true); });
+    expect(shell.writePreviewFile).toHaveBeenCalledWith({
+      content: '{', editToken: 'text-grant', expectedVersion: 'v1',
+    });
+  } finally {
+    document.removeEventListener('keydown', underlyingKeyDown);
+    cleanupButton.remove();
+    detached.remove();
+  }
 });
 
 it('restores file actions and the authorized dirty draft after visiting a browser tab', async () => {

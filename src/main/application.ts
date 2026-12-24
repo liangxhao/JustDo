@@ -216,6 +216,7 @@ import {
   registerImagePreviewHandlers,
   registerLocalFileHandlers,
   registerLogHandlers,
+  registerMemoryManagementHandlers,
   registerNetworkHandlers,
   registerServiceDiagnosticsHandlers,
   registerShellHandlers,
@@ -1950,6 +1951,11 @@ if (agentBridgeArgv) {
     },
   });
   registerAuthHandlers({ getService: getLoginService, getMainWindow: () => mainWindow });
+  registerMemoryManagementHandlers({
+    getMainWindow: () => mainWindow,
+    getManager: () => openClawEngineManager ?? null,
+    isQuitting: () => appShutdown.isQuitting(),
+  });
   registerServiceDiagnosticsHandlers({
     getMainWindow: () => mainWindow,
     isQuitting: () => appShutdown.isQuitting(),

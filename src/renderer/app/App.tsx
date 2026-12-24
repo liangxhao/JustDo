@@ -77,6 +77,7 @@ import {
 import PluginsView from '@/features/plugins/PluginsView';
 import { CronView } from '@/features/scheduled-tasks/components';
 import { scheduledTaskService } from '@/features/scheduled-tasks/scheduledTaskService';
+import { createMemoryManagementCleanup } from '@/features/settings/runtime/memoryManagementCleanup';
 import Settings, { type SettingsOpenOptions } from '@/features/settings/Settings';
 import AppUpdateToast from '@/features/settings/updates/AppUpdateToast';
 import {
@@ -106,6 +107,7 @@ const InitializedApp: React.FC = () => {
   useSyncExternalStore(appBrowserRegistry.subscribe, appBrowserRegistry.getContextRevision);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
+  const [memoryManagementCleanup] = useState(createMemoryManagementCleanup);
   const [settingsNavigationRevision, setSettingsNavigationRevision] = useState(0);
   const settingsLeaveGuard = useRef<((onLeave: () => void, onCancel?: () => void) => void) | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -879,6 +881,7 @@ const InitializedApp: React.FC = () => {
           <div className="min-h-0 flex-1 bg-background">
             <Settings
               onClose={handleCloseSettings}
+              memoryManagementCleanup={memoryManagementCleanup}
               initialTab={settingsOptions.initialTab}
               navigationRevision={settingsNavigationRevision}
               speechModels={settingsOptions.speechModels}
@@ -937,6 +940,10 @@ const InitializedApp: React.FC = () => {
               <Settings
                 onClose={handleCloseSettings}
                 visible={showSettings}
+                memoryManagementCleanup={memoryManagementCleanup}
+                sidebarTabCleanup={(scope, ownerDocument) =>
+                  coworkViewRef.current?.sidebarTabCleanup(scope, ownerDocument)
+                }
                 leaveGuardRef={settingsLeaveGuard}
                 initialTab={settingsOptions.initialTab}
                 navigationRevision={settingsNavigationRevision}

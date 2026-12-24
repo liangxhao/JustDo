@@ -62,6 +62,7 @@ import BrowserPanel, {
   BROWSER_PANEL_DEFAULT_WIDTH,
   type BrowserPanelHandle,
   getBrowserTabDisplayTitle,
+  isAtSourcePreview,
 } from '@/features/browser/BrowserPanel';
 import {
   type PendingBrowserAgentPanelState,
@@ -129,9 +130,11 @@ import type { McpAppComposerMenu } from '@/features/cowork/components/mcpApps/Mc
 import { saveAppMessageAttachments } from '@/features/cowork/components/mcpApps/messageAttachments';
 import { useHomeFileApps } from '@/features/cowork/components/mcpApps/useHomeFileApps';
 import FilePreviewDrawer, {
+  type FilePreview,
   type FilePreviewDrawerHandle,
 } from '@/features/cowork/components/preview/FilePreviewDrawer';
 import {
+  closeCurrentFilePreview,
   type FilePreviewNavigationOptions,
   isFilePreviewWithinPath,
   openManagedFilePreview,
@@ -254,6 +257,12 @@ import {
   TERMINAL_DISPLAY_TAB_PREFIX,
   WORKSPACE_FILES_DISPLAY_TAB_ID,
 } from './display/tabs/displayTabIds';
+import {
+  closeSidebarTabs,
+  type SidebarTabCleanupAccess,
+  SidebarTabCleanupScope,
+  type SidebarTabClose,
+} from './display/tabs/sidebarTabCleanup';
 import { useCoworkBrowserPanels } from './display/tabs/useCoworkBrowserPanels';
 import { useMcpAppReferenceTabs } from './display/tabs/useMcpAppReferenceTabs';
 import { useWebpageEmbedTabs } from './display/tabs/useWebpageEmbedTabs';
@@ -313,6 +322,7 @@ export interface CoworkViewHandle {
   focusComposer: () => void;
   runWorkspaceShortcut: (action: WorkspaceShortcutAction) => void;
   requestFilePreviewTransition: (options?: FilePreviewNavigationOptions) => Promise<boolean>;
+  sidebarTabCleanup: SidebarTabCleanupAccess;
   revealSearchMatch: (
     match: import('@shared/cowork/sessionSearch').CoworkSessionMessageSearchMatch,
   ) => void;
@@ -546,6 +556,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   const sideChatTabsRef = useRef(sideChatTabs);
   sideChatTabsRef.current = sideChatTabs;
   const filePreviewDrawerRefs = useRef(new Map<string, FilePreviewDrawerHandle>());
+  const [workspaceFilesRevision, setWorkspaceFilesRevision] = useState(0);
   const filePreviewsRef = useRef(filePreviews);
   filePreviewsRef.current = filePreviews;
   const unsupportedFilePreviewsRef = useRef(unsupportedFilePreviews);
@@ -1796,16 +1807,19 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
   );
 
   const closeFilePreview = useCallback(
-    async (filePath: string): Promise<boolean> => {
-      const tabId = fileDisplayTabId(filePath);
-      const canClose =
-        (await filePreviewDrawerRefs.current.get(tabId)?.requestTransition()) ?? true;
-      if (!canClose) return false;
-      setFilePreviews(current => current.filter(preview => preview.filePath !== filePath));
-      selectAdjacentDisplayTabAfterClose(tabId);
-      return true;
+    (preview: FilePreview, confirmationDocument?: Document): Promise<boolean> => {
+      const tabId = fileDisplayTabId(preview.filePath);
+      return closeCurrentFilePreview(
+        preview,
+        () => currentSessionIdRef.current === currentSessionId ? filePreviewsRef.current : [],
+        () => filePreviewDrawerRefs.current.get(tabId)?.requestTransition(confirmationDocument),
+        () => {
+          setFilePreviews(current => current.filter(opened => opened !== preview));
+          selectAdjacentDisplayTabAfterClose(tabId);
+        },
+      );
     },
-    [selectAdjacentDisplayTabAfterClose, setFilePreviews],
+    [currentSessionId, selectAdjacentDisplayTabAfterClose, setFilePreviews],
   );
 
   const closeUnsupportedFilePreview = useCallback(
@@ -2171,6 +2185,13 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     workspaceFilesRootPath,
   ]);
 
+  const closeWorkspaceFiles = () => {
+    filePreviewRequestIdRef.current += 1;
+    setIsWorkspaceFilesOpen(false);
+    setIsWorkspaceFilesTabOpen(false);
+    selectAdjacentDisplayTabAfterClose(WORKSPACE_FILES_DISPLAY_TAB_ID);
+  };
+
   const workspaceFilesDisplayTabs: CoworkDisplayTab[] = isWorkspaceFilesTabOpen
     ? [
         {
@@ -2178,12 +2199,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
           label: i18nService.t('coworkWorkspaceFilesOpenTitle'),
           icon: <DocumentPlusIcon className="h-4 w-4" />,
           onSelect: handleOpenWorkspaceFiles,
-          onClose: () => {
-            filePreviewRequestIdRef.current += 1;
-            setIsWorkspaceFilesTabOpen(false);
-            setIsWorkspaceFilesOpen(false);
-            selectAdjacentDisplayTabAfterClose(WORKSPACE_FILES_DISPLAY_TAB_ID);
-          },
+          onClose: closeWorkspaceFiles,
         },
       ]
     : [];
@@ -2217,24 +2233,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     handleOpenWorkspaceFiles, isWorkspaceDetached, openReview,
   ]);
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      readSessionExportBranding: sessionId => chatWrapperRef.current?.readSessionExportBranding(sessionId),
-      focusComposer: () => promptInputRef.current?.focus(),
-      requestFilePreviewTransition,
-      runWorkspaceShortcut,
-      revealSearchMatch: match =>
-        setPendingSourceReveal({
-          sessionId: match.sessionId,
-          entryId: match.messageId,
-          nativeSessionKey: match.nativeSessionKey,
-          nativeSessionId: match.nativeSessionId,
-        }),
-    }),
-    [requestFilePreviewTransition, runWorkspaceShortcut],
-  );
-
   const closeTerminalTab = useCallback(
     (id: string) => {
       setTerminalTabs(current => current.filter(tab => tab.id !== id));
@@ -2242,6 +2240,220 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     },
     [selectAdjacentDisplayTabAfterClose, setTerminalTabs],
   );
+
+  const browserDisplayTabs: CoworkDisplayTab[] = browserTabs.map(tab => ({
+    id: browserDisplayTabId(tab.targetId),
+    label: getBrowserTabDisplayTitle(tab),
+    icon: <BrowserTabIcon faviconUrl={tab.faviconUrl} />,
+    onSelect: () => handleBrowserTargetChange(tab.targetId),
+    onClose: () => { void browserPanelRefs.current.get(displaySessionKey)?.closeTab(tab.targetId); },
+    onContextMenu: (
+      { x, y }: { x: number; y: number },
+      closeActions: CoworkDisplayTabCloseActions,
+    ) =>
+      browserPanelRefs.current
+        .get(displaySessionKey)
+        ?.openTabContextMenu(tab.targetId, x, y, closeActions),
+  }));
+  const unsupportedFileDisplayTabs: CoworkDisplayTab[] = unsupportedFilePreviews.map(filePath => ({
+    id: fileDisplayTabId(filePath),
+    label: filePath.split(/[\\/]/).pop() || filePath,
+    icon: <WorkspaceFileIcon fileName={getLastPathSegment(filePath)} />,
+    onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(filePath)),
+    onClose: () => closeUnsupportedFilePreview(filePath),
+  }));
+  const workspacePresentationTabs = [
+    ...recordingReviewTabs.tabs,
+    ...mcpAppTabs.tabs,
+    ...mcpAppReferences.tabs,
+    ...widgetReferences.tabs,
+    ...webpageReferences.tabs,
+  ];
+  const reviewDisplayTabs: CoworkDisplayTab[] = [
+    ...(currentSession && isReviewOpen
+      ? [
+          {
+            id: REVIEW_TAB_ID,
+            label: i18nService.t('reviewTitle'),
+            icon: <ClipboardDocumentCheckIcon className="h-4 w-4" />,
+            onSelect: () => setPreferredDisplayTabId(REVIEW_TAB_ID),
+            onClose: () => {
+              setIsReviewOpen(false);
+              selectAdjacentDisplayTabAfterClose(REVIEW_TAB_ID);
+            },
+          },
+        ]
+      : []),
+  ];
+  const sessionResourceTabs: CoworkDisplayTab[] = currentSession
+    ? [
+        ...(selectedSubagent
+          ? [
+              {
+                id: SUBAGENT_DISPLAY_TAB_ID,
+                label: selectedSubagent.label,
+                icon: <QueueListIcon className="h-4 w-4" />,
+                onSelect: () => {
+                  setIsWorkspaceFilesOpen(false);
+                  setPreferredDisplayTabId(SUBAGENT_DISPLAY_TAB_ID);
+                },
+                onClose: () => {
+                  setSelectedSubagent(null);
+                  selectAdjacentDisplayTabAfterClose(SUBAGENT_DISPLAY_TAB_ID);
+                },
+              },
+            ]
+          : []),
+        ...(isSubagentsTabOpen
+          ? [
+              {
+                id: SUBAGENTS_DISPLAY_TAB_ID,
+                label: i18nService.t('coworkSummarySubagents'),
+                icon: <QueueListIcon className="h-4 w-4" />,
+                onSelect: () => setPreferredDisplayTabId(SUBAGENTS_DISPLAY_TAB_ID),
+                onClose: () => {
+                  setIsSubagentsTabOpen(false);
+                  selectAdjacentDisplayTabAfterClose(SUBAGENTS_DISPLAY_TAB_ID);
+                },
+              },
+            ]
+          : []),
+        ...summaryResourceTabs.map(kind => {
+          const id = SUMMARY_RESOURCE_DISPLAY_TAB_IDS[kind];
+          return {
+            id,
+            label: i18nService.t(
+              kind === 'outputs' ? 'coworkSummaryOutputs' : 'coworkSummarySources',
+            ),
+            icon:
+              kind === 'outputs' ? (
+                <DocumentTextIcon className="h-4 w-4" />
+              ) : (
+                <LinkIcon className="h-4 w-4" />
+              ),
+            onSelect: () => setPreferredDisplayTabId(id),
+            onClose: () => {
+              setSummaryResourceTabs(current => current.filter(value => value !== kind));
+              selectAdjacentDisplayTabAfterClose(id);
+            },
+          };
+        }),
+        ...appWorkspace.views.map(view => ({
+          id: view.tabId,
+          label: i18nService.t(view.labelKey),
+          icon: view.icon ?? <ShareIcon className="h-4 w-4" />,
+          onSelect: () => setPreferredDisplayTabId(view.tabId),
+          onClose: () => {
+            appWorkspace.close(view.tabId);
+            selectAdjacentDisplayTabAfterClose(view.tabId);
+          },
+        })),
+      ]
+    : [];
+  const displayTabs: CoworkDisplayTab[] = [
+    ...reviewDisplayTabs,
+    ...workspacePresentationTabs,
+    ...(isBrowserPanelOpen ? browserDisplayTabs : []),
+    ...terminalTabs.map(tab => ({
+      id: tab.id,
+      label: tab.label,
+      icon: <CommandLineIcon className="h-4 w-4" />,
+      onSelect: () => {
+        if (currentSession) setIsWorkspaceFilesOpen(false);
+        setPreferredDisplayTabId(tab.id);
+      },
+      onClose: () => closeTerminalTab(tab.id),
+      contextMenuItems: [
+        {
+          id: 'open-system-terminal',
+          label: getSystemTerminalLabel(),
+          icon: <ArrowTopRightOnSquareIcon className="h-4 w-4 shrink-0" />,
+          onSelect: () => handleOpenSystemTerminal(tab.cwd),
+        },
+      ],
+    })),
+    ...workspaceFilesDisplayTabs,
+    ...filePreviews.map(preview => ({
+      id: fileDisplayTabId(preview.filePath),
+      label:
+        preview.kind === 'image'
+          ? preview.label || i18nService.t('coworkImagePreviewTitle')
+          : preview.filePath.split(/[\\/]/).pop() || preview.filePath,
+      icon:
+        preview.kind === 'image' && /^(?:https?:|image:)/i.test(preview.filePath) ? (
+          <PhotoIcon className="h-4 w-4" />
+        ) : (
+          <WorkspaceFileIcon fileName={getLastPathSegment(preview.filePath)} />
+        ),
+      onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(preview.filePath)),
+      onClose: () => closeFilePreview(preview),
+    })),
+    ...unsupportedFileDisplayTabs,
+    ...sessionResourceTabs,
+    ...(currentSession ? sideChatTabs : []).map(tab => ({
+      id: tab.id,
+      label: i18nService.t('sideChatTitle'),
+      icon: <ChatBubbleLeftEllipsisIcon className="h-4 w-4" />,
+      onSelect: () => setPreferredDisplayTabId(tab.id),
+      onClose: companion.connected ? () => closeSideChat(tab.id) : undefined,
+    })),
+  ];
+
+  useImperativeHandle(ref, () => ({
+    readSessionExportBranding: sessionId => chatWrapperRef.current?.readSessionExportBranding(sessionId),
+    focusComposer: () => promptInputRef.current?.focus(),
+    requestFilePreviewTransition,
+    sidebarTabCleanup: (scope, confirmationDocument) => {
+      const closeTabs = (tabs: CoworkDisplayTab[]) => tabs
+        .map(tab => tab.onWorkspaceCleanup ?? tab.onClose)
+        .filter(close => close !== undefined);
+      const browserClosers: SidebarTabClose[] = [];
+      const fileClosers = closeTabs(unsupportedFileDisplayTabs);
+      for (const tab of browserTabs) {
+        const closers = isAtSourcePreview(tab) ? fileClosers : browserClosers;
+        closers.push(() =>
+          browserPanelRefs.current.get(displaySessionKey)?.closeTab(tab.targetId, {
+            preserveFocus: true,
+          }) ?? false,
+        );
+      }
+
+      const closeFiles = scope === SidebarTabCleanupScope.Files || scope === SidebarTabCleanupScope.All;
+      if (closeFiles) {
+        filePreviewRequestIdRef.current += 1;
+        if (workspaceFilesRootPath) setWorkspaceFilesRevision(current => current + 1);
+        // Close the tree first so closing the last file won't restore the tree's tab.
+        if (isWorkspaceFilesOpen || isWorkspaceFilesTabOpen) fileClosers.unshift(closeWorkspaceFiles);
+      }
+      const closeEditors = closeFiles
+        ? filePreviews.map(preview => () => closeFilePreview(preview, confirmationDocument))
+        : [];
+      return closeSidebarTabs(scope, {
+        [SidebarTabCleanupScope.Files]: { closeTabs: fileClosers, closeEditors },
+        [SidebarTabCleanupScope.Browser]: { closeTabs: browserClosers },
+        [SidebarTabCleanupScope.McpApps]: {
+          closeTabs: closeTabs([...mcpAppTabs.tabs, ...mcpAppReferences.tabs]),
+        },
+        other: {
+          closeTabs: closeTabs([
+            ...recordingReviewTabs.tabs,
+            ...widgetReferences.tabs,
+            ...webpageReferences.tabs,
+            ...reviewDisplayTabs,
+            ...sessionResourceTabs,
+          ]),
+        },
+      });
+    },
+    runWorkspaceShortcut,
+    revealSearchMatch: match =>
+      setPendingSourceReveal({
+        sessionId: match.sessionId,
+        entryId: match.messageId,
+        nativeSessionKey: match.nativeSessionKey,
+        nativeSessionId: match.nativeSessionId,
+      }),
+  }));
 
   const handleOpenCurrentSessionFolder = useCallback(async () => {
     if (!currentSessionFolderPath) return;
@@ -3156,153 +3368,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       return true;
     };
 
-    const displayTabs: CoworkDisplayTab[] = [
-      ...(isReviewOpen
-        ? [
-            {
-              id: REVIEW_TAB_ID,
-              label: i18nService.t('reviewTitle'),
-              icon: <ClipboardDocumentCheckIcon className="h-4 w-4" />,
-              onSelect: () => setPreferredDisplayTabId(REVIEW_TAB_ID),
-              onClose: () => {
-                setIsReviewOpen(false);
-                selectAdjacentDisplayTabAfterClose(REVIEW_TAB_ID);
-              },
-            },
-          ]
-        : []),
-      ...recordingReviewTabs.tabs,
-      ...mcpAppTabs.tabs,
-      ...mcpAppReferences.tabs,
-      ...widgetReferences.tabs,
-      ...webpageReferences.tabs,
-      ...(isBrowserPanelOpen
-        ? browserTabs.map(tab => ({
-            id: browserDisplayTabId(tab.targetId),
-            label: getBrowserTabDisplayTitle(tab),
-            icon: <BrowserTabIcon faviconUrl={tab.faviconUrl} />,
-            onSelect: () => handleBrowserTargetChange(tab.targetId),
-            onClose: () => browserPanelRefs.current.get(displaySessionKey)?.closeTab(tab.targetId),
-            onContextMenu: (
-              { x, y }: { x: number; y: number },
-              closeActions: CoworkDisplayTabCloseActions,
-            ) =>
-              browserPanelRefs.current
-                .get(displaySessionKey)
-                ?.openTabContextMenu(tab.targetId, x, y, closeActions),
-          }))
-        : []),
-      ...terminalTabs.map(tab => ({
-        id: tab.id,
-        label: tab.label,
-        icon: <CommandLineIcon className="h-4 w-4" />,
-        onSelect: () => {
-          setIsWorkspaceFilesOpen(false);
-          setPreferredDisplayTabId(tab.id);
-        },
-        onClose: () => closeTerminalTab(tab.id),
-        contextMenuItems: [
-          {
-            id: 'open-system-terminal',
-            label: getSystemTerminalLabel(),
-            icon: <ArrowTopRightOnSquareIcon className="h-4 w-4 shrink-0" />,
-            onSelect: () => handleOpenSystemTerminal(tab.cwd),
-          },
-        ],
-      })),
-      ...workspaceFilesDisplayTabs,
-      ...filePreviews.map(preview => ({
-        id: fileDisplayTabId(preview.filePath),
-        label:
-          preview.kind === 'image'
-            ? preview.label || i18nService.t('coworkImagePreviewTitle')
-            : preview.filePath.split(/[\\/]/).pop() || preview.filePath,
-        icon:
-          preview.kind === 'image' && /^(?:https?:|image:)/i.test(preview.filePath) ? (
-            <PhotoIcon className="h-4 w-4" />
-          ) : (
-            <WorkspaceFileIcon fileName={getLastPathSegment(preview.filePath)} />
-          ),
-        onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(preview.filePath)),
-        onClose: () => closeFilePreview(preview.filePath),
-      })),
-      ...unsupportedFilePreviews.map(filePath => ({
-        id: fileDisplayTabId(filePath),
-        label: filePath.split(/[\\/]/).pop() || filePath,
-        icon: <WorkspaceFileIcon fileName={getLastPathSegment(filePath)} />,
-        onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(filePath)),
-        onClose: () => closeUnsupportedFilePreview(filePath),
-      })),
-      ...(selectedSubagent
-        ? [
-            {
-              id: SUBAGENT_DISPLAY_TAB_ID,
-              label: selectedSubagent.label,
-              icon: <QueueListIcon className="h-4 w-4" />,
-              onSelect: () => {
-                setIsWorkspaceFilesOpen(false);
-                setPreferredDisplayTabId(SUBAGENT_DISPLAY_TAB_ID);
-              },
-              onClose: () => {
-                setSelectedSubagent(null);
-                selectAdjacentDisplayTabAfterClose(SUBAGENT_DISPLAY_TAB_ID);
-              },
-            },
-          ]
-        : []),
-      ...(isSubagentsTabOpen
-        ? [
-            {
-              id: SUBAGENTS_DISPLAY_TAB_ID,
-              label: i18nService.t('coworkSummarySubagents'),
-              icon: <QueueListIcon className="h-4 w-4" />,
-              onSelect: () => setPreferredDisplayTabId(SUBAGENTS_DISPLAY_TAB_ID),
-              onClose: () => {
-                setIsSubagentsTabOpen(false);
-                selectAdjacentDisplayTabAfterClose(SUBAGENTS_DISPLAY_TAB_ID);
-              },
-            },
-          ]
-        : []),
-      ...summaryResourceTabs.map(kind => {
-        const id = SUMMARY_RESOURCE_DISPLAY_TAB_IDS[kind];
-        return {
-          id,
-          label: i18nService.t(
-            kind === 'outputs' ? 'coworkSummaryOutputs' : 'coworkSummarySources',
-          ),
-          icon:
-            kind === 'outputs' ? (
-              <DocumentTextIcon className="h-4 w-4" />
-            ) : (
-              <LinkIcon className="h-4 w-4" />
-            ),
-          onSelect: () => setPreferredDisplayTabId(id),
-          onClose: () => {
-            setSummaryResourceTabs(current => current.filter(value => value !== kind));
-            selectAdjacentDisplayTabAfterClose(id);
-          },
-        };
-      }),
-      ...appWorkspace.views.map(view => ({
-        id: view.tabId,
-        label: i18nService.t(view.labelKey),
-        icon: view.icon ?? <ShareIcon className="h-4 w-4" />,
-        onSelect: () => setPreferredDisplayTabId(view.tabId),
-        onClose: () => {
-          appWorkspace.close(view.tabId);
-          selectAdjacentDisplayTabAfterClose(view.tabId);
-        },
-      })),
-      ...sideChatTabs.map(tab => ({
-        id: tab.id,
-        label: i18nService.t('sideChatTitle'),
-        icon: <ChatBubbleLeftEllipsisIcon className="h-4 w-4" />,
-        onSelect: () => setPreferredDisplayTabId(tab.id),
-        onClose: companion.connected ? () => closeSideChat(tab.id) : undefined,
-      })),
-    ];
-
     return withMessageFileLinks(
       <div className="relative flex-1 flex flex-col h-full">
         <div key="cowork-display-host" className="cowork-display-host relative flex min-h-0 flex-1">
@@ -3942,7 +4007,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
               sidePanel={
                 currentSessionFolderPath && !currentSession.id.startsWith('temp-') ? (
                   <WorkspaceFilesPanel
-                    key={`${currentSession.id}:${currentSessionFolderPath}`}
+                    key={`${currentSession.id}:${currentSessionFolderPath}:${workspaceFilesRevision}`}
                     onBeforeMutation={prepareWorkspaceFileMutation}
                     isVisible={isWorkspaceVisible && isWorkspaceFilesOpen}
                     reveal={filesReveal?.cwd === currentSessionFolderPath ? filesReveal : undefined}
@@ -4100,7 +4165,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
                     else filePreviewDrawerRefs.current.delete(tabId);
                   }}
                   preview={preview}
-                  onClose={() => void closeFilePreview(preview.filePath)}
+                  onClose={() => void closeFilePreview(preview)}
                   isObscured={
                     !isWorkspaceVisible || activeFilePreview?.filePath !== preview.filePath
                   }
@@ -4190,68 +4255,6 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
     );
   }
 
-  const homeDisplayTabs: CoworkDisplayTab[] = [
-    ...recordingReviewTabs.tabs,
-    ...mcpAppTabs.tabs,
-    ...mcpAppReferences.tabs,
-    ...widgetReferences.tabs,
-    ...webpageReferences.tabs,
-    ...(isBrowserPanelOpen
-      ? browserTabs.map(tab => ({
-          id: browserDisplayTabId(tab.targetId),
-          label: getBrowserTabDisplayTitle(tab),
-          icon: <BrowserTabIcon faviconUrl={tab.faviconUrl} />,
-          onSelect: () => handleBrowserTargetChange(tab.targetId),
-          onClose: () => browserPanelRefs.current.get(displaySessionKey)?.closeTab(tab.targetId),
-          onContextMenu: (
-            { x, y }: { x: number; y: number },
-            closeActions: CoworkDisplayTabCloseActions,
-          ) =>
-            browserPanelRefs.current
-              .get(displaySessionKey)
-              ?.openTabContextMenu(tab.targetId, x, y, closeActions),
-        }))
-      : []),
-    ...terminalTabs.map(tab => ({
-      id: tab.id,
-      label: tab.label,
-      icon: <CommandLineIcon className="h-4 w-4" />,
-      onSelect: () => setPreferredDisplayTabId(tab.id),
-      onClose: () => closeTerminalTab(tab.id),
-      contextMenuItems: [
-        {
-          id: 'open-system-terminal',
-          label: getSystemTerminalLabel(),
-          icon: <ArrowTopRightOnSquareIcon className="h-4 w-4 shrink-0" />,
-          onSelect: () => handleOpenSystemTerminal(tab.cwd),
-        },
-      ],
-    })),
-    ...workspaceFilesDisplayTabs,
-    ...filePreviews.map(preview => ({
-      id: fileDisplayTabId(preview.filePath),
-      label:
-        preview.kind === 'image'
-          ? preview.label || i18nService.t('coworkImagePreviewTitle')
-          : preview.filePath.split(/[\\/]/).pop() || preview.filePath,
-      icon:
-        preview.kind === 'image' && /^(?:https?:|image:)/i.test(preview.filePath) ? (
-          <PhotoIcon className="h-4 w-4" />
-        ) : (
-          <WorkspaceFileIcon fileName={getLastPathSegment(preview.filePath)} />
-        ),
-      onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(preview.filePath)),
-      onClose: () => closeFilePreview(preview.filePath),
-    })),
-    ...unsupportedFilePreviews.map(filePath => ({
-      id: fileDisplayTabId(filePath),
-      label: filePath.split(/[\\/]/).pop() || filePath,
-      icon: <WorkspaceFileIcon fileName={getLastPathSegment(filePath)} />,
-      onSelect: () => setPreferredDisplayTabId(fileDisplayTabId(filePath)),
-      onClose: () => closeUnsupportedFilePreview(filePath),
-    })),
-  ];
-
   // Home view - no current session
   return withMessageFileLinks(
     renderCoworkHomeWorkspace({
@@ -4297,7 +4300,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       browserPanelWidth,
       setSessionField,
       displaySessionKey,
-      homeDisplayTabs: sortDisplayTabs(homeDisplayTabs),
+      homeDisplayTabs: sortDisplayTabs(displayTabs),
       isWorkspaceFilesOpen,
       browserTabs,
       handleCreateBrowserTab,
@@ -4309,6 +4312,7 @@ const CoworkView = forwardRef<CoworkViewHandle, CoworkViewProps>((props, ref) =>
       activeUnsupportedFilePath,
       retainedRuntimePanels,
       filePreviewDrawerRefs,
+      workspaceFilesRevision,
       closeFilePreview,
       closeUnsupportedFilePreview,
       prepareWorkspaceFileMutation,

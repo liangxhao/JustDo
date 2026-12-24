@@ -446,6 +446,12 @@ export function findStableStreamingMarkdownBoundary(
 
 const markdownCache = new Map<string, string>();
 
+export function clearMarkdownRenderCache(): number {
+  const cleared = markdownCache.size;
+  markdownCache.clear();
+  return cleared;
+}
+
 function getCachedMarkdown(key: string): string | null {
   const cached = markdownCache.get(key);
   if (cached === undefined) return null;

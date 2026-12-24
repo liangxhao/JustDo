@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { AppInitializationIpc, INITIALIZATION_WINDOW_ARGUMENT } from '../../shared/app/initialization';
+import { MemoryManagementIpc, WorkingSetCleanupScope } from '../../shared/app/memoryManagement';
 import { BrowserIpc, BrowserTabPresentation } from '../../shared/browser/browser';
 import { SessionDirectoryIpc } from '../../shared/cowork/sessionDirectory';
 import { CoworkSessionExportIpc, CoworkSessionExportStage } from '../../shared/cowork/sessionExport';
@@ -11,6 +12,7 @@ import { type ExtensionChangedEvent, ExtensionIpc } from '../../shared/plugins/e
 import { StorageDirectoryIpc } from '../../shared/storage/storageDirectory';
 
 const electronMocks = vi.hoisted(() => ({
+  clearCache: vi.fn(),
   expose: vi.fn(),
   invoke: vi.fn(),
   on: vi.fn(),
@@ -23,6 +25,7 @@ vi.mock('electron', () => ({
     on: electronMocks.on,
     removeListener: electronMocks.removeListener,
   },
+  webFrame: { clearCache: electronMocks.clearCache },
   webUtils: {},
 }));
 
@@ -30,6 +33,7 @@ const originalArgv = process.argv;
 afterEach(() => {
   process.argv = originalArgv;
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   electronMocks.on.mockReset();
   electronMocks.removeListener.mockReset();
   vi.restoreAllMocks();
@@ -74,6 +78,29 @@ test('keeps session directory, bounded summary reads and search snapshots on sep
     [SessionDirectoryIpc.List, 'main'],
     [SessionDirectoryIpc.ReadSummaries, ['one', 'two']],
     [SessionDirectoryIpc.SearchSummaries],
+  ]);
+});
+
+test('samples memory via Main but releases interface cache only in its own main renderer frame', async () => {
+  await import('./index');
+  const bridge = electronMocks.expose.mock.calls[0][1];
+
+  await bridge.memoryManagement.getSnapshot();
+  await bridge.memoryManagement.stopBundledPython();
+  await bridge.memoryManagement.trimWorkingSets(WorkingSetCleanupScope.Node);
+  vi.stubGlobal('process', Object.create(process, { isMainFrame: { value: false } }));
+  expect(() => bridge.memoryManagement.releaseDesktopCache()).toThrow();
+  expect(electronMocks.clearCache).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+
+  vi.stubGlobal('process', Object.create(process, { isMainFrame: { value: true } }));
+  bridge.memoryManagement.releaseDesktopCache();
+  vi.unstubAllGlobals();
+  expect(electronMocks.clearCache).toHaveBeenCalledOnce();
+  expect(electronMocks.invoke.mock.calls).toEqual([
+    [MemoryManagementIpc.Snapshot],
+    [MemoryManagementIpc.StopBundledPython],
+    [MemoryManagementIpc.TrimWorkingSets, WorkingSetCleanupScope.Node],
   ]);
 });
 

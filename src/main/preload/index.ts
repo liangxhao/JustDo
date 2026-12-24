@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 
 import {
   type AppPluginEvent,
@@ -35,6 +35,7 @@ import {
 } from '../../shared/app/initialization';
 import { LogIpc } from '../../shared/app/logIpc';
 import { MediaCaptureIpc, MediaCaptureSurface } from '../../shared/app/mediaCapture';
+import { type MemoryManagementApi, MemoryManagementIpc } from '../../shared/app/memoryManagement';
 import { type ServiceDiagnosticsApi, ServiceDiagnosticsIpc } from '../../shared/app/serviceDiagnostics';
 import {
   normalizeShortcutActionEvent,
@@ -1451,6 +1452,15 @@ contextBridge.exposeInMainWorld('electron', {
   serviceDiagnostics: {
     run: action => ipcRenderer.invoke(ServiceDiagnosticsIpc.Run, action),
   } satisfies ServiceDiagnosticsApi,
+  memoryManagement: {
+    getSnapshot: () => ipcRenderer.invoke(MemoryManagementIpc.Snapshot),
+    stopBundledPython: () => ipcRenderer.invoke(MemoryManagementIpc.StopBundledPython),
+    trimWorkingSets: scope => ipcRenderer.invoke(MemoryManagementIpc.TrimWorkingSets, scope),
+    releaseDesktopCache: () => {
+      if (!process.isMainFrame) throw new Error('Desktop cache release requires the main frame.');
+      webFrame.clearCache();
+    },
+  } satisfies MemoryManagementApi,
   ...(process.argv.includes(REPAIR_MODE_AVAILABLE_ARGUMENT) ? { repairMode: createApplicationRepairMode() } : {}),
   storageDirectory: {
     info: () => ipcRenderer.invoke(StorageDirectoryIpc.Info),

@@ -16,6 +16,7 @@ import { getHomeGreetingTranslations } from './homeGreetings';
 import { initializationTranslations } from './initializationTranslations.mts';
 import { mcpAppsTranslations } from './mcpAppsTranslations';
 import { mcpTransferTranslations } from './mcpTransferTranslations';
+import { memoryManagementTranslations } from './memoryManagementTranslations';
 import { memoryTranslations } from './memoryTranslations';
 import { pluginsTranslations } from './pluginsTranslations';
 import { repairModeTranslations } from './repairModeTranslations';
@@ -48,6 +49,7 @@ export const translations: Record<LanguageType, Record<string, string>> = {
     ...getHomeGreetingTranslations('zh'),
     ...initializationTranslations.zh,
     ...startupTranslations.zh,
+    ...memoryManagementTranslations.zh,
     ...memoryTranslations.zh,
     ...mcpAppsTranslations.zh,
     ...mcpTransferTranslations.zh,
@@ -80,6 +82,7 @@ export const translations: Record<LanguageType, Record<string, string>> = {
     ...getHomeGreetingTranslations('en'),
     ...initializationTranslations.en,
     ...startupTranslations.en,
+    ...memoryManagementTranslations.en,
     ...memoryTranslations.en,
     ...mcpAppsTranslations.en,
     ...mcpTransferTranslations.en,

@@ -1,0 +1,302 @@
+.memory-management {
+  --memory-action-color: color-mix(in srgb, var(--justdo-primary) 70%, var(--justdo-foreground));
+  container-type: inline-size;
+  display: grid;
+  gap: 1rem;
+  color: var(--justdo-foreground);
+}
+
+.memory-toolbar,
+.memory-toolbar-reading,
+.memory-toolbar-actions {
+  display: flex;
+  align-items: center;
+}
+
+.memory-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.625rem 1rem;
+  padding-block: 0.125rem 0.875rem;
+  border-block-end: 1px solid var(--justdo-border-subtle);
+}
+
+.memory-toolbar-reading {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.625rem;
+  font-size: 0.8125rem;
+}
+
+.memory-toolbar-reading h4 {
+  color: var(--justdo-text-secondary);
+  font-weight: 550;
+}
+
+.memory-toolbar-reading strong {
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.memory-toolbar-actions {
+  gap: 0.5rem;
+}
+
+.memory-refresh,
+.memory-clean-all,
+.memory-row-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.125rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  white-space: nowrap;
+  transition: background-color 150ms ease;
+}
+
+.memory-refresh svg,
+.memory-clean-all svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  flex: none;
+}
+
+.memory-refresh {
+  color: var(--justdo-text-secondary);
+}
+
+.memory-refresh:hover:not(:disabled) {
+  background: var(--justdo-surface-raised);
+  color: var(--justdo-foreground);
+}
+
+.memory-clean-all {
+  background: var(--memory-action-color);
+  color: var(--justdo-surface);
+}
+
+.memory-clean-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--memory-action-color) 92%, var(--justdo-foreground));
+}
+
+.memory-groups {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+}
+
+.memory-group {
+  min-width: 0;
+  border: 1px solid var(--justdo-border);
+  border-radius: 0.875rem;
+  background: var(--justdo-surface);
+}
+
+.memory-group h5 {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 3rem;
+  padding: 0.5rem 1rem;
+  border-block-end: 1px solid var(--justdo-border-subtle);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.memory-group h5 svg {
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0.375rem;
+  border-radius: 0.5rem;
+  flex: none;
+  background: var(--justdo-primary-muted);
+  color: var(--memory-action-color);
+}
+
+.memory-group ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.875rem;
+}
+
+.memory-group-processes ul {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.memory-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  row-gap: 0.375rem;
+  min-height: 3.375rem;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+}
+
+.memory-row + .memory-row,
+.memory-group-feedback {
+  border-block-start: 1px solid var(--justdo-border-subtle);
+}
+
+.memory-row-label,
+.memory-process-toggle {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+
+.memory-group-processes .memory-row-label {
+  padding-inline-start: 1.375rem;
+}
+
+.memory-process-toggle {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-height: 2.125rem;
+  padding: 0.25rem 0.375rem 0.25rem 0.125rem;
+  border-radius: 0.375rem;
+  text-align: start;
+}
+
+.memory-process-toggle svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  color: var(--justdo-text-secondary);
+  transition: transform 150ms ease;
+}
+
+.memory-process-toggle:hover {
+  background: var(--justdo-primary-muted);
+}
+
+.memory-process-toggle:hover,
+.memory-process-toggle[aria-expanded='true'],
+.memory-process-toggle[aria-expanded='true'] svg {
+  color: var(--memory-action-color);
+}
+
+.memory-process-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.memory-row-button,
+.memory-core-process {
+  min-width: 3.75rem;
+}
+
+.memory-row-button {
+  color: var(--memory-action-color);
+}
+
+.memory-row-button:hover:not(:disabled) {
+  background: var(--justdo-primary-muted);
+}
+
+.memory-core-process {
+  text-align: center;
+}
+
+.memory-process-reading {
+  display: grid;
+  gap: 0.125rem;
+  justify-items: end;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  line-height: 1rem;
+}
+
+.memory-process-reading strong {
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.125rem;
+  white-space: nowrap;
+}
+
+.memory-process-reading span,
+.memory-core-process {
+  color: var(--justdo-text-secondary);
+  font-size: 0.75rem;
+}
+
+.memory-process-details {
+  grid-column: 1 / -1;
+  margin: 0.125rem 0 0.25rem;
+  margin-inline-start: 1.375rem;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background: var(--justdo-background);
+  font-size: 0.8125rem;
+}
+
+.memory-process-details table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.memory-process-details th,
+.memory-process-details td,
+.memory-process-empty {
+  padding: 0.375rem 0.625rem;
+}
+
+.memory-process-details th,
+.memory-process-empty {
+  color: var(--justdo-text-secondary);
+}
+
+.memory-process-details th {
+  background: var(--justdo-surface-raised);
+  font-size: 0.75rem;
+  font-weight: 550;
+  opacity: 1;
+  text-align: start;
+}
+
+.memory-process-details td {
+  border-block-start: 1px solid var(--justdo-border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.memory-process-details :is(th, td):not(:first-child) {
+  width: 1%;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.memory-action-feedback,
+.memory-sample-feedback {
+  grid-column: 1 / -1;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+
+.memory-group-feedback {
+  padding: 0.5rem 0.875rem;
+}
+
+.memory-management button:disabled {
+  opacity: 0.6;
+}
+
+.memory-management button:focus-visible {
+  outline: 2px solid var(--justdo-primary);
+  outline-offset: 2px;
+}
+
+@container (min-width: 46rem) {
+  .memory-groups {
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  }
+}

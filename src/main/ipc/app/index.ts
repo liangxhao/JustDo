@@ -8,6 +8,7 @@ export { registerDialogHandlers } from './dialog';
 export { registerImagePreviewHandlers } from './imagePreview';
 export { registerLocalFileHandlers } from './localFiles';
 export { registerLogHandlers } from './log';
+export { registerMemoryManagementHandlers } from './memoryManagement';
 export { registerNetworkHandlers } from './network';
 export { registerServiceDiagnosticsHandlers } from './serviceDiagnostics';
 export { registerShellHandlers } from './shell';

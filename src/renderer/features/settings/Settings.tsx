@@ -77,6 +77,7 @@ import {
 import { APP_NAME } from '@/app/constants';
 import WindowHeader from '@/app/shell/window/WindowHeader';
 import AgentManager, { type AgentLeaveGuard } from '@/features/agents/AgentManager';
+import type { SidebarTabCleanupAccess } from '@/features/cowork/components/display/tabs/sidebarTabCleanup';
 import { updateConfig as updateCoworkConfig } from '@/features/cowork/coworkSlice';
 import {
   BUILTIN_MODELS_UPDATED_EVENT,
@@ -106,6 +107,8 @@ import {
 import type { NonLanguageModelKind } from '@/features/settings/models/NonLanguageModelSettings';
 import ShortcutsSettings from '@/features/settings/preferences/ShortcutsSettings';
 import AgentRuntimeSettingsTab from '@/features/settings/runtime/AgentRuntimeSettingsTab';
+import type { MemoryManagementCleanup } from '@/features/settings/runtime/memoryManagementCleanup';
+import MemoryManagementPage from '@/features/settings/runtime/MemoryManagementPage';
 import WindowsSandboxSettingsTab from '@/features/settings/runtime/WindowsSandboxSettingsTab';
 import WorktreeSettingsPage from '@/features/settings/runtime/WorktreeSettingsPage';
 import {
@@ -175,6 +178,8 @@ interface SettingsProps extends SettingsOpenOptions {
   onClose: () => void;
   leaveGuardRef?: React.MutableRefObject<SettingsLeaveGuard | null>;
   visible?: boolean;
+  memoryManagementCleanup?: MemoryManagementCleanup;
+  sidebarTabCleanup?: SidebarTabCleanupAccess;
   navigationRevision?: number;
 }
 const MODEL_DISCOVERY_TIMEOUT_MS = 15_000;
@@ -215,6 +220,8 @@ const Settings: React.FC<SettingsProps> = ({
   onClose,
   leaveGuardRef,
   visible = true,
+  memoryManagementCleanup,
+  sidebarTabCleanup,
   navigationRevision,
   initialTab,
   speechModels,
@@ -1847,7 +1854,7 @@ const Settings: React.FC<SettingsProps> = ({
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <form
             onSubmit={event => {
-              if (['agents', 'computer', 'shortcuts', 'usage', 'storage'].includes(activeTab))
+              if (['agents', 'computer', 'shortcuts', 'usage', 'storage', 'memoryManagement'].includes(activeTab))
                 event.preventDefault();
               else void handleSubmit(event);
             }}
@@ -1861,9 +1868,9 @@ const Settings: React.FC<SettingsProps> = ({
               aria-labelledby="settings-page-title"
               style={{ scrollbarGutter: 'stable' }}
             >
-              <div className="mx-auto w-full min-w-0 max-w-[1120px]">
+              <div className={`mx-auto w-full min-w-0 ${activeTab === 'memoryManagement' ? 'max-w-4xl' : 'max-w-[1120px]'}`}>
                 {/* Page header */}
-                <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
+                <div className={`${activeTab === 'memoryManagement' ? 'mb-6' : 'mb-8'} flex flex-wrap items-start justify-between gap-4`}>
                   <h3
                     id="settings-page-title"
                     className="text-2xl font-semibold tracking-tight text-foreground"
@@ -1930,10 +1937,17 @@ const Settings: React.FC<SettingsProps> = ({
                   </div>
                 </div>
 
-                <p className="-mt-5 mb-8 text-sm leading-6 text-secondary">
-                  {i18nService.t(activePage.description)}
-                </p>
+                {activeTab !== 'memoryManagement' && (
+                  <p className="-mt-5 mb-8 text-sm leading-6 text-secondary">
+                    {i18nService.t(activePage.description)}
+                  </p>
+                )}
                 {renderTabContent()}
+                <MemoryManagementPage
+                  visible={visible && activeTab === 'memoryManagement'}
+                  cleanupController={memoryManagementCleanup}
+                  sidebarTabCleanup={sidebarTabCleanup}
+                />
               </div>
             </div>
 
@@ -1961,10 +1975,10 @@ const Settings: React.FC<SettingsProps> = ({
                 className="h-9 shrink-0 whitespace-nowrap rounded-xl border border-border bg-background px-4 text-sm font-medium text-secondary shadow-sm transition-all hover:bg-surface-raised hover:text-foreground active:scale-[0.98]"
               >
                 {i18nService.t(
-                  ['computer', 'usage', 'storage'].includes(activeTab) ? 'close' : 'cancel',
+                  ['computer', 'usage', 'storage', 'memoryManagement'].includes(activeTab) ? 'close' : 'cancel',
                 )}
               </button>
-              {!['computer', 'browser', 'usage', 'storage'].includes(activeTab) && (
+              {!['computer', 'browser', 'usage', 'storage', 'memoryManagement'].includes(activeTab) && (
                 <button
                   type="submit"
                   aria-busy={isSaving}

@@ -35,6 +35,14 @@ describe('SettingsNavigation', () => {
     fireEvent.click(screen.getByRole('button', { name: /电脑操控/ }));
     expect(onSelect).toHaveBeenCalledWith('computer');
   });
+
+  it('finds memory management by its release action', () => {
+    const onSelect = vi.fn();
+    render(<SettingsNavigation activeTab="general" onSelect={onSelect} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '清理界面内存缓存' } });
+    fireEvent.click(screen.getByRole('button', { name: /内存管理/ }));
+    expect(onSelect).toHaveBeenCalledWith('memoryManagement');
+  });
   it('finds a page by a setting within it without changing the current page', () => {
     const onSelect = vi.fn();
     render(<SettingsNavigation activeTab="model" onSelect={onSelect} onClose={vi.fn()} />);

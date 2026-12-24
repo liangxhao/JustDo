@@ -4481,7 +4481,7 @@ describe('BrowserPanel embedded webview', () => {
       initialTabs={[pageTab]} onTabsChange={onTabsChange}
       panelRef={value => { panel = value; }} />);
     const oldGuest = view.container.querySelector('webview')!;
-    act(() => panel!.closeTab(pageTab.targetId, { preserveFocus: true }));
+    act(() => { void panel!.closeTab(pageTab.targetId, { preserveFocus: true }); });
     act(() => panel!.openTab('https://replacement.example/', { targetId: pageTab.targetId }));
     const replacement = view.container.querySelector('webview')!;
     expect(replacement).not.toBe(oldGuest);
@@ -4555,7 +4555,8 @@ describe('BrowserPanel embedded webview', () => {
       }
       guestSend.call(this, channel, control);
     } });
-    act(() => panel!.closeTab(pageTab.targetId, { preserveFocus: true }));
+    let closing!: boolean | Promise<boolean>;
+    act(() => { closing = panel!.closeTab(pageTab.targetId, { preserveFocus: true }); });
     expect(pendingControl).toBeDefined();
     expect(view.container.querySelectorAll('webview')).toHaveLength(2);
 
@@ -4572,6 +4573,7 @@ describe('BrowserPanel embedded webview', () => {
         args: [{ ...pendingControl!, documentId: 'recording-document', active: false }],
       });
       fireEvent(guest, ready);
+      expect(await closing).toBe(true);
     });
 
     expect(view.container.querySelectorAll('webview')).toHaveLength(1);

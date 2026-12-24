@@ -29,6 +29,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -49,8 +50,9 @@ import PreviewMarkdown from '@/features/cowork/components/preview/PreviewMarkdow
 import { i18nService } from '@/services/i18n';
 import Modal from '@/shared/components/ui/Modal';
 import { observeEditorLayout } from '@/shared/dom/observeEditorLayout';
-import { useOwnerDocument, useOwnerWindow } from '@/shared/dom/ownerDocument';
+import { OwnerDocumentContext, useOwnerDocument, useOwnerWindow } from '@/shared/dom/ownerDocument';
 import { retainFileEditorMonacoTheme } from '@/shared/editor/file-editor-monaco-theme';
+import { useDialogFocusTrap } from '@/shared/hooks/useDialogFocusTrap';
 
 import { FilePreviewToolbarContext } from '../shared/FilePreviewToolbarContext';
 import BrowserFilePreviewPanel from './BrowserFilePreviewPanel';
@@ -75,7 +77,7 @@ export type FilePreview = (TextFilePreview | ImageFilePreview | BrowserFilePrevi
 }) & { resourcePreviewId?: string };
 
 export interface FilePreviewDrawerHandle {
-  requestTransition: () => Promise<boolean>;
+  requestTransition: (confirmationDocument?: Document) => Promise<boolean>;
 }
 
 interface FilePreviewDrawerProps {
@@ -202,6 +204,90 @@ const showToast = (message: string): void => {
   window.dispatchEvent(new CustomEvent('app:showToast', { detail: message }));
 };
 
+function FilePreviewConfirmationDialog({ kind, fileName, onChoice }: {
+  kind: ConfirmationKind;
+  fileName?: string;
+  onChoice: (choice: ConfirmationChoice) => void;
+}) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useDialogFocusTrap(dialogRef, cancelRef, kind);
+
+  const copy = {
+    unsaved: {
+      title: i18nService.t('coworkFilePreviewUnsavedTitle'),
+      description: i18nService.t('coworkFilePreviewUnsavedDescription'),
+    },
+    'invalid-json': {
+      title: i18nService.t('coworkFilePreviewInvalidJsonTitle'),
+      description: i18nService.t('coworkFilePreviewInvalidJsonDescription'),
+    },
+    reload: {
+      title: i18nService.t('coworkFilePreviewReloadTitle'),
+      description: i18nService.t('coworkFilePreviewReloadDescription'),
+    },
+  }[kind];
+  const cancel = () => onChoice('cancel');
+
+  return (
+    <Modal
+      onClose={cancel}
+      overlayClassName="file-preview-modal-overlay fixed inset-0 z-[110] flex items-center justify-center p-5"
+      className="file-preview-modal w-full max-w-md"
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={event => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancel();
+        }}
+      >
+        <div className="file-preview-modal-heading">
+          <div className="file-preview-modal-icon">
+            <ExclamationTriangleIcon />
+          </div>
+          <div>
+            <h3 id={titleId}>{copy.title}</h3>
+            {fileName !== undefined && <p className="break-all">{fileName}</p>}
+            <p>{copy.description}</p>
+          </div>
+        </div>
+        <div className="file-preview-modal-actions">
+          <button ref={cancelRef} type="button" onClick={cancel} className="is-secondary">
+            {i18nService.t('cancel')}
+          </button>
+          {kind === 'unsaved' && (
+            <>
+              <button type="button" onClick={() => onChoice('discard')} className="is-destructive">
+                {i18nService.t('coworkFilePreviewDiscard')}
+              </button>
+              <button type="button" onClick={() => onChoice('save')} className="is-primary">
+                {i18nService.t('save')}
+              </button>
+            </>
+          )}
+          {kind === 'invalid-json' && (
+            <button type="button" onClick={() => onChoice('overwrite')} className="is-primary">
+              {i18nService.t('coworkFilePreviewSaveAnyway')}
+            </button>
+          )}
+          {kind === 'reload' && (
+            <button type="button" onClick={() => onChoice('reload')} className="is-destructive">
+              {i18nService.t('coworkFilePreviewReload')}
+            </button>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
   ({ preview, onClose, isObscured = false, embedded = false }, ref) => {
     const ownerDocument = useOwnerDocument();
@@ -231,6 +317,7 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       ownerDocument.documentElement.classList.contains('dark'),
     );
     const [confirmation, setConfirmation] = useState<ConfirmationRequest | null>(null);
+    const [transitionDocument, setTransitionDocument] = useState<Document>();
     const drawerRef = useRef<HTMLElement>(null);
     const mountedRef = useRef(true);
     const cancelDeferredRevokeRef = useRef<(() => void) | null>(null);
@@ -347,7 +434,7 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
 
     const askForConfirmation = useCallback(
       (kind: ConfirmationKind): Promise<ConfirmationChoice> => {
-        if (confirmationRef.current) return Promise.resolve('cancel');
+        if (!mountedRef.current || confirmationRef.current) return Promise.resolve('cancel');
         return new Promise(resolve => {
           const request = { kind, resolve };
           confirmationRef.current = request;
@@ -539,8 +626,9 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       void saveDraft();
     };
 
-    const requestTransition = useCallback((): Promise<boolean> => {
-      return runFilePreviewSingleFlight(transitionPromiseRef, async () => {
+    const requestTransition = useCallback((confirmationDocument?: Document): Promise<boolean> => {
+      if (confirmationDocument) setTransitionDocument(confirmationDocument);
+      const transition = runFilePreviewSingleFlight(transitionPromiseRef, async () => {
         if (
           await isFilePreviewCleanAfterSave(
             savePromiseRef.current,
@@ -559,6 +647,10 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
           () => draftRef.current,
           () => savedContentRef.current,
         );
+      });
+      if (!confirmationDocument) return transition;
+      return transition.finally(() => {
+        if (mountedRef.current) setTransitionDocument(undefined);
       });
     }, [askForConfirmation, saveDraft]);
 
@@ -630,22 +722,13 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
       [ownerDocument, ownerWindow],
     );
 
-    const confirmationCopy = confirmation
-      ? {
-          unsaved: {
-            title: i18nService.t('coworkFilePreviewUnsavedTitle'),
-            description: i18nService.t('coworkFilePreviewUnsavedDescription'),
-          },
-          'invalid-json': {
-            title: i18nService.t('coworkFilePreviewInvalidJsonTitle'),
-            description: i18nService.t('coworkFilePreviewInvalidJsonDescription'),
-          },
-          reload: {
-            title: i18nService.t('coworkFilePreviewReloadTitle'),
-            description: i18nService.t('coworkFilePreviewReloadDescription'),
-          },
-        }[confirmation.kind]
-      : null;
+    const confirmationDialog = confirmation && (
+      <FilePreviewConfirmationDialog
+        kind={confirmation.kind}
+        fileName={transitionDocument ? fileName : undefined}
+        onChoice={settleConfirmation}
+      />
+    );
 
     const fileActions = (
       <>
@@ -946,70 +1029,14 @@ const TextPreviewDrawer = forwardRef<FilePreviewDrawerHandle, TextPreviewProps>(
           </div>
         </aside>
 
-        {confirmation && confirmationCopy && (
-          <Modal
-            onClose={() => settleConfirmation('cancel')}
-            overlayClassName="file-preview-modal-overlay fixed inset-0 z-[110] flex items-center justify-center p-5"
-            className="file-preview-modal w-full max-w-md"
-          >
-            <div role="dialog" aria-modal="true" aria-labelledby="file-preview-confirm-title">
-              <div className="file-preview-modal-heading">
-                <div className="file-preview-modal-icon">
-                  <ExclamationTriangleIcon />
-                </div>
-                <div>
-                  <h3 id="file-preview-confirm-title">{confirmationCopy.title}</h3>
-                  <p>{confirmationCopy.description}</p>
-                </div>
-              </div>
-              <div className="file-preview-modal-actions">
-                <button
-                  type="button"
-                  onClick={() => settleConfirmation('cancel')}
-                  className="is-secondary"
-                >
-                  {i18nService.t('cancel')}
-                </button>
-                {confirmation.kind === 'unsaved' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => settleConfirmation('discard')}
-                      className="is-destructive"
-                    >
-                      {i18nService.t('coworkFilePreviewDiscard')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => settleConfirmation('save')}
-                      className="is-primary"
-                    >
-                      {i18nService.t('save')}
-                    </button>
-                  </>
-                )}
-                {confirmation.kind === 'invalid-json' && (
-                  <button
-                    type="button"
-                    onClick={() => settleConfirmation('overwrite')}
-                    className="is-primary"
-                  >
-                    {i18nService.t('coworkFilePreviewSaveAnyway')}
-                  </button>
-                )}
-                {confirmation.kind === 'reload' && (
-                  <button
-                    type="button"
-                    onClick={() => settleConfirmation('reload')}
-                    className="is-destructive"
-                  >
-                    {i18nService.t('coworkFilePreviewReload')}
-                  </button>
-                )}
-              </div>
-            </div>
-          </Modal>
-        )}
+        {transitionDocument && confirmationDialog
+          ? createPortal(
+              <OwnerDocumentContext.Provider value={transitionDocument}>
+                {confirmationDialog}
+              </OwnerDocumentContext.Provider>,
+              transitionDocument.body,
+            )
+          : confirmationDialog}
       </>
     );
   },

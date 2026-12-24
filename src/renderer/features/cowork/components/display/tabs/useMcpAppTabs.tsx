@@ -267,6 +267,32 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
       }),
     );
   }, [sessionId, update]);
+  const closeTab = async (id: string) => {
+    const closingEntry = entriesRef.current.find(item => item.id === id);
+    if (!closingEntry) return;
+    if ('attach' in closingEntry) {
+      closingEntry.onClose();
+      update(current => current.filter(item => item !== closingEntry));
+      return;
+    }
+    operations.current.get(id)?.abort();
+    operations.current.delete(id);
+    if ('load' in closingEntry) {
+      update(current => current.filter(item => item !== closingEntry));
+      registrations.current.delete(id);
+      return;
+    }
+    const view = views.current.get(id);
+    await view?.closeApp();
+    closingEntry.dispose?.();
+    if (view?.contextCleanupUnconfirmed)
+      window.dispatchEvent(
+        new CustomEvent('app:showToast', { detail: i18nService.t('mcpAppsCloseUnknown') }),
+      );
+    update(current => current.filter(item => item !== closingEntry));
+    if (!entriesRef.current.some(item => item.id === id))
+      registrations.current.delete(id);
+  };
   const tabs: CoworkDisplayTab[] = entries
     .filter(entry => entry.sessionId === sessionId)
     .map(entry => ({
@@ -281,31 +307,10 @@ export function useMcpAppTabs(sessionId: string, select: (id: string) => void, o
         />
       ),
       onSelect: () => select(entry.id),
-      onClose: async () => {
-        const closingEntry = entriesRef.current.find(item => item.id === entry.id);
-        if (!closingEntry) return;
-        if ('attach' in closingEntry) {
-          closingEntry.onClose();
-          update(current => current.filter(item => item !== closingEntry));
-          return;
-        }
-        operations.current.get(entry.id)?.abort();
-        operations.current.delete(entry.id);
-        if ('load' in closingEntry) {
-          update(current => current.filter(item => item !== closingEntry));
-          registrations.current.delete(entry.id);
-          return;
-        }
-        const view = views.current.get(entry.id);
-        await view?.closeApp();
-        closingEntry.dispose?.();
-        if (view?.contextCleanupUnconfirmed)
-          window.dispatchEvent(
-            new CustomEvent('app:showToast', { detail: i18nService.t('mcpAppsCloseUnknown') }),
-          );
-        update(current => current.filter(item => item !== closingEntry));
-        if (!entriesRef.current.some(item => item.id === entry.id))
-          registrations.current.delete(entry.id);
+      onClose: () => closeTab(entry.id),
+      onWorkspaceCleanup: () => {
+        if (views.current.get(entry.id)?.retainOnWorkspaceCleanup) return false;
+        return closeTab(entry.id);
       },
     }));
   return {

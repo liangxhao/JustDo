@@ -113,6 +113,59 @@ test('same admitted view shares one presentation; pin and unpin never close or l
   stop();
 });
 
+test('sidebar cleanup closes an idle pinned App and returns a canvas with a prepared run to its message', async () => {
+  const f = fixture();
+  const appAnchor = f.anchor();
+  const app = f.manager.acquire(appAnchor, f.preview(), f.context())!;
+  const canvas = f.manager.acquire(f.anchor(), f.preview('live-canvas'), f.context())!;
+  vi.spyOn(canvas.view, 'retainOnNavigation', 'get').mockReturnValue(true);
+  f.manager.pin(app);
+  f.manager.pin(canvas);
+  appAnchor.remove();
+  f.manager.release(appAnchor, app);
+  const dispose = vi.spyOn(app, 'dispose');
+
+  await f.manager.closeSidebarApp(app);
+  await f.manager.closeSidebarApp(canvas);
+
+  expect(app.pinned).toBe(false);
+  expect(app.view.closed).toBe(true);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(f.manager.entries).not.toContain(app);
+  expect(canvas.pinned).toBe(false);
+  expect(canvas.view.closed).toBe(false);
+});
+
+test('sidebar cleanup returns a pinned App to its message without interrupting context preparation', async () => {
+  const f = fixture();
+  const entry = f.manager.acquire(f.anchor(), f.preview(), f.context())!;
+  f.manager.pin(entry);
+  await vi.waitFor(() => expect(f.request).toHaveBeenCalledOnce());
+
+  let finishPreparation!: () => void;
+  const prepareContext = vi.fn((_signal?: AbortSignal) =>
+    new Promise<void>(resolve => { finishPreparation = resolve; }),
+  );
+  // Supply the bridge's deferred preparation without loading an iframe.
+  Reflect.set(Reflect.get(entry.view, 'resources'), 'prepareContext', prepareContext);
+  entry.view.loading = false;
+
+  const preparation = entry.view.prepareContext();
+  expect(prepareContext).toHaveBeenCalledOnce();
+  const [signal] = prepareContext.mock.calls[0];
+
+  await f.manager.closeSidebarApp(entry);
+  expect(entry.pinned).toBe(false);
+  expect(entry.view.closed).toBe(false);
+  expect(signal?.aborted).toBe(false);
+
+  finishPreparation();
+  await preparation;
+  f.manager.pin(entry);
+  await f.manager.closeSidebarApp(entry);
+  expect(entry.view.closed).toBe(true);
+});
+
 test('a failed desktop App carrier shows progress while its explicit retry is pending', async () => {
   const f = fixture();
   const carrier = document.createElement('iframe');

@@ -71,6 +71,7 @@ function HomeMediaWorkspace({ detached = false }: { detached?: boolean }) {
         activeUnsupportedFilePath: undefined,
         retainedRuntimePanels: [],
         filePreviewDrawerRefs,
+        workspaceFilesRevision: 0,
         closeFilePreview: async () => true,
         closeUnsupportedFilePreview: () => undefined,
       })}

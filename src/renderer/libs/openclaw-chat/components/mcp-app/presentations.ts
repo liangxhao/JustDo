@@ -344,6 +344,15 @@ export class McpAppPresentations {
     this.changed();
   }
 
+  closeSidebarApp(entry: McpAppPresentation): Promise<void> | undefined {
+    const closing = entry.view.retainOnWorkspaceCleanup ? undefined : entry.view.closeApp();
+    this.unpin(entry);
+    return closing?.then(() => {
+      entry.returnPending = false;
+      if (this.releaseUnanchored(entry)) this.changed();
+    });
+  }
+
   reveal(entry: McpAppPresentation) {
     if (!this.entries.includes(entry) || !entry.view.context?.isCurrent()) return;
     if (entry.pinned) for (const listener of this.revealListeners) listener(entry);

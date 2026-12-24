@@ -2,6 +2,8 @@ import type { McpAppStagedResourcePreview } from '@shared/plugins/mcpAppResource
 
 import type { ManagedMcpAppOpen } from '@/libs/openclaw-chat/components/mcp-app/view';
 
+import type { FilePreview } from './FilePreviewDrawer';
+
 export const FILE_PREVIEW_EVENT = 'cowork:preview-file';
 const resourcePreviewEvent = 'cowork:preview-resource';
 
@@ -77,6 +79,18 @@ export async function runGuardedFilePreviewNavigation(
   if (!(await requestTransition(options))) return false;
   if (prepare && !(await prepare())) return false;
   await navigate();
+  return true;
+}
+
+export async function closeCurrentFilePreview(
+  preview: FilePreview,
+  getOpenPreviews: () => readonly FilePreview[],
+  requestTransition: () => Promise<boolean> | undefined,
+  removePreview: () => void,
+): Promise<boolean> {
+  if (!getOpenPreviews().includes(preview)) return false;
+  if ((await requestTransition()) === false || !getOpenPreviews().includes(preview)) return false;
+  removePreview();
   return true;
 }
 

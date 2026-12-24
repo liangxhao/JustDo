@@ -378,6 +378,24 @@ test('closing a loading file tab aborts the local wait and never resurrects a la
   expect(result.current.tabs).toEqual([]);
 });
 
+test('sidebar cleanup releases a file App once it stops serving its prepared canvas run', async () => {
+  const file = pendingFile();
+  const { result } = renderHook(() => useMcpAppTabs('session', vi.fn(), vi.fn()));
+  act(() => openWorkspaceAppFile(file.entry));
+  await act(async () => file.finish());
+  const view = { retainOnWorkspaceCleanup: true, closeApp: vi.fn().mockResolvedValue(undefined) };
+  result.current.panels(file.entry.id)[0].props.register(view);
+
+  expect(result.current.tabs[0].onWorkspaceCleanup?.()).toBe(false);
+  expect(view.closeApp).not.toHaveBeenCalled();
+  expect(result.current.tabs).toHaveLength(1);
+
+  view.retainOnWorkspaceCleanup = false;
+  await act(async () => { await result.current.tabs[0].onWorkspaceCleanup?.(); });
+  expect(view.closeApp).toHaveBeenCalledOnce();
+  expect(result.current.tabs).toEqual([]);
+});
+
 test('a close captured during loading still closes that tab when its view has just become ready', async () => {
   const file = pendingFile();
   const { result } = renderHook(() => useMcpAppTabs('session', vi.fn(), vi.fn()));

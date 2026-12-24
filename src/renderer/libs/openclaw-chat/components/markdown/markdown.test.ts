@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  clearMarkdownRenderCache,
   findStableStreamingMarkdownBoundary,
   md,
   splitMarkdownFrontmatter,
@@ -11,6 +12,17 @@ import {
   toStreamingMarkdownHtml,
 } from '@/libs/openclaw-chat/components/markdown/markdown';
 import { i18nService } from '@/services/i18n';
+
+test('clears render results while leaving Markdown available to render again', () => {
+  clearMarkdownRenderCache();
+  const source = 'A **saved** message';
+  const rendered = toSanitizedMarkdownHtml(source);
+
+  expect(clearMarkdownRenderCache()).toBe(1);
+  expect(clearMarkdownRenderCache()).toBe(0);
+  expect(toSanitizedMarkdownHtml(source)).toBe(rendered);
+  clearMarkdownRenderCache();
+});
 
 describe('local HTML links', () => {
   test('decodes a relative HTML link with spaces and Chinese characters for the native file lookup', () => {

@@ -1614,6 +1614,7 @@ interface IElectronAPI {
   };
   auth: import('../../shared/app/auth').AuthApi;
   serviceDiagnostics: import('../../shared/app/serviceDiagnostics').ServiceDiagnosticsApi;
+  memoryManagement: import('../../shared/app/memoryManagement').MemoryManagementApi;
   builtinModels: {
     refresh: () => Promise<import('../../shared/providers/builtinModels').BuiltinModelRefreshResult>;
   };

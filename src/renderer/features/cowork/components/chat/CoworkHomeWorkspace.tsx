@@ -95,7 +95,8 @@ interface CoworkHomeWorkspaceProps {
   activeUnsupportedFilePath: string | undefined;
   retainedRuntimePanels: React.JSX.Element[];
   filePreviewDrawerRefs: React.MutableRefObject<Map<string, FilePreviewDrawerHandle>>;
-  closeFilePreview: (filePath: string) => Promise<boolean>;
+  workspaceFilesRevision: number;
+  closeFilePreview: (preview: FilePreview) => Promise<boolean>;
   closeUnsupportedFilePreview: (filePath: string) => void;
   prepareWorkspaceFileMutation?: (affectedPaths: string[]) => Promise<boolean>;
 }
@@ -142,6 +143,7 @@ export function renderCoworkHomeWorkspace({
   activeUnsupportedFilePath,
   retainedRuntimePanels,
   filePreviewDrawerRefs,
+  workspaceFilesRevision,
   closeFilePreview,
   closeUnsupportedFilePreview,
   prepareWorkspaceFileMutation,
@@ -257,7 +259,7 @@ export function renderCoworkHomeWorkspace({
             sidePanel={
               homeWorkspaceFolderPath ? (
                 <WorkspaceFilesPanel
-                  key={`${HOME_WORKSPACE_SESSION_ID}:${homeWorkspaceFolderPath}`}
+                  key={`${HOME_WORKSPACE_SESSION_ID}:${homeWorkspaceFolderPath}:${workspaceFilesRevision}`}
                   isVisible={(isDisplayPanelOpen || isWorkspaceDetached) && isWorkspaceFilesOpen}
                   activeFilePath={activeFilePreview?.filePath ?? activeUnsupportedFilePath}
                   sessionId={HOME_WORKSPACE_SESSION_ID}
@@ -309,7 +311,7 @@ export function renderCoworkHomeWorkspace({
                   else filePreviewDrawerRefs.current.delete(tabId);
                 }}
                 preview={preview}
-                onClose={() => void closeFilePreview(preview.filePath)}
+                onClose={() => void closeFilePreview(preview)}
                 isObscured={
                   (!isDisplayPanelOpen && !isWorkspaceDetached) ||
                   activeFilePreview?.filePath !== preview.filePath
