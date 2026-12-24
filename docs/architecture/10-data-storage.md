@@ -216,7 +216,7 @@ certifier，避免校验的提交授权与同步插件加载争用 Gateway 事�
 继续后实际数据仍须符合目标支持范围；不兼容或加载失败正常报错，保留文件。
 版本无法可靠比较时保留数据并说明原因，不按降级确认自动放行。
 
-左侧功能栏的固定偏好保存在 `kv` 表的 `app_config` 记录中。`sidebarPinnedItems` 保存功能 ID 的有序数组。Renderer 过滤非法及重复项，并在 `sidebarExternalSessionsPinConfigured` 未设置时默认固定「外部会话」。固定和取消固定通过既有配置补丁 IPC 串行保存，同时记录用户已经配置过，保存失败时保留已确认的偏好。扩展暂时关闭期间保留对应入口的固定偏好。用户操作见[应用导航与会话列表](../features/app/navigation-and-session-list.md#主窗口导航与会话列表)。
+左侧功能栏的固定偏好保存在 `kv` 表的 `app_config` 记录中。`sidebarPinnedItems` 保存功能 ID 的有序数组，默认为空。Renderer 过滤非法及重复项。固定和取消固定通过既有配置补丁 IPC 串行保存，保存失败时保留已确认的偏好。扩展暂时关闭期间保留对应入口的固定偏好。用户操作见[应用导航与会话列表](../features/app/navigation-and-session-list.md#主窗口导航与会话列表)。
 
 正式 Renderer 的 HTTP 静态宿主每次启动使用随机端口，不能把持久偏好绑定该 origin。
 `kv['app.renderer-preferences.v1']` 通过既有 store preload 保存具名主题、宠物浮动位置、

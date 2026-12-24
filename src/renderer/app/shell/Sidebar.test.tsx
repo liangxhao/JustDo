@@ -111,7 +111,7 @@ describe('Sidebar', () => {
     expect(screen.queryByText('Team peer')).toBeNull();
   });
 
-  it('switches between desktop and external conversations through the navigation rail', () => {
+  it('switches between desktop and unpinned external conversations through More', () => {
     const props = createProps();
     const Shell = () => {
       const [activeView, setActiveView] = useState<SidebarView>(SidebarView.Home);
@@ -129,11 +129,14 @@ describe('Sidebar', () => {
     };
     render(<Shell />);
 
-    const external = screen.getByRole('button', { name: '外部会话' });
-    fireEvent.click(external);
+    const more = screen.getByRole('button', { name: translations.zh.sidebarMore });
+    const openExternalSessions = () => {
+      fireEvent.click(more);
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '外部会话' }));
+    };
+    openExternalSessions();
     const externalList = within(screen.getByRole('complementary', { name: '外部会话' }));
-    expect(external.getAttribute('aria-current')).toBe('page');
-    expect(external.getAttribute('aria-expanded')).toBe('true');
+    expect(more.getAttribute('aria-current')).toBe('page');
     expect(externalList.getByText('Chrome chat')).toBeTruthy();
     expect(externalList.getByText('CLI chat')).toBeTruthy();
     expect(externalList.getByText('Historical App-Server chat')).toBeTruthy();
@@ -154,7 +157,7 @@ describe('Sidebar', () => {
     fireEvent.click(homeSearch);
     expect(props.onSearch).toHaveBeenCalledTimes(2);
     expect(scrollContainer.scrollTop).toBe(0);
-    fireEvent.click(external);
+    openExternalSessions();
     expect(scrollContainer.scrollTop).toBe(80);
   });
 

@@ -6,7 +6,7 @@
 
 应用外壳的左侧功能导航为 44px 图标栏，顶部固定为主页、定时任务、插件与更多，账号头像和设置齿轮位于底部。头像通过 preload 发起 Main 拥有的登录流程，账号菜单以 Portal 展示，避免被外壳裁切。主页的列表面板提供新聊天、搜索和桌面会话。「外部会话」切换同一面板的列表及搜索范围，选择会话后在现有聊天区打开。点击当前入口可收起或展开列表，图标栏与账号入口仍保留。
 
-「更多」包含外部会话、记忆及已启用的 Workboard。点击菜单行的图钉可固定或取消固定，固定入口排列在「更多」之后。外部会话默认固定，取消固定后可从「更多」继续打开或重新固定。现有固定列表在首次应用此默认项时保留相对顺序。固定偏好通过既有 ConfigService / preload Store 保存，`app_config.sidebarPinnedItems` 记录功能 ID 与顺序，`sidebarExternalSessionsPinConfigured` 区分旧设置与取消固定后的选择。Workboard 暂时不可用时隐藏入口并保留固定偏好。
+「更多」包含外部会话、记忆及已启用的 Workboard。外部会话默认从「更多」打开。点击菜单行的图钉可固定或取消固定，固定入口排列在「更多」之后。固定偏好通过既有 ConfigService / preload Store 保存，`app_config.sidebarPinnedItems` 记录已固定的功能 ID 与顺序。Workboard 暂时不可用时隐藏入口并保留固定偏好。
 
 ### 目录、摘要与分组加载
 

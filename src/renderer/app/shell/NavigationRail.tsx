@@ -3,7 +3,6 @@ import {
   Cog6ToothIcon,
   EllipsisHorizontalIcon,
   HomeIcon,
-  InboxStackIcon,
   Squares2X2Icon,
 } from '@heroicons/react/24/outline';
 import React, { useEffect, useId, useRef, useState } from 'react';
@@ -39,10 +38,23 @@ const railButtonClass = (active: boolean) =>
       : 'text-secondary hover:bg-surface hover:text-foreground'
   }`;
 
-const readSidebarPins = () => {
-  const { sidebarPinnedItems, sidebarExternalSessionsPinConfigured } = configService.getConfig();
-  return normalizeSidebarPins(sidebarPinnedItems, sidebarExternalSessionsPinConfigured);
-};
+const readSidebarPins = () => normalizeSidebarPins(configService.getConfig().sidebarPinnedItems);
+
+const ExternalSessionsIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M11.25 4.5H6a3 3 0 0 0-3 3V15a3 3 0 0 0 3 3h.75v3l4.5-3H18a3 3 0 0 0 3-3v-3.75" />
+    <path d="m20.25 3.75-6 6m0-4.5v4.5h4.5M7.5 13.5h7.5" />
+  </svg>
+);
 
 const PinIcon: React.FC<{ pinned: boolean }> = ({ pinned }) => (
   <svg
@@ -142,7 +154,7 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
     {
       id: SidebarView.ExternalSessions,
       label: i18nService.t('sidebarExternalSessions'),
-      icon: InboxStackIcon,
+      icon: ExternalSessionsIcon,
       onSelect: onShowExternalSessions,
     },
     {
@@ -185,10 +197,7 @@ const NavigationRail: React.FC<NavigationRailProps> = ({
       ? pinnedItems.filter(item => item !== id)
       : [...pinnedItems, id];
     try {
-      await configService.updateConfig({
-        sidebarPinnedItems: nextPins,
-        sidebarExternalSessionsPinConfigured: true,
-      });
+      await configService.updateConfig({ sidebarPinnedItems: nextPins });
       setPinnedItems(readSidebarPins());
     } catch {
       window.dispatchEvent(

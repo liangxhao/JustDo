@@ -96,7 +96,12 @@ it.each([
   fireEvent.click(screen.getByRole('button', { name: 'collaboration' }));
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
   if (destination === 'unmount') view.unmount();
-  else fireEvent.click(screen.getByRole('button', { name: destination }));
+  else {
+    if (destination === 'sidebarExternalSessions') {
+      fireEvent.click(screen.getByRole('button', { name: 'sidebarMore' }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: destination }));
+  }
   await act(async () => {
     finish();
   });

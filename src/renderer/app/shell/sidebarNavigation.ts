@@ -16,17 +16,10 @@ export type SidebarFeatureId =
 export const isSessionListView = (view: SidebarView): boolean =>
   view === SidebarView.Home || view === SidebarView.ExternalSessions;
 
-export const normalizeSidebarPins = (
-  value: unknown,
-  externalSessionsPinConfigured?: boolean,
-): SidebarFeatureId[] => {
-  const pins = Array.isArray(value)
+export const normalizeSidebarPins = (value: unknown): SidebarFeatureId[] =>
+  Array.isArray(value)
     ? [...new Set(value)].filter(
         (id): id is SidebarFeatureId =>
           id === SidebarView.ExternalSessions || id === SidebarView.Memory || id === SidebarView.Workboard,
       )
     : [];
-  return externalSessionsPinConfigured || pins.includes(SidebarView.ExternalSessions)
-    ? pins
-    : [SidebarView.ExternalSessions, ...pins];
-};
