@@ -26,19 +26,19 @@ stdin EOF 或连接断开会取消本连接拥有的活动／未知运行，并�
 
 ```json
 {
-  "url": "ws://127.0.0.1:<dynamic-port>/app-server",
+  "url": "ws://127.0.0.1:<current-port>/app-server",
   "headers": { "Authorization": "Bearer <current-token>" }
 }
 ```
 
-桌面应用运行时提供此入口，无需另行开启。设置页支持保存监听端口：`0` 为自动分配，
-`1..65535` 为固定端口。令牌自动生成并持久保存，正常重启不会更换。
-需要自动重连的客户端可配置固定端口，重启应用使设置生效后复制一次连接配置，
-以后正常重启继续使用相同 URL 和令牌；桌面应用仍须先运行。
+桌面应用运行时提供此入口。首次生成连接配置时使用固定端口 `42960`，已有配置保留其端口模式。
+设置页可选择自动分配（保存值为 `0`），或指定 `1..65535` 的固定端口。令牌自动生成并持久保存。
+固定端口和令牌都未修改时，正常重启可继续使用相同 URL 和令牌。
 
 保存端口和“重新生成”令牌仅在下次启动生效，当前连接与任务继续使用原配置。
 复制按钮始终提供当前有效配置；设置待生效时，重启应用后再复制新配置。
-自动端口模式下每次重启仍可能换地址。固定端口被占用时服务不可用，不自动换端口。
+自动端口模式下每次重启仍可能换地址。固定端口被占用或与 Gateway 配置端口相同时，
+此 WebSocket 入口不可用，仍可使用 stdio。
 不要猜测端口或将令牌写入日志。
 HTTP Upgrade 必须携带正确的 `Authorization`，且不能带 `Origin`。
 此入口面向可设置 Upgrade 请求头的本机客户端。
@@ -125,7 +125,7 @@ type ModelListResult = {
 };
 ```
 
-`description` 在目录未提供说明时为空。`defaultReasoningEffort: 'default'` 表示沿用桌面管理的
+`description` 当前固定为空字符串。`defaultReasoningEffort: 'default'` 表示沿用桌面管理的
 原生默认值，不表示禁用推理；不能用此值请求逐轮覆盖。模型输出不包含凭据、服务地址或认证头。
 输入模态来自真实模型目录；缺少模态信息时仅声明 text，不给所有模型补造视觉能力。
 
@@ -185,7 +185,7 @@ session key 或执行回执。当前各外部入口共用 `source: 'cli'` 命名
 通过此协议创建的会话在桌面「外部会话 → App-Server」中显示。续接已有会话时保留其创建入口与列表归组。见[导航与会话列表](../features/app/navigation-and-session-list.md#自动来源组与手动组)。
 
 桌面应用管理执行配置。以下非 `null` 覆盖项会被拒绝：
-`serviceTier`、`approvalPolicy`、`sandbox`、`modelProvider`、`profile`、
+`chrome`、`serviceTier`、`approvalPolicy`、`sandbox`、`modelProvider`、`profile`、
 `baseInstructions`、`developerInstructions`、`compactPrompt`、`includeApplyPatchTool`。
 `config` 只允许省略、`null` 或空对象；未知字段不保证生效，不能据此假设能力已支持。
 非 `null` 的 `serviceName`、`sessionStartSource`、`threadSource`、`dynamicTools`、`personality`、
@@ -340,7 +340,7 @@ HTTP(S) 图片，不带应用、模型凭据或 Cookie，不跟随重定向。�
 并与原生截断摘要核对。无法恢复正文会报告输出错误，不改写已经确认的原生结算结果。
 `threadId` 必须是当前连接拥有的会话；活动或结果未知的 turn 尚未解除前拒绝新输入。
 
-以下非 `null` 的逐轮覆盖项会被拒绝：`effort`、`serviceTier`、`cwd`、
+以下非 `null` 的逐轮覆盖项会被拒绝：`chrome`、`effort`、`serviceTier`、`cwd`、
 `approvalPolicy`、`sandboxPolicy`、`outputSchema`。模型也可逐轮选择，原生后端在准入前真实应用；
 权限和其他执行配置沿用桌面应用设置，不提供客户端 MCP 配置 API。
 非 `null` 的 `toolOutput`、`disabledPluginIds`、`serviceTierForTurn`、`summary`、`personality`、

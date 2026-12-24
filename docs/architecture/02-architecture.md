@@ -69,13 +69,13 @@ Chrome 适配继续在 `src/main/chrome/`，只复用 `appServer/protocol/`；�
 
 ### 资源、构建和运行时目录
 
-应用资源按用途组织：`resources/icons/` 聚合标志、平台图标和托盘素材，`pages/` 保存开发错误页与偏好恢复空白页，`python/` 保存受管依赖清单和路径初始化源码。离线下载放在仓库根目录下忽略提交的 `cache/<capability>/`；工具运行时准备和打包中间产物使用根目录的 `build/`，其中 `runtimes/`、`tar/`、`speech-models/v1/`、`chrome-extension/` 分别承载工具运行时、Windows 运行时归档、模型发布包和浏览器扩展组装产物。OpenClaw 冻结运行包目前仍由安装脚本写入 `vendor/openclaw-runtime/<target>/` 并同步 `current/`，不能把目录规范当作这条既有构建链已迁入 `build/` 的事实；消费与打包映射见[工程构建](12-tech-stack.md#5-openclaw-供应链)。
+`resources/icons/` 聚合标志、平台图标和托盘素材，`resources/pages/` 保存开发错误页，`resources/python/` 保存受管依赖清单和路径初始化源码。离线下载放在仓库根目录下忽略提交的 `cache/<capability>/`。工具运行时准备和打包中间产物使用根目录的 `build/`，其中 `runtimes/`、`tar/`、`speech-models/v1/`、`chrome-extension/` 分别承载工具运行时、Windows 运行时归档、模型发布包和浏览器扩展组装产物。OpenClaw 安装脚本将冻结运行包写入 `vendor/openclaw-runtime/<target>/` 并同步 `current/`。消费与打包映射见[工程构建](12-tech-stack.md#5-openclaw-供应链)。
 
 开发环境和打包从 `build/runtimes/{mingit,python-win,local-tts}/` 读取准备产物；安装资源沿用各运行时的既有名称，托盘映射到安装资源的 `tray/`。macOS 签名权限、安装器许可证及宠物素材分别由 `mac/`、`licenses/`、`pets/` 管理。完整归属见[资源说明](../../resources/README.md)。
 
 `resources/package-manager-config/` 保存应用级 npm、pip 可选配置，打包后位于安装资源目录下同名的 `package-manager-config/`。Main 从该位置读取并设置应用、Gateway 和 MCP 子进程的环境变量，配置文件直接随安装资源使用；环境专属的 `.npmrc`、`pip.ini` 不提交到 Git。
 
-`resources/openclaw/docs/` 保存随 OpenClaw 运行时组装的资源：`reference/templates/` 提供角色初始化模板，`channels/` 和 `gateway/config-channels.md` 提供当前产品支持范围的渠道说明。资源同步脚本将这些文件写入运行时原生的 `docs/` 对应位置，模板沿用复制覆盖、渠道目录完整替换、Gateway 说明单文件覆盖的既有行为。这里的文档和 `AGENTS.md` 模板是运行时资产；仓库架构、功能和维护说明继续位于根 `docs/`。
+`resources/openclaw/docs/` 保存随 OpenClaw 交付的产品索引、Agent 操作指南、原生参考覆盖及角色模板。同步行为和运行时读取入口见[随包 Agent 文档](runtime-documentation.md)。仓库架构、功能和维护说明位于根 `docs/`。
 
 内置插件集中在仓库根目录 `plugins/`，按 `extensions/`、`skills/`、`mcp-servers/`、`hooks/`、`chrome-extensions/` 分类。OpenClaw 扩展和独立技能分别由前两类承载，`mcp-servers/` 与 `hooks/` 预留；Chrome 加载的 Chrome Assistant 位于 `plugins/chrome-extensions/chrome-assistant/`，独立于 Gateway 插件加载流程。
 
@@ -162,7 +162,7 @@ Main 的 `core/i18n.ts` 保留同一个语言状态与翻译、跨语言匹配�
 
 ### IPC、设置和 Shared 合约
 
-IPC 同样按产品能力组织：插件管理归 plugins，语音归 speech，权限和桌面控制准入归 security，媒体模型配置归 providers；原生引擎、历史、模型查询、记忆和命令入口继续归 openclaw。main.ts 从各领域直接注册处理器，原有 IPC 常量、注册顺序和校验语义保持一致。公共 UI 基础组件统一放在 Renderer shared/components/ui；启动展示属于应用外壳，插件操作结果属于插件公共界面。仅服务 Cowork 或 Markdown 的路径辅助与实际消费领域相邻，不建立通用 utils 汇集目录。
+IPC 按产品能力组织。插件管理归 `plugins`，语音归 `speech`，权限和桌面控制准入归 `security`，媒体模型配置归 `providers`，原生引擎、历史、模型查询、记忆和命令入口归 `openclaw`。`src/main/application.ts` 从各领域注册处理器。公共 UI 基础组件统一放在 Renderer 的 `shared/components/ui/`。启动展示属于应用外壳，插件操作结果属于插件公共界面。Cowork 或 Markdown 专用的路径辅助与实际消费领域相邻。
 
 入站客户端的设置桥集中在 `main/ipc/clients/`：CLI 状态和 app-server 设置各自是窄处理器，业务实现仍在 `main/clients/`。移动处理器不改变 IPC 字符串、主窗口 frame 校验、退出围栏或服务的惰性获取方式。
 
@@ -266,15 +266,14 @@ Renderer 提交产品期望 → Main 校验并持久化 → 配置同步器生�
 
 `registerAppShutdown` 保证 cleanup 只进入一次。锁定退出状态后先隐藏所有窗口并撤销托盘，
 让关闭操作立即得到视觉响应；迟到的窗口 ready/activate 不得重新显示界面或启动轮询。
-后台仍等待原生资源实际退休，隐藏窗口不代表进程已退出。main.ts 的清理顺序具有依赖：
+窗口隐藏后，后台仍等待原生资源实际退出。`application.ts` 先撤销新工作准入，开始关闭通用 WebSocket，再通过 [清理协调器](../../src/main/core/app/cleanupPhases.ts) 收尾。
 
-1. 撤销新工作准入，等待原生启动资源及后台本机集成准备 owner 收尾；停止开发服务监控、凭据监控与活动上报，失效内存认证。
-2. 立即撤销通用 WebSocket 的地址、凭据及新连接准入，并等待所属任务清理；清理浏览器 app-server 发现信息并关闭服务，销毁托盘，停止 Agent bridge。
-3. 停止 cron 轮询，防止关闭过程中再启动后台工作。
-4. 停止 Cowork 会话，再停止 Gateway。
-5. 关闭 browser agent bridge、出站代理，最后关闭 SQLite。
+1. 等待历史迁移、数据库维护、资料隔离及集成准备结束。
+2. 并行关闭应用服务、凭据监控、外部客户端桥及 Chrome app-server，停止 cron 轮询并收尾 Cowork 会话。离线迁移路径还会刷新浏览器存储，由迁移交接负责退休原进程树。
+3. 停止 Gateway 并等待应用插件关闭。随后释放浏览器控制、MCP App 预览及代理等剩余资源。
+4. 所有阶段均确认成功后关闭产品 SQLite。
 
-更新安装复用同一清理过程。开发模式有 10 秒清理期限，超时独立尝试停止 Gateway 并最终退出；安装版不能照搬开发兜底为业务成功。先停数据库或代理会使仍工作的运行时失去依赖。
+更新安装复用同一清理过程。常规退出的观察预算来自[共享退出策略](../../src/shared/app/shutdownPolicy.ts)。单个阶段失败或超时后继续处理后续资源，保留未确认状态，以失败状态退出，并跳过 SQLite 主动关闭与更新安装交接。
 
 Windows 安装器通过既有打包 Main 的 PID 绑定命名管道请求退出，Main 只接纳有界固定请求，
 返回接收确认后调用同一 `app.quit()` 清理入口；清理中只确认重复请求，不重复派发退出，

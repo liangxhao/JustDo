@@ -192,8 +192,9 @@ class InteractiveApprovals:
                 with self._lock:
                     self._busy = False
                     self._pending = None
-                    if self._closed:
-                        return
+                    closed = self._closed
+            if closed:
+                return
 
     def close(self) -> None:
         # stdin cannot be interrupted portably. A blocked daemon must never send later.

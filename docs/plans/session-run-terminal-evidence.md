@@ -1,6 +1,6 @@
 # 产品运行计时的终态证据收敛
 
-桌面计时的后备结算仍待收敛。本文记录 `src/main/ipc/cowork/sessions.ts` 中尚未使用精确整轮终态的分支。终态要求见[执行引擎](../architecture/05-agent-engine.md)。
+桌面产品计时的后备结算仍待收敛。本文记录 `src/main/ipc/cowork/sessions.ts` 中尚未使用精确整轮终态的分支。终态要求见[执行引擎](../architecture/05-agent-engine.md)。聊天 Controller 和 Chrome 侧栏已有各自的停滞状态恢复流程，本计划范围是 Main 的持久计时回执。[聊天运行状态与恢复](../architecture/15-chat-rendering.md)
 
 只读 CLI 与历史 app-server 会话已由其外部执行 owner 管理回执；`reconcileRuntimeStatus` 对这些来源提前返回，桌面观察不能创建、重开、绑定或结束其计时。该边界已有 `sessions.test.ts` 回归，不属于剩余改造范围；下文针对仍进入桌面后备分支的会话。
 
@@ -28,8 +28,9 @@
 - 原运行只有获得精确 key/SID/run、连接代次与 `executionSettled:true` 的整轮终态后才结束计时。
   新 root 出现不能先结束或覆盖旧运行；证据不足保留未知。
 - 优先复用 `getRunTerminalReceipt`；必要的 `agent.wait` 补查必须使用原先已准入的原生绑定，
-  前后核对同一 SID/revision 和连接，要求精确 runId、有限 endedAt，排除 yielded、pendingError
-  和普通观察超时。不能在冷重启后凭当前会话或 run-ID 形状补造旧绑定。
+  前后核对同一 SID/revision 和连接，要求精确 runId、有限 endedAt，排除仅证明让出、pendingError
+  和普通观察超时的结果。有早先 yield 标记的运行仍可由后续明确的原生整轮终态结算。
+  冷重启后旧绑定缺失时继续保留未知。
 - 明确未派发的提交可以结束提交等待；缺少 acceptedAt 或 Stop ACK 本身不能证明未派发。
 - 不增加 transcript 缓存、不用全局列表为单个输入造终态、不补发未知输入。
 

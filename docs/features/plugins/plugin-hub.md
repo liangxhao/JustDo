@@ -188,7 +188,7 @@ Agent Team 和 Swarm Workflow 默认关闭。启用 Agent Team 后可使用协�
 
 语音扩展的模式、模型、音色及失效处理独立于麦克风和回复朗读，完整规则见[语音功能](../speech/voice-and-transcription.md)。下载或保存选择不启用扩展；禁用后对应本地与在线工具能力都退出执行。
 
-Runtime Services、必要审批和产品桥接的保护由后端检查。配置同步必须保留用户明确的可选开关，不以“恢复默认”覆盖。
+Runtime Services、必要审批和产品桥接的保护由后端检查。配置同步保留用户明确的可选开关。结构化问答和定时任务审批的等待时间由 Agent 运行参数管理。[Ask User Question](../../plugins/extensions/ask-user-question/README.md) · [Automation Permission](../../plugins/extensions/automation-permission/README.md)
 
 随运行时交付的 draw.io 扩展默认开启并允许关闭，所带 MCP 服务由扩展管理。完整编辑资源见[离线绘图](../../plugins/extensions/drawio/offline-editor.md)。确认支持 MCP Apps 的服务在名称旁显示“APP”标签，悬停或键盘聚焦可查看含义。
 

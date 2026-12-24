@@ -12,6 +12,7 @@
 | 插件 | Swarm Workflow 直接选择模式，Agent Team 展开群组讨论和任务协作。插件拥有选项、准入和提交准备 |
 
 助手处理消息时由运行时选择工具并应用当前会话的权限。
+命令与技能分组适用于支持原生斜杠命令的 OpenClaw 输入框。目录暂不可用时，命令分组保留内置候选并显示读取状态，技能分组等待原生目录。选用外部执行运行时时，斜杠文本按普通消息提交。
 草稿为空时，从「+」点选 `/compact` 直接执行。普通运行期间，斜杠命令不进入消息队列，附件按自身条件开放。
 
 悬停输入框下方的上下文圆环可预览用量。点击圆环可打开用量面板，并通过「压缩上下文」对当前会话执行 `/compact`。
@@ -27,6 +28,7 @@
 手输或粘贴 `/goal` 仍是普通可编辑文字，发送遵守原有运行时命令解释规则。
 
 在输入框首位键入 `/` 后，按继续输入的内容筛选同一个命令目录。焦点保留在输入框，默认没有高亮项。
+`/fork` 和 `/followup` 隐藏于命令菜单及输入建议。显式键入时仍按 OpenClaw 原生斜杠命令路由。
 点击结果或用方向键选中后按回车，才把对应搜索文本替换为标签。关闭建议或直接发送时保留手输文本。
 键盘选择走草稿流程，立即执行入口保留在“+”菜单。
 
@@ -113,6 +115,7 @@ Team 与 Workflow 的目标和上下文明确时优先发起所选工具；存�
 ## 实现核对入口
 
 [菜单](../../../src/renderer/features/cowork/components/composer/ComposerFeatureMenu.tsx)、
+[原生命令与技能目录](../../../src/renderer/features/cowork/components/composer/useComposerCatalogFeatures.tsx)、
 [模式组装与选择](../../../src/renderer/features/plugins/app/useAppComposer.tsx)、
 [输入框](../../../src/renderer/features/cowork/components/composer/CoworkPromptInput.tsx)、
 [Team 模式](../../../plugins/extensions/agent-team/app/browser/index.tsx)、

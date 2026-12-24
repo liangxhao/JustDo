@@ -60,7 +60,7 @@ SDK 1.5 的可选 `displayText(source, context)` 只处理解码后的可见用�
 
 ### 不可变产物和安装审核
 
-`npm run plugins:app:build` 独立构建 SDK 和插件。产物为 `build/app-plugins/<id>/<hash>`；可安装完整包位于其 `packages/<id>/<hash>`，包含单文件原生 ESM、技能及 `app/`。Main 的 npm 依赖进入自己的 ESM 包；Browser 的 React/ReactDOM 指向宿主真实单例，插件自行编译 CSS/Tailwind。产物逐文件 SHA-256 和清单共同生成身份，限制路径、链接、文件数、大小及可解析模块图。
+`npm run plugins:app:build` 独立构建 SDK 和插件。宿主使用 `build/app-plugins/<id>/<hash>` 中的伴随产物。完整可安装包位于 `build/app-plugins/packages/<id>/<hash>`，包含单文件原生 ESM、技能及 `app/`。Main 的 npm 依赖进入自己的 ESM 包，Browser 的 React/ReactDOM 指向宿主真实单例，插件自行编译 CSS/Tailwind。产物逐文件 SHA-256 和清单共同生成身份，限制路径、链接、文件数、大小及可解析模块图。
 
 候选发现、捆绑默认策略、启用时识别伴随包和读取受管数据声明只使用产物索引。OpenClaw 负责原生包及安装目录，宿主负责自己加载的 App 文件摘要和模块图。首次保留时，每个文件只读取一次，核对摘要后直接写入保留副本。同一包变更中，归属、路径和已登记的 hash 一致时，首次加载直接使用刚保留的副本和模块图。跨事务重新加载时仍验证实际文件，已保留的同一 hash 只解析一次模块图。作者操作见 [SDK 说明](app-plugin-sdk.md)。
 

@@ -578,10 +578,10 @@ npm run openclaw:runtime:win-x64
 兼容转换或手工修补。重新加载代码与连接测试的正常流程应分别处理。
 
 根目录的常规测试不覆盖 ACPX 的全部源码测试和 Agent Team 独立测试。准备好运行时和插件依赖后，从仓库根目录用 PowerShell 运行专项测试。
-如果使用其他平台或路径，将 `OPENCLAW_RUNTIME` 指向含有 `dist/plugin-sdk` 的运行时根目录。
+以下示例使用准备脚本同步出的 `vendor/openclaw-runtime/current`。可将 `OPENCLAW_RUNTIME` 改为其它含有 `dist/plugin-sdk` 的运行时根目录。Agent Team 的测试路径相对该插件的 Vitest 配置根目录。
 
 ```powershell
-$env:OPENCLAW_RUNTIME = (Resolve-Path 'vendor/openclaw-runtime/win-x64').Path
+$env:OPENCLAW_RUNTIME = (Resolve-Path 'vendor/openclaw-runtime/current').Path
 node node_modules/vitest/vitest.mjs run --config scripts/test/openclaw/acpx.vitest.config.mts
 node node_modules/vitest/vitest.mjs run --config plugins/extensions/agent-team/vitest.config.ts host/memberCandidates.test.ts tests/native/discussion-managed-service.test.ts tests/native/collaboration.test.ts
 ```

@@ -7,15 +7,13 @@
 
 ### 1. 安装依赖
 
-在仓库根目录打开 PowerShell，进入示例目录并安装依赖：
+在仓库根目录打开 PowerShell，使用 Python 3.10 或更新版本安装依赖：
 
 ```powershell
-conda activate py313
 cd docs/app-server-api/examples/python
 python -m pip install -r requirements.txt
 ```
 
-没有 `py313` 环境时，使用其他 Python 3.10 以上环境即可。
 后面的命令都在这个目录运行。
 
 ### 2. 保存连接配置
@@ -33,6 +31,7 @@ python -m pip install -r requirements.txt
 ```
 
 这个文件含连接令牌，已加入 Git 忽略规则。不要把令牌发给他人或写进日志。
+首次配置使用固定端口 `42960`，已有配置保留保存的端口。固定端口和令牌未修改时，重启后可复用此文件。
 自动分配的端口可能在应用重启后变化，届时重新复制配置。
 修改固定端口或重新生成令牌后，也需要重启应用，再复制配置。
 

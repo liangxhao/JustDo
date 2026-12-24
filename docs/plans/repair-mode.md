@@ -36,7 +36,7 @@ Windows 安装版和 Electron 开发版均提供独立诊断、限定范围的�
 
 ### Doctor 隔离对照
 
-先用已有的 OpenClaw `v2026.12.6`、补丁指纹 `e5599e94…` 准备包确定行为。此准备包与当前 worktree 的
+先用已有的 OpenClaw `v2026.12.6`、补丁指纹 `e5599e94…` 准备包确定行为。此准备包与验证基线 worktree 的
 `677273db…` 补丁集合在 019、029 两项存在差异，补丁 010 相同。以下对照用于解释调用边界。
 
 | 夹具 | 实测 |
@@ -57,8 +57,8 @@ worktree 已从锁定 npm 包离线生成 `v2026.12.6` Windows 准备产物，�
 实测 `gateway.asar` 的 SHA-256 为 `d313b0c716fd300c77288492d9ff1df1b1e633e876b2818736c09410ca0c2204`，
 与该产物清单一致。直接从 ASAR 调用时缺少外部裸 `dist/native-support` 依赖。先用已物化的同归档 CLI 并行复跑，
 再以仓库同步脚本物化当前 worktree 的裸 CLI。
-复跑产物的 ASAR、package、依赖锁、随包依赖清单和 Node 清单摘要与当前产物一致。
-抽查从当前 ASAR 取出的 15 个 CLI／Doctor／原生支持文件，和对应的裸文件逐字节一致，Node 二进制摘要也一致。
+复跑与原验证产物的 ASAR、package、依赖锁、随包依赖清单和 Node 清单摘要一致。
+抽查从当时 ASAR 取出的 15 个 CLI／Doctor／原生支持文件，和对应的裸文件逐字节一致，Node 二进制摘要也一致。
 
 | 同归档复跑场景 | 实测边界 |
 | --- | --- |
@@ -68,7 +68,7 @@ worktree 已从锁定 npm 包离线生成 `v2026.12.6` Windows 准备产物，�
 | 原生共享库损坏 | 结构化 lint 通过 `final-config-validation` 报告读取错误。全量 fix 返回 1，记录 SQLite `NOTADB`（26）并要求可靠备份，原生坏库及合成产品库摘要均保持一致。 |
 | `--fix --only` | 返回 2，配置和数据库不变，运行时写有诊断日志。 |
 
-标准同步完成后，用当前 worktree 产物的裸 CLI 和随包 Node 直接再次验证旧配置。lint 返回两个字段错误且无夹具数据改动。
+标准同步完成后，用当时 worktree 产物的裸 CLI 和随包 Node 直接再次验证旧配置。lint 返回两个字段错误且无夹具数据改动。
 fix 返回 0，`gateway.bind` 迁为 `loopback`，废弃字段移除。独立 `config validate --json` 返回 `valid: true`，
 产品库摘要未变。报告同时保留预修复备份不可用的警告，修复模式须在发布前持有自己的可验证还原点。
 

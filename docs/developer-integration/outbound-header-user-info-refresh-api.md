@@ -2,8 +2,7 @@
 
 适用调用方：后续登录模块、退出登录流程和 Cookie 定时续期任务。接口在 Main 进程执行。
 
-完整登录/退出应优先使用[登录与模型生命周期入口](login-model-lifecycle-api.md)，它已包含本页的缓存刷新；
-只有独立 Cookie 更新等场景需要直接调用本页接口。
+正常登录、退出和续期由 [`LoginService`](login-model-lifecycle-api.md) 处理。登录和续期直接发布已经提交的凭据值；退出清理后刷新缓存。可信 Main 模块在自行完成文件提交后可使用下文的磁盘刷新接口。
 
 ## SDK 续期应使用现有账号租约
 
@@ -42,7 +41,7 @@ Main 日志中的 `[LoginService] Credential update` 记录提交结果和两个
 
 Main 进程从 `src/main/core/network/outboundHeaderPolicyConfig.ts` 导入：
 
-以下相对导入路径以 `src/main/main.ts` 为例，其他模块按所在目录调整。
+以下相对导入路径以 `src/main/` 下的模块为例。
 
 ```ts
 import { updateOutboundHeaderUserInfoCache } from './core/network/outboundHeaderPolicyConfig';
@@ -68,10 +67,9 @@ updateOutboundHeaderUserInfoCache();
 这个底层顺序不提供账号租约保护；SDK 的异步续期必须使用前述服务入口，
 不能在退出／切换账号后把旧 Cookie 再写回文件。已有文件应保留同账号的 mtoken 和其他字段，不能用仅含 Cookie 的示例覆盖。
 
-退出登录时，先删除或清空文件中的相关值，再调用该函数。它只更新 Main 进程内的请求头值
-缓存；调用返回后，后续匹配活动策略的请求使用新值。现有调用示例见 `src/main/main.ts`
-中的显式登录/退出入口 `refreshAfterLogin` 和 `refreshAfterLogout`；定时 Cookie 更新完成后
-可直接调用本接口，无需执行完整登录流程。
+退出登录时，先删除或清空文件中的相关值，再刷新缓存。后续匹配活动策略的请求使用缓存中的有效值。
+现有调用见 [application.ts](../../src/main/application.ts) 的 `refreshAfterLogin` 和 `refreshAfterLogout`。
+同文件中的 `LoginService` 装配使用 `publishOutboundHeaderUserInfoCache()` 发布已提交的登录或续期值。
 
 如果登录模块已经调用上述 `refreshAfterLogin` 或 `refreshAfterLogout`，它们内部已调用
 值刷新接口，无需重复调用。文件写入失败时，不应调用刷新接口；异步写入必须等待完成。
@@ -85,6 +83,7 @@ updateOutboundHeaderUserInfoCache();
 - 返回对象按源字段键名索引。缺失、非标量或不安全的值归一为 `''`。
   `user_info.json` 不存在时也会得到这些源字段对应的空值。读取或解析失败会记录警告，
   缓存同样按空值刷新。
+- `mtokenExpiresAt` 到期后，后续请求不再注入登录文件中的字段，活动策略声明的固定 `value` 仍按规则使用。
 - 函数不负责写入文件、获取或续期 Cookie，也不向 Renderer 暴露接口。调用方不要记录
   返回值或文件内容，以免泄露凭据。
 
@@ -94,14 +93,15 @@ updateOutboundHeaderUserInfoCache();
 
 每次策略合并都会重新读取手工 `config.json` 和扩展策略文件；没有文件监听器，手工修改后需
 等到上述合并时机才生效。内置模型凭据监控的重试、到期刷新和文件变化回调不调用本接口。
-请求头值由登录模块在登录、退出或 Cookie 更新完成后显式刷新；策略激活时也会读取一次，
+登录或续期提交后由 Main 发布缓存，退出后清理缓存。策略激活时也会读取文件，
 以初始化当前策略所需的请求头值。
 
 ## 接入验证
 
 - 登录成功：写入值后调用接口，后续匹配规则的请求使用新值。
-- Cookie 续期：只调用值刷新接口，确认规则不变、请求使用新值且代理不重启。
+- Cookie 续期：提交匹配租约的新值，确认后续请求使用新值，代理继续运行。
 - 退出登录：清理文件中的凭据后调用接口，确认缓存中不再保留旧值。
+- 会话到期：核对过期登录文件中的值被停用，同时验证已确认失效的旧租约不会清理新会话。
 - 文件损坏或缺失：调用后使用空值，不保留旧凭据；日志不包含文件内容。
 
 验证时使用合成凭据，不记录真实 Cookie 或接口返回对象。

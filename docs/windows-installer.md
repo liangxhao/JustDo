@@ -840,7 +840,7 @@ The HTML entry includes separate first-launch and ordinary-launch templates, the
 own CSS and build-injected bilingual copy. It selects the fixed mode synchronously,
 so first paint does not wait for React, editor resources or asynchronous preference hydration.
 Each ordinary document's preload synchronously reads only the saved appearance mode
-and named palette from Main before first paint, after the existing preference import.
+and named palette from Main's store before first paint.
 The window-local channel admits only its main frame and is removed on destruction;
 reload reads current settings instead of reusing construction-time values. The entry embeds the existing
 theme CSS and uses the same palette resolver as ThemeService; it does not infer the
@@ -888,8 +888,10 @@ speech payloads live in `build/runtimes/{python-win,mingit,local-tts}/`, shared 
 development and packaging. Windows runtime archives are generated in `build/tar/`;
 installation resource directory names remain `python-win/`, `mingit/` and `local-tts/`. Tray
 assets come from `resources/icons/tray/` and are installed as `resources/tray/`.
-The inert preference reader is packaged at
-`resources/pages/renderer-preferences.html` inside the application package.
+The main Renderer reads preferences through the preload bridge and hydrates
+them from Main's KV store before importing App and Redux. Its preload reads the
+ordinary startup appearance through the dedicated window-local IPC channel.
+See [process model](architecture/03-process-model.md) for the Renderer boundary.
 
 Optional npm and pip configuration comes from `resources/package-manager-config/`
 and is packaged as `resources/package-manager-config/` below the installation

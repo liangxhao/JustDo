@@ -576,7 +576,7 @@ Chrome 专属桌面操作通过 `window.electron.chrome` 调用，使用独立�
 
 OpenClaw 运行时准备阶段从锁定包生成 `dist/chrome/relay/pair.mjs`，并复制独立 relay 进程入口。Main 通过随包 Node 启动这两个入口。运行时裁剪可移除上游 `browser` 插件，配对和中继继续由独立入口提供。组装及升级检查见[宿主集成](../../plugins/chrome-extensions/chrome-assistant/integration.md#配对与中继)。
 
-资源分别位于 chrome-extension/openclaw 基线与 conversation-overlay。升级先整体更新对应版本的 pristine relay 基线，再审查 manifest/background/options 显式接缝，最后组合 overlay；不能从 build 混合产物反向覆盖源码。
+扩展源码位于 `plugins/chrome-extensions/chrome-assistant/`。`openclaw/` 保存原生基线，`conversation-overlay/` 提供产品侧栏和设置页。升级先整体更新对应版本的基线，再审查 `manifest`、后台程序及设置页的接入点，最后运行[扩展组装](../../plugins/chrome-extensions/chrome-assistant/integration.md#构建与发布)。
 
 组装时向原生 bootstrap controller 注入产品发现与配对传输。应用未启动、Native Messaging 不可用或超时时，由现有 watchdog 重试。已保存的 `native_host_error` 也允许重新发现。协议不兼容或发现结果无效时显示需要手动设置。Disconnect 停用自动配对并撤销迟到结果。首次自动配对使用 Selected tabs，已有配对沿用用户设置的范围。
 

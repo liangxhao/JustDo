@@ -48,7 +48,7 @@ flowchart LR
 Main 是账号流程的权威。Renderer 只可查询状态、发起登录、退出和重试服务同步。
 新接口只允许主应用窗口的 main frame；Browser guest、SDK 页面和其他窗口不获得账号 IPC。
 登录凭据、SDK 原始结果、Cookie、JWT 和请求头值不进入 Renderer、Redux 或产品数据库。
-Main 注入现有 `refreshAfterLogin`、`refreshAfterLogout` 和请求头值刷新回调；领域模块不反向导入 `main.ts`。
+`src/main/application.ts` 将 `finishLoginSync` 和 `refreshAfterLogout` 注入 `LoginService`，并通过 `publishCommittedHeaders` 将已提交的登录或续期值发布到请求头缓存。供可信 Main 调用方使用的 `refreshAfterLogin` 会先从文件刷新请求头值，再调用同一个模型与活动同步流程。
 
 ## 状态与失败语义
 

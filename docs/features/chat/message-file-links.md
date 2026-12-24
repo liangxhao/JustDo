@@ -96,7 +96,7 @@
 - 新增 Markdown 文件目标采用 URI 写法，使用 `/` 分隔目录。
   原始反斜杠 destination 不进入新增通用链接，防止 Markdown 转义改变文件名；
   既有 HTML 兼容形式仍按原契约处理。
-- `src/main.ts`、`output/report.pdf`、`report.pdf` 等无明确相对前缀的目标不推定为本地文件。
+- `src/main/main.ts`、`output/report.pdf`、`report.pdf` 等无明确相对前缀的目标不推定为本地文件。
   POSIX 路径使用 `file:///tmp/report.pdf`，避免将 `/api/users.json` 等网站根路径当作文件。
 - 未准入的文件式 Markdown 目标保留显示文字，不退回应用 origin 下的相对网页导航。
   不能因此拦截原有真正 HTTP(S) 链接、页内锚点和已有 HTML 特例。

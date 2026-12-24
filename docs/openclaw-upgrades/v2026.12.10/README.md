@@ -32,4 +32,4 @@ Runtime Services、Agent Team、Swarm Workflow 的本地版本均为 1.0.0。
 
 ## 合入后的同版本变更
 
-当前开发分支仍锁定该原生版本。随后的改动统一了 `browser-control` 工具入口，增加了受管个人技能发现（055）和 CLI 对扩展 MCP 清单的支持（056），并随运行包交付本地 Agent 文档。当前契约见[插件系统](../../architecture/07-plugin-system.md)、[浏览器设置](../../features/browser/browser-settings-design.md)和[随包 Agent 文档](../../architecture/runtime-documentation.md)。本页的构建和[验证记录](validation.md)对应升级当时的产物，同版本后续改动的证据见各自说明。
+合入后的同版本改动统一了 `browser-control` 工具入口，增加了受管个人技能发现（055）和 CLI 对扩展 MCP 清单的支持（056，覆盖 `mcp list`、`show`、`status`），并随运行包交付本地 Agent 文档。当前契约见[插件系统](../../architecture/07-plugin-system.md)、[浏览器设置](../../features/browser/browser-settings-design.md)和[随包 Agent 文档](../../architecture/runtime-documentation.md)。本页的构建和[验证记录](validation.md)对应升级当时的产物，同版本后续改动的证据见各自说明。

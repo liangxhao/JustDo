@@ -48,15 +48,21 @@ Chrome app-server 发现版本为 4，Native Messaging 版本为 2。旧私有 w
 
 ## 显式浏览器附加能力
 
-- 标准方法的 `params.chrome`：clientTurnId、pageContext、attachments、permissionMode；
-  read／resume 的 includeDisplay、turnId，以及 thread/start 的 title。
+- 标准方法的 `params.chrome` 包含 `turn/start` 的 `clientTurnId`、`pageContext`、
+  `attachments`、`permissionMode` 和协商后的 `interpretSlashCommands`，`thread/read`／
+  `thread/resume` 的 `includeDisplay` 和 `turnId`，`thread/start` 的 `title` 和目录选择凭据，
+  以及 `thread/list` 的 `excludePendingFirstSend` 和 `selectedThreadId`。
 - 标准 Thread 的 `chrome.display` 和 `chrome.activeTurn`。
   display 的本地分组只含 id／items，不是标准 Turn，也没有合成 completed／final 状态。
-- `chrome/composer/options`（含目录）、`chrome/thread/image`、`chrome/extension/pair`。
+- `chrome/composer/options` 返回模型选择和权限，`chrome/composer/catalog` 返回命令和技能。
+- `chrome/thread/compact` 启动原生压缩，`chrome/thread/compaction/status` 核对同一操作回执。
+- `chrome/thread/image`、`chrome/thread/openDelivery` 和 `chrome/thread/openMessageFile` 处理已授权的媒体读取与文件打开。
 - `chrome/workspace/select`、`chrome/thread/workspace/set` 与 `chrome/thread/workspace/changed`；新建目录凭据位于 `thread/start.chrome`。
 - `chrome/questions/list`、`chrome/questions/respond` 与 `chrome/questions/changed`；普通 Chrome 会话原生问答复用桌面向导与回答入口。
 - `chrome/thread/stream` 与 `chrome/thread/updated`。
-- 既有 `chrome/webLaunch/*`、Native Host 发现及 connection/* 客户端状态。
+- `chrome/extension/pair` 和 `chrome/browser/*` 用于独立的自动化连接，`chrome/webLaunch/*` 用于网页关联；发现仍经 Native Host。
+
+方法的完整参数、回执和身份要求见[浏览器方法与通知](app-server.md#浏览器方法与通知)。
 
 富侧栏以增强 reducer／快照作为正文显示的单一来源，不再把标准 Item 第二次追加。
 增强流保留稀疏片段、组件与交互信息；核心历史保持认证 Gateway 权威，不建立 Main 正文缓存。
@@ -114,7 +120,7 @@ Chrome app-server 发现版本为 4，Native Messaging 版本为 2。旧私有 w
 
 10. 卸载或升级应用时检查 Native Host 注册和旧 rendezvous 的清理策略。
 11. 开发态运行宿主的开发启动流程，确认注册表指向 build helper，工具栏点击直接打开对话侧栏。
-12. 点击侧栏右上角设置按钮，确认进入 relay 配对 options 页面。
+12. 点击侧栏右上角的「扩展设置」，核对「连接与权限」「网站授权」「外观」以及扩展和配套桌面版本。
 13. 在中文/空格安装路径及无额外网页授权的全新扩展资料中验证侧栏连接；保持公网阻断。
 
 ### 运行展示、审批与输入

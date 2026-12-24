@@ -155,6 +155,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       取消使用原生事件，不增加第二套等待执行器或结果缓存。
 - [ ] 区分 `chat.final` 的显示收敛、attempt 完成、Stop ACK 与真正 whole-run
       `executionSettled:true`。终态后迟到 delta 不重新开启运行，旧 run 不结束新 run。
+      实时终态漏发且完整 `activeRunIds` 已排除原 run，或同一物理会话已确认空闲时，按原 run 的
+      `agent.wait` 补证。覆盖已出现后继 run、自动压缩仍显示、确认超时带早先 yield，以及辅助请求先送达准备事件。
 
 ### 3.2 历史、重连与完整消息
 
@@ -195,11 +197,16 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       Gateway 重启。保留草稿与原请求身份，先核对原生事实；不能盲目重发或自动执行中断输入。
 - [ ] 主聊、侧聊、Goal、结构化待答和 Swarm 使用各自的提交规则。Team 模式提示随普通聊天提交。
       附件、引用、网页上下文和功能标签的异步准备绑定原草稿身份；旧 ACK 不清空新草稿。
+- [ ] 用原生 `commands.list` 回归桌面与 Chrome 的菜单和斜杠建议，分别验证命令、参数、
+      `source: skill` 标签、当前助手/会话切换，以及显式手输命令。桌面 `/fork` 和 `/followup`
+      可通过手输提交，目录不建议这两项。Chrome 额外核对宿主对命令目录与提交的能力限制。
 - [ ] Thinking/Tool 过程折叠、用户展开状态及 live→history 的接管保持稳定，关闭/重开
       过程详情不丢失有效内容。展开全文、复制、代码与 Read/Write/Apply Patch 展示复用
       同一原生参数/结果，不把任意 JSON 猜成业务卡片。
       Apply Patch 在实时和历史中按文件显示差异，覆盖多文件、移动和删除，解析失败时仍能
       查看原始参数。验证文件差异和长工具输出的独立折叠与搜索定位。
+      检查已结束的过程摘要在桌面、独立工作区和 Chrome 的历史接管。临近最后回复的 MCP App
+      卡片保持原生顺序和独立入口，展开摘要或切换工作区后仍能打开。
 - [ ] 用真实流验证未闭合代码/公式/Mermaid、长工具输出、图片加载、音视频播放和本地
       HTML 链接。Markdown/错误/工具输出继续清洗，媒体与路径经受控打开通路。
 - [ ] 验证向上阅读暂停跟随、历史窗口锚点、搜索定位、选择/引用、窄窗口、主题与
@@ -228,6 +235,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       `sessions.compaction.status/abort` 核对与取消同一操作。覆盖排队、准备、运行、
       终态清理期间取消，以及取消早于迟到 admission。
       独立 `/compact` 走同一操作入口。精确终态先到时验证可继续聊天，迟到 RPC 只补同一操作的展示。
+      桌面上下文圆环的操作保留正文、附件、引用与模式，运行中可查看用量。Chrome 分别覆盖
+      空草稿菜单直接执行和命令标签随提交执行，重连后只核对原压缩操作。
 - [ ] 请求超时、断线、会话级 `no-active-run` 不构成操作终态，不重发压缩、不解除
       发送隔离。Gateway 重启后的未知结果明确提示未确认，并验证迟到提交取消围栏。
 - [ ] 验证自动压缩与活动模型 run、工具执行、停止、重连、Goal 续跑和跨会话转发并发。
@@ -467,6 +476,8 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       未知结果不冒充提交，仍可能被原生读取的临时源不能被清理，不自动重复安装。
 - [ ] 卸载覆盖明确未发送、已发送后超时/断线、原生拒绝与目录部分删除；只有明确
       未发送才允许离线 CLI 恢复。结果不明先核对权威清单和本次包路径，不能重放卸载。
+      同一 Gateway 的后续清单变化可能确认延迟卸载，必须同时核对原目录与原生归属；
+      Gateway 换代或目录仍在时保留未确认状态。
       安装时才启动 Gateway 的场景也要检查网络策略、原生重启要求和实际运行态收敛。
 - [ ] Windows 普通目录、junction、坏链接、恢复副本、worker/CLI 清理与真实原生
       卸载验证不跟随链接误删宿主 runtime；不放宽原生 hardlink/文件引用校验。
@@ -493,9 +504,10 @@ MCP Apps 使用原生认证 WS 接口。当前基线通过补丁 041 为已打�
       Windows 用扩展提供的 stdio MCP 验证连接测试和会话工具发现。随包 npm/npx 入口优先于
       继承的同名命令，Gateway 直接调用 Node 时解析随包 `node.exe`，嵌套包 bin 经受管脚本保留
       预加载。显式 npm 用户配置优先于随包默认值。
-- [ ] 对照 056，用随包 CLI 核对 `mcp list`、`mcp show` 和具名 `mcp show` 的文本及 JSON。
+- [ ] 对照 056，用随包 CLI 核对 `mcp list`、`mcp show`、具名 `mcp show` 与 `mcp status` 的文本及 JSON，
+      验证 `status --verbose` 沿用同一清单。用 `tests/openclaw/runtime/mcp-cli-list.native-smoke.mjs` 复验。
       覆盖仅扩展声明的服务、显式同名覆盖、停用覆盖、脱敏、未知名称和工作区无法解析时的
-      stderr 提示。连接测试与当前会话实际工具准入分别验证。
+      stderr 提示。`doctor`、`probe` 的具名连接检查与当前会话实际工具准入分别验证。
 - [ ] MCP 导入导出覆盖 `mcpServers` JSON/JSONC、含糊的 HTTP 类型
       选择、同名跳过或改名、部分失败及新条目默认关闭。导出只接受可管理连接，默认清空
       环境变量与请求头值，两类凭据独立确认才写入。回导检查待补凭据及原生测试连接。
@@ -914,7 +926,7 @@ git diff --check
 
 | 范围                 | 当前可复用的测试入口                                                                                                                                                                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 来源替换/预编译/裁剪 | `tests/openclaw/runtime/{native-extension-replacement,precompile-openclaw-extensions,sync-openclaw-runtime-resources,prune-openclaw-runtime}.test.ts`                                                                                                                                                |
+| 来源替换/文档同步/预编译/裁剪 | `tests/openclaw/runtime/{native-extension-replacement,sync-managed-docs,sync-openclaw-runtime-resources,precompile-openclaw-extensions,prune-openclaw-runtime}.test.ts` |
 | SDK 与本地 OpenAI    | `tests/openclaw/runtime/shared-sdk-modules.test.ts`、`tests/openclaw/plugins/openai-native-composition.test.ts`、`plugins/extensions/openai/tests/intranet-config.test.ts`                                                                                                                             |
 | 流/历史/过程         | chat `agent-event-reducer*`、`history-reconciler`、`chat-history-protocol`、`chunked-message-history`、`process-summary-takeover`、`chrome-extension-stream` 与 components streaming tests                                                                                                           |
 | 会话导出             | `src/main/ipc/cowork/sessionExport.test.ts`、`src/main/cowork/sessionExport/html/` 的 `compactionTimeline` 与 `writeHtml` 测试 |
@@ -927,7 +939,7 @@ git diff --check
 | 原生身份库/修复模式  | `tests/openclaw/runtime/native-database-upgrade.native-probe.mjs`、`src/main/repair/` 的配置、产品库及交接测试 |
 | 定时任务             | scheduler `cronJobService`、`scheduledTaskResultSyncService`、`scheduledTaskSessionHistory`、结果 Store/IPC/UI，`tests/openclaw/runtime/scheduled-task-permissions.test.ts`                                                                                                                          |
 | 插件页生命周期       | `src/main/plugins/`、`src/main/ipc/plugins/`、`src/renderer/features/plugins/` 的安装、更新、卸载、归属、部分提交、状态刷新与迟到回包测试                                                                                                                                                            |
-| Team/Workflow        | `tests/openclaw/extensions/`、Renderer composer 及当前 plugin recovery/owned-run/cleanup 测试                                                                                                                                                                                                        |
+| Team/Workflow        | 各插件的 [Team 验证](../plugins/extensions/agent-team/validation.md)与 [Workflow 验证](../plugins/extensions/swarm-workflow/workflows.md#验证范围)，以及宿主 Renderer composer、Main 会话绑定与清理测试 |
 | 浏览器/工作区/设置   | browser bridge/extension assembly、Main app-server、Renderer browser/settings/display；`tests/openclaw/runtime/windows-mcp-launch.test.ts` 与 `scripts/test/workspace-window-probe.cjs`                                                                                                              |
 
 按目标契约更新有意义的行为断言，不能为了通过只改版本快照或删除失败用例。

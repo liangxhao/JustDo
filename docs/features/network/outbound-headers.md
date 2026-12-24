@@ -98,13 +98,14 @@ HTTP 与 HTTPS 不互相授权；主机、端口或相邻路径不同也不会�
 
 ### 手工规则与 Extension 的合并
 
-全局注入开启时，`OutboundHeaderPolicyService` 每次合并都重新读取：
+全局注入开启时，`OutboundHeaderPolicyService` 每次合并都重新读取以下来源。
 
 1. 代码中的默认策略；
 2. 用户手工 `config.json`（缺失时自动创建空默认配置）；
 3. 当前安装清单；
-4. 按 ID 排序的已启用 Extension 的合法 sidecar；
-5. `user_info.json` 中被字符串或 `from` 引用的属性值。
+4. 按 ID 排序的已启用 Extension 的合法 sidecar。
+
+应用有效策略时按引用的源字段从 `user_info.json` 载入请求头值。登录或 Cookie 续期写入成功后，`LoginService` 直接发布本次已提交的值。手工导入的刷新入口和退出流程从磁盘重读。达到保存的 `mtokenExpiresAt` 时，发布和请求读取都忽略账号文件中的值。策略对象中的固定 `value` 仍按正常匹配规则生效。账号失效及清理流程见[登录 SDK](../account/login-sdk-template.md#mtoken-到期时间)。
 
 等价规则为：
 
@@ -123,7 +124,7 @@ effective = manual.enabled
 服务生成 canonical digest，用于判断有效策略是否变化以及是否需要刷新运行时。digest 不是
 授权凭据，也不写入数据库。
 
-完全相同且只含字符串声明的组去重时保留最先出现的位置。含对象声明的组只合并相邻的完全重复项，保留其他组的覆盖顺序。只有命中当前请求的声明参与同名 Header 的选择。扩展包变更流程本身要求的 Gateway 停启独立处理。
+完全相同且只含字符串声明的组去重时保留最先出现的位置。含对象声明的组只合并相邻的完全重复项，保留其他组的覆盖顺序。只有命中当前请求的声明参与同名 Header 的选择。扩展包变更按原生安装与启停回执处理，网络变更按现有路由能否复用处理。
 
 ## 3. 两条数据路径与实现入口
 
@@ -134,8 +135,8 @@ flowchart LR
   Ext[enabled Extension sidecars]
   Policy[OutboundHeaderPolicyService]
   Values[user_info.json]
-  Refresh[updateOutboundHeaderUserInfoCache]
-  Login[登录 / 退出 / Cookie 续期]
+  Login[LoginService 已提交登录或续期]
+  Refresh[按当前策略引用发布值缓存]
   Proxy[Gateway-local proxy]
   MainFetch[Main request wrapper]
   Gateway[OpenClaw Gateway and children]
@@ -173,7 +174,7 @@ Main 再校验 method、模型 endpoint、header 与 body，并重建固定的�
 | OpenClaw 环境       | `src/main/core/network/gatewayNetworkEnvironment.ts`               | 为 Gateway/opt-in CLI 生成 proxy/CA/NO_PROXY env    |
 | Embedding transport | `runtime-services` extension                                       | 让 guarded fetch 使用 eligible env proxy            |
 | Manual reindex      | 原生 forced CLI rebuild intent                                     | 重建语义由原生运行时处理，不再依赖已退役的 009 补丁 |
-| Runtime lifecycle   | `openclawEngineManager.ts` / `main.ts`                             | 先起代理、再 spawn Gateway；退出时反序停止          |
+| Runtime lifecycle   | `openclawEngineManager.ts` / `application.ts`                      | 先启动代理再拉起 Gateway，受控退出时反序停止        |
 | 用户值来源          | outbound header user-info 文件/cache                               | 按活动策略引用的源字段缓存用户值                   |
 
 `OutboundHeaderProxy` 使用 `http-mitm-proxy`，并针对库的连接错误和内部行为做有限适配。依赖私有 hook 是维护风险，升级库时必须跑真实 TLS 集成测试。
@@ -186,7 +187,7 @@ Main 再校验 method、模型 endpoint、header 与 body，并重建固定的�
 - `src/main/core/network/outboundHeaderProxy.ts`：Gateway/子进程数据面；
 - `src/main/core/network/mainProcessFetch.ts`：Main 自有请求数据面；
 - `src/main/plugins/extensions/openclawExtensionImportService.ts`：安装、启停、卸载后的 reconcile；
-- `src/main/main.ts`：代理与 Gateway generation 生命周期。
+- `src/main/application.ts` 向 `OpenClawEngineManager` 注入代理准备、代次轮换与环境构造回调，并在应用退出时收尾。
 
 Renderer、preload 和 SQLite 不承担本功能状态。
 
@@ -328,7 +329,7 @@ Main 请求入口同时读取同一份已激活快照。
 ### 安装
 
 安装前校验来源 sidecar，尽早拒绝无效包；安装成功后再从最终安装目录严格读取。最终安装目录是
-运行时权威，合法内容自动进入 reconcile；若有效策略变化，刷新 Gateway 网络运行时。
+运行时权威，合法内容自动进入 reconcile。有效策略变化且原网络环境可复用时，新请求直接读取更新后的规则。原生激活需要重启，或网络环境需要重建时，沿用安全重启协调。
 
 本地安装和 Marketplace 安装遵守同一规则，不增加 Marketplace 专用审批分支。
 

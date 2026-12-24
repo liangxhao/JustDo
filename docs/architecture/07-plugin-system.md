@@ -842,7 +842,7 @@ Gateway 单文件打包与动态 SDK 必须共享原生运行授权及私有会�
 
 ### 回归入口
 
-从 `src/main/plugins/` 的文件事务、MCP/Hook 同步、Extension import 与格式拒绝、registry 测试检查产品层；从 `tests/openclaw/extensions/` 与 skill-resolution runtime contract 检查最终原生能力。市场增加 kind 前需完成安装、更新、启停、删除与状态对账闭环，详见[市场适配](../plugins/marketplace/adapter.md)。
+`src/main/plugins/` 的测试覆盖文件事务、MCP 与 Hook 同步、Extension 导入及其格式校验。`tests/openclaw/runtime/` 的组装、预编译和技能解析用例覆盖原生运行时契约。插件业务测试与原生探针随对应插件维护。市场增加 kind 前需覆盖安装、更新、启停、删除与状态对账。详见[市场适配](../plugins/marketplace/adapter.md)。
 
 ### 真实环境限制
 

@@ -450,7 +450,7 @@ Native manifest 只允许固定公钥派生的扩展 ID。app-server 校验 capa
 
 日常 UI 修改在 conversation-overlay，relay 基线由锁定 OpenClaw 版本更新，构建接缝单独审查。回归包括 Native host 未安装、实例未运行、禁止启动与重启、旧 rendezvous、非法 Origin/token、初始化前调用、流与历史重合、停止、超限附件和页面上下文分离。
 
-共享聊天解析或 stream reducer 变化时，先运行 `chrome-extension:build-markdown` 与 `chrome-extension:build-stream`，提交对应生成物，再执行 `chrome-extension:prepare`。后者只组装已有模块，不替代前两项生成；侧栏 DOM 回归直接加载提交的模块，必须验证参数流不会提前显示 Tool 卡片。
+共享 Markdown、聊天流或问答向导发生变化时，按受影响的模块运行 `npm run chrome-extension:build-markdown`、`npm run chrome-extension:build-stream` 或 `npm run chrome-extension:build-questions`，再运行 `npm run chrome-extension:prepare` 组装。提交对应生成物，侧栏 DOM 回归直接加载这些模块。流适配回归需核对参数流在正式工具调用前仍保持隐藏。
 
 ### 验证路径
 

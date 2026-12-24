@@ -12,6 +12,8 @@ npm install
 npm run electron:dev:openclaw
 ```
 
+在 PowerShell 中，可用 `nvm use (Get-Content .nvmrc -Raw).Trim()` 选中仓库指定的完整版本。Electron 开发脚本优先使用 `package.json` 的 `devServer.port`，端口被占用时会选择空闲端口，并在终端打印实际值。
+
 首次启动会准备当前平台的 OpenClaw runtime 和开发资源。只修改应用代码时，可直接运行 `npm run electron:dev`，它会沿用已准备运行时中的原生扩展和默认启用声明。更新运行时补丁、原生扩展或其包元数据后，按[重新准备运行时](#重新准备运行时)更新，再启动应用。
 
 Windows 普通开发启动与安装版共用固定 AppData 下的 `storage-location.json` 和单实例锁。安装版完成迁移后，运行 `npm run electron:dev` 即使用同一数据目录。数据位置暂不可用时，开发启动直接退出。
@@ -44,11 +46,11 @@ Windows Electron 开发版可从「设置 → 应用管理 → 关于与帮助�
 | `npm run pack`           | 生成应用目录包，不生成安装器                   |
 | `npm run dist`           | 按 Electron Builder 默认平台配置生成安装包     |
 
-产物统一输出到 `release/`。**`dist:win` 会先清空 `release/`**，然后校验并复用或重建 Windows runtime，准备插件声明的离线资源、MinGit、Python 和本地语音引擎，再构建安装包。正常重复打包无需设置 `OPENCLAW_FORCE_INSTALL`。
+产物统一输出到 `release/`。`dist:win` 验证版本和品牌元数据、准备插件声明的离线资源后，**清空 `release/`**，再校验并复用或重建 Windows runtime。Builder 的打包 hook 准备 MinGit、Python 和本地语音引擎。正常重复打包无需设置 `OPENCLAW_FORCE_INSTALL`。
 
 `pack` / `dist` 需要事先准备匹配目标平台的 runtime；发布时优先使用对应平台命令。macOS 建议使用显式架构命令，确保应用与 runtime 架构一致。
 
-构建环境无法联网下载时，按[离线下载清单](offline-downloads.md)预置缓存。打包机制见[工程构建与发布](architecture/12-tech-stack.md)，Windows 安装问题见[安装器说明](windows-installer.md)。
+构建机无法访问资源下载地址时，按[离线下载清单](offline-downloads.md)预置仓库缓存。npm 依赖、OpenClaw 原包及其注册表元数据由 npm 准备，构建机需配置可访问的注册表或具备对应的 npm 缓存。Windows 从零准备 Python 还需获取 pip 和锁定的依赖包，也可复用已通过检查的 Python 产物。安装版使用随包运行时。打包机制见[工程构建与发布](architecture/12-tech-stack.md)，Windows 资源准备见[安装器说明](windows-installer.md#startup-resource-ownership)。
 
 ## 重新准备运行时
 
@@ -58,12 +60,14 @@ Windows Electron 开发版可从「设置 → 应用管理 → 关于与帮助�
 npm run openclaw:runtime:host
 ```
 
+首次准备声明了 `bundledAssets` 的内置扩展时，可先运行 `npm run plugins:assets:prepare -- --ensure --download`。`electron:dev:openclaw` 已包含这一步。`openclaw:runtime:host` 在切换运行时前会请求已登记的开发实例退出。
+
 运行时资源布局变化或增删声明 `bundledAssets` 的内置扩展都会改变 runtime 构建配方。开发准备遇到旧配方的冻结快照时，从锁定的原始包完整重建。PowerShell：
 
 ```powershell
 $env:OPENCLAW_FORCE_INSTALL = '1'
 try {
-  npm run electron:dev:openclaw
+  npm run openclaw:runtime:host
 } finally {
   Remove-Item Env:OPENCLAW_FORCE_INSTALL -ErrorAction SilentlyContinue
 }
@@ -72,7 +76,7 @@ try {
 macOS / Linux：
 
 ```bash
-OPENCLAW_FORCE_INSTALL=1 npm run electron:dev:openclaw
+OPENCLAW_FORCE_INSTALL=1 npm run openclaw:runtime:host
 ```
 
 升级 OpenClaw 版本前阅读[升级检查清单](upgrade-checklist/checklist.md)；补丁规则与验证见[运行时补丁指南](openclaw-runtime-patches.md)。

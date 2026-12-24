@@ -133,9 +133,9 @@ run 与 native owner；跨 await 后重新核对调用者，不以 Promise、裸
 
 平台构建从锁定 pristine npm 产物开始：安装及校验来源 → 当前精确补丁 → 同步 current → bundle → 官方插件 → 产品资源 → Extension 预编译 → prune。运行时与应用自身 node_modules 是两套依赖集合。
 
-产品提供的角色初始化模板、渠道说明和 Gateway 渠道配置说明集中在 `resources/openclaw/docs/`，由资源同步脚本写入原生 `docs/reference/templates/`、`docs/channels/` 和 `docs/gateway/config-channels.md`。这是构建时的运行时资源来源，不是产品开发文档，也不迁移或覆盖已有用户的角色工作区。
+资源同步阶段将角色初始化模板、渠道说明和产品操作指南写入运行时 `docs/`。已有角色工作区保留用户内容。索引、同步和 Agent 查询入口见[随包 Agent 文档](runtime-documentation.md)。
 
-开发路径和安装包资源路径不同，由 Manager 解析。Gateway、原生 CLI、历史导入/校验、插件管理、记忆和浏览器配对使用锁定的独立 Node 24.22.1/npm。构建准备完整官方发行树，按归档及逐文件清单校验后组装为运行时的 `node-runtime/`；开发与安装均从同一冻结运行时解析，不使用 PATH、Electron 内置 Node 或首次运行下载兜底。Electron 继续拥有桌面 UI 和产品数据库的 ABI。bundled Skills、Hooks、Plugins 使用显式运行时目录，不依赖 bundle 中的 import.meta.url 猜源码位置。
+Manager 分别解析开发路径和安装包资源路径。Gateway、原生 CLI、历史导入与校验、插件管理、记忆和浏览器配对使用 [`nodeRuntime.json`](../../src/shared/openclaw/nodeRuntime.json) 锁定的独立 Node/npm。构建校验官方发行树的归档及逐文件清单后，将其组装到运行时 `node-runtime/`。开发与安装都从冻结运行时读取该分发包。桌面 UI 和产品数据库使用 Electron ABI。内置 Skill、Hook 和 Extension 从显式运行时目录加载。
 
 Gateway bundle 位于运行时根目录，构建流程必须把原始 `dist/build-info.json` 同步到 bundle 旁，并作为必需 companion 验证。原生迁移检查从执行模块旁读取构建身份；缺失时会把检查点判为失效，每次启动重做迁移检查。这里保留原始构建身份和原生检查点规则，不伪造迁移完成状态；构建、配置或插件迁移指纹变化仍由 OpenClaw 判定是否需要重跑。
 

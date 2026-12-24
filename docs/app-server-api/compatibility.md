@@ -27,7 +27,7 @@ codex app-server generate-json-schema --out build/test-dependencies/app-server-o
 | 消息封装        | 一请求一响应、按 ID 匹配，wire 省略 `jsonrpc`，精确通知退出订阅                                                 |
 | 初始化          | 校验 `clientInfo`／能力类型，响应包含真实宿主目录与官方平台名称，随后必须 `initialized`                         |
 | 参数及错误      | 安全整数／字符串 ID；非法请求、无效参数、未知方法分开报告，错误初始化可在原连接修正                             |
-| 模型            | `model/list` 分页；补齐说明、隐藏状态、真实文本／图片模态及合法的 reasoning 默认字段                            |
+| 模型            | `model/list` 分页；说明字段为空字符串，返回真实文本／图片模态和桌面推理默认值                                    |
 | 线程            | `thread/start`／`thread/resume` 返回必需 Thread 字段与配置，恢复默认包含真实历史，可显式排除                    |
 | 列表与读取      | `thread/list` 按当前 profile 的有效外部映射分页筛选；`thread/read` 默认元数据，可显式含历史                     |
 | 历史分页        | `thread/turns/list`／`thread/items/list`，升降序、nextCursor 前进分页、内容视图与 Item 锚点，游标绑定身份及快照 |
@@ -108,7 +108,7 @@ stdio 与本机 WebSocket 通过同一 `ExternalAppServerBinding` 使用共享�
 
 验证覆盖共享协议与真实 WebSocket／本机桥 framing、有效 SQLite 元数据和改名持久化、
 外部会话范围、精确取消和 unknown 占用、分页稳定性、隐藏工具／正文 guard、输出失败退役。
-新增覆盖多线程并发、跨客户端订阅、审批回传后原生复核，以及历史取消后不再分页／写缓存。
+测试还覆盖多线程并发、跨客户端订阅、审批回传后原生复核，以及历史请求取消后的分页与投影清理。
 响应 helper 已使用上述导出 JSON Schema 校验初始化、模型、线程、Turn／Item 历史及分页、
 退订／状态通知。服务端命令和插件审批的字段、可选范围、回传与撤销另有定向测试。
 本文档中的初始化、图片请求、双向审批和撤销消息示例还单独核对了同一基线的 JSON Schema。

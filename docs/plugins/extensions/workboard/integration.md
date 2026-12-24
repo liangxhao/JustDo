@@ -28,9 +28,9 @@ triage、scheduled、review、blocked 以卡片上的简短说明解释等待原
 | 备注 / 归档 / 删除 | cards.comment / archive / delete                                                         |
 | 更新通知           | plugin.workboard.changed；收到事件后刷新原生快照                                         |
 
-上游源码入口：`extensions/workboard/src/gateway.ts`、`gateway-workspace-methods.ts`、
-`gateway-helpers.ts`、`dispatcher.ts`、`store-core.ts`、`store-normalizers.ts`，
-以及 Gateway 的 sessions.list、chat.abort schema/handlers。
+上游源码可从 `extensions/workboard/src/gateway.ts`、`workspace-access.ts`、
+`dispatcher.ts`、`store-core.ts` 和 `store-normalizers.ts` 开始阅读。会话身份查询和停止由
+Gateway 的 `sessions.list` 和 `chat.abort` 处理。
 
 历史 session 关联不阻止重做，普通 todo/backlog 可参与批量启动；未来排期与依赖仍由原生 dispatcher 决定是否准入。过期排期不阻止普通待办的批量启动；活动 execution 的文案优先于
 滞后的卡片状态；有时间的排期显示时间和实际可用操作。停止与生命周期更新并发时，以最新版本

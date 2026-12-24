@@ -1,7 +1,7 @@
 # 登录模块接入：内置模型生命周期
 
-登录模块完成账号状态持久化后，只需在 Main 中调用一个对应入口。模型凭据换取、目录刷新、
-默认模型恢复、Gateway 同步、Renderer 通知及请求头值缓存刷新由入口内部负责。
+登录 SDK 通过 `LoginService` 提交身份和凭据。Main 负责发布请求头值、换取模型凭据、刷新内置目录、
+恢复默认模型、同步 Gateway 和通知 Renderer。
 
 产品已提供 [登录 SDK 接入模板](../features/account/login-sdk-template.md)：首页账号入口、
 `LoginService`、凭据文件写入和显式账号 IPC 均已实现。后续 SDK 应通过
@@ -12,7 +12,7 @@
 
 ## 1. 已有接口
 
-实现与导出位置：[`src/main/main.ts`](../../src/main/main.ts)。
+下列 Main 内部入口供已完成凭据提交的可信调用方使用。实现位于 [application.ts](../../src/main/application.ts)。
 
 ```ts
 export declare const refreshAfterLogin: () => Promise<void>;
@@ -27,28 +27,28 @@ export declare const refreshAfterLogout: () => Promise<void>;
 这是 **Main 内部函数接口**，不是 HTTP、Gateway RPC 或现有 Renderer IPC。接口不接收 token，
 不返回模型列表。现有登录 UI 使用 `window.electron.auth` 的 `login()`、`logout()`、`retrySync()`、
 `getState()` 和 `onStateChanged()`，对应 `src/shared/app/auth.ts` 中的 `AuthApi`。
-Main 的 `LoginService` 校验并提交登录状态后调用本接口；不要向 Renderer 暴露可任意启用内置模型的无条件回调。
+SDK 使用 `LoginService` 的现有流程，Renderer 通过账号 IPC 获取结果。
 
-`main.ts` 是应用启动入口，已经通过 `getLoginService()` 装配下列依赖。
-SDK 接入应替换 `createLoginSdkAdapter()` 的认证提供方实现，保留现有 Store 和回调；
-不要从 adapter 反向导入 `main.ts` 或新增重复服务。以下省略导入与 UI 通知函数，只展示现有 Main 装配形状：
+`application.ts` 的 `getLoginService()` 装配登录服务。SDK 接入只需实现 `createLoginSdkAdapter()` 所用的认证提供方，
+沿用现有持久化和调用顺序。以下节选与凭据发布、模型同步有关的回调。
 
 ```ts
 new LoginService({
   store: new LoginUserInfoStore(resolveOutboundHeaderUserInfoPath()),
   adapter: createLoginSdkAdapter({ getParentWindow: () => mainWindow }),
-  onLoginCommitted: refreshAfterLogin,
+  onLoginCommitted: finishLoginSync,
   onLogoutCommitted: refreshAfterLogout,
-  onHeadersCommitted: () => {
-    updateOutboundHeaderUserInfoCache();
-  },
+  waitForLogoutCatalog: () => getBuiltinModelAuth().lifecycle.waitForLogoutCatalog(),
+  publishCommittedHeaders: (values, options) =>
+    publishOutboundHeaderUserInfoCache(values, undefined, options),
+  // 其余回调见 getLoginService()。
   onStateChanged: notifyAccountView,
 });
 ```
 
-`notifyAccountView` 是上例对现有 `AuthIpc.StateChanged` 通知的命名占位，不是另一个仓库 API。
-`LoginService` 已负责成功认证后的原子写入、账号切换先退出旧绑定、再 await 登录回调，以及退出时先清文件。
-真实 SDK 返回经验证的身份／凭据，不应自行写第二份登录文件或再触发一次生命周期回调。
+上例 `notifyAccountView` 指 `AuthIpc.StateChanged` 通知。`LoginService` 原子提交已验证的凭据，再用提交结果发布请求头值并等待 `finishLoginSync()`。
+退出先清文件，撤销动作立即开始，Gateway 同步另由 `syncStatus` 跟踪。
+SDK 返回经验证的身份和凭据，由上述服务完成持久化和回调。
 
 不要直接调用底层 `BuiltinModelLifecycle.refreshAfterLogin()` 或只修改 `builtin_models.enabled`：
 这会绕过换证、退出挂起保护和请求头缓存更新。无需额外调用 `updateOutboundHeaderUserInfoCache()`。
@@ -91,17 +91,21 @@ JWT claims、期限和部署约定见[认证设计](../features/account/authenti
 ## 3. 调用顺序与账号切换
 
 ```text
-登录：身份服务确认成功 → Main 写入登录文件 → await refreshAfterLogin()
-退出：Main 清理登录文件 → await refreshAfterLogout()
-切换账号：清理 A → await refreshAfterLogout() → 写入 B → await refreshAfterLogin()
+登录 → 校验并原子提交凭据 → 发布已提交的请求头值 → finishLoginSync()
+运行中退出/会话过期 → 清理凭据 → refreshAfterLogout() → SDK 会话清理
+切换账号 → 撤销旧账号并确认目录清理 → 提交新账号 → 发布请求头值并同步模型
 ```
 
 显式退出不能仅清 Redux、关闭登录窗口或通知界面。必须清理文件，否则重启后仍可能重新读取旧登录状态。
 账号切换必须先完成退出清理，以免把上一账号的缓存目录带到新账号。文件持久化失败时不调用登录入口。
 
-现有 `LoginService` 串行提交账号变更，并用 generation/abort 拦截过期 SDK 结果；
-模型凭据协调器另外处理换证代次。上述 Main 回调本身不替独立调用方序列化任意文件写入，
-绕过服务直接调用时仍需自己保证提交顺序。接口应当 `await`，不要留下未处理的登录／退出异步任务。
+`LoginService` 串行提交账号变更，并用代次和取消信号丢弃迟到的 SDK 结果。模型凭据协调器独立处理换证代次。
+调用 Main 内部生命周期入口的其他可信模块应在自行保证文件提交顺序后 `await` 对应入口。
+
+登录凭据可提供 `mtokenExpiresAt`。`LoginService` 按该期限或身份服务确认的 SDK 失效结果清理当前会话，
+并提示重新登录。模型换证失败独立报告，单次网络错误或模型服务拒绝不能作为 SDK 会话已过期的依据。
+启动时发现已到期的凭据会先清理文件，后续服务从清理后的状态初始化。
+见 [mtoken 到期时间](../features/account/login-sdk-template.md#mtoken-到期时间)和[账号租约提交](outbound-header-user-info-refresh-api.md#sdk-续期应使用现有账号租约)。
 
 ## 4. 刷新与模型回退规则
 
@@ -131,9 +135,9 @@ Cookie 单独续期且模型登录身份未变化时，可只调用
 | 情况                                      | 当前行为                                             | 登录模块的处理                                                 |
 | ----------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------- |
 | 登录文件缺字段、换证地址为空              | 按无模型凭据处理，清理内置入口；可能正常 resolve     | 检查接入前置条件；不可据此显示“模型连接成功”                   |
-| 换证失败                                  | reject；无可用凭据时清理内置入口                     | 保留身份服务实际登录结果，将模型初始化失败作为独立错误提供重试 |
+| 换证失败                                  | 需要用户处理的换证错误会 reject；其它失败安排后台重试，无可用凭据时清理内置入口 | 保留身份服务实际登录结果，单独展示模型认证状态 |
 | 目录请求失败                              | 内部记录错误并保留缓存，仍执行配置同步；可能 resolve | 允许已登录状态，使用既有手动刷新重试                           |
-| Gateway 配置写入/同步失败                 | 通常 reject，已完成的凭据或配置修改不会整体回滚      | 报告同步失败并可重试对应入口；不要恢复已清理的旧账号凭据       |
+| Gateway 配置写入/同步失败                 | 登录刷新安排后台重试，退出清理失败可 reject；已提交的凭据或配置修改保留 | 按同步状态提示并重试对应流程 |
 | 配置已写入，但 Gateway 健康检查或重启失败 | 内部记录告警，可能 resolve                           | 根据运行时状态展示不可用，不能只看本函数返回                   |
 
 身份登录成功与模型服务就绪是两个状态。退出入口报错也不能把产品登录状态恢复为已登录；
@@ -151,6 +155,7 @@ Cookie 单独续期且模型登录身份未变化时，可只调用
 5. 退出：本地目录清理后即移除内置模型，即使 Gateway 同步仍在进行。后台请求迟到和软件重启均不恢复旧账号。
 6. A 退出后登录 B：A 的迟到响应和缓存不会成为 B 的目录。
 7. 换证拒绝、空目录、Gateway 不健康：登录状态与模型就绪状态分开展示。
+8. 登录会话确认失效：匹配当前租约时清理凭据并显示重新登录入口；旧租约失效事件不能清理新登录。
 
 相关自动测试位于 `src/main/providers/` 的 `builtinModelAuthCoordinator.test.ts`、
 `builtinModelTokenExchange.test.ts`、`builtinModelCredentialMonitor.test.ts`、

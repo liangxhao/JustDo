@@ -253,7 +253,7 @@ Generated bundle 的变量名、顺序和文本随版本变化。Anchor 改变�
 
 ### Platform/MCP
 
-Windows `.cmd`/package runner 与 Chrome MCP 启动必须在实际 packaged runtime 验证，不能只测字符串 replacement；connect 前 stderr 捕获则由 pristine contract 锁定上游行为。
+在实际打包运行时验证 Windows `.cmd`、随包 npm/npx 与扩展 stdio MCP。`mcp list/show/status` 以原生合并后的清单核对扩展声明和显式配置覆盖，实际连接与当前会话工具准入分别验证。命令入口和复验范围见[升级检查清单](upgrade-checklist/checklist.md#91-管理安装与有效清单)。
 
 ## 15. 禁止事项
 
@@ -291,6 +291,7 @@ Patch 失败时保留完整错误中的 patch label、target file、anchor count
 | Patch utilities       | `scripts/patches/v2026.12.10/_patch-utils.js`                     | 唯一anchor、write-if-changed、索引一致性          |
 | Runtime install/stage | `install-openclaw-runtime.cjs`、`openclaw-runtime-staging.cjs`   | 固定source到目标platform staging                  |
 | Gateway bundle        | `bundle-openclaw-gateway.cjs`、`openclaw-runtime-companions.cjs` | 固定 worker/module companion URL 并验证产物完整性 |
+| Runtime docs          | `sync-openclaw-runtime-resources.cjs` 调用 `sync-managed-docs.cjs` | 同步产品指南、角色模板与原生配置参考，校验随包文档布局 |
 | Freeze                | `openclaw-runtime-freeze.cjs`                                    | 构建输入和immutable artifact指纹                  |
 | Package verify        | `verify-openclaw-runtime-patches.cjs`                            | prepared/staged runtime与manifest一致             |
 | Prune                 | `prune-openclaw-runtime.cjs`                                     | 删除非运行文件且保留allowlisted capability资源    |

@@ -26,7 +26,7 @@ relay 的扩展端基线与校验和随扩展源码维护。用户可在 Chrome 
 | 桌面配对与 relay 进程                             | `src/main/chrome/chromeExtensionPairing.ts`、`chromeExtensionRelay.ts` |
 | OpenClaw 运行时组装 relay 入口                    | `scripts/openclaw/prepare-chrome-relay.cjs`                            |
 | 通用 app-server 消息解析、路由和传输              | `src/main/clients/appServer/protocol/`                                 |
-| 安装包资源映射                                    | `electron-builder.json`                                                |
+| 安装包资源映射                                    | `electron-builder.config.cjs` 与 `electron-builder.json`               |
 
 ## 配对与中继
 
