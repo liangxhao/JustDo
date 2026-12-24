@@ -486,7 +486,7 @@ export default function AgentManager({
             id="agent-switch-help"
             className="mt-2 list-disc space-y-1.5 border-t border-border pb-1 pl-5 pt-3 text-xs leading-relaxed text-secondary"
           >
-            {(['Enabled', 'Existing', 'Roles', 'Project', 'Disabled'] as const).map(item => (
+            {(['Enabled', 'Existing', 'Disabled'] as const).map(item => (
               <li key={item}>{t(`agentSwitchHelp${item}`)}</li>
             ))}
           </ul>
@@ -799,10 +799,6 @@ export default function AgentManager({
             <div className="agent-file-panel overflow-hidden rounded-xl border border-border bg-background">
               <div className="border-b border-border px-4 py-3">
                 <h3 className="text-sm font-semibold text-foreground">{t('agentFiles')}</h3>
-                <details className="agent-help mt-1 text-xs text-secondary">
-                  <summary>{t('agentRulesIntro')}</summary>
-                  <p className="mt-2 leading-relaxed">{t('agentFilesIntro')}</p>
-                </details>
               </div>
               <div className="agent-file-layout">
                 <div
@@ -851,9 +847,6 @@ export default function AgentManager({
                     >
                       <DocumentTextIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span className="min-w-0 flex-1 font-mono text-xs">{name}</span>
-                      <span className="agent-file-badge">
-                        {t(name === 'AGENTS.md' ? 'agentPrimaryFile' : 'agentOptionalFile')}
-                      </span>
                     </button>
                   ))}
                 </div>
@@ -913,14 +906,6 @@ export default function AgentManager({
                       </button>
                     </div>
                   </div>
-                  <div className="px-4 pb-2 pt-3 text-xs leading-relaxed text-secondary">
-                    <p>{t(FILE_HINTS[fileName])}</p>
-                    <p className="mt-1 opacity-75">
-                      {t(
-                        fileName === 'AGENTS.md' ? 'agentPrimaryFileHelp' : 'agentOptionalFileHelp',
-                      )}
-                    </p>
-                  </div>
                   {loadingFile && (
                     <p role="status" className="px-4 py-2 text-xs text-secondary">
                       {t('loading')}
@@ -953,7 +938,6 @@ export default function AgentManager({
                 <details className="border-t border-border px-4 py-2.5 text-xs text-secondary">
                   <summary className="cursor-pointer">{t('agentWorkspaceDetails')}</summary>
                   <p className="mt-2 break-all font-mono">{snapshot.workspace}</p>
-                  <p className="mt-2 leading-relaxed">{t('agentFilesHelp')}</p>
                 </details>
               )}
             </div>
@@ -968,7 +952,6 @@ export default function AgentManager({
                 disabled={busy}
                 onChange={event => setRoleDraft(event.target.value)}
               />
-              <span className="mt-2 block">{t('agentTemplateRulesHelp')}</span>
             </label>
           ) : (
             <p className="px-1 text-xs text-secondary">{t('agentCreateFirst')}</p>
@@ -1081,14 +1064,6 @@ const PRESETS = [
   { key: 'Data', icon: '📊' },
   { key: 'Write', icon: '✍️' },
 ];
-const FILE_HINTS: Record<AgentFileName, string> = {
-  'AGENTS.md': 'agentRulesHint',
-  'SOUL.md': 'agentSoulHint',
-  'IDENTITY.md': 'agentIdentityHint',
-  'USER.md': 'agentUserHint',
-  'BOOTSTRAP.md': 'agentBootstrapHint',
-  'MEMORY.md': 'agentMemoryHint',
-};
 function AgentAvatar({ name, large = false }: { name: string; large?: boolean }) {
   const colors = [
     'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300',

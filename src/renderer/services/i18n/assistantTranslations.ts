@@ -108,10 +108,6 @@ export const assistantTranslations = {
     agentSwitchHelp: '助手切换说明',
     agentSwitchHelpEnabled: '开启后：可在输入框上方选择会话助手。',
     agentSwitchHelpExisting: '切换助手：已有聊天会新建会话，保留当前工程目录。',
-    agentSwitchHelpRoles:
-      '角色配置：每个助手（包括主助手）都有独立角色目录，身份与职责在下方角色文件中设置。',
-    agentSwitchHelpProject:
-      '项目规则：工程中的 AGENTS.md 作为共享项目规则加载，供不同助手共同遵循。',
     agentSwitchHelpDisabled: '关闭后：新会话使用主助手，历史会话的助手归属不变。',
     agentSelectConversation: '选择会话助手',
     agentSwitchNewConversation: '切换助手将新建会话并保留工程目录',
@@ -137,28 +133,13 @@ export const assistantTranslations = {
     agentUnsaved: '有未保存的修改',
     agentSaveWhenIdle: '请在任务空闲时保存配置',
     agentDiscard: '放弃修改',
-    agentRulesIntro: '设定工作方式、行为边界与表达风格',
-    agentFilesIntro:
-      '这些文件属于当前助手，切换工程不会改变。助手 AGENTS.md 定义身份、职责与通用工作方式；工程 AGENTS.md 补充项目规范，项目范围内的具体执行要求优先于通用偏好，不改变助手身份和权限。SOUL.md 定义个性与语气。',
-    agentPrimaryFile: '核心规则',
-    agentOptionalFile: '可选',
-    agentPrimaryFileHelp: '建议优先配置：写清职责、执行要求与行为边界。',
-    agentOptionalFileHelp: '按需补充，不创建也可以使用助手。',
     agentReloadFile: '重新加载角色文件',
     agentOpenWorkspace: '打开所在目录',
     agentOpenWorkspaceFailed: '无法打开助手目录，请确认目录仍然存在。',
     agentWorkspaceDetails: '角色文件位置',
     agentFileMissing: '此文件尚未创建，填写内容并保存即可。',
-    agentRulesHint: '工作规则与任务执行要求',
-    agentSoulHint: '行为原则与沟通风格',
-    agentIdentityHint: '角色身份与自我介绍',
-    agentUserHint: '用户背景、称呼与偏好',
-    agentBootstrapHint: '首次使用时的引导说明；初始化完成后此文件可能不存在',
-    agentMemoryHint: '助手保留的长期记忆',
-    agentTemplateRules: '角色规则（可编辑）',
+    agentTemplateRules: '角色规则',
     agentTemplateBaseRules: assistantBaseRules,
-    agentTemplateRulesHelp:
-      '预设包含通用工作规则、职责与条件协作说明，可直接编辑。保存时创建助手并写入 AGENTS.md。',
     agentTemplateSaveFailed: '助手已创建，角色规则未保存。草稿已保留，请重试保存角色文件。',
     agentTemplatePeerRules: assistantPresetRules.peer,
     agentTemplateResearchRules: assistantPresetRules.Research,
@@ -215,8 +196,6 @@ export const assistantTranslations = {
     agentStartChat: '开始对话',
     agentFiles: '角色文件',
     agentSaveFile: '保存角色文件',
-    agentFilesHelp:
-      '所有助手（包括主助手）的角色与记忆保存在各自独立目录。首次启用时会从内置模板初始化主助手角色文件，不覆盖已编辑的文件。工程 AGENTS.md 仍作为项目规则加载；如含身份指令，请核对整理，以免冲突。',
     agentCreateFirst: '先创建助手，再按需编辑角色规则。',
     agentDiscardChanges: '放弃尚未保存的修改？',
     agentFilter: '按 Agent 筛选会话',
@@ -242,10 +221,6 @@ export const assistantTranslations = {
       'When enabled: choose a conversation assistant above the message input.',
     agentSwitchHelpExisting:
       'Switching assistants: starts a new conversation in the same project when you are already in a chat.',
-    agentSwitchHelpRoles:
-      'Role settings: every assistant, including main, has its own role folder. Set identity and responsibilities in the role files below.',
-    agentSwitchHelpProject:
-      'Project rules: the project AGENTS.md provides shared rules for all assistants working in that project.',
     agentSwitchHelpDisabled:
       'When disabled: new conversations use main. Existing conversations keep their assigned assistant.',
     agentSelectConversation: 'Select conversation assistant',
@@ -275,29 +250,13 @@ export const assistantTranslations = {
     agentUnsaved: 'Unsaved changes',
     agentSaveWhenIdle: 'Save configuration when tasks are idle',
     agentDiscard: 'Discard changes',
-    agentRulesIntro: 'Define working methods, boundaries and communication style',
-    agentFilesIntro:
-      'These files belong to this assistant and stay the same when projects change. The assistant AGENTS.md defines identity, responsibilities and general working methods. The project AGENTS.md adds project rules: specific execution requirements take precedence over general preferences within that project, without changing identity or permissions. SOUL.md defines personality and tone.',
-    agentPrimaryFile: 'Core rules',
-    agentOptionalFile: 'Optional',
-    agentPrimaryFileHelp:
-      'Recommended first: define responsibilities, task requirements, and boundaries.',
-    agentOptionalFileHelp: 'Add details as needed. The assistant works without this file.',
     agentReloadFile: 'Reload role file',
     agentOpenWorkspace: 'Open containing folder',
     agentOpenWorkspaceFailed: 'Could not open the assistant folder. Check that it still exists.',
     agentWorkspaceDetails: 'Role file location',
     agentFileMissing: 'This file has not been created yet. Enter content and save to create it.',
-    agentRulesHint: 'Working rules and task instructions',
-    agentSoulHint: 'Behavior and communication style',
-    agentIdentityHint: 'Identity and introduction',
-    agentUserHint: 'User background, preferred name, and preferences',
-    agentBootstrapHint: 'First-use guidance; this file may be absent after onboarding',
-    agentMemoryHint: 'Long-term memories retained by the assistant',
-    agentTemplateRules: 'Role instructions (editable)',
+    agentTemplateRules: 'Role instructions',
     agentTemplateBaseRules: assistantBaseRules,
-    agentTemplateRulesHelp:
-      'Presets include shared working rules, role responsibilities and conditional collaboration. Edit them before saving to create the assistant and write AGENTS.md.',
     agentTemplateSaveFailed:
       'Assistant created, but role instructions were not saved. Your draft is retained; retry saving the role file.',
     agentTemplatePeerRules: assistantPresetRules.peer,
@@ -355,8 +314,6 @@ export const assistantTranslations = {
     agentStartChat: 'Start chat',
     agentFiles: 'Role files',
     agentSaveFile: 'Save role file',
-    agentFilesHelp:
-      'Every assistant, including main, keeps role files and memory in a separate folder. On first use, main role files are initialized from bundled templates without replacing edited files. The project AGENTS.md still supplies project rules; review any identity instructions in it to avoid conflicts.',
     agentCreateFirst: 'Save the agent first, then edit its role files.',
     agentDiscardChanges: 'Discard unsaved changes?',
     agentFilter: 'Filter sessions by agent',

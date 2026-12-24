@@ -920,8 +920,11 @@ checks require trusted loopback TLS to succeed and unrelated CAs to fail.
 
 The main assistant seeds only `AGENTS.md`, `SOUL.md`, `IDENTITY.md` and `USER.md`
 from the bundled role templates into
-`openclaw/state/agent-workspaces/main`. These are editable, per-user role files;
-seeding preserves existing files and completes once. `BOOTSTRAP.md` is optional
+`openclaw/state/agent-workspaces/main`. On the first launch of an application
+version, Main installs the bundled `AGENTS.md` in that directory during
+configuration sync before Gateway startup. This replaces customized content or
+recreates a missing file. Later launches of the same version preserve edits.
+`BOOTSTRAP.md` is optional
 and is not created automatically: native onboarding cannot complete from a
 project session with a separate role home. Existing onboarding files remain
 user-managed. Other profiles obtain role files through the settings editor or

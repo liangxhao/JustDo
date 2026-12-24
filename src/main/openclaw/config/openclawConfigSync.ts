@@ -5,6 +5,7 @@ import fs from 'fs';
 import JSON5 from 'json5';
 import path from 'path';
 
+import { version as appVersion } from '../../../../package.json';
 import { MODEL_AUTH_SESSION_ENV } from '../../../../plugins/extensions/runtime-services/contracts/model-auth';
 import { normalizeOpenClawAgentId } from '../../../shared/agents/agentId';
 import {
@@ -59,7 +60,7 @@ import {
   projectRetiredManagedHeartbeat,
 } from './agents/agentProjection';
 import { resolveManagedAgentWorkspace, resolveManagedAgentWorkspaceRoot } from './agents/agentWorkspace';
-import { seedMainRoleFiles } from './agents/mainRoleFiles';
+import { seedMainRoleFiles, upgradeMainAgentRules } from './agents/mainRoleFiles';
 import { projectRuntimeAgentEntries } from './agents/runtimeAgentProjection';
 import type { LanguageModelCatalogAddition } from './appConfigSignature';
 import {
@@ -501,6 +502,9 @@ export class OpenClawConfigSync {
         context?.coldStorageDefaultSource, context?.mcpDisabledMarkerChange,
       );
       if (!result.ok) return result;
+      if (reason === 'startup') {
+        upgradeMainAgentRules(this.engineManager.getStateDir(), this.engineManager.getRuntimeRoot?.(), appVersion);
+      }
       if (context?.mcpDisabledMarkerChange?.kind === 'replace' && result.publication) {
         context.mcpDisabledMarkerChange.recordPublication(result.publication.isCurrent);
       }

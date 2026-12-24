@@ -61,7 +61,9 @@ node scripts/test/plugin-host/verify-development-application.mjs --runtime "<pre
 
 ### 模板初始化与已有文件
 
-首次使用独立 main 角色目录时，会从 OpenClaw 运行时包的 `docs/reference/templates` 初始化 `AGENTS.md`、`SOUL.md`、`IDENTITY.md` 和 `USER.md`；已存在的角色文件不会被覆盖。该路径在开发环境来自 `vendor/openclaw-runtime/current`，安装后来自随应用打包的运行时。
+首次使用独立 main 角色目录时，会从 OpenClaw 运行时包的 `docs/reference/templates` 初始化 `AGENTS.md`、`SOUL.md`、`IDENTITY.md` 和 `USER.md`，只创建缺失文件。该路径在开发环境来自 `vendor/openclaw-runtime/current`，安装后来自随应用打包的运行时。
+
+每个应用版本首次启动时，在配置同步成功后、启动 Gateway 前，用随包模板原子替换 main 的 `AGENTS.md`。已有自定义正文也会被替换，已删除的文件会重新创建。写入成功后在原有初始化标记中记录应用版本。同一版本后续启动保留新改动，写入或记录版本失败时下次启动重试。
 
 `MEMORY.md` 没有模板，由用户或助手创建。初始化不读取工程目录；工程 `AGENTS.md` 仍作为项目规则注入，旧工程中若有身份指令，需由用户核对整理。
 
@@ -91,7 +93,7 @@ Git 初始化由产品单独执行：普通会话通过原生工程根目录和�
 
 内置 main 模板与助手职责预设同时声明规则范围：助手文件定义身份、职责和通用工作方式；工程 `AGENTS.md` 补充项目执行规范，在该工程内，具体执行要求优先于通用偏好，但不会改变助手身份或扩大权限。修改子目录文件前应检查适用的嵌套 `AGENTS.md`，更具体的目录规范仅作用于其范围。
 
-这是给模型的指令约定，不是代码合并或冲突消解；OpenClaw 仍按原生机制加载助手文件并追加工程根 `AGENTS.md`，不新增 Codex 式自动祖先扫描或 `AGENTS.override.md` 解析。已有角色文件保留用户编辑，不会自动追加新模板内容。
+这是给模型的指令约定，不是代码合并或冲突消解；OpenClaw 仍按原生机制加载助手文件并追加工程根 `AGENTS.md`，不新增 Codex 式自动祖先扫描或 `AGENTS.override.md` 解析。
 
 `resources/openclaw/docs/reference/templates/` 的六份中文角色模板只包含 Markdown 正文，不保留 `summary`、`title`、`read_when` 等文档元数据。规则参考 Hermes 的执行与编码指导，以及 Codex 的工程判断和按风险验证；合并重复要求，不复制专属工具或运行时假设。它们仍是 OpenClaw 角色文件，不替换原生基础 system prompt、权限、工具或执行循环。
 

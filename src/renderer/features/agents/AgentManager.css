@@ -53,18 +53,6 @@
   box-shadow: inset 2px 0 var(--justdo-primary);
 }
 
-.agent-file-badge {
-  flex-shrink: 0;
-  font-family: inherit;
-  font-size: 9px;
-  font-weight: 400;
-  opacity: 0.8;
-}
-
-.agent-file-tab-primary .agent-file-badge {
-  color: var(--justdo-primary);
-}
-
 .agent-file-action {
   display: inline-flex;
   align-items: center;
@@ -136,28 +124,9 @@
   font-size: 12px;
 }
 
-.agent-help summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.agent-help summary:focus-visible {
-  outline: 2px solid var(--justdo-primary);
-  outline-offset: 3px;
-}
-
 @container agent-files (max-width: 420px) {
   .agent-file-layout {
     grid-template-columns: 132px minmax(0, 1fr);
-  }
-
-  .agent-file-tab {
-    flex-wrap: wrap;
-  }
-
-  .agent-file-badge {
-    width: 100%;
-    padding-left: 21px;
   }
 }
 

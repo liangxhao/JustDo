@@ -137,6 +137,7 @@ const createConfigurationFixture = (
     } },
   };
   setStoreGetter(() => ({ get: () => configured ? appConfig : {} }) as never);
+  const getRuntimeRoot = vi.fn<() => string | null>(() => null);
   const sync = new OpenClawConfigSync({
     getAppPluginDefaults: externalIds => Object.fromEntries(
       Object.entries({
@@ -157,6 +158,7 @@ const createConfigurationFixture = (
       getConfigPath: () => configPath,
       getStateDir: () => stateDir,
       getDesiredVersion: () => '2026.10.6',
+      getRuntimeRoot,
     },
     getCoworkConfig: () => ({
       workingDirectory: path.join(stateDir, 'workspace'), executionMode, agentEngine: 'openclaw',
@@ -168,8 +170,36 @@ const createConfigurationFixture = (
     getMcpServers: () => mcpServers,
     getNativeMcpData: () => ({ bindings }),
   } as never);
-  return { appConfig, configPath, stateDir, sync, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
+  return { appConfig, configPath, stateDir, sync, getRuntimeRoot, read: () => JSON.parse(fs.readFileSync(configPath, 'utf8')) };
 };
+
+test('startup replaces the installed main rules once per application version', () => {
+  const { stateDir, sync, getRuntimeRoot } = createConfigurationFixture(false);
+  const role = path.join(stateDir, 'agent-workspaces', 'main');
+  const runtime = path.join(stateDir, 'runtime');
+  const templates = path.join(runtime, 'docs', 'reference', 'templates');
+  const target = path.join(role, 'AGENTS.md');
+  const replacement = fs.readFileSync(
+    path.resolve('resources/openclaw/docs/reference/templates/AGENTS.md'), 'utf8',
+  );
+  fs.mkdirSync(role, { recursive: true });
+  fs.mkdirSync(templates, { recursive: true });
+  fs.writeFileSync(path.join(role, '.justdo-main-role-seeded'), '');
+  fs.writeFileSync(target, 'Customized rules from the previous version');
+  fs.writeFileSync(path.join(role, 'SOUL.md'), 'Personal style');
+  fs.writeFileSync(path.join(templates, 'AGENTS.md'), replacement);
+  fs.writeFileSync(path.join(templates, 'SOUL.md'), 'Bundled style');
+  getRuntimeRoot.mockReturnValue(runtime);
+
+  expect(sync.sync('startup').ok).toBe(true);
+
+  expect(fs.readFileSync(target, 'utf8')).toBe(replacement);
+  expect(fs.readFileSync(path.join(role, 'SOUL.md'), 'utf8')).toBe('Personal style');
+
+  fs.writeFileSync(target, 'Rules edited after the update');
+  expect(sync.sync('startup').ok).toBe(true);
+  expect(fs.readFileSync(target, 'utf8')).toBe('Rules edited after the update');
+});
 
 test.each([true, false])('keeps runtime role identities consistent across configured=%s startup, auth and target withdrawal', configured => {
   const settings = createDefaultExternalAgentSettings();

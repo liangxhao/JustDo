@@ -1,14 +1,60 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
-import { seedMainRoleFiles } from './mainRoleFiles';
+import { seedMainRoleFiles, upgradeMainAgentRules } from './mainRoleFiles';
 
 const directories: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const directory of directories.splice(0))
     fs.rmSync(directory, { recursive: true, force: true });
+});
+
+function prepareRoleUpgrade() {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-role-'));
+  directories.push(state);
+  const runtime = path.join(state, 'runtime');
+  const templates = path.join(runtime, 'docs', 'reference', 'templates');
+  const role = path.join(state, 'agent-workspaces', 'main');
+  fs.mkdirSync(templates, { recursive: true });
+  fs.mkdirSync(role, { recursive: true });
+  const template = path.join(templates, 'AGENTS.md');
+  fs.writeFileSync(template, 'New default rules');
+  fs.writeFileSync(path.join(role, '.justdo-main-role-seeded'), '');
+  return { state, runtime, role, target: path.join(role, 'AGENTS.md'), template };
+}
+
+it('restores a removed main rules file when the application version changes', () => {
+  const { state, runtime, target, template } = prepareRoleUpgrade();
+  upgradeMainAgentRules(state, runtime, 'v2026.12.25');
+  fs.rmSync(target);
+  fs.writeFileSync(template, 'Next default rules');
+
+  upgradeMainAgentRules(state, runtime, 'v2026.12.25');
+  expect(fs.existsSync(target)).toBe(false);
+
+  upgradeMainAgentRules(state, runtime, 'v2027.1.1');
+  expect(fs.readFileSync(target, 'utf8')).toBe('Next default rules');
+});
+
+it('retries a blocked replacement without losing the installed rules', () => {
+  const { state, runtime, role, target } = prepareRoleUpgrade();
+  const previous = 'Existing rules';
+  fs.writeFileSync(target, previous);
+  const replace = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('file locked'), { code: 'EPERM' });
+  });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+  upgradeMainAgentRules(state, runtime, 'v2026.12.25');
+  expect(fs.readFileSync(target, 'utf8')).toBe(previous);
+  expect(fs.readdirSync(role).sort()).toEqual(['.justdo-main-role-seeded', 'AGENTS.md']);
+  replace.mockRestore();
+
+  upgradeMainAgentRules(state, runtime, 'v2026.12.25');
+  expect(fs.readFileSync(target, 'utf8')).toBe('New default rules');
 });
 
 it('seeds main from runtime templates once while preserving existing edits', () => {
