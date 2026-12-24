@@ -10,6 +10,7 @@ const fixture = window as unknown as {
   fixtureReady: boolean;
   fixtureView: McpAppView;
   fixtureReleaseViewRead: () => boolean;
+  fixtureReleaseHistoryChunk: () => boolean;
   fixtureSwitchSession: (active: boolean) => void;
   fixturePresentationChecked?: boolean;
   fixtureSetPresentation: (visible: boolean) => void;
@@ -23,10 +24,19 @@ const presentation = new URLSearchParams(location.search);
 const readOnlyHistory = presentation.has('history-document');
 const sessionKey = 'agent:a:fixture';
 let releaseViewRead: (() => void) | undefined;
+let releaseHistoryChunk: (() => void) | undefined;
+let historyChunkStarted = false;
 fixture.fixtureReleaseViewRead = () => {
   if (!releaseViewRead) return false;
   const release = releaseViewRead;
   releaseViewRead = undefined;
+  release();
+  return true;
+};
+fixture.fixtureReleaseHistoryChunk = () => {
+  if (!releaseHistoryChunk) return false;
+  const release = releaseHistoryChunk;
+  releaseHistoryChunk = undefined;
   release();
   return true;
 };
@@ -72,6 +82,11 @@ const client = {
     }
     if (method === `${MCP_APP_HISTORY_DOCUMENT_METHOD_PREFIX}${identity.serverName}`) {
       const { offset } = params as { offset?: number };
+      if (offset === 0 && !historyChunkStarted) {
+        historyChunkStarted = true;
+        await new Promise<void>(resolve => { releaseHistoryChunk = resolve; });
+        return { offset, blob: 'b2xk' };
+      }
       return offset === undefined
         ? { status: 'available', document: {
             id: 'saved-document', kind: 'fixture', title: 'Saved document', revision: 1,

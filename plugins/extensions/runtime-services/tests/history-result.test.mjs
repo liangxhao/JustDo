@@ -104,6 +104,15 @@ test('historical App restoration selects exact native child evidence', () => {
   assert.equal(result.uiResourceUri, 'ui://budget/app');
   assert.equal(select([{ role: 'assistant', content: [original] }], viewId, key), undefined);
 });
+
+test('a bounded input can be absent while the native result remains available', () => {
+  const original = activity();
+  original.details.input = '[Nested tool input omitted: exceeds display limit]';
+  const result = select([original], viewId, key);
+  assert.equal(result.toolInput, undefined);
+  assert.deepEqual(result.toolResult.structuredContent, { total: 100 });
+});
+
 test('historical App restoration rejects failure, omitted results and mismatched ownership', () => {
   for (const change of [
     x => {
@@ -129,7 +138,7 @@ test('historical App restoration rejects failure, omitted results and mismatched
       x.details.result.details.status = 'error';
     },
     x => {
-      x.details.input = '[Nested tool input omitted: exceeds display limit]';
+      x.details.input = 'unknown display input';
     },
   ]) {
     const original = activity();

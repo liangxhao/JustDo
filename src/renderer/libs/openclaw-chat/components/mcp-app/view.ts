@@ -98,7 +98,7 @@ type Resources = {
   teardown?: () => Promise<void>;
   update?: () => void;
   refreshContext?: () => Promise<void>;
-  flushResourceUpdates?: () => void;
+  flushPresentationUpdates?: () => void;
   checkPresentation?: () => void;
   prepareContext?: (signal?: AbortSignal) => Promise<void>;
   preparingContext?: boolean;
@@ -320,7 +320,7 @@ export class McpAppView extends LitElement {
 
   refreshPresentation(visibilityChanged = true): void {
     this.resources?.checkPresentation?.();
-    this.resources?.flushResourceUpdates?.();
+    this.resources?.flushPresentationUpdates?.();
     if (!visibilityChanged) return;
     if (!this.visible()) this.confirmation?.respond(false);
     this.requestUpdate();
@@ -743,7 +743,11 @@ export class McpAppView extends LitElement {
         host.dispose();
       };
       const { bridge } = host;
-      resources.flushResourceUpdates = host.flushResourceUpdates;
+      const flushPresentationUpdates = () => {
+        host.flushResourceUpdates();
+        host.resumeHistoryDocument();
+      };
+      resources.flushPresentationUpdates = flushPresentationUpdates;
       if (payload.updateModelContextSupported) {
         resources.prepareContext = host.prepareContext;
         resources.refreshContext = host.refreshContext;
@@ -875,11 +879,11 @@ export class McpAppView extends LitElement {
       resources.retainOnNavigation = plugin?.retainOnNavigation;
       resources.update = () => {
         bridge.setHostContext(buildContext());
-        host.flushResourceUpdates();
+        flushPresentationUpdates();
       };
       const doc = frame.ownerDocument;
-      doc.addEventListener('visibilitychange', host.flushResourceUpdates);
-      const stopVisibility = this.observeDirectVisibility(host.flushResourceUpdates);
+      doc.addEventListener('visibilitychange', flushPresentationUpdates);
+      const stopVisibility = this.observeDirectVisibility(flushPresentationUpdates);
       const observer = new (owner as Window & typeof globalThis).MutationObserver(() =>
         resources.update?.(),
       );
@@ -900,7 +904,7 @@ export class McpAppView extends LitElement {
         observer.disconnect();
         resize.disconnect();
         stopVisibility?.();
-        doc.removeEventListener('visibilitychange', host.flushResourceUpdates);
+        doc.removeEventListener('visibilitychange', flushPresentationUpdates);
         host.dispose();
       };
       if (payload.updateModelContextSupported) void host.refreshContext().catch(() => undefined);
@@ -981,7 +985,7 @@ export class McpAppView extends LitElement {
       await resources.prepareContext(signal ? AbortSignal.any([signal, frame]) : frame);
     } finally {
       resources.preparingContext = false;
-      resources.flushResourceUpdates?.();
+      resources.flushPresentationUpdates?.();
     }
   }
 

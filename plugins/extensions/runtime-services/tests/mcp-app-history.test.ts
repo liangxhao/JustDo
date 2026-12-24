@@ -58,7 +58,7 @@ type Invocation = {
   hasCurrentClientAuthority: () => boolean;
 };
 
-function fixture() {
+function fixture(input: Record<string, unknown> | string = { rows: 3 }) {
   let entry: Record<string, unknown> = {
     sessionId,
     lifecycleRevision: 'revision',
@@ -87,7 +87,7 @@ function fixture() {
       parentToolCallId: 'parent',
       toolCallId: 'child',
       toolName: 'fixture__show',
-      input: { rows: 3 },
+      input,
       isError: false,
       result: {
         content: [{ type: 'text', text: 'Recorded result' }],
@@ -284,6 +284,37 @@ describe('authenticated MCP App history recovery', () => {
       expect(f.dispose).toHaveBeenCalledOnce();
     },
   );
+
+  it('opens a read-only view when the native transcript kept the result but omitted the input', async () => {
+    const f = fixture('[Nested tool input omitted: exceeds display limit]');
+    const view = await f.invoke(MCP_APP_HISTORY_VIEW_METHOD);
+    expect(view).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({
+        viewId: 'mcp-app-recovered',
+        payload: expect.objectContaining({ messageSupported: false }),
+      }),
+    );
+    expect(sdk.preview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolInput: {},
+        toolResult: expect.objectContaining({ structuredContent: { total: 100 } }),
+      }),
+    );
+
+    const historicalCall = await f.invoke(MCP_APP_HISTORY_TOOL_METHOD, {
+      toolName: 'show',
+      arguments: {},
+    });
+    expect(historicalCall).toHaveBeenLastCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: 'UNAVAILABLE' }),
+    );
+    expect(sdk.materialize).toHaveBeenCalledOnce();
+    expect(f.read).toHaveBeenCalledOnce();
+    expect(f.execute).not.toHaveBeenCalled();
+  });
 
   it('retains the exact resource owner for the native view lifetime without granting tool or file access', async () => {
     const f = fixture();

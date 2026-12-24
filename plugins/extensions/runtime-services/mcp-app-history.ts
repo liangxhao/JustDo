@@ -117,7 +117,8 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             viewId,
             sessionKey,
           );
-          if (!original) throw new Error('Original App result unavailable');
+          if (!original || (method === MCP_APP_HISTORY_TOOL_METHOD && !original.toolInput))
+            throw new Error('Original App result unavailable');
           const cfg = structuredClone(api.runtime.config.current()) as OpenClawConfig;
           const files = await dispatch('sessions.files.list', { sessionKey, agentId, path: '.' });
           if (typeof files.root !== 'string' || initial?.execNode || initial?.repositoryWorkspaceId)
@@ -234,6 +235,8 @@ export function registerMcpAppHistory(api: OpenClawPluginApi) {
             runtime,
             agentId,
             ...original,
+            // The saved result can outlive the display copy of the original input.
+            toolInput: original.toolInput ?? {},
             toolResult: original.toolResult as Parameters<
               typeof prepareHarnessNativeMcpAppPreview
             >[0]['toolResult'],

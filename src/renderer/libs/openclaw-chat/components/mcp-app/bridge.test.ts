@@ -46,7 +46,9 @@ async function fixture(
   let visible = true;
   let canDraft = true;
   let current = true;
+  let suspended = false;
   let eventListener: ((event: GatewayEventFrame) => void) | undefined;
+  let suspensionListener: (() => void) | undefined;
   let suspendedResourceListener: ((uri: string) => void) | undefined;
   const request = vi.fn(
     async (method: string, _params?: unknown, _signal?: AbortSignal): Promise<unknown> => {
@@ -109,6 +111,11 @@ async function fixture(
         };
       },
       isCurrent: () => current,
+      get suspended() { return suspended; },
+      onSuspend(listener: () => void) {
+        suspensionListener = listener;
+        return () => { suspensionListener = undefined; };
+      },
       noteModelContextCleared: () => undefined,
       canReadHistoricalTool: Boolean(historyTool),
       readHistoricalTool: historyTool,
@@ -124,6 +131,7 @@ async function fixture(
       richModelContextSupported: true,
       fileResourcesSupported: true,
       openFilesSupported: true,
+      ...(readHistoryDocument ? { toolResult: { content: [{ type: 'text', text: 'Saved result' }] } } : {}),
       workspaceFile,
     },
     hostContext: () => ({ theme: 'dark', displayMode: 'inline' }),
@@ -168,10 +176,73 @@ async function fixture(
     setSessionCurrent: (value: boolean) => {
       current = value;
     },
+    suspend: () => {
+      suspended = true;
+      current = false;
+      suspensionListener?.();
+    },
+    resume: () => {
+      suspended = false;
+      current = true;
+    },
   };
 }
 
 describe('MCP Apps SDK round trip', () => {
+  it('reoffers an interrupted history receipt once in the foreground and leaves completed reads alone', async () => {
+    const metadata = {
+      status: 'available',
+      document: {
+        id: 'saved-one', kind: 'univer', title: 'Budget', revision: 1,
+        updatedAt: '2026-12-22T00:00:00.000Z', dataBytes: 3,
+      },
+    };
+    const read = vi.fn(async ({ offset }: McpAppHistoryDocumentRequest) =>
+      offset === undefined ? metadata : { offset, blob: 'YWJj' });
+    const result = vi.fn();
+    const { app, host, hide, show, suspend, resume, request } = await fixture(
+      undefined, undefined, app => { app.ontoolresult = result; }, undefined, undefined, read,
+    );
+    const readDocument = (params: Record<string, unknown>) =>
+      app.request({ method: MCP_APP_READ_HISTORY_DOCUMENT, params }, z.record(z.string(), z.unknown()));
+    try {
+      await readDocument({ mode: 'latest' });
+      // No RPC is in flight between the descriptor and the first chunk.
+      suspend();
+      host.resumeHistoryDocument();
+      hide();
+      resume();
+      host.resumeHistoryDocument();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(result).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledOnce();
+
+      show();
+      host.resumeHistoryDocument();
+      host.resumeHistoryDocument();
+      await vi.waitFor(() => expect(result).toHaveBeenCalledOnce());
+      await readDocument({ mode: 'latest' });
+      await readDocument({ mode: 'latest', revision: 1, offset: 0 });
+      suspend();
+      resume();
+      host.resumeHistoryDocument();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(result).toHaveBeenCalledOnce();
+
+      read.mockRejectedValueOnce(new Error('Fixture document read failed'));
+      await expect(readDocument({ mode: 'latest' })).rejects.toThrow('Fixture document read failed');
+      suspend();
+      resume();
+      host.resumeHistoryDocument();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(result).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+      await app.close();
+    }
+  });
+
   it('negotiates exact saved document reads for a historical App', async () => {
     const metadata = {
       status: 'available',

@@ -57,13 +57,14 @@ if (!process.versions.electron) {
       return {};
     };
     app.ontoolresult = async () => {
+      document.body.dataset.resultCount = String(1 + Number(document.body.dataset.resultCount ?? 0));
       try {
         const method = 'ui/read-history-document';
         if (app.getHostCapabilities()?.experimental?.[method]?.version === 1) {
           const { document: saved } = await app.request({ method, params: { mode:'latest' } },
             z.object({ status:z.literal('available'), document:z.object({ revision:z.number() }) }));
           const chunk = await app.request({ method, params: { mode:'latest', offset:0, revision:saved.revision } },
-            z.object({ offset:z.literal(0), blob:z.literal('YWJj') }));
+            z.object({ offset:z.literal(0), blob:z.string() }));
           document.body.dataset.seed = atob(chunk.blob) === 'abc' ? 'received' : 'unexpected';
           return;
         }
@@ -258,6 +259,45 @@ if (!process.versions.electron) {
           } catch {}
         }
       });
+      if (readOnlyHistory) {
+        await until(() => win.webContents.executeJavaScript(`
+          !window.fixtureView.loading && window.fixtureCalls.some(call =>
+            call.method === 'mcp-app-history.read.fixture' && call.params.offset === 0)`));
+        await win.webContents.executeJavaScript(`
+          const view = window.fixtureView;
+          window.fixtureHistoryFrame = view.shadowRoot.querySelector('iframe');
+          view.setPresentationRetention(true);
+          window.fixtureSwitchSession(false);
+          true;`);
+        assert.ok(await win.webContents.executeJavaScript('window.fixtureReleaseHistoryChunk()'));
+        await until(() => inner.executeJavaScript('Boolean(document.body.dataset.seed)'));
+        assert.match(await inner.executeJavaScript('document.body.dataset.seed'), /superseded/);
+        await win.webContents.executeJavaScript(`(async () => {
+          window.fixtureSetPresentation(false);
+          window.fixtureSwitchSession(true);
+          await window.fixtureView.updateComplete;
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return true;
+        })()`);
+        assert.equal(await inner.executeJavaScript('document.body.dataset.resultCount'), '1');
+        await win.webContents.executeJavaScript('window.fixtureSetPresentation(true);true');
+        try {
+          await until(() => inner.executeJavaScript('document.body.dataset.seed === "received"'));
+        } catch (error) {
+          const state = await inner.executeJavaScript('document.body.dataset.seed');
+          throw new Error('History did not resume after navigation: ' + state, { cause: error });
+        }
+        assert.ok(await win.webContents.executeJavaScript(`
+          window.fixtureHistoryFrame === window.fixtureView.shadowRoot.querySelector('iframe')`));
+        await win.webContents.executeJavaScript(`(async () => {
+          window.fixtureSwitchSession(false);
+          window.fixtureSwitchSession(true);
+          await window.fixtureView.updateComplete;
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return true;
+        })()`);
+        assert.equal(await inner.executeJavaScript('document.body.dataset.resultCount'), '2');
+      }
       await until(() => inner.executeJavaScript('document.body.dataset.seed === "received"'));
       await until(() =>
         win.webContents.executeJavaScript(
@@ -292,8 +332,10 @@ if (!process.versions.electron) {
         assert.deepEqual(calls.slice(1), [
           { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest' } },
           { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest', offset: 0, revision: 1 } },
+          { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest' } },
+          { method: 'mcp-app-history.read.fixture', params: { ...scope, mode: 'latest', offset: 0, revision: 1 } },
         ]);
-        console.log('MCP Apps Chromium smoke passed: read-only history without composer access');
+        console.log('MCP Apps Chromium smoke passed: pinned history resumes in the foreground without tool replay');
         finish(0);
         return;
       }

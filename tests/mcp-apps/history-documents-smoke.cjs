@@ -126,6 +126,8 @@ async function seedNativeHistory(client, scope, provider, args, result) {
     assert.equal(result.appended, true);
   };
   if (provider.nested) {
+    assert.ok(Buffer.byteLength(JSON.stringify(args)) > 8_192,
+      'The nested fixture must cross the native display input limit');
     await seed({
       role: 'custom',
       customType: 'openclaw.nested-tool.v1',
@@ -141,7 +143,7 @@ async function seedNativeHistory(client, scope, provider, args, result) {
         parentToolCallId: 'document-probe-parent',
         toolCallId,
         toolName,
-        input: args,
+        input: '[Nested tool input omitted: exceeds display limit]',
         isError: false,
         startedAt: timestamp,
         timestamp,
@@ -194,6 +196,7 @@ async function verifyHistoryDocuments({ client, hello, scope, configured, catalo
         view = await client.request('mcp.app.view', target);
       }
       assert.equal(view.messageSupported, false);
+      if (provider.nested) assert.deepEqual(view.toolInput, {});
       assert.equal(view.toolResult.structuredContent.id, saved.id);
       assert.equal(view.toolResult.structuredContent.data, undefined);
       assert.ok(hello.features.methods.includes(method), `Missing packaged history endpoint for ${provider.name}`);

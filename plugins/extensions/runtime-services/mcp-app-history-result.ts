@@ -1,4 +1,5 @@
 type RecordValue = Record<string, unknown>;
+const omittedNestedInput = '[Nested tool input omitted: exceeds display limit]';
 const record = (value: unknown): RecordValue | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as RecordValue)
@@ -20,6 +21,7 @@ export function selectMcpAppHistoryResult(messages: unknown[], viewId: string, s
     const details = record(result?.details);
     const descriptor = record(record(details?.mcpAppPreview)?.mcpApp);
     if (descriptor?.viewId !== viewId) continue;
+    const toolInput = record(activity?.input);
     if (
       !activity ||
       !details ||
@@ -49,8 +51,7 @@ export function selectMcpAppHistoryResult(messages: unknown[], viewId: string, s
       details.status === 'error' ||
       details.status === 'failed' ||
       !Array.isArray(result?.content) ||
-      typeof activity.input !== 'object' ||
-      activity.input === null
+      (!toolInput && activity.input !== omittedNestedInput)
     )
       return;
     return {
@@ -58,7 +59,7 @@ export function selectMcpAppHistoryResult(messages: unknown[], viewId: string, s
       toolName: descriptor.toolName,
       uiResourceUri: descriptor.uiResourceUri,
       toolCallId: activity.toolCallId,
-      toolInput: activity.input,
+      toolInput,
       toolResult: {
         content: result.content,
         ...(record(details.structuredContent)

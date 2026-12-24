@@ -127,6 +127,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   bridge: McpAppHostBridge;
   dispose: () => void;
   flushResourceUpdates: () => void;
+  resumeHistoryDocument: () => void;
   refreshContext: (clearedUpdateId?: string) => Promise<void>;
   prepareContext: (signal?: AbortSignal) => Promise<void>;
 } {
@@ -147,6 +148,12 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   const pendingResourceUpdates = new Set<string>();
   const canReadHistory = (signal: AbortSignal) =>
     !interactive && !disposed && !signal.aborted && session.isCurrent() && host.canReadHistory();
+  let historyReads = 0;
+  let historyTransfer: { revision: number; dataBytes: number } | undefined;
+  let historyNeedsResume = false;
+  const stopHistorySuspend = historyDocument ? session.onSuspend(() => {
+    if (historyReads || historyTransfer) historyNeedsResume = true;
+  }) : undefined;
   const request = (
     method: Parameters<McpAppSessionView['request']>[0],
     params: Record<string, unknown> = {},
@@ -237,13 +244,35 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
     bridge.setExtension(MCP_APP_READ_HISTORY_DOCUMENT, async (params, extra) => {
       const input = readMcpAppHistoryDocumentRequest(params);
       const signal = extra.mcpReq.signal;
-      if (!input || !canReadHistory(signal)) throw new Error('Historical App document is unavailable');
-      const response = await session.readHistoryDocument(input, signal);
-      if (!canReadHistory(signal)) throw new Error('Historical App document is unavailable');
-      if (input.offset === undefined) return historyDocumentSchema.parse(response);
-      const chunk = historyDocumentChunkSchema.parse(response);
-      if (chunk.offset !== input.offset) throw new Error('Invalid historical App document chunk');
-      return chunk;
+      if (!input || !canReadHistory(signal)) {
+        // The next request can reach the bridge between suspension and rebinding.
+        if (input && !disposed && !signal.aborted && session.suspended) historyNeedsResume = true;
+        throw new Error('Historical App document is unavailable');
+      }
+      const transfer = historyTransfer;
+      historyReads++;
+      try {
+        const response = await session.readHistoryDocument(input, signal);
+        if (!canReadHistory(signal)) throw new Error('Historical App document is unavailable');
+        if (input.offset === undefined) {
+          const metadata = historyDocumentSchema.parse(response);
+          historyTransfer = metadata.status === 'available'
+            ? { revision: metadata.document.revision, dataBytes: metadata.document.dataBytes }
+            : undefined;
+          return metadata;
+        }
+        const chunk = historyDocumentChunkSchema.parse(response);
+        if (chunk.offset !== input.offset) throw new Error('Invalid historical App document chunk');
+        if (transfer && historyTransfer === transfer && transfer.revision === input.revision &&
+          chunk.offset + MCP_APP_HISTORY_DOCUMENT_CHUNK_BYTES >= transfer.dataBytes)
+          historyTransfer = undefined;
+        return chunk;
+      } catch (error) {
+        if (historyTransfer === transfer) historyTransfer = undefined;
+        throw error;
+      } finally {
+        historyReads--;
+      }
     });
   }
 
@@ -547,6 +576,15 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
   return {
     bridge,
     flushResourceUpdates,
+    resumeHistoryDocument() {
+      if (!historyNeedsResume || disposed || !session.isCurrent() || !host.canReadHistory() ||
+        !payload.toolResult) return;
+      historyNeedsResume = false;
+      historyTransfer = undefined;
+      // Deliver the same read-only receipt to the existing frame so it can
+      // fetch a fresh revision. No original tool request is sent.
+      void bridge.sendToolResult(payload.toolResult as never).catch(() => undefined);
+    },
     refreshContext,
     async prepareContext(signal) {
       if (disposed || !session.isCurrent() || !(host.canPrepareContext?.() ?? host.canInteract()))
@@ -586,6 +624,7 @@ export function createMcpAppBridge(host: McpAppBridgeHost): {
       if (disposed) return;
       disposed = true;
       stop();
+      stopHistorySuspend?.();
       for (const uri of subscriptions.keys())
         void session.request(McpAppMethod.UnsubscribeResource, { uri }).catch(() => undefined);
       subscriptions.clear();
