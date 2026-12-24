@@ -1742,7 +1742,7 @@ const Settings: React.FC<SettingsProps> = ({
       case 'computer':
         return <ComputerControlSettingsPage />;
       case 'voice':
-        return (
+        return visible ? (
           <VoiceSettingsTab
             value={voice}
             onChange={setVoice}
@@ -1759,7 +1759,7 @@ const Settings: React.FC<SettingsProps> = ({
               handleTabChange('model');
             }}
           />
-        );
+        ) : null;
 
       case 'shortcuts':
         return <ShortcutsSettings leaveGuardRef={shortcutsLeaveGuard} visible={visible} />;

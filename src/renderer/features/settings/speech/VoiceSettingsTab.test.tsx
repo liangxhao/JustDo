@@ -6,6 +6,7 @@ import {
   type LocalSpeechSettings,
 } from '@shared/speech/localSpeechSettings';
 import { LOCAL_TTS_MODEL_ID, type LocalTtsModelId } from '@shared/speech/localTts';
+import { ONLINE_SPEECH_PROVIDER_BINDING_ID } from '@shared/speech/onlineSpeechModels';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1456,6 +1457,88 @@ describe('VoiceSettingsTab', () => {
     view.unmount();
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
+
+  it.each(['openai-transcription-realtime', 'openai-transcription-http'] as const)(
+    'refreshes a saved %s model and reflects Gateway readiness when required',
+    async protocolId => {
+      const previousVoice: LocalSpeechSettings = {
+        ...defaultLocalSpeechSettings,
+        inputEnabled: true,
+        recognitionMode: 'online',
+        onlineAsrModelRef: 'office/first',
+        onlineAsrBindingId: ONLINE_SPEECH_PROVIDER_BINDING_ID,
+      };
+      const nextVoice = { ...previousVoice, onlineAsrModelRef: 'office/second' };
+      mockConfig.voice = previousVoice;
+      mockConfig.onlineModelProviders = {
+        'speech-recognition': {
+          providers: {
+            office: {
+              baseUrl: 'http://speech.lan/v1',
+              apiKey: '',
+              protocolId,
+              models: [
+                { id: 'first', name: 'First' },
+                { id: 'second', name: 'Second' },
+              ],
+            },
+          },
+        },
+      };
+      let resolvePrevious!: (status: { available: boolean }) => void;
+      const engine = new EventTarget();
+      const getStatus = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolvePrevious = resolve;
+            }),
+        )
+        .mockResolvedValue({ available: true });
+      Object.defineProperty(window, 'electron', {
+        configurable: true,
+        value: {
+          localSpeechModels: {
+            list: vi.fn().mockResolvedValue({ supported: true, models: [] }),
+            onChanged: vi.fn().mockReturnValue(() => undefined),
+          },
+          onlineAsr: { getStatus },
+          openclaw: {
+            engine: {
+              onProgress: (callback: (status: OpenClawEngineStatus) => void) => {
+                const onProgress = (event: Event) =>
+                  callback((event as CustomEvent<OpenClawEngineStatus>).detail);
+                engine.addEventListener('progress', onProgress);
+                return () => engine.removeEventListener('progress', onProgress);
+              },
+            },
+          },
+        },
+      });
+      const onChange = vi.fn();
+      const view = render(<VoiceSettingsTab value={previousVoice} onChange={onChange} />);
+      view.rerender(<VoiceSettingsTab value={nextVoice} onChange={onChange} />);
+
+      mockConfig.voice = nextVoice;
+      await act(async () => window.dispatchEvent(new Event('config-updated')));
+      const readyLabel = i18nService.t('voiceOnlineReady');
+      expect(screen.getByText(readyLabel)).toBeTruthy();
+      await act(async () => resolvePrevious({ available: false }));
+      expect(screen.getByText(readyLabel)).toBeTruthy();
+
+      const publishPhase = (phase: OpenClawEngineStatus['phase']) => {
+        const detail = { phase, canRetry: false, version: null };
+        engine.dispatchEvent(new CustomEvent('progress', { detail }));
+      };
+      act(() => publishPhase(EnginePhase.Starting));
+      expect(Boolean(screen.queryByText(readyLabel))).toBe(
+        protocolId === 'openai-transcription-http',
+      );
+      await act(async () => publishPhase(EnginePhase.Running));
+      expect(screen.getByText(readyLabel)).toBeTruthy();
+    },
+  );
 
   it('keeps model selection in the draft even while Gateway configuration would fail', async () => {
     mockConfig.onlineModelProviders = {

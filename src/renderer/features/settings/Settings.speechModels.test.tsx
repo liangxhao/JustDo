@@ -163,6 +163,25 @@ test('keeps the Voice draft when opening its online provider', () => {
   expect(updateConfig).not.toHaveBeenCalled();
 });
 
+test('unmounts Voice when Settings is hidden and retains its draft', () => {
+  const store = configureStore({ reducer: () => ({}) });
+  const onClose = vi.fn();
+  const page = (visible: boolean) => (
+    <Provider store={store}>
+      <Settings initialTab="voice" visible={visible} onClose={onClose} />
+    </Provider>
+  );
+  const view = render(page(true));
+  fireEvent.click(screen.getByRole('button', { name: 'input-off' }));
+
+  view.rerender(page(false));
+
+  expect(screen.queryByRole('button', { name: 'input-on', hidden: true })).toBeNull();
+  view.rerender(page(true));
+  expect(screen.getByRole('button', { name: 'input-on' })).toBeTruthy();
+  expect(updateConfig).not.toHaveBeenCalled();
+});
+
 test.each([
   ['manage-asr', 'speech-recognition'],
   ['manage-tts', 'speech-synthesis'],

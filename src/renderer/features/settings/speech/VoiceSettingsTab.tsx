@@ -27,6 +27,7 @@ import type { OnlineAsrStatus } from '@shared/speech/onlineAsr';
 import {
   getOnlineSpeechModelOptions,
   getOnlineSpeechVoiceSelectionOptions,
+  getSpeechProtocolCapability,
   ONLINE_SPEECH_PROVIDER_BINDING_ID,
   resolveOnlineSpeechBinding,
   resolveOnlineSpeechModel,
@@ -150,7 +151,6 @@ const VoiceSettingsTab: React.FC<VoiceSettingsTabProps> = ({
   const [onlineTtsStatus, setOnlineTtsStatus] = useState<OnlineTtsStatus | null>(null);
   const [onlineTtsStatusLoading, setOnlineTtsStatusLoading] = useState(false);
   const valueRef = useRef(value);
-  const asrStatusGenerationRef = useRef(0);
   const ttsStatusGenerationRef = useRef(0);
   valueRef.current = value;
   const update = (patch: Partial<LocalSpeechSettings>) =>
@@ -162,8 +162,9 @@ const VoiceSettingsTab: React.FC<VoiceSettingsTabProps> = ({
     return () => window.removeEventListener('config-updated', refresh);
   }, []);
   const onlineModelProviders = savedConfig.onlineModelProviders;
+  const savedVoice = savedConfig.voice;
   const synthesisNeedsSave =
-    getSpeechSynthesisSettingsKey(value) !== getSpeechSynthesisSettingsKey(savedConfig.voice);
+    getSpeechSynthesisSettingsKey(value) !== getSpeechSynthesisSettingsKey(savedVoice);
   const recognitionCategory = onlineModelProviders?.['speech-recognition'];
   const synthesisCategory = onlineModelProviders?.['speech-synthesis'];
   const recognitionModelOptions = getOnlineSpeechModelOptions(recognitionCategory, {
@@ -196,10 +197,10 @@ const VoiceSettingsTab: React.FC<VoiceSettingsTabProps> = ({
       value.onlineAsrBindingId,
     ]) !==
     JSON.stringify([
-      savedConfig.voice.inputEnabled,
-      savedConfig.voice.recognitionMode,
-      savedConfig.voice.onlineAsrModelRef,
-      savedConfig.voice.onlineAsrBindingId,
+      savedVoice.inputEnabled,
+      savedVoice.recognitionMode,
+      savedVoice.onlineAsrModelRef,
+      savedVoice.onlineAsrBindingId,
     ]);
   const selectedSynthesisModel = resolveSelectedModel(
     synthesisModelOptions,
@@ -256,36 +257,61 @@ const VoiceSettingsTab: React.FC<VoiceSettingsTabProps> = ({
   const ttsStatus = statuses.find(status => status.id === value.ttsModelId) ?? null;
 
   useEffect(() => {
-    const generation = ++asrStatusGenerationRef.current;
     if (value.recognitionMode !== 'online') {
       setOnlineStatus(null);
       setOnlineStatusLoading(false);
       return;
     }
-    let active = true;
-    setOnlineStatusLoading(true);
-    void window.electron.onlineAsr
-      .getStatus()
-      .then(status => {
-        if (active && generation === asrStatusGenerationRef.current) setOnlineStatus(status);
-      })
-      .catch(error => {
-        if (active && generation === asrStatusGenerationRef.current) {
-          setOnlineStatus({
-            available: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      })
-      .finally(() => {
-        if (active && generation === asrStatusGenerationRef.current) {
-          setOnlineStatusLoading(false);
-        }
-      });
-    return () => {
-      active = false;
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      setOnlineStatusLoading(true);
+      void window.electron.onlineAsr
+        .getStatus()
+        .then(status => {
+          if (request === generation) setOnlineStatus(status);
+        })
+        .catch(error => {
+          if (request === generation) {
+            setOnlineStatus({
+              available: false,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        })
+        .finally(() => {
+          if (request === generation) {
+            setOnlineStatusLoading(false);
+          }
+        });
     };
-  }, [value.recognitionMode]);
+    refresh();
+    const savedBinding = resolveOnlineSpeechBinding(
+      recognitionCategory,
+      savedVoice.onlineAsrModelRef,
+      savedVoice.onlineAsrBindingId,
+      'composer-asr',
+    );
+    const unsubscribeEngine =
+      savedVoice.inputEnabled &&
+      savedVoice.recognitionMode === 'online' &&
+      savedBinding &&
+      getSpeechProtocolCapability(savedBinding.binding.protocolId) === 'realtime-transcription'
+        ? window.electron.openclaw?.engine?.onProgress?.(status => {
+            if (status.phase === EnginePhase.Running) {
+              refresh();
+            } else {
+              generation += 1;
+              setOnlineStatus(null);
+              setOnlineStatusLoading(false);
+            }
+          })
+        : undefined;
+    return () => {
+      generation += 1;
+      unsubscribeEngine?.();
+    };
+  }, [recognitionCategory, savedVoice, value.recognitionMode]);
 
   useEffect(() => {
     if (value.synthesisMode !== 'online') {
