@@ -136,8 +136,9 @@ async function main() {
     for (let attempt = 0; attempt < 120; attempt++) {
       if (child.exitCode !== null) throw new Error(`Gateway exited (${child.exitCode}).`);
       try {
+        // The HTTP listener can be live before tool policies are ready.
         ready = (
-          await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(500) })
+          await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(500) })
         ).ok;
         if (ready) break;
       } catch {
