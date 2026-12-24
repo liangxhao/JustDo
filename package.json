@@ -38,7 +38,7 @@
     "dev": "vite",
     "startup:preview": "node scripts/startup/run-preview.cjs",
     "prebuild": "npm run validate:product-metadata && npm run plugins:app:build",
-    "build": "tsc && vite build",
+    "build": "tsc && rimraf dist-electron && vite build",
     "validate:product-metadata": "node scripts/packaging/validate-product-metadata.cjs",
     "plugins:assets:prepare": "node scripts/plugins/bundled-extension-assets.cjs",
     "verify:windows-update-artifacts": "node scripts/packaging/verify-windows-update-artifacts.cjs release",

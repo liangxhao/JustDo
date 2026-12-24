@@ -37,12 +37,20 @@ const { containsAssetPath, listBundledExtensionAssets } = require('../plugins/bu
 const WINDOWS_RUNTIME_ZSTD_LEVEL = 19;
 const WINDOWS_RUNTIME_ZSTD_WINDOW_LOG = 26;
 const MIB = 1024 * 1024;
-// Keep the source runtime complete and omit deployment copies and local compile caches.
+// The desktop ships updates through NSIS. The npm repair payload is only used
+// to restore bundled dependencies overwritten by older native npm updaters.
 const PACKAGED_RUNTIME_EXCLUDES = Object.freeze([
   '.compile-cache',
   'gateway.asar',
+  'dist/bundled-content-repair.json.gz',
   'dist/worker-artifacts',
   'dist/extensions/smart-canvas/assets',
+  // The Windows SDK folders also contain these two Linux ELF binaries.
+  ...['x64', 'arm64'].flatMap(arch =>
+    ['libmxc_ffi.so', 'unix-test-proxy'].map(file =>
+      `dist/extensions/mxc/node_modules/@microsoft/mxc-sdk/bin/${arch}/${file}`,
+    ),
+  ),
 ]);
 
 function windowsOpenClawArchiveSource(repoRoot, assetDirectories) {

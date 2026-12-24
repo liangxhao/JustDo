@@ -900,6 +900,8 @@ MIT LICENSE。`upstream-source.json` 记录原始 tag、commit 和源文件 SHA-
       video-openai。用冻结后的 runtime 和实际启动的 Gateway 核对加载来源。
 - [ ] 验证目标平台的 Node/Electron/native ABI、MinGit/Python/MXC/QuickJS、worker、
       WASM、法律文件、ASAR 内外路径与最终安装资源；中文/空格安装目录和首次启动可用。
+- [ ] Windows 打包时，用上一版已验证的同架构产物对比 EXE 和 `win-resources.tar.zst` 字节数。
+      体积有明显变化时先定位到应用壳或运行时归档，再复核新增的归档成员是否属于桌面发行范围。
 - [ ] 安装版验证只读 loopback Renderer hosting、immutable asset 校验、CSP、导航
       guards、Widget/工作区 HTTP origin 和无继承 preload。开发 Vite 成功不能替代安装包。
       断公网核对 Monaco 从本地加载 worker，运行差异计算、语言诊断和格式化各一例。

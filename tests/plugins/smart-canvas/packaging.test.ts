@@ -46,6 +46,9 @@ test('packages Smart Canvas as a deferred skill-only extension', async () => {
     const legacyAsset = path.join(source, 'assets/libraries/retired-library.js');
     fs.mkdirSync(path.dirname(legacyAsset), { recursive: true });
     fs.writeFileSync(legacyAsset, 'retired source asset');
+    const staleDependency = path.join(source, 'node_modules/three/package.json');
+    fs.mkdirSync(path.dirname(staleDependency), { recursive: true });
+    fs.writeFileSync(staleDependency, '{"name":"three"}');
     fs.mkdirSync(runtimeRoot, { recursive: true });
     fs.writeFileSync(
       path.join(runtimeRoot, 'runtime-build-info.json'),
@@ -69,6 +72,7 @@ test('packages Smart Canvas as a deferred skill-only extension', async () => {
     expect(installDependencies).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(target, 'assets'))).toBe(false);
     expect(fs.readFileSync(legacyAsset, 'utf8')).toBe('retired source asset');
+    expect(fs.readFileSync(staleDependency, 'utf8')).toBe('{"name":"three"}');
     expect(await precompileOpenClawExtensions(runtimeRoot, { required: true })).toMatchObject({
       errors: 0,
     });

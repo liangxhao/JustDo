@@ -1151,6 +1151,13 @@ and patch manifest. Pruning preserves the complete declared tree, and frozen
 runtime verification checks it again. Existing frozen artifacts cannot be
 repaired or re-signed through this preparation step.
 
+The Windows installer uses NSIS for application updates. Its runtime archive
+omits `dist/bundled-content-repair.json.gz`, the duplicate recovery payload used
+when older native npm updaters overwrite bundled dependencies in a staged npm
+release. The prepared runtime retains the file. The installer includes the
+authenticated dependency trees, the bundled dependency proof and the upstream
+inventory files.
+
 Python, MinGit and local speech preparation run in three separate processes with
 disjoint resource roots. All must finish successfully before archiving; a failure
 waits for the remaining processes before reporting the error. Windows' npm build
@@ -1204,14 +1211,26 @@ The host's five runtime dependencies remain production dependencies;
 Gateway extension dependencies and the complete Node/npm distribution retain
 their independent runtime ownership.
 
-Windows MXC keeps its selected Windows executables and WSL DLLs while excluding
-the Linux `lxc-exec`. PTY dependencies belong to the Gateway and MXC runtime
-trees; the application host no longer ships a separate Electron node-pty copy.
+The production `npm run build` clears `dist-electron/` once before Vite emits
+the Main and preload bundles into that shared directory. Previous hashed chunks
+would otherwise be picked up by electron-builder along with the current output.
+
+Windows MXC keeps its selected Windows executables and WSL DLLs. Runtime
+preparation omits the Linux `lxc-exec`, and the Windows resource archive omits
+the Linux `libmxc_ffi.so` and `unix-test-proxy` shipped alongside them. PTY
+dependencies belong to the Gateway and MXC runtime trees. The application host
+no longer ships a separate Electron node-pty copy.
 Their selected platform prebuilds and sandbox capabilities remain bundled.
 Extensions prepare their declared asset sets before packaging. Each declared
 directory is copied intact with its integrity manifest and legal files.
 
 ### Build-time extension staging
+
+The assembly stages local extension sources without their development
+`node_modules/`. Native production dependencies come from the existing locked
+installation for the target platform, and App companion dependencies come
+from the built package. This keeps a developer's local installs out of the
+bundled runtime.
 
 Local extension assembly retries `EACCES`, `EBUSY` and `EPERM` directory
 renames five times at 200 ms intervals. If renaming remains blocked, assembly

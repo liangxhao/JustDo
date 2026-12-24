@@ -273,8 +273,10 @@ function verifyAcpxTargetDependencies(extensionDir, installTarget) {
 }
 
 function shouldCopyExtensionSource(sourceDir, entryPath) {
-  return path.basename(sourceDir) !== 'smart-canvas' ||
-    path.relative(sourceDir, entryPath).split(path.sep)[0] !== 'assets';
+  const topLevel = path.relative(sourceDir, entryPath).split(path.sep)[0];
+  // The staging install owns the production dependency tree.
+  return topLevel.toLowerCase() !== 'node_modules' &&
+    (path.basename(sourceDir) !== 'smart-canvas' || topLevel !== 'assets');
 }
 
 function replaceExtensionSources(sourceDir, targetDir, preserveDependencies = true) {
@@ -283,7 +285,6 @@ function replaceExtensionSources(sourceDir, targetDir, preserveDependencies = tr
     fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true });
   }
   for (const entry of fs.readdirSync(sourceDir)) {
-    if (entry === 'node_modules') continue;
     fs.cpSync(path.join(sourceDir, entry), path.join(targetDir, entry), {
       recursive: true,
       force: true,
@@ -501,8 +502,6 @@ function syncLocalExtensions(repoRoot, runtimeRoot, label, options = {}) {
       continue;
     }
 
-    // Bundled asset builders can have their own local build tool installation.
-    const copySourceDependencies = !sourcePackage?.app && !sourcePackage?.bundledAssets;
     const stagingRoot = fs.mkdtempSync(path.join(targetDir, `.justdo-extension-${entry.name}-`));
     const stagingDir = path.join(stagingRoot, entry.name);
     try {
@@ -510,11 +509,7 @@ function syncLocalExtensions(repoRoot, runtimeRoot, label, options = {}) {
         recursive: true,
         force: true,
         verbatimSymlinks: true,
-        filter: entryPath =>
-          shouldCopyExtensionSource(extensionSourceDir, entryPath) &&
-          (copySourceDependencies ||
-            path.relative(extensionSourceDir, entryPath).split(path.sep)[0]?.toLowerCase() !==
-              'node_modules'),
+        filter: entryPath => shouldCopyExtensionSource(extensionSourceDir, entryPath),
       });
       bundleProductExtension(extensionSourceDir, stagingDir, runtimeRoot);
       if (usesProductionDependencies) {

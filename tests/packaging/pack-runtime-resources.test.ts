@@ -118,6 +118,46 @@ test('omits only optional Control UI encodings while preserving identity assets 
   }
 });
 
+test('omits the npm updater repair copy and MXC Linux binaries from Windows archives', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'windows-runtime-payload-'));
+  const runtime = path.join(root, 'runtime');
+  const mxcBin = 'dist/extensions/mxc/node_modules/@microsoft/mxc-sdk/bin';
+  const omitted = ['dist/bundled-content-repair.json.gz'];
+  const retained = [
+    'dist/bundled-content-inventory.json',
+    'dist/postinstall-content-inventory.json',
+    'runtime-bundled-dependencies.json',
+    'node_modules/chrome-devtools-mcp/build/src/index.js',
+    'node_modules/chrome-devtools-mcp/LICENSE',
+    'dist/extensions/fixture/assets/bundled-content-repair.json.gz',
+    'dist/extensions/mxc/node_modules/@microsoft/mxc-sdk/LICENSE',
+  ];
+  for (const arch of ['x64', 'arm64']) {
+    omitted.push(`${mxcBin}/${arch}/libmxc_ffi.so`, `${mxcBin}/${arch}/unix-test-proxy`);
+    for (const file of ['mxc_ffi.dll', 'wxc-exec.exe', 'wxc-test-proxy.exe', 'wslcsdk.dll']) {
+      retained.push(`${mxcBin}/${arch}/${file}`);
+    }
+  }
+  try {
+    for (const file of [...omitted, ...retained]) {
+      const target = path.join(runtime, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file);
+    }
+    const archive = path.join(root, 'runtime.tar');
+    packMultipleSources([{ dir: runtime, prefix: 'cfmind', exclude: PACKAGED_RUNTIME_EXCLUDES }], archive);
+    const entries = new Set<string>();
+    listTar({ file: archive, sync: true, onReadEntry: entry => entries.add(entry.path) });
+    for (const file of retained) expect(entries.has(`cfmind/${file}`), file).toBe(true);
+    for (const file of omitted) {
+      expect(entries.has(`cfmind/${file}`), file).toBe(false);
+      expect(fs.readFileSync(path.join(runtime, file), 'utf8')).toBe(file);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('omits retired widget libraries and test probes without altering source or other plugin assets', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-library-archive-'));
   const runtime = path.join(root, 'runtime');
